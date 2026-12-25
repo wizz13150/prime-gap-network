@@ -224,7 +224,7 @@ private:
         const QColor none(0,0,0,0),gold("#ffd700");
         const bool moving=move_.moving();
         const qreal at=move_.at(),ms=at*length();
-        const auto own=palette().color(QPalette::WindowText),color=moving?between(drawnBefore_,own,part(ms,0,300)):own;
+        const auto own=palette().color(QPalette::WindowText),color=moving&&drawnBefore_.isValid()?between(drawnBefore_,own,part(ms,0,300)):own;
         const auto text=textRect();
         constexpr auto flags=Qt::AlignLeft|Qt::AlignVCenter;
         p.setPen(color);p.drawText(text,flags,prefix());

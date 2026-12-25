@@ -1,6 +1,7 @@
 #pragma once
 #include "ui/merit_palette.h"
-#include "ui/motion_paint.h"
+#include "ui/motion_marks.h"
+#include "ui/motion_material.h"
 #include "ui/social_presentation.h"
 #include "ui/social_miner_profile_panel.h"
 #include <QHash>
@@ -205,6 +206,7 @@ class LeaderboardTable final:public QTableWidget {
             const auto draw=[&](int row){const auto id=item(row,0)->data(Qt::UserRole).toString();const auto from=was_.constFind(id);const int now=rowViewportPosition(row),high=rowHeight(row);
                 const double y=from==was_.cend()?now:motion::between(from->top,now,at);if(y>viewport()->height()||y+high<0)return;
                 // A row that comes from outside the view has no picture there: it is drawn where it can be, whole.
+                if(climbed_.contains(id))material::shadow(p,QRectF(6,y+2,wide-12,high-4),6,14*motion::bump(ms,0,GlideMs),1.4);
                 p.drawPixmap(QRectF(0,y,wide,high),after_,QRectF(0,now*scale,wide*scale,high*scale));
                 if(now<0||now+high>viewport()->height())return;
                 if(climbed_.contains(id)&&from!=was_.cend()){p.save();p.translate(0,y-now);rollValue(p,row,from->value,ms);p.restore();lightRow(p,QRectF(0,y,wide,LeaderboardRowHeight),ms);}};
@@ -213,8 +215,11 @@ class LeaderboardTable final:public QTableWidget {
             return;}
         for(int row=0;row<rowCount();++row)if(!isRowHidden(row)&&climbed_.contains(item(row,0)->data(Qt::UserRole).toString()))lightRow(p,QRectF(0,rowViewportPosition(row),viewport()->width(),LeaderboardRowHeight),ms);}
     void lightRow(QPainter& p,const QRectF& row,double ms)const{
-        const double light=motion::bump(ms,0,LightMs);if(light<=0)return;p.save();p.setRenderHint(QPainter::Antialiasing);
-        p.setPen(QPen(D::color(D::Accent,qRound(160*light)),1));p.setBrush(D::color(D::Accent,qRound(20*light)));p.drawRoundedRect(row.adjusted(2.5,1.5,-2.5,-2.5),6,6);p.restore();}
+        // Lifted while it passes the others, then its new place is lit by one light that crosses it.
+        const double lifted=motion::bump(ms,0,GlideMs*1.25);p.save();p.setRenderHint(QPainter::Antialiasing);
+        if(lifted>0){QLinearGradient edge(row.topLeft(),row.topRight());edge.setColorAt(0,D::color(D::Accent,qRound(210*lifted)));edge.setColorAt(1,D::color(D::Accent,qRound(50*lifted)));
+            p.setPen(QPen(QBrush(edge),1.2));p.setBrush(D::color(D::Accent,qRound(16*lifted)));p.drawRoundedRect(row.adjusted(2.5,1.5,-2.5,-2.5),6,6);}
+        motion::sweep(p,row.adjusted(0,0,0,-1),D::color(D::Accent),motion::part(ms,GlideMs*.6,LightMs));p.restore();}
     int valueColumn_{};
     void rollValue(QPainter& p,int row,const QString& before,double ms)const{
         const auto* cell=item(row,valueColumn_);if(!valueColumn_||!cell||cell->text()==before||ms>=RollMs)return;

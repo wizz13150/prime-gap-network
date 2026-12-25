@@ -13,7 +13,8 @@ namespace pgn::ui {
 struct WalletBackupService {
     using Reply = std::function<void(QJsonValue, QString)>;
     std::function<void(const QString& wallet, Reply)> read;                      // getwalletinfo of that wallet
-    std::function<void(const QString& wallet, const QString& file, Reply)> save; // CoreRuntime::backupWallet
+    // CoreRuntime::backupWallet. `written` tells that Core has answered and that Horizon now reads the copy.
+    std::function<void(const QString& wallet, const QString& file, Reply, std::function<void()> written)> save;
     QString chain;             // "main" or "test"
     bool miningWallet{};       // this Horizon also has a Mining wallet
     std::function<void()> saved;                                                 // the "last backup" line reads again
@@ -146,6 +147,10 @@ private:
             self->close_->setEnabled(true);
             if (failure.isEmpty()) self->done(value.toObject());
             else { self->go_->setEnabled(true); self->picture_->tell(WalletCopyPicture::State::Failed); self->say(failure); }
+        }, [self] {
+            if (!self || !self->busy_) return;
+            self->say("PGN Core wrote the copy. Horizon opens it and checks it…", false);
+            self->picture_->tell(WalletCopyPicture::State::Checking);
         });
     }
     void done(const QJsonObject& copy)

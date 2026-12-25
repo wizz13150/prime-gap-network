@@ -193,7 +193,7 @@ int main(int argc, char** argv)
         QString asked;
         int saved = 0;
         service.read = [&](const QString&, auto done) { done(info, {}); };
-        service.save = [&](const QString&, const QString& file, auto done) { asked = file; finish = done; };
+        service.save = [&](const QString&, const QString& file, auto done, auto) { asked = file; finish = done; };
         service.chain = "test";
         service.miningWallet = true;
         service.choose = [&](QWidget*, const QString& suggested) { return temp.filePath(QFileInfo(suggested).completeBaseName()); };

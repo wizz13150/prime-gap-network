@@ -521,7 +521,8 @@ int main(int argc, char** argv)
         WalletBackupService service;
         service.chain = "test";
         service.read = [](const QString&, auto reply) { reply(QJsonObject{{"private_keys_enabled", true}}, {}); };
-        service.save = [&](const QString&, const QString&, auto reply) { copied = reply; };
+        std::function<void()> written;
+        service.save = [&](const QString&, const QString&, auto reply, auto read) { copied = reply; written = read; };
         service.choose = [&](QWidget*, const QString&) { return home.path() + "/copy.dat"; };
         auto* backup = new WalletBackupDialog(service, "PGN", &window);
         backup->show();
@@ -535,6 +536,12 @@ int main(int argc, char** argv)
         copy->movement().finish();
         settle(300);
         need(copy->shown() == WalletCopyPicture::State::Writing, "no check before the answer");
+        written();
+        need(copy->shown() == WalletCopyPicture::State::Checking && copy->movement().moving(), "PGN Core has written it: Horizon reads the copy");
+        copy->movement().hold(380);
+        picture(window, "37-copy-checking");
+        copy->movement().finish();
+        need(copy->shown() == WalletCopyPicture::State::Checking, "still no check before the answer");
         copied(QJsonObject{{"file", home.path() + "/copy.dat"}, {"size", 98304}}, {});
         need(copy->shown() == WalletCopyPicture::State::Saved && copy->movement().moving(), "the copy was read again: the check");
         copy->movement().hold(200);

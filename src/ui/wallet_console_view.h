@@ -217,7 +217,15 @@ private:
     {
         constexpr qreal Waits = .32;
         const qreal left = row.left() + 4, wide = row.width() - 12, y = row.bottom() - 1;
-        const auto line = [&](qreal from, qreal to, const QColor& color) { p->fillRect(QRectF(left + wide * from, y - 1, wide * (to - from), 2), color); };
+        const auto line = [&](qreal from, qreal to, const QColor& color) {
+            const QRectF drawn(left + wide * from, y - 1, wide * (to - from), 2);
+            QLinearGradient thread(drawn.topLeft(), drawn.topRight()); // brighter where it goes
+            thread.setColorAt(0, motion::faded(color, .35));
+            thread.setColorAt(.85, color);
+            thread.setColorAt(1, motion::faded(QColor("#f2fffb"), color.alphaF()));
+            p->fillRect(drawn, thread);
+            if (to > from && to < 1) motion::drawGlow(*p, drawn.topRight() + QPointF(0, 1), 9, color, .9);
+        };
         if (!answered_) return line(0, Waits * motion::soft(ms / OutMs), ConsoleColours::number());
         const qreal back = motion::soft(ms / 300);
         line(0, Waits, motion::faded(ConsoleColours::number(), 1 - back));

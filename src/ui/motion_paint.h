@@ -57,7 +57,7 @@ inline void swapText(QPainter& p, const QRectF& box, int flags, const QString& f
     const qreal rise = QFontMetricsF(p.font()).height() * .6;
     p.save();
     p.setClipRect(box, Qt::IntersectClip);
-    if (u < .625) { p.setPen(faded(before, 1 - u * 1.6)); p.drawText(box.translated(0, -rise * u), flags, from); }
+    if (u < .625) { p.setPen(faded(before.isValid() ? before : now, 1 - u * 1.6)); p.drawText(box.translated(0, -rise * u), flags, from); }
     if (u > .375) { p.setPen(faded(now, u * 1.6 - .6)); p.drawText(box.translated(0, rise * (1 - u)), flags, to); }
     p.restore();
 }
@@ -86,8 +86,9 @@ inline void drawGlow(QPainter& p, QPointF at, qreal radius, const QColor& color,
     p.fillRect(QRectF(at.x() - radius, at.y() - radius, 2 * radius, 2 * radius), light);
 }
 
-// The part of a rounded border between two points of its turn (0 to 1), from the middle of the top, clockwise.
-inline void drawEdge(QPainter& p, const QRectF& r, qreal corner, qreal from, qreal to, const QColor& color, qreal width = 2)
+// The part of a rounded border between two points of its turn (0 to 1), from the middle of the top, clockwise. While it
+// is being drawn its head is a point of light, and what follows it cools down; `plain` keeps one even stroke.
+inline void drawEdge(QPainter& p, const QRectF& r, qreal corner, qreal from, qreal to, const QColor& color, qreal width = 2, bool plain = false)
 {
     if (to <= from) return;
     const qreal d = 2 * corner;
@@ -97,12 +98,28 @@ inline void drawEdge(QPainter& p, const QRectF& r, qreal corner, qreal from, qre
     path.arcTo(QRectF(r.left(), r.bottom() - d, d, d), 270, -90);
     path.arcTo(QRectF(r.left(), r.top(), d, d), 180, -90);
     path.closeSubpath();
-    const qreal turn = path.length() / width;  // dashes are counted in pen widths
-    QPen pen(color, width, Qt::CustomDashLine, Qt::FlatCap);
-    pen.setDashPattern({std::max(.001, (to - from) * turn), 2 * turn});
-    pen.setDashOffset(-from * turn);
-    p.setPen(pen);
     p.setBrush(Qt::NoBrush);
-    p.drawPath(path);
+    const auto stroke = [&](qreal a, qreal b, const QColor& ink, qreal wide) {
+        const qreal turn = path.length() / wide;  // dashes are counted in pen widths
+        QPen pen(ink, wide, Qt::CustomDashLine, Qt::FlatCap);
+        pen.setDashPattern({std::max(.001, (b - a) * turn), 2 * turn});
+        pen.setDashOffset(-a * turn);
+        p.setPen(pen);
+        p.drawPath(path);
+    };
+    if (plain || to >= 1 || color.alpha() == 0) {
+        if (from <= 0 || plain) return stroke(from, to, color, width);
+    }
+    constexpr int Pieces = 6;
+    const QColor hot = between(color, QColor(255, 255, 255, color.alpha()), .7);
+    if (from > 0) {  // a light that goes round: nothing at its tail, all of it at its head
+        for (int i = 0; i < Pieces; ++i)
+            stroke(between(from, to, qreal(i) / Pieces), between(from, to, qreal(i + 1) / Pieces), faded(between(color, hot, i > 3 ? (i - 3) / 2. : 0), std::pow((i + 1.) / Pieces, 1.5)), width * (.6 + .4 * (i + 1) / Pieces));
+    } else {
+        stroke(from, to, color, width);
+        const qreal head = std::min(to - from, .09);
+        for (int i = 0; i < 4; ++i) stroke(to - head * (4 - i) / 4, to - head * (3 - i) / 4, faded(hot, (i + 1) / 4.), width);
+    }
+    if (to < 1) drawGlow(p, path.pointAtPercent(to), 5 + width * 3, color, .8);
 }
 }  // namespace pgn::ui::motion

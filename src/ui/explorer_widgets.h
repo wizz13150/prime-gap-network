@@ -5,6 +5,7 @@
 #include "ui/gap_rosette.h"
 #include "ui/horizon_tray.h"
 #include "ui/motion_marks.h"
+#include "ui/motion_material.h"
 #include "ui/wallet_style.h"
 #include <QApplication>
 #include <QClipboard>
@@ -259,8 +260,11 @@ protected:
     void keyPressEvent(QKeyEvent* e)override{if(onOpen&&(e->key()==Qt::Key_Return||e->key()==Qt::Key_Enter||e->key()==Qt::Key_Space))onOpen();else QFrame::keyPressEvent(e);}
     void paintEvent(QPaintEvent* e)override{QFrame::paintEvent(e);if(!moving())return;QPainter p(this);p.setRenderHint(QPainter::Antialiasing);
         if(pour_.moving()){const double u=pour_.at(),rise=motion::eased(motion::standard(),in_?u/.55:u),level=in_?rise:1-rise,strong=in_?1-motion::part(u,.55,1):1;const QRectF in=QRectF(rect()).adjusted(1,1,-1,-1);
-            QPainterPath shape;shape.addRoundedRect(in,8,8);p.save();p.setClipPath(shape);const double top=in.bottom()-in.height()*level;p.fillRect(QRectF(in.left(),top,in.width(),in.bottom()-top),motion::faded(color_,.2*strong));p.setPen(QPen(motion::faded(color_,.75*strong),1.5));if(level>.01)p.drawLine(QPointF(in.left(),top),QPointF(in.right(),top));p.restore();}
-        if(light_.moving()){QColor gold("#ffd700");gold.setAlpha(int(255*(1-light_.at())));p.setPen(QPen(gold,2));gold.setAlpha(gold.alpha()/8);p.setBrush(gold);p.drawRoundedRect(QRectF(rect()).adjusted(1,1,-1,-1),8,8);}}
+            // The surface moves with what comes in or goes out, and is still again when the level is.
+            material::liquid(p,in,8,color_,level,strong,2.4*std::sin(M_PI*std::min(1.,in_?u/.8:u)),u*13);if(in_)material::gleam(p,in,8,motion::warm(color_),motion::part(u,.45,.95),.28);}
+        if(light_.moving()){const double u=light_.at(),rest=1-motion::soft(motion::part(u,.25,1));const QRectF in=QRectF(rect()).adjusted(1,1,-1,-1);const QColor gold("#ffd700"),warm=motion::warm(gold);
+            QLinearGradient wash(in.topLeft(),in.bottomLeft());wash.setColorAt(0,motion::faded(warm,.2*rest));wash.setColorAt(1,motion::faded(warm,.05*rest));p.setPen(Qt::NoPen);p.setBrush(wash);p.drawRoundedRect(in,8,8);
+            motion::drawEdge(p,in,8,0,motion::soft(motion::part(u,0,.2)),motion::faded(gold,rest),2);material::gleam(p,in,8,QColor("#fff3c4"),motion::part(u,.06,.4),.34);}}
 private:
     motion::Motion light_{this},pour_{this};bool in_{};QColor color_;
 };
@@ -281,9 +285,16 @@ protected:
     void paintEvent(QPaintEvent* e)override{
         QPushButton::paintEvent(e);QPainter p(this);p.setRenderHint(QPainter::Antialiasing);const auto in=rect().adjusted(12,0,-12,0);
         // This block has its Gold: the card shines gold and hands it down to the list, the next one is already named.
-        if(next_.moving()){const auto gold=motion::faded(QColor("#ffd700"),1-next_.at());p.setPen(QPen(gold,2));p.setBrush(motion::faded(gold,.14));p.drawRoundedRect(QRectF(rect()).adjusted(1,1,-1,-1),8,8);
-            const double u=next_.at()*NextMs/620;if(u<1){p.save();p.setOpacity(1-u*u);p.translate(in.left()+7.5,in.center().y()+motion::eased(motion::leave(),u)*34);p.setRenderHint(QPainter::SmoothPixmapTransform);gapRosetteIcon(MeritTier::Gold,false).paint(&p,QRect(-10,-12,20,23));p.restore();}}
-        p.setPen(QPen(QColor("#69efc5"),1.4,Qt::DashLine));p.setBrush(Qt::NoBrush);p.drawRoundedRect(QRectF(in.left(),in.center().y()-7,15,15),4,4);
+        const double ms=next_.moving()?next_.at()*NextMs:NextMs;const QPointF seat(in.left()+7.5,in.center().y()+.5);
+        if(ms<NextMs){const QRectF card=QRectF(rect()).adjusted(1,1,-1,-1);const QColor gold("#ffd700"),warm=motion::warm(gold);const double rest=1-motion::soft(motion::part(ms,320,NextMs));
+            p.save();p.setOpacity(rest);material::plate(p,card,8,gold,1.7,gold,.9);p.restore();material::gleam(p,card,8,QColor("#fff3c4"),motion::part(ms,40,620),.4);
+            motion::drawGlow(p,seat,26,warm,.8*motion::bump(ms,0,560));material::ripple(p,seat,6,30,gold,motion::part(ms,60,560),1.8);
+            // The Gold presses on its card, then falls into the list with its light behind it.
+            const auto at=[&](int back){return seat+QPointF(0,motion::eased(motion::leave(),motion::part(ms-back*16.,240,640))*40);};const double seen=1-motion::part(ms,560,660);
+            if(ms>240)material::comet(p,at,warm,4,.7*seen,7);const double grown=ms<240?1+.28*motion::bump(ms,0,240):1-.25*motion::part(ms,240,640);
+            p.save();p.setOpacity(seen);p.translate(at(0));p.scale(grown,grown);p.setRenderHint(QPainter::SmoothPixmapTransform);gapRosetteIcon(MeritTier::Gold,false).paint(&p,QRect(-10,-12,20,23));p.restore();}
+        // The place of the next block: hollow, drawn again once the Gold has left.
+        if(const double place=motion::soft(motion::part(ms,600,900));place>0){const QRectF box(in.left(),seat.y()-7.5,15,15);material::well(p,box,4,place);p.setPen(QPen(motion::faded(QColor("#69efc5"),place),1.4,Qt::DashLine));p.setBrush(Qt::NoBrush);p.drawRoundedRect(box,4,4);}
         QFont f("Segoe UI");f.setPixelSize(13);f.setWeight(QFont::DemiBold);p.setFont(f);p.setPen(QColor("#e8fffb"));const int x=in.left()+25;motion::rollText(p,QRectF(x,in.top(),in.width(),in.height()),before_,title_,next_.moving()?next_.at()*NextMs/420:1,QColor("#e8fffb"));const int used=25+p.fontMetrics().horizontalAdvance(title_)+14;
         f.setWeight(QFont::Normal);f.setPixelSize(12);p.setFont(f);p.setPen(QColor(isChecked()?"#d9f3f4":"#9fc4c4"));const QRect rest(in.left()+used,in.top(),in.width()-used,in.height());p.drawText(rest,Qt::AlignRight|Qt::AlignVCenter,p.fontMetrics().elidedText(text_,Qt::ElideRight,rest.width()));
     }
@@ -341,14 +352,15 @@ protected:
         const bool known=std::isfinite(record_);const double low=(asked?std::min(target_,merit_):merit_)-.8,high=std::max(known?record_:merit_+1.5,merit_)+.8;const double left=8,right=width()-8,y=height()/2.;
         const auto at=[&](double v){return left+(v-low)/(high-low)*(right-left);};
         const auto label=[&](double x,double top,const QString& text,const QColor& ink,double from){const double w=m.horizontalAdvance(text);const double lx=std::clamp(x-w/2,from,std::max(from,right-w));p.setPen(ink);p.drawText(QRectF(lx,top,w+2,16),Qt::AlignLeft|Qt::AlignVCenter,text);return lx+w;};
-        p.setPen(QPen(QColor("#256573"),4,Qt::SolidLine,Qt::RoundCap));p.drawLine(QPointF(left,y),QPointF(right,y));
+        p.setPen(QPen(QColor("#04161b"),7,Qt::SolidLine,Qt::RoundCap));p.drawLine(QPointF(left,y),QPointF(right,y));QLinearGradient rail(left,0,right,0);rail.setColorAt(0,QColor("#17434d"));rail.setColorAt(1,QColor("#2f7a80"));p.setPen(QPen(QBrush(rail),4,Qt::SolidLine,Qt::RoundCap));p.drawLine(QPointF(left,y),QPointF(right,y));
         const double ms=climb_.moving()?climb_.at()*ClimbMs:ClimbMs,here=!asked?merit_:motion::between(target_,merit_,motion::eased(motion::standard(),(ms-150)/900));
-        if(asked){p.setPen(QPen(QColor("#ffd700"),4,Qt::SolidLine,Qt::FlatCap));p.drawLine(QPointF(at(target_),y),QPointF(at(here),y));}
+        if(asked){const double from=at(target_),to=at(here);QLinearGradient climbed(from,0,to+(from==to),0);climbed.setColorAt(0,QColor("#8a6a12"));climbed.setColorAt(.55,QColor("#e0b51c"));climbed.setColorAt(1,QColor("#ffe45c"));p.setPen(QPen(QBrush(climbed),4,Qt::SolidLine,Qt::FlatCap));p.drawLine(QPointF(from,y),QPointF(to,y));}
         const auto mark=[&](double v,const QColor& ink){p.setPen(QPen(ink,2));p.drawLine(QPointF(at(v),y-9),QPointF(at(v),y+9));};
         double end=left-14;if(asked){mark(target_,QColor("#e8fffb"));end=label(at(target_),y+15,QString("Difficulty %1").arg(target_,0,'f',2),QColor("#9fc4c4"),left);}
         if(known){mark(record_,QColor("#69efc5"));label(at(record_),y+15,QString("Best for this gap length %1").arg(record_,0,'f',2),QColor("#69efc5"),end+14);}
-        motion::drawGlow(p,QPointF(at(here),y),24,QColor("#ffd700"),.8*motion::bump(ms,500,ClimbMs));
-        p.setPen(QPen(QColor("#061b22"),2));p.setBrush(QColor("#ffd700"));p.drawEllipse(QPointF(at(here),y),7,7);
+        const QPointF point(at(here),y);const QColor shine("#ffd700");motion::drawGlow(p,point,26,motion::warm(shine),.22+.6*motion::bump(ms,150,ClimbMs));
+        if(asked)material::ripple(p,point,8,30,shine,motion::part(ms,880,ClimbMs),2);if(known&&merit_>record_)material::sparks(p,point,32,shine,motion::part(ms,900,ClimbMs));
+        material::bead(p,point,7,shine,QPen(QColor("#061b22"),2));
         const auto gold=QString("This Gold %1").arg(merit_,0,'f',2);const double end2=label(at(merit_),y-31,gold,QColor("#ffd700"),left);
         // How far it passed what was asked, when there is room to say it.
         if(const auto over=QString("%1 above the minimum").arg(merit_-target_,0,'f',2);merit_>=target_){const double w=m.horizontalAdvance(over);const auto ink=motion::faded(QColor("#9fc4c4"),motion::part(ms,900,1200));

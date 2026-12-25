@@ -3,7 +3,7 @@
 // done; the node, the wallet, the name and mining start after this screen has gone, so they say "Pending" here.
 // Horizon is building its window meanwhile and cannot draw between two steps: each state is drawn whole, at once.
 // The card of the main window (first_start_card.h) shows the same thread; there a check is drawn and the thread goes down.
-#include "ui/motion_paint.h"
+#include "ui/motion_material.h"
 
 #include <QFont>
 #include <QList>
@@ -66,13 +66,22 @@ protected:
                 p.setPen(QPen(done && ms >= CheckMs ? mint : QColor("#17434d"), 2));
                 p.drawLine(at + QPointF(0, 10), at + QPointF(0, Row - 10));
                 if (done && ms > 200 && ms < CheckMs) {
+                    const QPointF head = at + QPointF(0, 10 + (Row - 20) * motion::soft((ms - 200) / 400));
                     p.setPen(QPen(mint, 2));
-                    p.drawLine(at + QPointF(0, 10), at + QPointF(0, 10 + (Row - 20) * motion::soft((ms - 200) / 300)));
+                    p.drawLine(at + QPointF(0, 10), head);
+                    motion::drawGlow(p, head, 11, mint, .95 * motion::bump(ms, 200, CheckMs));
                 }
             }
             const QColor edge = done ? mint : step.state == State::Running ? gold : step.state == State::Noted ? amber : QColor("#256573");
+            if (done && ms < CheckMs) {
+                motion::drawGlow(p, at, 16, mint, .8 * motion::bump(ms, 0, 460));
+                material::ripple(p, at, 9, 16, mint, ms / 460, 2);
+            }
+            QRadialGradient glass(at - QPointF(3, 4), 15);
+            glass.setColorAt(0, motion::between(QColor("#0b3038"), mint, done ? .38 : 0));
+            glass.setColorAt(1, motion::between(QColor("#04161b"), mint, done ? .10 : 0));
             p.setPen(QPen(edge, 1.6));
-            p.setBrush(done ? QColor(105, 239, 197, 41) : QColor("#061b22"));
+            p.setBrush(glass);
             p.drawEllipse(at, 9, 9);
             if (done) motion::drawCheck(p, at, .9, motion::soft(ms / 320), mint, 2);
             else if (!waits) {
@@ -91,7 +100,7 @@ protected:
     }
 
 private:
-    static constexpr int Row = 34, Names = 126, CheckMs = 500;
+    static constexpr int Row = 34, Names = 126, CheckMs = 620;
     void present(int index = -1)
     {
         QStringList words;

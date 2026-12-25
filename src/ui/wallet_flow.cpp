@@ -1,7 +1,7 @@
 #include "ui/calm_motion.h"
 #include "ui/wallet_flow.h"
 #include "ui/gap_flow_motion.h"
-#include "ui/motion_paint.h"
+#include "ui/motion_material.h"
 #include "ui/wallet_contacts.h"
 #include "ui/wallet_widgets.h"
 #include "wallet/exact_rpc_money.h"
@@ -284,10 +284,18 @@ void WalletFlowView::paintEvent(QPaintEvent*)
     // A block arrives: its light goes through the whole picture once, and pushes everything one step.
     if (const auto age = model_.blockAt() < 0 ? qint64(-1) : now - model_.blockAt(); live && age >= 0 && age < WalletFlowModel::BlockMs) {
         const double u = double(age) / WalletFlowModel::BlockMs, x = ease(u) * width();
-        QLinearGradient wave(x - 110, 0, x + 6, 0);
+        QLinearGradient wave(x - 190, 0, x + 10, 0);
         wave.setColorAt(0, faded(Living, 0));
-        wave.setColorAt(1, faded(Living, .20 * (1 - u * .6)));
-        p.fillRect(QRectF(x - 110, 2, 116, height() - 4), wave);
+        wave.setColorAt(.8, faded(Living, .11 * (1 - u * .6)));
+        wave.setColorAt(.95, faded(Living, .24 * (1 - u * .6)));
+        wave.setColorAt(1, faded(Living, 0));
+        p.fillRect(QRectF(x - 190, 2, 200, height() - 4), wave);
+        // The front itself: a thread of light, brightest in its middle.
+        QLinearGradient thread(0, 2, 0, height() - 2);
+        thread.setColorAt(0, faded(Living, 0));
+        thread.setColorAt(.5, faded(QColor("#d9fff1"), .75 * (1 - u)));
+        thread.setColorAt(1, faded(Living, 0));
+        p.fillRect(QRectF(x - .8, 2, 1.6, height() - 4), thread);
     }
     drawHeart(p, now);
     if (!paymentsOnly_) drawRipe(p, now);
@@ -375,14 +383,9 @@ void WalletFlowView::drawRewards(QPainter& p, qint64 now, double seconds, bool l
         p.setOpacity(hovered_ == one.txid ? 1 : .55 + .45 * fresh);
         p.drawImage(QRectF(at.x() - halo, at.y() - halo, halo * 2, halo * 2), light(color));
         p.setOpacity(1);
-        p.setPen(hovered_ == one.txid ? QPen(Bright, 1.4) : QPen(faded(color.lighter(140), .8), .8));
-        p.setBrush(color);
-        p.drawEllipse(at, radius, radius);
+        material::bead(p, at, radius, color, hovered_ == one.txid ? QPen(Bright, 1.4) : QPen(faded(color.lighter(140), .8), .8));
         if (one.isNew && fresh > 0 && live) {
-            const double ring = double((now - one.movedAt) % 1200) / 1200;
-            p.setBrush(Qt::NoBrush);
-            p.setPen(QPen(faded(color, (1 - ring) * fresh), 1.2));
-            p.drawEllipse(at, radius + ring * 16, radius + ring * 16);
+            material::ripple(p, at, radius, radius + 20, color, double((now - one.movedAt) % 1200) / 1200);
         }
         spots_.append({at, radius + 4, one.txid, {}});
     }
@@ -400,8 +403,16 @@ void WalletFlowView::drawHeart(QPainter& p, qint64 now)
     p.setOpacity(.5 + .5 * pulse);
     p.drawImage(QRectF(at.x() - glow, at.y() - glow, glow * 2, glow * 2), light(Living));
     p.setOpacity(1);
+    if (animated()) for (const double late : {0., 220.}) {
+        if (age < 2000) material::ripple(p, at, 26, 54, Living, (age - late) / 1100, 2.2);
+        if (leftFor < 2000) material::ripple(p, at, 26, 46, Leaving, (leftFor - 200 - late) / 900, 1.8);
+    }
+    QRadialGradient glass(at - QPointF(7, 13), 44);
+    glass.setColorAt(0, motion::between(QColor("#12473f"), Living, .25 * pulse));
+    glass.setColorAt(.55, QColor("#07261f"));
+    glass.setColorAt(1, QColor("#04161b"));
     p.setPen(QPen(Living, 1.6 + pulse));
-    p.setBrush(QColor("#06211f"));
+    p.setBrush(glass);
     p.drawEllipse(at, 25 + pulse * 3, 25 + pulse * 3);
     // The coins of the balance: three discs, the sign used by the whole wallet.
     p.setPen(QPen(Living, 1.3));
@@ -468,7 +479,11 @@ void WalletFlowView::drawPayments(QPainter& p, qint64 now, double seconds, bool 
         const auto color = one.incoming ? Living : Leaving;
         p.setPen(QPen(faded(color, .16), 2, Qt::SolidLine, Qt::RoundCap));
         p.drawLine(QPointF(x0, y), QPointF(x1, y));
-        p.setPen(QPen(faded(color, .75), 2, Qt::SolidLine, Qt::RoundCap));
+        QLinearGradient done(place(0), 0, place(u) + (u <= 0), 0);
+        done.setColorAt(0, faded(color, .28));
+        done.setColorAt(.8, faded(color, .7));
+        done.setColorAt(1, motion::between(color, Bright, .6));
+        p.setPen(QPen(QBrush(done), 2.4, Qt::SolidLine, Qt::RoundCap));
         p.drawLine(QPointF(place(0), y), QPointF(place(u), y));
         const bool waits = one.incoming ? one.step != WalletFlowModel::Step::Settled : one.step < WalletFlowModel::Step::InBlock;
         const Track track{x0, x1, y, count == 1 ? 32. : std::clamp(gap - 3., 21., 28.), count == 1};
@@ -518,17 +533,17 @@ void WalletFlowView::drawRipe(QPainter& p, qint64 now)
     for (const auto& one : model_.ripe()) {
         const double t = double(now - one.at);
         if (t < 0 || t >= WalletFlowModel::RipeMs) continue;
-        const double closed = std::lerp(one.reward.to, 1., ease(t / 380)), lit = ease((t - 300) / 250), go = ease((t - 560) / 850), radius = 7.5 + 2.5 * lit;
-        const QPointF at(std::lerp(std::lerp(x0, x1, one.reward.to), heart(), go), y - std::sin(std::numbers::pi * go) * 20);
-        const double seen = 1 - ease((t - 1340) / 160);
+        const double closed = std::lerp(one.reward.to, 1., ease(t / 380)), lit = ease((t - 300) / 250), go = ease((t - 560) / 850), radius = 7.5 + 2.5 * lit, seen = 1 - ease((t - 1340) / 160);
+        const auto along = [&](int back) { const double g = ease((t - back * 16. - 560) / 850); return QPointF(std::lerp(std::lerp(x0, x1, one.reward.to), heart(), g), y - std::sin(std::numbers::pi * g) * 20); };
+        const QPointF at = along(0);
+        if (go > 0) material::comet(p, along, motion::warm(Gold), radius * .8, .8 * seen, 11);
+        if (go <= 0) material::ripple(p, at, radius, radius + 22, Gold, (t - 320) / 520, 2);
         motion::drawGlow(p, at, 34, Gold, .75 * lit * seen);
         const QRectF ring(at.x() - radius - 4, at.y() - radius - 4, 2 * radius + 8, 2 * radius + 8);
         p.setBrush(Qt::NoBrush);
         p.setPen(QPen(faded(Living, seen), 2.4, Qt::SolidLine, Qt::FlatCap));
         p.drawArc(ring, 90 * 16, -int(std::lround(closed * 360 * 16)));
-        p.setPen(QPen(faded(Bright, .8 * seen), .8));
-        p.setBrush(faded(Gold, seen));
-        p.drawEllipse(at, radius, radius);
+        material::bead(p, at, radius, faded(Gold, seen), QPen(faded(Bright, .8 * seen), .8));
     }
 }
 void WalletFlowView::drawTrack(QPainter& p, const WalletFlowModel::Payment& one, const Track& track, qint64 now)
@@ -547,17 +562,13 @@ void WalletFlowView::drawTrack(QPainter& p, const WalletFlowModel::Payment& one,
         p.setPen(QPen(faded(Leaving, .55 * lit), 1.3));
         p.drawLine(coin + (node - coin) * .5, node);
         if (t > 560 && t < 1040) {
-            p.setPen(Qt::NoPen);
-            p.setBrush(Leaving);
-            p.drawEllipse(coin + (node - coin) * motion::soft((t - 560) / 460), 2.6, 2.6);
+            material::comet(p, [&](int back) { return coin + (node - coin) * motion::soft((t - back * 18. - 560) / 460); }, Leaving, 2.5);
         }
         p.setPen(QPen(motion::between(QColor("#256573"), Bright, lit), 1.3));
         p.setBrush(motion::between(QColor("#0a2830"), Bright, lit));
         p.drawEllipse(node, size, size);
         if (const double wave = motion::part(t, 1040, 1800); wave > 0 && wave < 1) {
-            p.setBrush(Qt::NoBrush);
-            p.setPen(QPen(faded(Bright, .6 * (1 - wave)), 1.3));
-            p.drawEllipse(node, size + wave * 13, size + wave * 13);
+            material::ripple(p, node, size, size + 15, Bright, wave);
         }
         if (track.alone) {
             p.setFont(small);
@@ -576,6 +587,8 @@ void WalletFlowView::drawTrack(QPainter& p, const WalletFlowModel::Payment& one,
         p.setBrush(faded(motion::between(QColor("#0a2830"), QColor("#1b1c0c"), closed), .95 * here));
         p.drawRoundedRect(block, 6, 6);
         motion::drawEdge(p, block, 6, 0, motion::soft(closed), Gold, 1.8);
+        material::gleam(p, block, 6, QColor("#fff3c4"), motion::part(t, 900, 1500), .5);
+        motion::drawGlow(p, block.center(), side, motion::warm(Gold), .5 * motion::bump(t, 900, 1700));
         p.setFont(small);
         if (track.alone && one.height > 0) {
             p.setPen(faded(motion::between(Living, Gold, closed), here));
@@ -610,9 +623,7 @@ void WalletFlowView::drawTrack(QPainter& p, const WalletFlowModel::Payment& one,
     p.drawEllipse(QPointF(end, y), 9, 9);
     motion::drawCheck(p, QPointF(end, y), .9, done, Living, 2);
     if (const double wave = motion::part(settledFrom, 100, 950); one.step == Step::Settled && wave > 0 && wave < 1) {
-        p.setBrush(Qt::NoBrush);
-        p.setPen(QPen(faded(Living, .7 * (1 - wave)), 1.8));
-        p.drawEllipse(QPointF(end, y), 9 + wave * 15, 9 + wave * 15);
+        material::ripple(p, QPointF(end, y), 9, 26, Living, wave, 2.2);
     }
     if (here > 0) {
         const bool settled = one.step == Step::Settled;

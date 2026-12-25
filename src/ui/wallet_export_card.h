@@ -41,24 +41,26 @@ protected:
         const qreal at = motion_.at();
         if (step_ == Step::Leaving) p.setOpacity(1 - at);
         else if (opens_) p.setOpacity(at);
-        p.setPen(QPen(QColor("#17434d"), 1));
-        p.setBrush(QColor("#061b22"));
-        p.drawRoundedRect(QRectF(rect()).adjusted(.5, .5, -.5, -.5), 8, 8);
+        const QRectF card = QRectF(rect()).adjusted(.5, .5, -.5, -.5);
+        material::plate(p, card, 8, QColor("#2f7a80"), 1, ink::Mint, 0);
         const bool done = done_;
         const qreal ok = done ? step_ == Step::Saved ? at : 1 : 0;
         const QRectF sheet(20, 15, 56, 74);
-        p.setPen(QPen(motion::between(ink::Line, ink::Mint, ok), 1.4));
-        p.setBrush(ink::Raised);
-        p.drawRoundedRect(sheet, 5, 5);
+        material::shadow(p, sheet, 5, 5, .9);
+        material::plate(p, sheet, 5, motion::between(QColor("#3a8a92"), ink::Mint, ok), 1.4, ink::Mint, .35 * ok);
         p.setPen(Qt::NoPen);
         // Nine lines at most; after that the last one is written again for each page.
         const int lines = pages_ ? std::min(pages_, 9) : done ? 9 : 0;
         for (int i = 0; i < lines; ++i) {
             const bool now = step_ == Step::Page && i == lines - 1;
             const qreal wide = i % 3 == 2 ? 26 : 40, u = now ? motion::soft(at) : 1;
-            p.setBrush(motion::faded(ink::Mint, .65 * u));
-            p.drawRoundedRect(QRectF(motion::between(150, sheet.left() + 8, u), sheet.top() + 9 + i * 7, wide, 3), 1.5, 1.5);
+            const QRectF written(motion::between(150, sheet.left() + 8, u), sheet.top() + 9 + i * 7, wide, 3);
+            if (now && u < 1) motion::drawGlow(p, QPointF(written.left(), written.center().y()), 11, ink::Mint, .8 * std::sin(M_PI * u));
+            p.setPen(Qt::NoPen);
+            p.setBrush(motion::faded(now ? motion::between(QColor("#e8fffb"), ink::Mint, at) : ink::Mint, .65 * u));
+            p.drawRoundedRect(written, 1.5, 1.5);
         }
+        if (step_ == Step::Saved) { material::gleam(p, sheet, 5, QColor("#c9ffee"), at, .5); material::ripple(p, sheet.bottomRight() + QPointF(2, -6), 6, 22, ink::Mint, at, 2); }
         motion::drawCheck(p, sheet.bottomRight() + QPointF(2, -6), 1.2, ok, ink::Mint, 2.5);
         QFont font("Segoe UI");
         font.setPixelSize(13);

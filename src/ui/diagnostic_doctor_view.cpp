@@ -93,6 +93,14 @@ protected:
                 if (!wrong) before += part.first;
                 p.setPen(QPen(part.second, wrong ? 9 + 3 * motion::bump(u, 0, 1) : 9, Qt::SolidLine, Qt::FlatCap));
                 if (u > 0) p.drawArc(box, start, u < 1 ? int(span * u) : span);
+                if (u > 0 && u < 1) { // the head of the ring while it fills
+                    const double head = (start + span * u) / 16. * M_PI / 180;
+                    const QPointF spot = QRectF(box).center() + QPointF(std::cos(head) * QRectF(box).width() / 2, -std::sin(head) * QRectF(box).height() / 2);
+                    motion::drawGlow(p, spot, 15, part.second, .9);
+                    p.setPen(Qt::NoPen);
+                    p.setBrush(QColor(242, 255, 251, 220));
+                    p.drawEllipse(spot, 2.6, 2.6);
+                }
                 start += span;
             }
             p.setOpacity(1);

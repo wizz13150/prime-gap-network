@@ -277,6 +277,10 @@ private:
             return;
         }
 
+        scene->setPalette(stage_->palette());
+        scene->setAutoFillBackground(true);
+        if (QList{30, 36, 39, 40, 48}.contains(number)) // these wear the style of the window that holds them
+            scene->setStyleSheet(pgn::ui::dataPanelStyle() + HorizonWorkspaceControlStyle());
         stage_->setWidget(scene);
         if (scene->layout()) scene->layout()->activate();
         scene->resize(scene->sizeHint().expandedTo(scene->minimumSizeHint()).expandedTo(scene->minimumSize()));

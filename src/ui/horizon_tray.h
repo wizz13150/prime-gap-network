@@ -3,7 +3,7 @@
 // window away; the icon by the clock keeps Horizon alive, a live card on hover tells what the miner is doing,
 // and a right click opens a short menu. The card follows the window's art direction and only reads values.
 #include "ui/horizon_tray_hover.h"
-#include "ui/motion_paint.h"
+#include "ui/motion_material.h"
 #include <QApplication>
 #include <QCursor>
 #include <QElapsedTimer>
@@ -169,7 +169,8 @@ protected:
             const auto& row=state_.rows[i];const QRectF tile(16+(i%2)*(w+8),y+(i/2)*54,w,46);
             const auto& light=i==1?block_:peers_;const double lit=(i==1||i==3)&&light.moving()?1-motion::soft(light.at()):0;
             p.setPen(QPen(motion::between(line,QColor(i==1?"#ffd700":"#69efc5"),lit),1));
-            p.setBrush(motion::between(QColor(13,58,66,120),QColor(i==1?"#3a3208":"#0f3f3c"),lit));p.drawRoundedRect(tile,8,8);
+            p.setBrush(motion::between(QColor(13,58,66,120),QColor(i==1?"#3b2c0b":"#0f3f3c"),lit));p.drawRoundedRect(tile,8,8);
+            if(lit>0)material::gleam(p,tile,8,QColor(i==1?"#ffcf5a":"#69efc5"),motion::part(light.at(),0,.7),.42);
             p.setFont(caption);p.setPen(dim);p.drawText(tile.adjusted(10,5,-8,-24),Qt::AlignLeft|Qt::AlignVCenter,row.label.toUpper());
             p.setFont(QFont("Segoe UI",12,QFont::DemiBold));const auto ink=row.accent.isValid()?row.accent:text;p.setPen(ink);
             if(values_.moving()&&i<before_.size()&&before_[i]!=row.value)motion::rollText(p,tile.adjusted(10,18,-8,-4),before_[i],row.value,values_.at()*length_/RollMs,ink);

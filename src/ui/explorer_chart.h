@@ -2,7 +2,7 @@
 // The history of the chain, one point per Gold block (Alex, 23 Dec 2026). A column of pixels keeps its lowest and its
 // highest value (SeriesColumns), so a chain of any length is drawn in the same time and no peak is lost.
 #include "ui/compute_lease_presentation.h"
-#include "ui/motion_paint.h"
+#include "ui/motion_material.h"
 #include "ui/render/series_columns.h"
 #include <QDateTime>
 #include <QKeyEvent>
@@ -93,7 +93,7 @@ private:
             // What has already left on the left: the plate and its lines, nothing twice.
             const QRectF left(area.left(),area.top()-5,slide_*(1-u),area.height()+10);p.fillRect(left,QColor("#061b22"));p.setPen(QPen(QColor("#0d323a"),1));for(double v=low_;v<=high_+step_*.01;v+=step_){const double y=area.bottom()-(v-low_)/(high_-low_)*area.height();p.drawLine(QPointF(left.left(),y),QPointF(left.right(),y));}}
         const auto& last=series_.points.last();if(!std::isfinite(last.value)||ms<SlideMs*.6)return;const QColor ink(series_.shape==Shape::Dots?"#ffd700":"#69efc5");
-        const QPointF at(area.right(),area.bottom()-(last.value-low_)/(high_-low_)*area.height());const double w=motion::part(ms,SlideMs*.6,NewsMs);p.setPen(QPen(motion::faded(ink,.7*(1-w)),1.4));p.setBrush(motion::faded(ink,.3*(1-w)));p.drawEllipse(at,3+w*12,3+w*12);
+        const QPointF at(area.right(),area.bottom()-(last.value-low_)/(high_-low_)*area.height());const double w=motion::part(ms,SlideMs*.6,NewsMs);motion::drawGlow(p,at,18,ink,.9*motion::bump(ms,SlideMs*.5,NewsMs));material::ripple(p,at,3,16,ink,w,1.8);
     }
     motion::Motion news_{this};QPixmap still_;double slide_{};
     QRectF plot()const{return QRectF(rect()).adjusted(96,38,-18,-34);}

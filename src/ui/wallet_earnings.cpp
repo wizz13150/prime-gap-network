@@ -107,7 +107,14 @@ void EarningsChart::paintEvent(QPaintEvent* event)
             const double part = double(coins[kind]) / coin;
             if (part <= 0) continue;
             // Two pixels between the parts, so that they are told apart without their colour.
-            p.fillRect(QRectF(x - body / 2, y(base + part) - lift, body, std::max(1., y(base) - y(base + part) - (base > 0 ? 1.5 : 0))), Inks[kind]);
+            const QRectF piece(x - body / 2, y(base + part) - lift, body, std::max(1., y(base) - y(base + part) - (base > 0 ? 1.5 : 0)));
+            QLinearGradient round(piece.topLeft(), piece.topRight()); // a column, lit from its left
+            const QColor ink = Inks[kind];
+            round.setColorAt(0, ink.darker(118));
+            round.setColorAt(.28, motion::between(ink, QColor("#ffffff"), .22));
+            round.setColorAt(.6, ink);
+            round.setColorAt(1, ink.darker(142));
+            p.fillRect(piece, body >= 8 ? QBrush(round) : QBrush(ink));
             base += part;
         }
     };

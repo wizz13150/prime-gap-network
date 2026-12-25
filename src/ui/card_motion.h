@@ -172,13 +172,13 @@ public:
         const qreal ready = last_ ? motion::part(time, Close, Close + Ready) : 0., left = last_ ? motion::part(time, Close + Ready, Close + Ready + Leave) : 0.;
         p.save();
         const auto light = motion::faded(motion::between(QColor("#ffc85a"), color, ready), 1 - left);
-        motion::drawEdge(p, card, 17, 0, closed, motion::faded(light, .22), 7);
-        motion::drawEdge(p, card, 17, 0, closed, light, 2.4);
+        motion::drawEdge(p, card, 17, 0, closed, motion::faded(light, .22), 7, true);
+        motion::drawEdge(p, card, 17, 0, closed, light, 2.4, true);
         // Its end runs ahead, white hot; it goes out when the step has ended.
         if (motion_.moving() && closed > 0 && time < Close + 120) {
             const qreal hot = motion::bump(time, -40, Close + 120);
             for (const auto& [length, strength] : {std::pair{.05, .35}, {.022, .6}, {.008, 1.}})
-                motion::drawEdge(p, card, 17, std::max(0., closed - length), closed, motion::faded(QColor("#fff6dd"), strength * hot), 2.6);
+                motion::drawEdge(p, card, 17, std::max(0., closed - length), closed, motion::faded(QColor("#fff6dd"), strength * hot), 2.6, true);
         }
         // Closed: the card has started, and a light goes over it once.
         if (last_) {

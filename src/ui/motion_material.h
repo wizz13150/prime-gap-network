@@ -157,6 +157,80 @@ inline void sparks(QPainter& p, QPointF at, qreal reach, const QColor& color, qr
     }
 }
 
+// A small solid block, its upper face in the light. `size` is half its width.
+inline void cube(QPainter& p, QPointF at, qreal size, const QColor& color, qreal opacity = 1)
+{
+    if (opacity <= 0 || size <= 0) return;
+    const qreal w = size, h = size * .55, d = size * 1.15;
+    const QPointF top = at + QPointF(0, -d), right = at + QPointF(w, h - d), left = at + QPointF(-w, h - d), middle = at + QPointF(0, 2 * h - d);
+    const QPointF down(0, d);
+    p.save();
+    p.setOpacity(p.opacity() * opacity);
+    p.setPen(Qt::NoPen);
+    p.setBrush(motion::between(color, QColor("#ffffff"), .28));
+    p.drawPolygon(QPolygonF{top, right, middle, left});
+    p.setBrush(color.darker(165));
+    p.drawPolygon(QPolygonF{left, middle, middle + down, left + down});
+    p.setBrush(color.darker(270));
+    p.drawPolygon(QPolygonF{right, middle, middle + down, right + down});
+    p.setPen(QPen(faded(motion::between(color, QColor("#ffffff"), .55), .9), std::max(.8, size * .13), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    p.setBrush(Qt::NoBrush);
+    p.drawPolygon(QPolygonF{top, right, right + down, middle + down, left + down, left});
+    p.restore();
+}
+
+// A bead: a disc that takes the light from above, on its left.
+inline void bead(QPainter& p, QPointF at, qreal radius, const QColor& color, const QPen& edge = Qt::NoPen)
+{
+    if (radius <= 0) return;
+    QRadialGradient round(at - QPointF(radius * .32, radius * .42), radius * 1.5);
+    round.setColorAt(0, motion::between(color, QColor(255, 255, 255, color.alpha()), .5));
+    round.setColorAt(.42, color);
+    round.setColorAt(1, color.darker(165));
+    p.setPen(edge);
+    p.setBrush(round);
+    p.drawEllipse(at, radius, radius);
+}
+
+// Something liquid that fills `level` of a box: deeper at its surface, which moves by `swell` and carries a thread of light.
+inline void liquid(QPainter& p, const QRectF& r, qreal corner, const QColor& plain, qreal level, qreal strength, qreal swell, qreal phase)
+{
+    if (level <= .005 || strength <= 0) return;
+    const QColor color = motion::warm(plain);
+    const qreal top = r.bottom() - r.height() * level;
+    QPolygonF surface;
+    for (int i = 0; i <= 28; ++i) {
+        const qreal u = i / 28.;
+        surface << QPointF(r.left() + r.width() * u, top + swell * (std::sin(u * 8.2 + phase) + .5 * std::sin(u * 15 - phase * 1.6)) * std::sin(M_PI * std::min(1., level * 1.02)));
+    }
+    QPolygonF body = surface;
+    body << r.bottomRight() << r.bottomLeft();
+    QLinearGradient deep(0, top, 0, r.bottom());
+    deep.setColorAt(0, faded(color, .40 * strength));
+    deep.setColorAt(.45, faded(color, .17 * strength));
+    deep.setColorAt(1, faded(color, .07 * strength));
+    QPainterPath inside;
+    inside.addRoundedRect(r, corner, corner);
+    p.save();
+    p.setClipPath(inside, Qt::IntersectClip);
+    p.setPen(Qt::NoPen);
+    p.setBrush(deep);
+    p.drawPolygon(body);
+    QLinearGradient mist(0, top - 14, 0, top);
+    mist.setColorAt(0, faded(color, 0));
+    mist.setColorAt(1, faded(color, .2 * strength));
+    p.fillRect(QRectF(r.left(), top - 14, r.width(), 14 - swell), mist);
+    const QColor bright = motion::between(color, QColor("#ffffff"), .45);
+    QLinearGradient thread(r.topLeft(), r.topRight());
+    thread.setColorAt(0, faded(bright, .15 * strength));
+    thread.setColorAt(.5, faded(bright, .95 * strength));
+    thread.setColorAt(1, faded(bright, .15 * strength));
+    p.setPen(QPen(QBrush(thread), 1.6));
+    p.setBrush(Qt::NoBrush);
+    p.drawPolyline(surface);
+    p.restore();
+}
+
 // Mint to gold through pale light, never through lime.
 inline QColor golden(const QColor& from, qreal u)
 {

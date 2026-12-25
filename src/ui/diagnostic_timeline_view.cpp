@@ -199,6 +199,7 @@ protected:
             p.setPen(Qt::NoPen);
             p.setBrush(color);
             p.drawEllipse(QPointF(x, 3.5), 3.4 * up, 3.4 * up);
+            motion::drawGlow(p, QPointF(x, 3.5), 13, color, .8 * up * gone);
         }
     }
     void wheelEvent(QWheelEvent* event) override

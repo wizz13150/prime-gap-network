@@ -18,7 +18,7 @@
 //    was sent block data.
 // The first reading, a reading after a pause, and another run of Core compare with nothing, so nothing moves.
 
-#include "ui/motion_paint.h"
+#include "ui/motion_material.h"
 
 #include <QColor>
 #include <QDateTime>
@@ -574,9 +574,16 @@ private:
         const QColor blockBlue = blockColor();
         const QColor light = block > 0 ? blockBlue : mint;
         motion::drawGlow(p, center_, CoreRadius + 30, light, lit * .7);
+        if (blockArrived_ >= 0) for (const double late : {0., 190.}) material::ripple(p, center_, CoreRadius, CoreRadius + 30, blockBlue, (ms - blockArrived_ - late) / 700, 2.2);
+        QRadialGradient glass(center_ - QPointF(CoreRadius * .3, CoreRadius * .55), CoreRadius * 1.7);
+        glass.setColorAt(0, motion::between(QColor("#185059"), light, .3 * lit));
+        glass.setColorAt(.5, motion::between(QColor("#0a2830"), light, .12 * lit));
+        glass.setColorAt(1, QColor("#05161c"));
         p.setPen(QPen(motion::between(mint, light, block), 2 + lit));
-        p.setBrush(QColor(0x0a, 0x28, 0x30));
+        p.setBrush(glass);
         p.drawEllipse(center_, CoreRadius, CoreRadius);
+        p.setPen(QPen(QColor(242, 255, 251, 46), 1.2, Qt::SolidLine, Qt::RoundCap));
+        p.drawArc(QRectF(center_.x() - CoreRadius + 4, center_.y() - CoreRadius + 4, 2 * CoreRadius - 8, 2 * CoreRadius - 8), 50 * 16, 80 * 16);
         p.setFont(peerUiFont(12, true));
         p.setPen(QColor(0xe8, 0xff, 0xfb));
         p.drawText(QRectF(center_.x() - CoreRadius, center_.y() - 15, 2 * CoreRadius, 16), Qt::AlignCenter, QStringLiteral("This"));
@@ -626,10 +633,7 @@ private:
                 p.setOpacity(motion::part(ms, 0, 400));
             } else drawPeer(p, peer.role, at, r, dim, focused || chosen);
             if (arriving && ms > FormMs) {
-                const double wave = motion::part(ms, FormMs, ArrivalMs);
-                p.setBrush(Qt::NoBrush);
-                p.setPen(QPen(motion::faded(peerRoleColor(peer.role), .7 * (1 - wave)), 1.5));
-                p.drawEllipse(at, r + 4 + wave * 16, r + 4 + wave * 16);
+                for (const double late : {0., 160.}) material::ripple(p, at, r + 4, r + 24, peerRoleColor(peer.role), (ms - FormMs - late) / (ArrivalMs - FormMs - 160), 2);
             }
             if (showLabels_ || focused || chosen) {
                 p.setFont(small);
@@ -969,11 +973,8 @@ private:
         for (const auto& [starts, a, b] : {std::tuple{1200., opener, other}, std::tuple{1650., other, opener}}) {
             const double u = (ms - starts) / 420;
             if (u <= 0 || u >= 1) continue;
-            const QPointF spot = a + (b - a) * motion::soft(u);
-            motion::drawGlow(p, spot, 12, QColor(0x9f, 0xc4, 0xc4), .8);
-            p.setPen(Qt::NoPen);
-            p.setBrush(QColor(0xe8, 0xff, 0xfb));
-            p.drawEllipse(spot, 3.2, 3.2);
+            material::comet(p, [&, a = a, b = b, u = u](int back) { return a + (b - a) * motion::soft(u - back * .035); }, QColor(0xc9, 0xee, 0xe7), 3);
+            material::ripple(p, b, 3, 15, QColor(0xc9, 0xee, 0xe7), (u - .9) / .1 * .5);
         }
     }
     static QColor blockColor() { return QColor("#6ea8ff"); }
@@ -994,14 +995,13 @@ private:
         for (const auto& packet : packets_) {
             const double u = (ms - packet.from) / PacketMs;
             const auto* placed = placedFor(packet.peer);
+            const QColor kindColor(QString::fromLatin1(PeerExchangeKindList[packet.kind].color));
+            if (packet.in && packets_.size() <= 12) material::ripple(p, center_, CoreRadius, CoreRadius + 22, kindColor, (ms - packet.from - PacketMs + 60) / 380);
             if (packet.in) received = std::max(received, motion::bump(ms, packet.from + PacketMs - 100, packet.from + PacketMs + 320));
             if (u <= 0 || u >= 1 || !placed) continue;
             const auto run = runOf(packet, *placed, u);
             const double edge = std::min(1., std::min(u, 1 - u) * 8);
-            const QColor color(QString::fromLatin1(PeerExchangeKindList[packet.kind].color));
-            motion::drawGlow(p, run.head, run.width * 2.6, color, .55 * edge);
-            p.setPen(QPen(motion::faded(color, .95 * edge), run.width, Qt::SolidLine, Qt::RoundCap));
-            p.drawLine(run.tail, run.head);
+            material::comet(p, [&](int back) { return run.head + (run.tail - run.head) * (back / 9.); }, kindColor, run.width * .6, edge);
         }
         const QColor blockBlue = blockColor();
         for (const auto& cube : cubes_) {
@@ -1009,12 +1009,11 @@ private:
             const auto* placed = placedFor(cube.peer);
             if (u <= 0 || u >= 1 || !placed) continue;
             const auto [from, to] = linkEnds(drawn(*placed), placed->radius);
-            const QPointF at = cube.in ? to + (from - to) * motion::soft(u) : from + (to - from) * motion::soft(u);
-            const double side = cube.in ? 16 : 12;
-            motion::drawGlow(p, at, side * 1.7, blockBlue, .7);
-            p.setPen(QPen(blockBlue, 1.5));
-            p.setBrush(QColor("#0f2f4e"));
-            p.drawRoundedRect(QRectF(at.x() - side / 2, at.y() - side / 2, side, side), 4, 4);
+            const QPointF start = cube.in ? to : from, way = cube.in ? from - to : to - from;
+            const auto at = [&](int back) { return start + way * motion::soft(u - back * .028); };
+            const double size = (cube.in ? 8.5 : 6.5) * (.55 + .45 * motion::soft(std::min(u, 1 - u) * 6 + .2));
+            material::comet(p, at, blockBlue, size * .55, .9);
+            material::cube(p, at(0), size, blockBlue);
         }
         return received;
     }
@@ -1169,7 +1168,11 @@ private:
             diamond.lineTo(at + QPointF(0, d));
             diamond.lineTo(at + QPointF(-d, 0));
             diamond.closeSubpath();
-            p.setBrush(withAlpha(color, dim ? 110 : 255));
+            QLinearGradient cut(at - QPointF(d * .6, d), at + QPointF(d * .6, d));
+            cut.setColorAt(0, withAlpha(motion::between(color, QColor("#ffffff"), .45), dim ? 110 : 255));
+            cut.setColorAt(.45, withAlpha(color, dim ? 110 : 255));
+            cut.setColorAt(1, withAlpha(color.darker(150), dim ? 110 : 255));
+            p.setBrush(cut);
             p.drawPath(diamond);
         } else if (role == PeerRole::Probe || role == PeerRole::Other) {
             p.setBrush(QColor(0x06, 0x1b, 0x22));
@@ -1178,8 +1181,7 @@ private:
             p.setBrush(Qt::NoBrush);
             p.drawEllipse(at, r - 1.5, r - 1.5);
         } else {
-            p.setBrush(withAlpha(color, dim ? 110 : 255));
-            p.drawEllipse(at, r, r);
+            material::bead(p, at, r, withAlpha(color, dim ? 110 : 255), p.pen());
         }
     }
 

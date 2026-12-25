@@ -198,7 +198,9 @@ private:
                     const qreal from = now ? (k - step.from) * NextMs : 0, u = !there ? 0 : now ? motion::part(at, from, from + 300) : 1, fresh = now ? 1 - motion::part(at, from, from + FillMs) : 0;
                     p->setPen(u > 0 ? QPen(Qt::NoPen) : QPen(ink::Line, 1));
                     p->setBrush(motion::between(QColor("#0d323a"), motion::between(QColor("#2aa587"), ink::Gold, fresh), u));
-                    p->drawRoundedRect(QRectF(left + k * BoxStep, middle - 5, 10, 10), 2.5, 2.5);
+                    const QRectF box(left + k * BoxStep, middle - 5, 10, 10);
+                    p->drawRoundedRect(box, 2.5, 2.5);
+                    if (fresh > 0 && u > 0) { motion::drawGlow(*p, box.center(), 13, ink::Gold, .75 * fresh); material::ripple(*p, box.center(), 5, 11, ink::Gold, motion::part(at, from, from + 450)); }
                 }
                 write(Settles * BoxStep + 6, confirmations ? QString("%1 of %2").arg(std::min(confirmations, int(Settles))).arg(Settles) : words, 1);
                 p->restore();

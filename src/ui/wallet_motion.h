@@ -1,7 +1,7 @@
 #pragma once
 // The gestures the Wallet pages share, drawn with ui/motion.h and ui/motion_paint.h: the button that sends, a
 // label whose figures roll. Nothing here decides anything: each one is told a fact, and shows it.
-#include "ui/motion_paint.h"
+#include "ui/motion_material.h"
 #include <QLayout>
 #include <QPainter>
 #include <QPainterPath>
@@ -85,9 +85,12 @@ protected:
             const qreal x = r.left() + r.width() * (ms / SendingMs * 1.6 - .6);
             QLinearGradient light(x, 0, x + r.width() * .6, 0);
             light.setColorAt(0, motion::faded(ink::Leaving, 0));
-            light.setColorAt(1, motion::faded(ink::Leaving, .4));
+            light.setColorAt(.93, motion::faded(ink::Leaving, .42));
+            light.setColorAt(.97, motion::faded(QColor("#e4f6ff"), .7));
+            light.setColorAt(1, motion::faded(ink::Leaving, 0));
             p.fillRect(QRectF(x, r.top(), r.width() * .6, r.height()), light);
         }
+        if (step_ == Step::Sent) material::gleam(p, r, 8, QColor("#c9ffee"), motion::part(ms, 0, SentMs), .5);
         const qreal change = motion::standard().valueForProgress(motion::part(ms, 0, step_ == Step::Sent ? 320 : 240));
         motion::swapText(p, r.translated(9 * sent, 0), Qt::AlignCenter, words(before_), words(step_), change, before_ == Step::None ? motion::between(ink::Dark, ink::Text, turn) : ink::Text,
                  stopped ? ink::Amber : step_ == Step::Sent ? ink::Mint : ink::Text);

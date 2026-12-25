@@ -47,7 +47,8 @@ public:
  // A wallet file already open in Core, by name: its state (getwalletinfo), then a copy written by Core itself, checked
  // by Horizon and only then given its name. An existing file is never replaced. The answer: file, size, same_drive.
  void readOpenWallet(const QString& name,WalletReply);
- void backupWallet(const QString& name,const QString& destination,WalletReply);
+ // `written`: Core has answered, and the copy is about to be read again.
+ void backupWallet(const QString& name,const QString& destination,WalletReply,std::function<void()> written={});
  QString walletBackupJournal()const{return runtimeDirectory_+"/wallet-backups.json";}
  void serviceWalletRequest(const QString&,const QJsonArray&,WalletReply);
  void importPrivateDescriptors(const QJsonArray&,bool scanHistory,std::function<void(QJsonValue,QString)>);

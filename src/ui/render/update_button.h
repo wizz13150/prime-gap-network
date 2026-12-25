@@ -1,7 +1,7 @@
 #pragma once
 // The updates button of the footer (Alex, 24 Dec 2026, model 12A). A light goes round while a signed check is really
 // running; then the button fills with the bytes really received. Its words change at once, only their place moves.
-#include "ui/motion_paint.h"
+#include "ui/motion_material.h"
 
 #include <QPainterPath>
 #include <QStyle>
@@ -69,14 +69,25 @@ protected:
             shape.addRoundedRect(inside, 4, 4);
             p.save();
             p.setClipPath(shape);
-            p.fillRect(QRectF(inside.left(), inside.top(), x - inside.left(), inside.height()), QColor(105, 239, 197, 56));
-            if (received_ < 1) p.fillRect(QRectF(x - 2, inside.top(), 2, inside.height()), QColor(105, 239, 197, 204));
+            const QColor mint(105, 239, 197);
+            QLinearGradient body(inside.left(), 0, x + .1, 0);
+            body.setColorAt(0, motion::faded(mint, .12));
+            body.setColorAt(1, motion::faded(mint, .32));
+            p.fillRect(QRectF(inside.left(), inside.top(), x - inside.left(), inside.height()), body);
+            if (received_ < 1) { // what has just arrived, at the head
+                QLinearGradient head(x - 22, 0, x, 0);
+                head.setColorAt(0, motion::faded(mint, 0));
+                head.setColorAt(.9, motion::faded(mint, .5));
+                head.setColorAt(1, QColor(228, 255, 247, 235));
+                p.fillRect(QRectF(std::max(inside.left(), x - 22), inside.top(), std::min(22., x - inside.left()), inside.height()), head);
+            }
             p.restore();
         }
         if (own) {
             p.setFont(font());
             motion::swapText(p, rect(), Qt::AlignCenter, before_, text(), swap_.moving() ? swap_.at() : 1., colorBefore_, ink(state));
         }
+        if (state == "ready" && swap_.moving()) material::gleam(p, inside, 4, QColor("#c9ffee"), swap_.at(), .5);
         if (light_.moving())
             motion::drawEdge(p, QRectF(rect()).adjusted(1, 1, -1, -1), 4.5, motion::part(light_.at() * 1.3 - .3, 0, 1), motion::part(light_.at() * 1.1, 0, 1),
                              QColor(141, 204, 255, 230), 2);

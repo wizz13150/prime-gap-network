@@ -976,7 +976,7 @@ void CoreRuntime::readOpenWallet(const QString& name,WalletReply consume){
   consume(error.isEmpty()?value:QJsonValue{},error);
  },true,3000,name.isNull()?QString(""):name);
 }
-void CoreRuntime::backupWallet(const QString& name,const QString& destination,WalletReply consume){
+void CoreRuntime::backupWallet(const QString& name,const QString& destination,WalletReply consume,std::function<void()> written){
  if(!connected_||!processAlive()||!walletManager_->isLoaded(name)){consume({},"This wallet isn't open in PGN Core.");return;}
  QStringList active{walletManager_->dataDirectory(),walletManager_->walletDirectory(),runtimeDirectory_};
  if(QFileInfo(name).isAbsolute()&&QFileInfo(name).isDir())active.append(name);
@@ -990,10 +990,11 @@ void CoreRuntime::backupWallet(const QString& name,const QString& destination,Wa
  const auto clean=[work,partial]{for(const auto* suffix:{"","-journal","-wal","-shm"})QFile::remove(partial+suffix);QDir().rmdir(work);};
  if(!QDir().mkdir(work)){walletManager_->finishDisplayOperation(display);consume({},"Horizon can't write in this folder. Choose another one.");return;}
  QFile::setPermissions(work,QFileDevice::ReadOwner|QFileDevice::WriteOwner|QFileDevice::ExeOwner);
- rpc("backupwallet",{QDir::toNativeSeparators(partial)},[this,owner,display,name,destination,partial,journal,genesis,walletFolder,clean,consume=std::move(consume)](QJsonValue,QString error){
+ rpc("backupwallet",{QDir::toNativeSeparators(partial)},[this,owner,display,name,destination,partial,journal,genesis,walletFolder,clean,consume=std::move(consume),written=std::move(written)](QJsonValue,QString error){
   walletManager_->finishDisplayOperation(display);
   if(error.isEmpty()&&!owner.matches(epoch()))error="PGN Core restarted during the copy.";
   if(!error.isEmpty()){(void)QtConcurrent::run(clean);consume({},"No backup was saved. "+error);return;}
+  if(written)written();
   auto* check=new QFutureWatcher<QPair<QJsonObject,QString>>(this);
   connect(check,&QFutureWatcherBase::finished,this,[check,consume]{const auto result=check->result();check->deleteLater();consume(result.second.isEmpty()?QJsonValue(result.first):QJsonValue{},result.second);});
   check->setFuture(QtConcurrent::run([name,destination,partial,journal,genesis,walletFolder,clean]()->QPair<QJsonObject,QString>{

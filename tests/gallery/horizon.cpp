@@ -110,7 +110,7 @@ Scene* firstStart()
     auto* scene = new Scene;
     auto* layout = new QVBoxLayout(scene);
     auto* work = new QStackedWidget(scene);
-    work->setFixedSize(475, 220);
+    work->setFixedSize(475, 260);
     layout->addWidget(work);
     auto* page = new QWidget;
     work->addWidget(page);

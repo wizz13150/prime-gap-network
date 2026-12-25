@@ -1,4 +1,5 @@
 #include "ui/network_series_chart.h"
+#include "ui/motion_material.h"
 #include "ui/network_power.h"
 #include "ui/rational_formats.h"
 #include "ui/render/chart_bubble.h"
@@ -601,6 +602,21 @@ void NetworkSeriesChart::paintArrival(QPainter& painter, const QRegion& region)
         if (since < SlideMs) painter.drawPixmap(now, whole_, source);
         else painter.drawPixmap(0, 0, whole_);
         painter.restore();
+    }
+    // Each curve lights up where its new value lands: the thread that is drawn carries a light, which opens in one ring.
+    if (since >= SlideMs / 2) {
+        const auto newest = newestInView();
+        const auto lands = [&](const QRectF& band, const Axis& axis, double timeMs, double value, const QColor& color) {
+            const QPointF at(mapX(timeMs), band.bottom() - (value - axis.low) * band.height() / (axis.high - axis.low));
+            if (!std::isfinite(at.y())) return;
+            motion::drawGlow(painter, at, 22., color, .95 * motion::bump(since, SlideMs * .9, ArrivalMs));
+            material::ripple(painter, at, 4., 18., color, motion::part(since, OpensMs - 60., ArrivalMs - 80.), 1.8);
+            motion::drawGlow(painter, at, 5., QColor("#ffffff"), .9 * motion::bump(since, SlideMs, OpensMs + 420.));
+        };
+        if (newest.block && !std::isnan(blocks_[*newest.block].value))
+            lands(area.merit, meritAxis(time, area.merit.height()), blocks_[*newest.block].timeMs, blocks_[*newest.block].value, meritColor());
+        if (newest.reading && readings_[*newest.reading].rate && readings_[*newest.reading].timeMs > before_.last)
+            lands(area.rate, rateAxis(area.rate.height()), readings_[*newest.reading].timeMs, *readings_[*newest.reading].rate, rateColor());
     }
     // The dot of the block opens where it falls, with one ring.
     if (since >= OpensMs && before_.height > 0) {

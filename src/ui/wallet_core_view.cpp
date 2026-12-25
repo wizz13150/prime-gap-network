@@ -366,7 +366,7 @@ private:
  void backUpWallet(const QString& wallet,bool miningWallet){
   WalletBackupService service;
   service.read=[runtime=QPointer(runtime_)](const QString& name,auto done){if(runtime)runtime->readOpenWallet(name,std::move(done));};
-  service.save=[runtime=QPointer(runtime_)](const QString& name,const QString& file,auto done){if(runtime)runtime->backupWallet(name,file,std::move(done));};
+  service.save=[runtime=QPointer(runtime_)](const QString& name,const QString& file,auto done,auto written){if(runtime)runtime->backupWallet(name,file,std::move(done),std::move(written));};
   service.chain=runtime_->chainName();service.miningWallet=miningWallet;
   service.saved=[self=QPointer(this)]{if(self){self->backups_.clear();self->accountPanel_->presentIdentity();}};
   (new WalletBackupDialog(std::move(service),wallet,this))->open();

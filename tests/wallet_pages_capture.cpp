@@ -121,7 +121,7 @@ int main(int argc,char** argv){
  for(const bool encrypted:{false,true}){
   pgn::ui::WalletBackupService service;service.chain="test";service.miningWallet=true;
   service.read=[encrypted](const QString& name,auto done){QJsonObject info{{"walletname",name},{"private_keys_enabled",true}};if(encrypted)info.insert("unlocked_until",0);done(info,QString());};
-  service.save=[encrypted](const QString&,const QString& file,auto done){done(QJsonObject{{"file",file},{"size",12288},{"same_drive",!encrypted}},QString());};
+  service.save=[encrypted](const QString&,const QString& file,auto done,auto){done(QJsonObject{{"file",file},{"size",12288},{"same_drive",!encrypted}},QString());};
   service.choose=[](QWidget*,const QString& suggested){return QString("E:/Backups/")+QFileInfo(suggested).fileName();};
   auto* backup=new pgn::ui::WalletBackupDialog(service,"PGN",nullptr);const QString name=encrypted?"dialog-backup-encrypted":"dialog-backup";
   dialog(backup,name);backup->findChild<QPushButton*>("pgn-wallet-backup-save")->click();dialog(backup,name+"-saved");delete backup;

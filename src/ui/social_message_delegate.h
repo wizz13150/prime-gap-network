@@ -3,7 +3,7 @@
 #include "social/social_timeline.h"
 #include "social/social_link_preview.h"
 #include "ui/gap_rosette.h"
-#include "ui/motion_paint.h"
+#include "ui/motion_material.h"
 #include "ui/social_dark.h"
 #include "ui/social_emoji.h"
 #include "ui/social_miner_profile_panel.h"
@@ -298,7 +298,9 @@ public:
         const QRect picture(cell.left()+8,cell.top()+(M::ChipHigh-M::ChipEmoji)/2,M::ChipEmoji+2,M::ChipEmoji);
         {const double size=move.pressed?pressedSize(movedMs_,move.fresh):1;const QPointF centre=QRectF(picture).center();
          painter->save();painter->setRenderHint(QPainter::SmoothPixmapTransform);painter->translate(centre);painter->scale(size,size);painter->translate(-centre);
-         SocialEmojiDrawLine(*painter,picture,r.id,M::ChipEmoji);painter->restore();}
+         SocialEmojiDrawLine(*painter,picture,r.id,M::ChipEmoji);painter->restore();
+         if(mine>0||move.fresh){painter->save();painter->setRenderHint(QPainter::Antialiasing);painter->setClipRect(cell,Qt::IntersectClip);const auto light=D::color(D::Accent);
+             motion::drawGlow(*painter,centre,24,light,.5*motion::bump(movedMs_,120,620));material::gleam(*painter,QRectF(cell).adjusted(.5,.5,-.5,-.5),8,light,motion::part(movedMs_,220,660),.35);painter->restore();}}
         painter->setFont(face(12,QFont::DemiBold));painter->setPen(between(D::color(D::TextSoft),D::color(D::Text),mine));
         const double turn=move.fresh?1:move.pressed?motion::part(movedMs_,200,500):motion::part(movedMs_,0,300);
         const QRectF room(cell.left()+8+M::ChipEmoji+5,cell.top(),painter->fontMetrics().horizontalAdvance(count),cell.height());

@@ -65,10 +65,22 @@ public:
         if (filled > 0) {
             p->save();
             p->setClipRect(QRectF(box.left() - 1, box.top() - 1, (box.width() + 2) * filled, box.height() + 2), Qt::IntersectClip);
+            QLinearGradient deep(box.topLeft(), box.bottomLeft());
+            deep.setColorAt(0, motion::faded(color, .30));
+            deep.setColorAt(1, motion::faded(color, .13));
             p->setPen(QPen(color, 1.3));
-            p->setBrush(motion::faded(color, .2));
+            p->setBrush(deep);
             p->drawRoundedRect(box, 6, 6);
+            const qreal front = box.left() + box.width() * filled;
+            if (filled < 1) { // where the coins have come to
+                QLinearGradient edge(front - 26, 0, front, 0);
+                edge.setColorAt(0, motion::faded(color, 0));
+                edge.setColorAt(.9, motion::faded(color, .45));
+                edge.setColorAt(1, motion::faded(QColor("#f2fffb"), .9));
+                p->fillRect(QRectF(front - 26, box.top() + 1, 26, box.height() - 2), edge);
+            }
             p->restore();
+            if (green > 0 && green < 1) material::gleam(*p, box, 6, QColor("#c9ffee"), green, .55);
         }
         motion::drawCheck(*p, QPointF(box.left() + 14, box.center().y()), .95, green, ink::Mint, 1.8);
         p->setFont(option.font);

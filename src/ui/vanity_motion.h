@@ -116,6 +116,12 @@ protected:
         initStyleOption(&option);
         option.progress = int(std::lround(shown())); // its text stays the measure
         p.drawControl(QStyle::CE_ProgressBar, option);
+        // The head of the bar, in the light while it goes to its new measure.
+        const qreal x = width() * (shown() - minimum()) / std::max(1, maximum() - minimum());
+        QLinearGradient head(x - 46, 0, x, 0);
+        head.setColorAt(0, QColor(217, 255, 241, 0));
+        head.setColorAt(1, motion::faded(QColor("#d9fff1"), .6 * std::sin(M_PI * std::min(1., motion_.at() * 1.0))));
+        p.fillRect(QRectF(std::max(0., x - 46), 1, std::min(46., x), height() - 2), head);
     }
 
 private:

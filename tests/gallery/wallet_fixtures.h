@@ -4,7 +4,7 @@
 #include "ui/vanity_motion.h"
 #include "ui/wallet_account_panel.h"
 #include "ui/wallet_console_view.h"
-#include "wallet_fake.h"
+#include "../wallet_fake.h"
 
 #include <QLineEdit>
 

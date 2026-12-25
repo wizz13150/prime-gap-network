@@ -263,7 +263,8 @@ Scene* protectionScene()
         chip->tell(Lock::Open);
         scene->later(750, [chip] { chip->setText("Locked"); chip->tell(Lock::Closed); });
         scene->later(1550, [copy] { copy->tell(Copy::Writing); });
-        scene->later(2800, [copy] { copy->tell(Copy::Saved); });
+        scene->later(2500, [copy] { copy->tell(Copy::Checking); });
+        scene->later(3300, [copy] { copy->tell(Copy::Saved); });
     }, 3800);
     return scene;
 }

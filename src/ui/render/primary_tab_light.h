@@ -62,6 +62,12 @@ protected:
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing);
         const QColor color(kind_ == Kind::Joined ? "#69efc5" : "#ff6474");
+        QLinearGradient wash(0, 0, 0, height());
+        wash.setColorAt(0, motion::faded(color, .17 * motion::bump(ms, 60, Ms)));
+        wash.setColorAt(1, motion::faded(color, .03 * motion::bump(ms, 60, Ms)));
+        p.setPen(Qt::NoPen);
+        p.setBrush(wash);
+        p.drawRoundedRect(QRectF(rect()).adjusted(1, 1, -1, -1), 8.5, 8.5);
         motion::drawEdge(p, QRectF(rect()).adjusted(1, 1, -1, -1), 8.5, motion::eased(motion::standard(), motion::part(ms, 400, 900)),
                          motion::eased(motion::standard(), motion::part(ms, 0, 600)), motion::faded(color, .9), 2);
     }
