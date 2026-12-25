@@ -1,3 +1,4 @@
+#include "ui/date_text.h"
 #include "ui/benchmark_cpu_page.h"
 
 #include "app/horizon_user_paths.h"
@@ -345,7 +346,7 @@ private:
             const auto r = readSmallJson(files[i].absoluteFilePath());
             if (r.value("schema").toString() != ReceiptSchema) continue;
             const auto when = QDateTime::fromString(r.value("observed_utc").toString(), Qt::ISODateWithMs).toLocalTime();
-            addRow(history_, {when.toString("d MMM yyyy, HH:mm"), r.value("cpu_name").toString(),
+            addRow(history_, {localDateText(when.toSecsSinceEpoch()), r.value("cpu_name").toString(),
                               positionsPerSecondText(r.value("positions_per_second").toDouble()),
                               QString::fromUtf8("± ") + percent(r.value("spread_percent").toDouble()) + " %" +
                                   (r.value("valid").toBool() ? "" : " · not comparable"),

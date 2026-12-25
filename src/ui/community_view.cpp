@@ -1,3 +1,4 @@
+#include "ui/date_text.h"
 #include "ui/community_view.h"
 #include "ui/position_formats.h"
 #include "ui/panel_style.h"
@@ -224,7 +225,7 @@ private:
         if(!progress_)return;const auto& progress=model_->runtime();
         progress_->setText(progress.run.isEmpty()?"No GPU work observed":QString("Raw progress · %1 · observed %2 · independent proof pending")
             .arg(progress.fraction?QString::number(*progress.fraction*100,'f',5)+"%":"unavailable",
-                progress.observedUtc.isValid()?progress.observedUtc.toUTC().toString("HH:mm:ss.zzz 'UTC'"):"UNKNOWN"));
+                progress.observedUtc.isValid()?utcDateText(progress.observedUtc.toSecsSinceEpoch(),true):"UNKNOWN"));
         progress_->setToolTip(progress.run.isEmpty()?QString("Observed positions unavailable"):QString("Observed positions\n%1\nTotal positions\n%2\nExact counts: %3 / %4 · no averaging")
             .arg(positionFormats(progress.positions).stackedText(),positionFormats(pgn::booking::subtractUnsigned(progress.end,progress.start)).stackedText(),progress.positions,pgn::booking::subtractUnsigned(progress.end,progress.start)));
         if(!model_->error().isEmpty())progress_->setText(progress_->text()+"\n"+model_->error());

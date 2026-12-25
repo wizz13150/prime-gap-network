@@ -1,3 +1,4 @@
+#include "ui/date_text.h"
 #include "ui/card_motion.h"
 #include "ui/render/card_metric_caption.h"
 #include <QMenu>
@@ -2086,7 +2087,7 @@ private:
                 : QStringLiteral("AWAIT");
             const QString latestTooltip = m_nativeAllCatalog?QStringLiteral("Latest retained source PRP observation in the bounded recent cache; exact decimal endpoints remain in the durable archive. This is NOT an independent primality/gap certificate or verified coverage."):latestGap
                 ? QStringLiteral("Latest exact gap · %1 · Δ %2 · merit %3 · shift %4 · device %5 · proof %6")
-                      .arg(latestGap->observedUtc.toLocalTime().toString(QStringLiteral("dd/MM/yyyy HH:mm:ss")))
+                      .arg(pgn::ui::localDateText(latestGap->observedUtc.toSecsSinceEpoch(),true))
                       .arg(latestGap->gap, 0, 'f', 0)
                       .arg(latestGap->merit, 0, 'f', 6)
                       .arg(latestGap->computeShift
@@ -5470,7 +5471,7 @@ private:
             ? QStringLiteral("%1 · %2")
                   .arg(m_nativeAllCatalog&&!candidateExact(*latestGap)?QStringLiteral("SOURCE PRP · PROOF PENDING"):labCrtTest ? QStringLiteral("LAB EXACT · NOT CHAIN")
                                   : QStringLiteral("EXACT"))
-                  .arg(latestGap->observedUtc.toLocalTime().toString(QStringLiteral("dd/MM HH:mm:ss")))
+                  .arg(pgn::ui::localDateText(latestGap->observedUtc.toSecsSinceEpoch(),true))
             : (m_nativeAllCatalog?QStringLiteral("NO SOURCE GAP IN THIS RUN YET"):QStringLiteral("NO EXACT GAP IN THIS VIEW YET"));
         const QColor latestGapColor = latestGap ? candidateDeviceColor(*latestGap) : quiet;
         drawCell(0, QStringLiteral("ACTIVE WORKER"), workerName,

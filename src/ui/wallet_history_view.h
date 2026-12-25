@@ -1,4 +1,5 @@
 #pragma once
+#include "ui/date_text.h"
 #include "ui/wallet_widgets.h"
 #include "wallet/exact_rpc_money.h"
 #include <QColor>
@@ -94,7 +95,7 @@ inline QStringList walletHistoryCells(const WalletHistoryRow& line){
  // The name and what the user wrote about it; without them the address, whole. The panel beside always gives it.
  const auto given=line.name.isEmpty()?row.value("label").toString():line.name,name=row.value("payee_probable").toBool()?"Probably "+(given.isEmpty()?address:given):given;
  const auto label=name.isEmpty()||note.isEmpty()?name+note:name+" · "+note;
- return {line.when?QDateTime::fromSecsSinceEpoch(line.when).toLocalTime().toString("yyyy-MM-dd HH:mm:ss"):QString("Time unavailable"),type,label.isEmpty()?address:label,amount?walletSignedAmount(*amount):QString("—"),walletEntryState(row)};
+ return {line.when?localDateText(line.when,true):QString("Time unavailable"),type,label.isEmpty()?address:label,amount?walletSignedAmount(*amount):QString("—"),walletEntryState(row)};
 }
 // The entries of a wallet, newest first. nameOf: the name the user gave to an address, shown first; it is asked once for
 // each address, and so is its script, since a miner receives everything on a few.

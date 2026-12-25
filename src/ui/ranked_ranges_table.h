@@ -1,4 +1,5 @@
 #pragma once
+#include "ui/date_text.h"
 #include "social/social_numbers.h"
 #include "social/social_ranked_range.h"
 #include "ui/gap_rosette.h"
@@ -59,7 +60,7 @@ public:
             auto* name=put(row,Miner,miner.name,QString(miner.own?"You\n":"")+"Miner identity: "+miner.id);name->setData(Qt::UserRole,miner.id);name->setData(LeaderboardRankRole,row+1);name->setData(LeaderboardOwnRole,miner.own);
             const bool judged=r.targetQ16>0;
             put(row,GoldDifficulty,judged?meritTargetText(r.targetQ16):dash,judged?QString("The merit a gap of this range had to reach to be a Gold"):QString("The Gold difficulty of this range is not known yet"));
-            const auto at=QDateTime::fromSecsSinceEpoch(r.time);put(row,Date,at.toString("yyyy-MM-dd HH:mm"),"Block that paid its first reward\n"+at.toUTC().toString("yyyy-MM-dd HH:mm 'UTC'"));
+            put(row,Date,localDateText(r.time),"Block that paid its first reward\n"+utcDateText(r.time));
             put(row,RangeStart,r.start.isEmpty()?dash:ticketRangeStartText(r.start),r.start.isEmpty()?QString("The report of this range is not settled yet"):"["+r.start+", "+r.end+")");
             put(row,Ticket,r.ticketNumber.isEmpty()?dash:r.ticketNumber);
             put(row,Points,QString::number(r.points),QString("%1 \u00d7 8 + %2 \u00d7 4 + %3 \u00d7 2 + %4 \u00d7 1").arg(r.counts[0]).arg(r.counts[1]).arg(r.counts[2]).arg(r.counts[3]))->setData(LeaderboardInkRole,D::color(D::Accent));

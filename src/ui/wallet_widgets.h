@@ -1,4 +1,5 @@
 #pragma once
+#include "ui/date_text.h"
 #include "ui/wallet_motion.h"
 #include "ui/wallet_style.h"
 #include "wallet/exact_rpc_money.h"
@@ -195,7 +196,7 @@ inline QString walletWhen(qint64 seconds)
     const auto days = when.date().daysTo(QDate::currentDate());
     const auto time = when.toString(QStringLiteral("HH:mm"));
     return days == 0 ? QStringLiteral("Today ") + time : days == 1 ? QStringLiteral("Yesterday ") + time
-                                                                  : when.toString(QStringLiteral("yyyy-MM-dd HH:mm"));
+                                                                  : localDateText(seconds);
 }
 // A clock time today or tomorrow, a day further on: a wait is said in time, never in blocks.
 inline QString walletClockWords(qint64 seconds)

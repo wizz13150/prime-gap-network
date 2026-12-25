@@ -259,7 +259,7 @@ class BlockExplorerView final:public QWidget {
         const auto id=link.mid(1);if(id.isEmpty())return;
         switch(link[0].toLatin1()){
         case 'b':inspectHash(id);break;case 'x':inspectTransaction(id);break;case 'h':case 'a':inspect(id);break;
-        case 'd':goTo(QDateTime::fromSecsSinceEpoch(id.toLongLong(),leaseLocalZone()));break;
+        case 'd':goTo(QDateTime::fromSecsSinceEpoch(id.toLongLong(),localZone()));break;
         case 't':if(stack_->currentIndex()!=RewardsPage||id!=queryTicket_){leave();showTicket(id);}break;
         case 'm':if(stack_->currentIndex()!=RewardsPage||id!=queryScript_){leave();showAddress(id,shortMiner(id));}break;default:break;}
     }
@@ -553,7 +553,7 @@ class BlockExplorerView final:public QWidget {
             tipAge_->setToolTip(off?QString(nodeStarting_?"Your node is starting. What this page shows is from %1, and it goes on by itself once the node is ready.":"Your node has not answered since %1. What this page shows is from then, and it goes on by itself as soon as the node answers.\nConsole, beside this tab, asks the node directly.").arg(since):said?(QString(still?"No new block for %1, when one usually comes every %2 min.\nYour node may be late, or nobody mines: this page cannot tell which.":"The newest block is dated %1 ago, when one usually comes every %2 min.\nYour node may be late, nobody mines, or the clock of this computer is wrong.")+"\nPeers, beside this tab, shows the nodes yours is connected to.").arg(none).arg((pace_>0?pace_:double(UsualPace))/60.,0,'f',1):QString());}
         for(int row=0;row<blocks_->rowCount();++row)if(auto* item=blocks_->item(row,0))if(const auto time=item->data(ExplorerTimeRole).toLongLong();time>0)blocks_->cell(row,1,explorerShortAge(time,now));
         blocks_->fitValues();
-        if(selectedTransaction_.isEmpty()&&!selected_.isEmpty()){const auto time=selected_.value("time").toInteger();detailSubtitle_->setText(QString("%1%2 · %3").arg(selected_.value("proof_type")=="prime_gap"?QString():QString("Coordination block · "),explorerAge(time,now),QDateTime::fromSecsSinceEpoch(time).toLocalTime().toString("yyyy-MM-dd HH:mm:ss 'local time'")));}
+        if(selectedTransaction_.isEmpty()&&!selected_.isEmpty()){const auto time=selected_.value("time").toInteger();detailSubtitle_->setText(QString("%1%2 · %3").arg(selected_.value("proof_type")=="prime_gap"?QString():QString("Coordination block · "),explorerAge(time,now),localDateText(time,true)));}
         if(!liveHold_.isValid()&&tipTime_>0){auto since=explorerShortAge(tipFrom(now),now);liveAge_->setText(off?QString(nodeStarting_?"your node is starting · what is shown is from %1":"your node has not answered since %1 · what is shown is from then").arg(hourText(nodeSeenAt_)):still?QString("no new block for %1 · your node may be late, or nobody mines").arg(explorerDuration(waited())):old?QString("newest block dated %1 ago · your node may be late, nobody mines, or this computer's clock is wrong").arg(since):QString("being built · %1 since block %2%3").arg(since=="just now"?QString("under a minute"):since).arg(tip_).arg(pace_>0?QString(" · usually one every %1 min").arg(pace_/60.,0,'f',1):QString()));}
     }
     void openInscribed(){openPage(BlocksPage);leave();wantedPart_=Inscribed;const auto hash=snapshot_.value("bestblockhash").toString();if(!hash.isEmpty())openHash(hash);}
@@ -609,10 +609,10 @@ class BlockExplorerView final:public QWidget {
         openDetail();const bool gold=block.value("proof_type")=="prime_gap";const auto height=block.value("height").toInteger();
         detailTitle_->setText(QString("Block %1").arg(height));detailIcon_->setPixmap(gold?gapRosetteIcon(MeritTier::Gold,false).pixmap(24,28):QPixmap());detailIcon_->setVisible(gold);
         const auto time=block.value("time").toInteger();
-        detailSubtitle_->setText(QString("%1%2 · %3").arg(gold?QString():QString("Coordination block · "),explorerAge(time),QDateTime::fromSecsSinceEpoch(time).toLocalTime().toString("yyyy-MM-dd HH:mm:ss 'local time'")));
+        detailSubtitle_->setText(QString("%1%2 · %3").arg(gold?QString():QString("Coordination block · "),explorerAge(time),localDateText(time,true)));
         previous_->show();next_->show();openBlock_->hide();previous_->setEnabled(!block.value("previousblockhash").toString().isEmpty());next_->setEnabled(!block.value("nextblockhash").toString().isEmpty());setProperty("pgn_explorer_selected_block",block);copy_->setEnabled(true);
         overview_->clear();overview_->setHeaderLabels({"Block field","Value"});const auto field=[this](const QString& name,const QString& value){return new QTreeWidgetItem(overview_,{name,value});};
-        field("Block hash",block.value("hash").toString());field("Ledger height",QString::number(height));field("Status",block.value("confirmations").toInteger(-1)>=0?"In the current chain":"Outside the current chain");field("Confirmations",QString::number(block.value("confirmations").toInteger()));field("Local time",QDateTime::fromSecsSinceEpoch(time).toLocalTime().toString("yyyy-MM-dd HH:mm:ss"));field("Proof",gold?"Gold / prime-gap proof":"Ticket and audit coordination");
+        field("Block hash",block.value("hash").toString());field("Ledger height",QString::number(height));field("Status",block.value("confirmations").toInteger(-1)>=0?"In the current chain":"Outside the current chain");field("Confirmations",QString::number(block.value("confirmations").toInteger()));field("Local time",localDateText(time,true));field("Proof",gold?"Gold / prime-gap proof":"Ticket and audit coordination");
         if(auto* prev=field("Previous block",block.value("previousblockhash").toString());!block.value("previousblockhash").toString().isEmpty()){prev->setData(0,Qt::UserRole,block.value("previousblockhash"));prev->setForeground(1,QColor("#69efc5"));prev->setToolTip(1,"Open this block");}
         field("Merkle root",block.value("merkleroot").toString());field("Serialized size",QString::number(block.value("size").toInteger())+" bytes");field("Weight",QString::number(block.value("weight").toInteger()));
         const auto txs=block.value("tx").toArray();transactions_->setRowCount(std::min(4096,int(txs.size())));std::optional<qint64> issued;
@@ -733,7 +733,7 @@ class BlockExplorerView final:public QWidget {
         const auto owners=scopeOwners();const auto asked=++ownedAsked_;const auto missing=owners.isEmpty()?QString():unread();const bool whole=missing.isEmpty();if(!whole&&!rw_.problem.isEmpty())say("The blocks of the chain are not all read: "+rw_.problem,true);const auto empty=!whole?missing:scope_==Scope::Mine?(mineScript_.isEmpty()?QString("Your mining address is not known yet.\nStart mining once: your Golds then appear here."):QString("Your miner has not found a Gold on this chain yet.\nIts rosettes are in Rewards, under My miner."))
             :followed_.isEmpty()?QString("You follow no miner yet.\nRight-click a miner anywhere and choose Follow, or open its page and press ☆ Follow."):QString("The miners you follow have not found a Gold yet.");
         const auto show=[this,asked,empty,whole](const rewards::RewardStore::Found& f){if(asked!=ownedAsked_||scope_==Scope::Everyone)return;ownedTotal_=f.total;const auto now=QDateTime::currentSecsSinceEpoch();const auto chosen=selected_.value("hash").toString();int row=0,at=-1;
-            {const QSignalBlocker quiet(blocks_);blocks_->setRowCount(int(f.blocks.size()));for(const auto& s:f.blocks){auto* h=blocks_->cell(row,0,QString::number(s.height));h->setToolTip(s.hash);h->setData(ExplorerTimeRole,s.time);blocks_->cell(row,1,explorerShortAge(s.time,now))->setToolTip(leaseDateText(s.time,leaseLocalZone()));blocks_->cell(row,4,"—",true);blocks_->cell(row,5,s.hash);lineCells(row,s);if(s.hash==chosen)at=row;++row;}blocks_->fitValues();
+            {const QSignalBlocker quiet(blocks_);blocks_->setRowCount(int(f.blocks.size()));for(const auto& s:f.blocks){auto* h=blocks_->cell(row,0,QString::number(s.height));h->setToolTip(s.hash);h->setData(ExplorerTimeRole,s.time);blocks_->cell(row,1,explorerShortAge(s.time,now))->setToolTip(dateText(s.time,localZone()));blocks_->cell(row,4,"—",true);blocks_->cell(row,5,s.hash);lineCells(row,s);if(s.hash==chosen)at=row;++row;}blocks_->fitValues();
                 if(at>=0&&!liveOpen())blocks_->selectRow(at);else blocks_->clearSelection();}
             blocks_->setEmptyText(empty);const int pages=std::max(1,(f.total+BlockPageRows-1)/BlockPageRows);blockPager_->setPages(ownedPage_,pages,f.total>0);blockPageTotal_->setText(!whole&&!f.total?QString():!whole?explorerNumber(f.total)+" so far":f.total==1?QString("1 block"):explorerNumber(f.total)+" blocks");};
         if(owners.isEmpty()||!rewardStore_||rw_.astray){show({});return;}
@@ -795,7 +795,7 @@ class BlockExplorerView final:public QWidget {
         if(kindFiltered_)f.group=rewards::RewardStore::groupOf(kindFilter_);return f;
     }
     void setRewardRow(ExplorerTable* table,int row,const rewards::Award& a){
-        const auto when=leaseDateText(a.time,rewardZone_);explorerLink(table->cell(row,0,QString::number(a.height),true),"b"+a.block);table->cell(row,1,when.mid(5))->setToolTip(when);rewardCell(table,row,2,a);
+        const auto when=dateText(a.time,rewardZone_);explorerLink(table->cell(row,0,QString::number(a.height),true),"b"+a.block);table->cell(row,1,when.mid(5))->setToolTip(when);rewardCell(table,row,2,a);
         ticketCell(table,row,3,a.ticketNumber);minerCell(table,row,4,a.owner);
         table->cell(row,5,a.gap?QString::number(a.gap):QString("—"),true)->setToolTip(a.lower.isEmpty()?QString():"Lower prime "+a.lower);table->cell(row,6,std::isfinite(a.merit)?QString::number(a.merit,'f',3):QString("—"),true);
         auto* amount=table->cell(row,7,explorerCoins(a.coin,true),true);static const QFont mono("Consolas");amount->setFont(mono);
@@ -806,7 +806,7 @@ class BlockExplorerView final:public QWidget {
         table->item(row,3)->setToolTip(unsettled?"The ticket number of this Gold was not read yet":"");
     }
     void showAwards(ExplorerTable* table,const QVector<rewards::Award>& awards){
-        rewardZone_=leaseLocalZone();table->setUpdatesEnabled(false);table->setRowCount(int(awards.size()));for(int row=0;row<awards.size();++row)setRewardRow(table,row,awards[row]);
+        rewardZone_=localZone();table->setUpdatesEnabled(false);table->setRowCount(int(awards.size()));for(int row=0;row<awards.size();++row)setRewardRow(table,row,awards[row]);
         // Alex 20 Dec 2026: the Reward text in full, never cut (« Rust rosette · 1/8 of the pot »).
         table->resizeColumnToContents(2);table->setColumnWidth(2,std::max(table->columnWidth(2)+12,160));table->fitValues();table->setUpdatesEnabled(true);
     }
@@ -871,7 +871,7 @@ class BlockExplorerView final:public QWidget {
         miners_->setEmptyText(nothing);records_->setEmptyText(nothing);chart_->setEmptyText(nothing);if(!rewardStore_||rw_.astray){miners_->setRowCount(0);records_->setRowCount(0);history_.clear();showChart();return;}
         const int tip=rw_.ledger?rw_.ledger->height():0;pageFilling_=true;
         if(page==MinersPage)beside<QVector<rewards::RewardStore::Miner>>([tip](const auto& store){return store.miners(tip);},[this,fill,tip](const auto& found){if(fill==pageFill_){pageFilling_=false;showMiners(found,tip);}});
-        else if(page==RecordsPage)beside<RecordsFound>([merits=worldMerits_,starts=worldStarts_,from=recordPage_*RewardRows,since=recordSpan_?QDateTime::currentSecsSinceEpoch()-recordSpan_:0,zone=leaseLocalZone()](const auto& store){return RecordsFound{store.bestGolds(from,RewardRows,since),store.feats(since,zone),merits.isEmpty()?0:store.goldsThat([&](quint64 gap,const QString& lower,double merit){return explorerPublicPlace(lower,merit,starts.value(gap),merits.value(gap,std::nan("")))==PublicPlace::Above;},since)};},[this,fill](const auto& found){if(fill==pageFill_){pageFilling_=false;showFeats(found.feats);showRecords(found.best,found.feats.golds,found.above);if(!found.feats.golds&&recordSpan_)records_->setEmptyText("No Gold in this period.\nChoose a longer one above.");}});
+        else if(page==RecordsPage)beside<RecordsFound>([merits=worldMerits_,starts=worldStarts_,from=recordPage_*RewardRows,since=recordSpan_?QDateTime::currentSecsSinceEpoch()-recordSpan_:0,zone=localZone()](const auto& store){return RecordsFound{store.bestGolds(from,RewardRows,since),store.feats(since,zone),merits.isEmpty()?0:store.goldsThat([&](quint64 gap,const QString& lower,double merit){return explorerPublicPlace(lower,merit,starts.value(gap),merits.value(gap,std::nan("")))==PublicPlace::Above;},since)};},[this,fill](const auto& found){if(fill==pageFill_){pageFilling_=false;showFeats(found.feats);showRecords(found.best,found.feats.golds,found.above);if(!found.feats.golds&&recordSpan_)records_->setEmptyText("No Gold in this period.\nChoose a longer one above.");}});
         else beside<QVector<rewards::RewardStore::Summary>>([tip,since=span_?QDateTime::currentSecsSinceEpoch()-span_:0,power=metric_==Metric::Power](const auto& store){const int from=since?store.heightAt(since):1;return from<1?QVector<rewards::RewardStore::Summary>{}:store.summaries(std::max(1,from-1),tip,power);},
             [this,fill](const auto& found){if(fill==pageFill_){pageFilling_=false;history_=found;showChart();}});
     }
@@ -895,7 +895,7 @@ class BlockExplorerView final:public QWidget {
             auto* record=records_->cell(row,3,std::isfinite(world)?QString::number(world,'f',3):QString("—"),true);record->setToolTip(QString("The best merit of the public list for a gap of %1, %2").arg(a.gap).arg(publicListRead()));
             const auto place=explorerPublicPlace(a.lower,a.merit,worldStarts_.value(a.gap),world);const bool beats=place==PublicPlace::Above;auto* share=records_->cell(row,4,std::isfinite(world)?QString(beats?"beats it · %1 %":place==PublicPlace::Itself?"in the list · %1 %":"%1 %").arg(100.*a.merit/world,0,'f',1):QString("—"),true);share->setForeground(QColor(beats?"#ffd700":"#e8fffb"));
             share->setToolTip(beats?QString("This Gold beats the public list, %1: merit %2, against %3 for the best gap of %4 listed").arg(publicListRead(),QString::number(a.merit,'f',3),QString::number(world,'f',3)).arg(a.gap):place==PublicPlace::Itself?QString("This Gold is the one the public list gives for a gap of %1, %2").arg(a.gap).arg(publicListRead()):QString("The merit of this Gold beside the best one listed for the same gap"));
-            minerCell(records_,row,5,a.owner);ticketCell(records_,row,6,a.ticketNumber);explorerLink(records_->cell(row,7,QString::number(a.height),true),"b"+a.block);records_->cell(row,8,leaseDateText(a.time,leaseLocalZone()));
+            minerCell(records_,row,5,a.owner);ticketCell(records_,row,6,a.ticketNumber);explorerLink(records_->cell(row,7,QString::number(a.height),true),"b"+a.block);records_->cell(row,8,dateText(a.time,localZone()));
             const bool first=std::isfinite(best[row].before)&&a.merit>best[row].before;records_->cell(row,9,first?QString("when found"):QString())->setToolTip(first?QString("The best merit of the chain when it was found: %1 before it").arg(best[row].before,0,'f',3):QString());}
         records_->fitValues();
         if(news)recordMoves_->after(entered,QColor("#ffd700"));
@@ -1156,12 +1156,12 @@ class BlockExplorerView final:public QWidget {
     QString publicMiner(const QString& script)const{const auto name=publicName(script);const auto address=addresses_.value(script);return !name.isEmpty()?name:explorerShortHash(address.isEmpty()?script:address,7);}
     QString shareText()const{
         const auto& b=selectedTransaction_.isEmpty()?selected_:selectedTransaction_;if(!selectedTransaction_.isEmpty())return QString("PGN transaction\n%1\nin block %2").arg(b.value("txid").toString(),b.value("blockhash").toString());
-        const int height=b.value("height").toInt();const auto at=QDateTime::fromSecsSinceEpoch(b.value("time").toInteger()).toUTC().toString("yyyy-MM-dd HH:mm 'UTC'");QStringList lines{QString("PGN block %1 · %2").arg(height).arg(at)};
+        const int height=b.value("height").toInt();const auto at=utcDateText(b.value("time").toInteger());QStringList lines{QString("PGN block %1 · %2").arg(height).arg(at)};
         if(story_.read&&!story_.owner.isEmpty())lines<<explorerStory(story_,height,publicMiner(story_.owner),false)<<QString("Gold of merit %1, a gap of %2").arg(story_.merit,0,'f',3).arg(goldGapLength_);lines<<b.value("hash").toString();return lines.join('\n');
     }
     // A picture of the block, drawn for sharing: what it is, its story, its merit and its life. Not a photograph of the window.
     QImage shareImage()const{
-        const int w=1200,h=630;QImage image(w*2,h*2,QImage::Format_RGB32);image.setDevicePixelRatio(2);image.fill(QColor("#010b10"));QPainter p(&image);p.setRenderHint(QPainter::Antialiasing);const int height=selected_.value("height").toInt();const auto at=QDateTime::fromSecsSinceEpoch(selected_.value("time").toInteger()).toUTC().toString("d MMMM yyyy, HH:mm 'UTC'");
+        const int w=1200,h=630;QImage image(w*2,h*2,QImage::Format_RGB32);image.setDevicePixelRatio(2);image.fill(QColor("#010b10"));QPainter p(&image);p.setRenderHint(QPainter::Antialiasing);const int height=selected_.value("height").toInt();const auto at=utcDateText(selected_.value("time").toInteger());
         gapRosetteIcon(MeritTier::Gold,false).paint(&p,QRect(40,28,42,50));p.setFont(ChartTextFont(34,true));p.setPen(QColor("#e8fffb"));p.drawText(QRect(98,26,600,52),Qt::AlignLeft|Qt::AlignVCenter,QString("Block %1").arg(height));p.setFont(ChartTextFont(16));p.setPen(QColor("#9fc4c4"));p.drawText(QRect(500,26,660,52),Qt::AlignRight|Qt::AlignVCenter,at);
         p.setFont(ChartTextFont(18));p.setPen(QColor("#e8fffb"));if(story_.read)p.drawText(QRect(40,88,1120,54),Qt::AlignLeft|Qt::AlignTop|Qt::TextWordWrap,explorerStory(story_,height,publicMiner(story_.owner),false));
         if(story_.read){p.setFont(ChartNumberFont(40));p.setPen(QColor("#ffd700"));p.drawText(QRect(40,146,360,56),Qt::AlignLeft|Qt::AlignVCenter,QString::number(story_.merit,'f',3));p.setFont(ChartTextFont(14));p.setPen(QColor("#9fc4c4"));p.drawText(QRect(40,200,360,22),Qt::AlignLeft|Qt::AlignVCenter,QString("merit, a gap of %1").arg(goldGapLength_));}
@@ -1227,14 +1227,14 @@ class BlockExplorerView final:public QWidget {
         beside<QPair<int,qint64>>([at=when.toSecsSinceEpoch()](const auto& store){const int h=store.heightAt(at);qint64 time=0;if(const auto line=store.summaries(h,h);h>0&&!line.isEmpty())time=line.first().time;return qMakePair(h,time);},[this,when](const QPair<int,qint64>& f){
             if(f.first<=0){arrivedAt_="No block from "+dayText(when)+" on yet: this is the newest one";openLatest();return;}leave();openPage(BlocksPage);if(scope_!=Scope::Everyone){everyone_->setChecked(true);scope_=Scope::Everyone;}
             // The block asked for stands in the middle of the list, with what came just before and just after it.
-            const int top=f.first+BlockPageRows/2;page(top>=tip_?-1:top);const auto found=QDateTime::fromSecsSinceEpoch(f.second,leaseLocalZone());
-            arrivedAt_=found.date()==when.date()?QString("Block %1 is the first one from %2 on").arg(f.first).arg(dayText(when)):QString("No block on %1. Block %2, of %3, is the next one").arg(dayText(when)).arg(f.first).arg(dayText(found.date().startOfDay(leaseLocalZone())));
+            const int top=f.first+BlockPageRows/2;page(top>=tip_?-1:top);const auto found=QDateTime::fromSecsSinceEpoch(f.second,localZone());
+            arrivedAt_=found.date()==when.date()?QString("Block %1 is the first one from %2 on").arg(f.first).arg(dayText(when)):QString("No block on %1. Block %2, of %3, is the next one").arg(dayText(when)).arg(f.first).arg(dayText(found.date().startOfDay(localZone())));
             const auto token=++detailGeneration_;detailBusy_=true;services_.height(f.first,[guard=QPointer<BlockExplorerView>(this),token](QJsonObject block,QString error){if(guard&&guard->detailGeneration_==token){guard->detailBusy_=false;guard->presentBlock(block,error);}});});
     }
     void chooseDay(QWidget* under){
-        auto& menu=openMenu("pgn-explorer-days");auto* action=new QWidgetAction(&menu);auto* days=new QCalendarWidget;days->setObjectName("pgn-explorer-calendar");days->setLocale(QLocale(QLocale::English));days->setGridVisible(false);days->setVerticalHeaderFormat(QCalendarWidget::NoVerticalHeader);days->setFirstDayOfWeek(Qt::Monday);days->setMaximumDate(QDate::currentDate());if(began_>0)days->setMinimumDate(QDateTime::fromSecsSinceEpoch(began_,leaseLocalZone()).date());
-        QTextCharFormat plain;plain.setForeground(QColor("#e8fffb"));{QTextCharFormat head;head.setForeground(QColor("#9fc4c4"));head.setBackground(QColor("#0a2830"));days->setHeaderTextFormat(head);}days->setWeekdayTextFormat(Qt::Saturday,plain);days->setWeekdayTextFormat(Qt::Sunday,plain);if(!selected_.isEmpty())days->setSelectedDate(QDateTime::fromSecsSinceEpoch(selected_.value("time").toInteger(),leaseLocalZone()).date());
-        action->setDefaultWidget(days);menu.addAction(action);connect(days,&QCalendarWidget::clicked,this,[this,open=QPointer<QMenu>(&menu)](const QDate& day){if(!open||!open->isVisible())return;open->close();goTo(day.startOfDay(leaseLocalZone()));});connect(days,&QCalendarWidget::activated,this,[this,open=QPointer<QMenu>(&menu)](const QDate& day){if(!open||!open->isVisible())return;open->close();goTo(day.startOfDay(leaseLocalZone()));});
+        auto& menu=openMenu("pgn-explorer-days");auto* action=new QWidgetAction(&menu);auto* days=new QCalendarWidget;days->setObjectName("pgn-explorer-calendar");days->setLocale(QLocale(QLocale::English));days->setGridVisible(false);days->setVerticalHeaderFormat(QCalendarWidget::NoVerticalHeader);days->setFirstDayOfWeek(Qt::Monday);days->setMaximumDate(QDate::currentDate());if(began_>0)days->setMinimumDate(QDateTime::fromSecsSinceEpoch(began_,localZone()).date());
+        QTextCharFormat plain;plain.setForeground(QColor("#e8fffb"));{QTextCharFormat head;head.setForeground(QColor("#9fc4c4"));head.setBackground(QColor("#0a2830"));days->setHeaderTextFormat(head);}days->setWeekdayTextFormat(Qt::Saturday,plain);days->setWeekdayTextFormat(Qt::Sunday,plain);if(!selected_.isEmpty())days->setSelectedDate(QDateTime::fromSecsSinceEpoch(selected_.value("time").toInteger(),localZone()).date());
+        action->setDefaultWidget(days);menu.addAction(action);connect(days,&QCalendarWidget::clicked,this,[this,open=QPointer<QMenu>(&menu)](const QDate& day){if(!open||!open->isVisible())return;open->close();goTo(day.startOfDay(localZone()));});connect(days,&QCalendarWidget::activated,this,[this,open=QPointer<QMenu>(&menu)](const QDate& day){if(!open||!open->isVisible())return;open->close();goTo(day.startOfDay(localZone()));});
         QTimer::singleShot(0,days,[days]{days->setFocus();});menu.popup(under->mapToGlobal(QPoint(0,under->height()+4)));
     }
     qint64 began_{};ChartChip* toDate_{};
@@ -1271,7 +1271,7 @@ class BlockExplorerView final:public QWidget {
     void hideSuggestions(){if(suggestions_)suggestions_->hide();}
     void suggest(){
         const auto text=explorerTyped(search_->text());suggestions_->clear();if(text.isEmpty()){hideSuggestions();return;}
-        const auto day=explorerDay(text,leaseLocalZone());
+        const auto day=explorerDay(text,localZone());
         const auto add=[this](const QString& kind,const QString& what,const QString& more,const QString& to){auto* item=new QListWidgetItem(kind+"   "+what+(more.isEmpty()?QString():"   "+more));item->setData(Qt::UserRole,to);suggestions_->addItem(item);};
         if(day.isValid())add("Date",dayText(day),"the first block from then on","d"+QString::number(day.toSecsSinceEpoch()));
         static const QRegularExpression number("^(#|ticket\\s*)?(\\d{1,9})$",QRegularExpression::CaseInsensitiveOption),hex("^[0-9a-f]{4,64}$");const auto low=text.toLower();
@@ -1724,7 +1724,7 @@ public:
             // Another block took this row: what the row said of the block before goes; its own line is read just below.
             if(moved)for(const int c:{2,3,6}){auto* item=blocks_->cell(i,c,c==2?(gold?QString("…"):cells[2]):QString(),c==6);for(const int role:{int(Qt::UserRole)+1,ExplorerMinerRole})item->setData(role,QVariant{});item->setToolTip({});}
             auto* first=blocks_->item(i,0);if(first->data(Qt::UserRole).toBool()!=gold||first->icon().isNull()==gold){first->setData(Qt::UserRole,gold);first->setIcon(gold?gapRosetteIcon(MeritTier::Gold,false):QIcon{});}
-            blocks_->item(i,0)->setFont(QFont("Consolas",10,QFont::DemiBold));blocks_->item(i,1)->setToolTip(QDateTime::fromSecsSinceEpoch(time).toLocalTime().toString("yyyy-MM-dd HH:mm:ss 'local time'"));
+            blocks_->item(i,0)->setFont(QFont("Consolas",10,QFont::DemiBold));blocks_->item(i,1)->setToolTip(localDateText(time,true));
             blocks_->item(i,0)->setToolTip(hash);blocks_->item(i,0)->setData(ExplorerTimeRole,time);if(hash==selectedHash)selectedRow=i;}
         if(selectedRow>=0&&!liveOpen())blocks_->selectRow(selectedRow);else blocks_->clearSelection();blocks_->verticalScrollBar()->setValue(scroll);blocks_->fitValues();blocks_->setUpdatesEnabled(true);
         refreshBlockLines();if(shortPage&&!kept)fillLivePage(value.value("height").toInt(-1));

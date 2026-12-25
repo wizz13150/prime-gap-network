@@ -1,3 +1,4 @@
+#include "ui/date_text.h"
 #include "ui/wallet_send_page.h"
 #include "wallet/currency_units.h"
 #include "wallet/payment_link.h"
@@ -31,7 +32,7 @@ QPushButton* link(const QString& text, const char* object)
 }
 QString paymentProof(const JournalPayment& payment, const QString& unit)
 {
-    QStringList lines{"Payment sent on " + payment.at.toUTC().toString("yyyy-MM-dd 'at' HH:mm") + " UTC"};
+    QStringList lines{"Payment sent on " + utcDateText(payment.at.toSecsSinceEpoch())};
     for (const auto& output : payment.outputs) lines.append(formatAtomicPgn(output.amount, true) + " " + unit + " to " + output.address);
     lines.append("Transaction " + payment.txid);
     return lines.join('\n');

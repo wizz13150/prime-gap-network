@@ -61,7 +61,7 @@ protected:
         const auto area=plot();const int pixels=std::max(1,int(area.width()));const double from=double(points.first().time),to=double(points.last().time);
         const auto y=[&](double v){return area.bottom()-(v-low_)/(high_-low_)*area.height();};
         for(double v=low_;v<=high_+step_*.01;v+=step_){p.setPen(QPen(QColor("#0d323a"),1));p.drawLine(QPointF(area.left(),y(v)),QPointF(area.right(),y(v)));p.setPen(QColor("#9fc4c4"));p.drawText(QRectF(0,y(v)-9,area.left()-8,18),Qt::AlignRight|Qt::AlignVCenter,series_.text(v));}
-        const double span=to-from;const char* format=span<2*86400?"HH:mm":span<60*86400.?"MM-dd HH:mm":"yyyy-MM-dd";const int marks=std::max(2,pixels/150);const auto zone=leaseLocalZone();
+        const double span=to-from;const char* format=span<2*86400?"HH:mm":span<60*86400.?"MM-dd HH:mm":"yyyy-MM-dd";const int marks=std::max(2,pixels/150);const auto zone=localZone();
         for(int i=0;i<=marks;++i){const double x=area.left()+area.width()*i/marks;p.setPen(QColor("#9fc4c4"));const QRectF box(i==0?area.left():i==marks?area.right()-120:x-60,area.bottom()+8,120,16);
             p.drawText(box,(i==0?Qt::AlignLeft:i==marks?Qt::AlignRight:Qt::AlignHCenter)|Qt::AlignVCenter,QDateTime::fromSecsSinceEpoch(qint64(from+span*i/marks),zone).toString(format));}
         const auto time=[&](std::size_t i){return double(points[qsizetype(i)].time);};const std::size_t count=std::size_t(points.size());
@@ -81,7 +81,7 @@ protected:
         const auto& one=points[at_];const double x=area.left()+(one.time-from)/std::max(1.,span)*area.width();p.setPen(QPen(QColor("#256573"),1));p.drawLine(QPointF(x,area.top()),QPointF(x,area.bottom()));
         if(std::isfinite(one.value)){p.setPen(QPen(QColor("#061b22"),2));p.setBrush(ink);p.drawEllipse(QPointF(x,y(one.value)),5,5);p.setBrush(Qt::NoBrush);}
         QStringList lines{QString("Block %1%2").arg(one.height).arg(one.who.isEmpty()?QString():" · "+one.who),series_.name+" "+(std::isfinite(one.value)?series_.text(one.value):QString("—"))};
-        if(std::isfinite(one.floor))lines<<series_.floorName+" "+series_.text(one.floor);lines<<leaseDateText(one.time,zone);
+        if(std::isfinite(one.floor))lines<<series_.floorName+" "+series_.text(one.floor);lines<<dateText(one.time,zone);
         double w=0;for(const auto& l:lines)w=std::max<double>(w,p.fontMetrics().horizontalAdvance(l));const double h=lines.size()*18+12;QRectF box(x+14,area.top()+8,w+22,h);if(box.right()>area.right())box.moveRight(x-14);
         p.setPen(QPen(QColor("#256573"),1));p.setBrush(QColor("#0a2830"));p.drawRoundedRect(box,6,6);for(int i=0;i<lines.size();++i){p.setPen(QColor(i==0?"#e8fffb":"#9fc4c4"));p.drawText(QRectF(box.left()+11,box.top()+6+i*18,w+4,18),Qt::AlignLeft|Qt::AlignVCenter,lines[i]);}
     }

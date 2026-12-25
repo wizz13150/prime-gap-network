@@ -459,7 +459,7 @@ private:
             if(report.value("commitment_height").toInteger()==height)hash=report.value("commitment_block").toString();
             if(hash.isEmpty()&&report.value("height").toInteger()==height)hash=report.value("block").toString();
         }
-        const auto zone=leaseLocalZone();
+        const auto zone=localZone();
         if(hash.size()!=64)return ticketIssuedPresentation(lease,report,zone);
         const auto cached=blockTimes_.value(height);
         if(cached.first==hash)return ticketIssuedPresentation(lease,report,zone,{{height,cached.second}});
@@ -778,7 +778,7 @@ private:
             const auto issuedCell=issuedFor(lease,reportRow,true);
             const auto goldText=ticketGoldText(ticketGold(ownReports,lease));
             const auto& issued=issuedCell.text;if(lease.value("issued_time").toInteger()<=0&&issuedCell.text!=QString("Ledger record %1").arg(lease.value("issued").toInteger(-1)))++withoutHour;
-            const auto deadlineText=ticketExpiryText(lease,leaseLocalZone(),audited);
+            const auto deadlineText=ticketExpiryText(lease,localZone(),audited);
             const QStringList cells{label.isEmpty()?QStringLiteral("Ticket"):"Ticket "+label,ticketRangeStartText(lease.value("start").toString()),QString{},QString{},audited?"Audits passed":submitted?"Report submitted":"Assigned",issued,deadlineText};
             for(int col=0;col<cells.size();++col){auto* item=table_->item(row,col);const bool presented=col>=2&&col<=4;const bool changed=!item||(!presented&&item->text()!=cells[col]);if(!item){item=new WorkTableItem;table_->setItem(row,col,item);if(col==1||col>=5)item->setTextAlignment(Qt::AlignCenter);}if(changed)item->setText(cells[col]);
                 auto flags=item->flags();
@@ -1125,7 +1125,7 @@ private:
                      item->setData(0,Qt::UserRole,"ticket-issued");item->setToolTip(1,issued.tooltip);}
                     field(computeLeaseDeadlineHeading(lease),ticketDeadlineDetailText(lease));
                     if(const auto reported=lease.value("reported_time").toInteger();reported>0)
-                        field("Report received (local)",QDateTime::fromSecsSinceEpoch(reported,leaseLocalZone()).toString("yyyy-MM-dd HH:mm:ss"));
+                        field("Report received (local)",localDateText(reported,true));
                     // Report status (Alex, 10 Dec 2026): the only time shown is E, the ticket's hour.
                     if(const auto deadline=lease.contains("report_root")?ticketHour(lease):0;lease.contains("report_root")){
                         bool audited=lease.value("audited").toBool();
@@ -1135,7 +1135,7 @@ private:
                             :audited?QStringLiteral("Waiting for block · both audits passed, the next Gold block settles it")
                             :lease.value("ticket_closed").toBool()?QStringLiteral("Closed · its miner never filed the final receipt; its block stays in the chain")
                             :lease.value("ticket_in_block").toBool()?QStringLiteral("In a block · its other Golds settle when their audits pass")
-                            :deadline>0?QDateTime::fromSecsSinceEpoch(deadline,leaseLocalZone()).toString("yyyy-MM-dd HH:mm")+" · not audited by then, it returns to the pool"
+                            :deadline>0?localDateText(deadline)+" · not audited by then, it returns to the pool"
                             :QStringLiteral("Awaiting audits"));
                     }
                     field("Owner signing script",lease.value("miner_script").toString());
@@ -1223,7 +1223,7 @@ private:
     void tellKept(){
         const auto at=snapshot_.value("seen_at").toInteger();const bool counted=snapshot_.contains("active_lease_count")||snapshot_.contains("ticket_count_minimum");
         summary_->setFacts((counted?QString(partialTickets()?"At least %1 tickets on the network":"%1 tickets on the network").arg(totalTickets()):QString("Last tickets known"))+QString::fromUtf8(" \u00b7 updating"),{},
-            at>0?QString("Last tickets known, as of %1.").arg(leaseDateText(at,leaseLocalZone())):QString{});
+            at>0?QString("Last tickets known, as of %1.").arg(dateText(at,localZone())):QString{});
     }
     // The rows on the screen are older than the last reading: said until one succeeds. A number looked up keeps its own words.
     bool stale_{};int failedReads_{};QString staleWhy_;

@@ -3,11 +3,12 @@
 #include <QTimeZone>
 #include <QJsonObject>
 #include <QPair>
+#include "ui/date_text.h"
 namespace pgn::ui {
 inline QPair<QString,QString> auditAssignmentLeaseLine(const QJsonObject& job){
     if(job.value("deadline_clock")=="median_chain_time"&&job.value("deadline_time").isDouble()){
-        const auto until=QDateTime::fromSecsSinceEpoch(job.value("deadline_time").toInteger(),QTimeZone::utc()).toLocalTime();
-        return {"Assignment lease · chain time",until.isValid()?until.toString("yyyy-MM-dd HH:mm t"):QString("Unavailable")};
+        const auto until=job.value("deadline_time").toInteger(-1);
+        return {"Assignment lease · chain time",until>=0?localDateText(until):QString("Unavailable")};
     }
     return {"Assignment lease · legacy ledger height",job.value("deadline").isDouble()?QString::number(job.value("deadline").toInteger()):QString("Unavailable")};
 }

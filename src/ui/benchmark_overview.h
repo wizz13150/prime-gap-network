@@ -5,6 +5,7 @@
 // the measurements agree with each other. Real saved measurements only: nothing is estimated, nothing is
 // published.
 
+#include "ui/date_text.h"
 #include "mining/benchmark_hardware.h"
 #include "mining/benchmark_score.h"
 
@@ -71,7 +72,7 @@ inline QList<QStringList> benchmarkOverview(const QJsonArray& receipts)
             steadiness = QStringLiteral("Steady: measurements agree within ± %1 %").arg(spread, 0, 'f', 1);
         else
             steadiness = QStringLiteral("Varies by ± %1 %: close other applications, let the card cool, measure again").arg(spread, 0, 'f', 1);
-        const auto latest = points.back().at.isValid() ? points.back().at.toUTC().toString(QStringLiteral("yyyy-MM-dd HH:mm 'UTC'")) : QStringLiteral("unknown");
+        const auto latest = points.back().at.isValid() ? utcDateText(points.back().at.toSecsSinceEpoch()) : QStringLiteral("unknown");
         rows.append({names[it.key()].first, names[it.key()].second, QString::number(n), positionsPerSecondText(typical), steadiness, latest});
     }
     return rows;

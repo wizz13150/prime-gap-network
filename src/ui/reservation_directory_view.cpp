@@ -1,3 +1,4 @@
+#include "ui/date_text.h"
 #include "ui/reservation_directory_view.h"
 #include "booking/booking_model.h"
 #include "booking/decimal_range.h"
@@ -64,7 +65,7 @@ private:
  }
  void updateProgress(){const auto& runtime=model_->runtime();for(int i=0;i<visible_.size();++i){const auto& r=visible_[i];QString value="Not published";
    if(r.processed)value=r.local?"Source complete · not independently certified":"Declared complete · not independently certified";
-   else if(r.local&&r.start==runtime.start&&r.end==runtime.end&&!runtime.run.isEmpty())value=runtime.fraction?QString::number(*runtime.fraction*100,'f',5)+"% · "+runtime.observedUtc.toUTC().toString("HH:mm:ss.zzz 'UTC'"):"Awaiting progress";
+   else if(r.local&&r.start==runtime.start&&r.end==runtime.end&&!runtime.run.isEmpty())value=runtime.fraction?QString::number(*runtime.fraction*100,'f',5)+"% · "+utcDateText(runtime.observedUtc.toSecsSinceEpoch(),true):"Awaiting progress";
    else if(r.local)value="Not started";
    if(auto* cell=table_->item(i,4);cell&&cell->text()!=value)cell->setText(value);
   }}

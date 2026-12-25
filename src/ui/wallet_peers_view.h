@@ -1,4 +1,5 @@
 #pragma once
+#include "ui/date_text.h"
 #include "ui/wallet_style.h"
 #include "ui/loading_outline.h"
 #include "ui/peer_map_widget.h"
@@ -228,7 +229,7 @@ private:
    if(!weak||!error.isEmpty())return;QStringList lines;
    for(const auto& row:value.toArray()){
     const auto subnet=row.toObject().value("address").toString();const auto until=row.toObject().value("banned_until").toInteger();
-    if(!subnet.isEmpty())lines.append(QString("%1 until %2 &nbsp;<a href='%3' style='color:#69efc5'>Unblock</a>").arg(subnet.section('/',0,0).toHtmlEscaped(),QDateTime::fromSecsSinceEpoch(until).toLocalTime().toString("d MMM HH:mm"),subnet.toHtmlEscaped()));
+    if(!subnet.isEmpty())lines.append(QString("%1 until %2 &nbsp;<a href='%3' style='color:#69efc5'>Unblock</a>").arg(subnet.section('/',0,0).toHtmlEscaped(),localDateText(until),subnet.toHtmlEscaped()));
    }
    const auto more=lines.size()-6;auto text=lines.mid(0,6).join("<br>");if(more>0)text+=QString("<br>and %1 more").arg(more);
    weak->blocked_->setText(lines.isEmpty()?QString():"Refused by this node:<br>"+text);weak->blocked_->setVisible(!lines.isEmpty());
@@ -275,7 +276,7 @@ private:
   QString rows=row("Direction",f.inbound?"Inbound: it connected to this node":"Outbound: this node connected to it")+row("Connection",peerConnectionText(f))
    +row("Address",f.network.isEmpty()?f.address:f.address+" · "+f.network)
    +row("Latency",f.pingMs?peerLatencyText(*f.pingMs)+(f.bestPingMs?" · best "+peerLatencyText(*f.bestPingMs):QString()):QString("Not measured yet"))
-   +row("Connected",peerDurationText(t-f.connectedAt)+" · since "+QDateTime::fromSecsSinceEpoch(f.connectedAt,QTimeZone("UTC")).toString("yyyy-MM-dd HH:mm")+" UTC")
+   +row("Connected",peerDurationText(t-f.connectedAt)+" · since "+utcDateText(f.connectedAt))
    +row("Horizon",peerHorizonText(f))+row("Client",peerClientText(f)+(f.protocol>0?QString(" · protocol %1").arg(f.protocol):QString()));
   if(f.role!=PeerRole::LightMiner){
    QString chain=f.commonBlock>=0?QString(f.reached()>f.commonBlock?"Announces block %1":"Has block %1").arg(f.reached()):QString("Common height unknown");
