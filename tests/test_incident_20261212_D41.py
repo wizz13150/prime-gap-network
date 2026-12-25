@@ -99,7 +99,7 @@ class D41(unittest.TestCase):
 
     def new_gateway(self, *, late=False):
         # A new node learned the accepted batch before receiving A's signed report.
-        packet, = self.settlement.batches.placed_relayed(0, 1)
+        (_, packet), = self.settlement.batches.placement_page(0, 0, 1, False)
         roots = self.g.roots
         self.path = "file:m15-newgateway?mode=memory&cache=shared"
         self.db = sqlite3.connect(self.path)

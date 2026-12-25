@@ -648,7 +648,7 @@ class PlacedBatchTravelTest(Line):
         self.b.relay.publish_kinds()
         self.assertEqual(self.place(self.b, REQUEST_2), self.place(self.a, REQUEST_2))
         self.b.relay.publish_kinds()
-        self.assertEqual(len(batch.placed_relayed(0, 10)), 1)
+        self.assertEqual(len(batch.placement_page(0, 0, 10, False)), 1)
 
     def test_retry_rechecks_the_block_and_waits_for_core(self):
         kind = self.b.kind("placed-batch")

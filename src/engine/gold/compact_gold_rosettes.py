@@ -23,6 +23,7 @@ from horizon_gold_proof import canonical_hex, compact
 from horizon_gold_publications import Reader
 from light_gateway import CoreObservationError, HeadChanged, InvalidScope, _hash, _wire
 from relay_open_audits import SETTLE_DEPTH as _KEEP_DEPTH
+from self_reservations import reading
 
 # One new confirmation head per tip plus one older head to catch up after
 # downtime. Queue scheduling never determines eligibility or payment.
@@ -632,7 +633,7 @@ class CompactGoldRosettes:
         A node cut off for an hour archives the report before it sees that block: its owner is read there then."""
         from ticket_intent import _id, _script, _tagged_hash
         genesis, audited = self.gateway.genesis, {}
-        with closing(sqlite3.connect(self.database)) as db:
+        with reading(self.database) as db:
             archived = db.execute("SELECT 1 FROM sqlite_master WHERE name='expired_gold_reports'").fetchone()
             # In one row: a question a request keeps this thread waiting among busy ones (autonomous_rounds._staged).
             (rows,), = db.execute("""SELECT json_group_array(json_array(request_id,owner)) FROM (
@@ -720,7 +721,7 @@ class CompactGoldRosettes:
         if self._ripened == head:
             return
         genesis = self.gateway.genesis
-        with closing(sqlite3.connect(self.database)) as db:
+        with reading(self.database) as db:
             requests = [request for request, in db.execute(
                 """SELECT request FROM compact_gold_rosette_early WHERE genesis=?
                    GROUP BY request ORDER BY MIN(rowid)""", (genesis,))]
@@ -833,7 +834,7 @@ class CompactGoldRosettes:
         after = self._swept[1]
         if after is None:
             return False
-        with closing(sqlite3.connect(self.database)) as db:
+        with reading(self.database) as db:
             rows = db.execute("""SELECT rowid,gap,entry FROM compact_gold_rosette_claims NOT INDEXED
                                  WHERE genesis=? AND rowid>? ORDER BY rowid LIMIT ?""",
                               (genesis, after, _SWEEP)).fetchall()

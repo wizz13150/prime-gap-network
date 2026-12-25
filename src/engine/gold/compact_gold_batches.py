@@ -13,6 +13,7 @@ from gold_audit_proof import GoldReport, MAX_GOLD_CLAIM_HEX, MAX_REPORT_BATCH, R
 from gold_chain_rules import reserved_seconds, rules_for
 from horizon_gold_proof import canonical_hex
 from light_gateway import CoreObservationError, InvalidScope, _hash, _uint, _wire
+from self_reservations import reading
 
 
 MAX_CACHED_SETTLED = 65_536
@@ -149,6 +150,9 @@ class CompactGoldBatches:
             db.execute("""CREATE TABLE IF NOT EXISTS compact_gold_placed_batches (
                 genesis TEXT NOT NULL, block TEXT NOT NULL, height INTEGER NOT NULL, piece BLOB NOT NULL,
                 PRIMARY KEY(genesis,block))""")
+            # The recent ones are listed every 2 s (placement_page): without it every piece ever kept was walked.
+            db.execute("""CREATE INDEX IF NOT EXISTS compact_gold_placed_height
+                ON compact_gold_placed_batches(genesis,height)""")
             # The same for a batch too large for one piece, received as slices (relay_gold.PlacedChunkKind),
             # one row per slice: first is the position of its first report in the batch.
             db.execute("""CREATE TABLE IF NOT EXISTS compact_gold_placed_chunks (
@@ -335,7 +339,7 @@ class CompactGoldBatches:
         lease, signature, historic path blob or unbounded set of reports.
         """
         genesis = self.gateway.genesis
-        with closing(sqlite3.connect(self.database, timeout=.2)) as db:
+        with reading(self.database, timeout=.2) as db:
             if root is None:
                 # The producer and previously received pieces have their own publishers.
                 return db.execute("""SELECT 1 FROM compact_gold_report_places p
@@ -354,7 +358,7 @@ class CompactGoldBatches:
     def own_placements(self, floor, after, scan):
         """One bounded page of accepted batch descriptors. The stored positions are dense from zero."""
         try:
-            with closing(sqlite3.connect(self.database, timeout=.2)) as db:
+            with reading(self.database, timeout=.2) as db:
                 return db.execute("""SELECT b.rowid,b.block,b.parent,b.winner,b.root,
                                      (SELECT position+1 FROM compact_gold_batch_members m
                                       WHERE m.genesis=b.genesis AND m.parent=b.parent AND m.winner=b.winner
@@ -459,7 +463,8 @@ class CompactGoldBatches:
                         self._index_piece(db, g.genesis, block, -1, rows, piece)
                     db.execute("""DELETE FROM compact_gold_placed_batches WHERE genesis=? AND rowid NOT IN
                                   (SELECT rowid FROM compact_gold_placed_batches WHERE genesis=?
-                                   ORDER BY height DESC LIMIT ?)""", (g.genesis, g.genesis, self.MAX_PLACED_BATCHES))
+                                   ORDER BY height DESC,rowid DESC LIMIT ?)""",
+                               (g.genesis, g.genesis, self.MAX_PLACED_BATCHES))
                 else:
                     added = db.execute("INSERT OR IGNORE INTO compact_gold_placed_chunks VALUES (?,?,?,?,?)",
                                (g.genesis, block, first, height, bytes(piece)))
@@ -482,21 +487,11 @@ class CompactGoldBatches:
                           (genesis, block, first)).lastrowid
         db.executemany("INSERT INTO compact_gold_cover_members VALUES (?,?)", ((slot, r[0]) for r in rows))
 
-    def placed_relayed(self, floor, limit):
-        """The placed-batch pieces received from neighbours, from height floor on, newest first."""
-        try:
-            with closing(sqlite3.connect(self.database, timeout=.2)) as db:
-                rows = db.execute("""SELECT piece FROM compact_gold_placed_batches WHERE genesis=? AND height>=?
-                                     ORDER BY height DESC LIMIT ?""", (self.gateway.genesis, floor, limit)).fetchall()
-        except sqlite3.Error as error:
-            raise CoreObservationError("Gold report batch unavailable") from error
-        return [bytes(piece) for (piece,) in rows]
-
     def placement_page(self, floor, after, limit, chunks):
         """Cyclic page of received pieces. Sort row ids only, without sorting the blobs."""
         table = "compact_gold_placed_chunks" if chunks else "compact_gold_placed_batches"
         try:
-            with closing(sqlite3.connect(self.database, timeout=.2)) as db:
+            with reading(self.database, timeout=.2) as db:
                 return db.execute(f"""SELECT p.rowid,p.piece FROM {table} p JOIN
                     (SELECT rowid AS id FROM {table} WHERE genesis=? AND height>=?
                      ORDER BY rowid<=?,rowid LIMIT ?) page ON p.rowid=page.id
@@ -927,7 +922,7 @@ class CompactGoldBatches:
     def relayed(self, head_hash):
         """[(winner, root, members)] of the relayed batches kept for head_hash."""
         try:
-            with closing(sqlite3.connect(self.database, timeout=.2)) as db:
+            with reading(self.database, timeout=.2) as db:
                 rows = db.execute("""SELECT winner,root,members FROM compact_gold_relayed_batches
                                      WHERE genesis=? AND parent=?""", (self.gateway.genesis,head_hash)).fetchall()
         except sqlite3.Error as error:

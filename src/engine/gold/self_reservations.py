@@ -31,7 +31,7 @@ Rules (plan-81/ETAPE3-SANS-EMETTEUR.md, section 2):
 
 from base64 import b64decode, b64encode
 from binascii import Error as Base64Error
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from hashlib import sha256
 import json
@@ -39,7 +39,9 @@ import re
 from secrets import SystemRandom, token_hex
 import sqlite3
 import struct
+from threading import local
 from time import monotonic, time
+from weakref import WeakSet
 
 from gold_chain_rules import ONE_HOUR, reserved_seconds, reserved_seconds_until, rules_for
 from gold_ticket_plan import read_compact
@@ -296,6 +298,71 @@ class PlaceHeld(Exception):
 _DRAW_TAKEN = object()
 
 
+_KEPT = local()  # .open: this thread's connections, {(path, timeout): _Reader}, while it runs under kept_reads()
+
+
+class _Reader:
+    """One connection that only reads. A cursor still alive when its reading ends is closed with it: left half read, it
+    would hold the snapshot of its first row, and every later turn of the thread would read that old state."""
+
+    def __init__(self, path, timeout):
+        self.db, self.cursors = sqlite3.connect(path, timeout=timeout), WeakSet()
+
+    def execute(self, *query):
+        cursor = self.db.execute(*query)
+        self.cursors.add(cursor)
+        return cursor
+
+    def rest(self):
+        """Between two readings. False: something was begun here, this connection is not kept."""
+        for cursor in list(self.cursors):
+            cursor.close()
+        return not self.db.in_transaction
+
+    def close(self):
+        self.db.close()
+
+
+@contextmanager
+def kept_reads():
+    """Around the life of a thread that reads the node's database every second or two: reading() keeps its connections.
+    A new connection reads and parses the whole schema (about 60 tables, 5 ms each time) before its first row: the
+    sweep of the relay opened a dozen every 2 s, for as long as the node runs (ALEX, 24 Dec 2026)."""
+    _KEPT.open = {}
+    try:
+        yield
+    finally:
+        held, _KEPT.open = _KEPT.open, None
+        for db in held.values():
+            db.close()
+
+
+@contextmanager
+def reading(path, timeout=5.0):
+    """A connection to read with, never to write: closed after use, or this thread's own under kept_reads(). Between two
+    readings a kept one holds no cursor, so no lock and no snapshot: each reading sees all that was written before it,
+    exactly as through a new connection. One that failed is never used again. In both cases a cursor taken out of the
+    reading raises sqlite3.ProgrammingError."""
+    held, key = getattr(_KEPT, "open", None), (str(path), timeout)
+    if held is None or key[0] == ":memory:":
+        with closing(sqlite3.connect(path, timeout=timeout)) as db:
+            yield db
+        return
+    db = held.pop(key, None)  # taken while in use: a nested reading opens its own
+    if db is None:
+        db = _Reader(path, timeout)
+    try:
+        yield db
+        rested = db.rest()
+    except BaseException:
+        db.close()
+        raise
+    if key in held or not rested:
+        db.close()
+    else:
+        held[key] = db
+
+
 def _at_once(db, columns, rest, args):
     """The rows of `SELECT columns` + rest, read as one row. sqlite3 gives the interpreter away at each row and takes it
     back only after the threads that compute: a node read the leases of its hour for seconds at each reservation, after
@@ -420,7 +487,7 @@ class SelfReservations:
     def live(self, now=None):
         """The winning live reservation of each range."""
         now = self._now(now)
-        with closing(sqlite3.connect(self.path)) as db:
+        with reading(self.path) as db:
             return self._view(db, self._rows(db, now), now)[0]
 
     def lost(self, piece, now=None):
@@ -728,7 +795,7 @@ class SelfReservations:
     def ended(self, now=None):
         """The lease ends kept here whose lease is not over yet: what this node announces."""
         now = self._now(now)
-        with closing(sqlite3.connect(self.path)) as db:
+        with reading(self.path) as db:
             rows = _at_once(db, "owner,range,request,deadline,generation,lease_signature,report,signature",
                             " FROM ended_self_leases WHERE genesis=? AND deadline>?", (self.genesis, now))
         rows.sort(key=lambda row: row[3])

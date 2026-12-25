@@ -17,6 +17,6 @@ class BusyDatabase(Dialogue):
         self.assertIsNone(self.a.batches.report_place(r.request, f.OWNER, 77))
         self.assertEqual(kind.pieces(), [data])
         self.assertEqual(kind.pieces(), [data])
-        self.assertEqual(len(self.a.batches.placed_relayed(0, 10)), 1)
+        self.assertEqual(len(self.a.batches.placement_page(0, 0, 10, False)), 1)
         self.start([r], 78)
         self.finish({subject(r, False)}, peer=self.a)
