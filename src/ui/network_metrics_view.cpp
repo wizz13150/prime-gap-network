@@ -2,6 +2,7 @@
 #include "ui/render/time_zone_switch.h"
 #include "ui/network_metrics_view.h"
 #include "ui/loading_outline.h"
+#include "ui/refresh_button.h"
 #include "ui/network_metrics_caption.h"
 #include "ui/rational_formats.h"
 #include "ui/network_series_chart.h"
@@ -225,8 +226,9 @@ public:
         chart_->zoomChanged=[reset](bool zoomed){reset->setEnabled(zoomed);};
         row->addWidget(reset);
 
-        auto* again=new ChartChip("Refresh",false);
+        auto* again=new QPushButton("Refresh");
         again->setObjectName("pgn-wallet-network-chart-refresh");
+        dressRefreshButton(again);
         again->setToolTip("Read the network power and the difficulty again now.");
         // The first reading, a period just chosen and the one asked for are told; the silent refresh is not.
         connect(again,&QPushButton::clicked,this,[this]{asked_=true;if(hub_)hub_->refresh();});

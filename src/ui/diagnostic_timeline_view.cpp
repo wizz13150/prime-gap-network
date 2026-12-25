@@ -1,5 +1,6 @@
 #include "ui/diagnostic_timeline_view.h"
 #include "ui/loading_outline.h"
+#include "ui/refresh_button.h"
 #include "ui/empty_hint.h"
 #include "ui/panel_style.h"
 #include "ui/screen_motion.h"
@@ -283,6 +284,7 @@ public:
             filter->addItem(pgn::diagnostics::checkGroupName(group), int(group));
         refreshButton = new QPushButton("Refresh");
         refreshButton->setObjectName("pgn-timeline-refresh");
+        dressRefreshButton(refreshButton);
         search = new QLineEdit;
         search->setObjectName("pgn-timeline-search");
         search->setPlaceholderText("Find an event");

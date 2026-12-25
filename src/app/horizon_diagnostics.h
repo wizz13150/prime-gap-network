@@ -119,7 +119,7 @@ public:
             if (!wait.isEmpty()) recorder_->record("interface_wait", wait);
         });
         answers->start(int(answersMs));
-        if (sources_.timeline) ui::setDiagnosticTimelineRefresh(sources_.timeline, [this] { runTimeline(); });
+        if (sources_.timeline) ui::setDiagnosticTimelineRefresh(sources_.timeline, [this] { runTimeline(true); });
         if (sources_.doctor) ui::setDiagnosticDoctorCallbacks(sources_.doctor, [this] { runDoctor(); }, [this] { copyReport(); });
         ui::setDiagnosticReport(sources_.view, [this](const QJsonObject& capture, const QByteArray& archive, const QString& error,
                                                      ui::DiagnosticReportDone done) { report(capture, archive, error, std::move(done)); });
@@ -231,9 +231,15 @@ private:
             nextCheck_ = elapsed + 15000;
             runDoctor();
         }
-        if (sources_.timeline && sources_.timeline->isVisible() && elapsed >= nextTimeline_) {
-            nextTimeline_ = elapsed + 30000;
-            runTimeline();
+        // The Timeline page is live: it reads again as soon as an event was written, three seconds apart at the least,
+        // and after half a minute without one, so that its "now" moves.
+        if (recorder_ && sources_.timeline && sources_.timeline->isVisible() && elapsed >= nextTimeline_) {
+            const auto written = recorder_->status()["recorded"].toInteger();
+            if (written != timelineRead_ || elapsed >= nextTimeline_ + 27000) {
+                nextTimeline_ = elapsed + 3000;
+                timelineRead_ = written;
+                runTimeline(false);
+            }
         }
         if (elapsed >= nextLook_ && !looking_) {
             nextLook_ = elapsed + 60000;
@@ -363,11 +369,12 @@ private:
     }
 
     // Step 4: the events of the last day, newest first, and the three tracks; read off the interface thread.
-    void runTimeline()
+    // `asked`: by the person. The silent reading does not animate the Refresh button.
+    void runTimeline(bool asked)
     {
         if (!recorder_ || !sources_.timeline || reading_) return;
         reading_ = true;
-        sources_.timeline->setProperty("pgn_reading", true);
+        sources_.timeline->setProperty("pgn_reading", asked || !timelineShown_);
         const auto now = QDateTime::currentMSecsSinceEpoch();
         using Read = QPair<QList<diagnostics::TimelineEntry>, diagnostics::TimelineTracks>;
         auto* watcher = new QFutureWatcher<Read>(sources_.timeline);
@@ -375,6 +382,7 @@ private:
             watcher->deleteLater();
             reading_ = false;
             sources_.timeline->setProperty("pgn_reading", false);
+            timelineShown_ = true;
             const auto read = watcher->result();
             ui::presentDiagnosticTimeline(sources_.timeline, read.first, read.second, now);
         });
@@ -511,7 +519,8 @@ private:
     diagnostics::NodeProbe* probe_ = nullptr;
     diagnostics::ClockWatch clocks_{intervalMs};
     diagnostics::InterfaceWaits waits_{answersMs};
-    qint64 nextProbe_ = 0, nextLook_ = 0, nextCheck_ = 0, nextTimeline_ = 0, freeBytes_ = -1;
+    qint64 nextProbe_ = 0, nextLook_ = 0, nextCheck_ = 0, nextTimeline_ = 0, timelineRead_ = -1, freeBytes_ = -1;
+    bool timelineShown_ = false;
     bool probing_ = false, looking_ = false, checking_ = false, reading_ = false;
     struct DoctorRun {
         QList<diagnostics::Check> checks;
