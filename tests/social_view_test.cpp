@@ -2,11 +2,13 @@
 #include <QThread>
 #include <functional>
 #include "ui/social_view.h"
+#include "ui/social_channel_delegate.h"
 #include "ui/quadrigantium_rosette.h"
 #include "ui/render/horizon_workspace_style.h"
 #include "ui/render/horizon_primary_navigation.h"
 #include "qt_offscreen_fixture.h"
 #include <QApplication>
+#include <QBuffer>
 #include <cmath>
 #include <QComboBox>
 #include <QFile>
@@ -28,6 +30,7 @@
 #include <QVBoxLayout>
 #include <QStackedWidget>
 #include <QScrollArea>
+#include <QSettings>
 #include <iostream>
 #include <stdexcept>
 #include "social_v4_checks.h"
@@ -108,10 +111,86 @@ static social::Snapshot previewData(const social::ReadRequest& request){
 
     return s;
 }
+static void checkMeritThreads(QApplication& app,const QString& path){
+    QStringList rooms;
+    const auto now=QDateTime::currentSecsSinceEpoch();
+    const QString miner="0014"+QString(40,'a');
+    QImage fixture(96,96,QImage::Format_RGB32);
+    fixture.fill(QColor("#c67953"));
+    QByteArray jpeg;
+    QBuffer image(&jpeg);
+    check(image.open(QIODevice::WriteOnly)&&fixture.save(&image,"JPEG"),"No synthetic Gold portrait");
+    const auto faces=std::make_shared<const QHash<QString,social::Face>>(QHash<QString,social::Face>{{miner,{now*1000,jpeg}}});
+    social::Services service;
+    service.read=[&](const social::ReadRequest& request,auto done){
+        auto data=snapshot(request);
+        if(request.section==social::Section::Chat){
+            rooms.append(request.channel);
+            data.channel=request.channel.isEmpty()?QStringLiteral("global"):request.channel;
+            data.channels=QVector<social::Channel>{{"global","general","Conversation"},{"records-golds","merit-records","Chain records",0,"On the chain"}};
+            data.entries={entry("network-message",{})};
+            data.faces=faces;
+        }
+        done(data,{});
+    };
+    const auto today=social::leaderboardWindowStart(social::Window::Day,now);
+    auto gold=[today,miner](int height,double merit,double best){
+        social::ChainGold row;
+        row.height=height;row.block=QString(64,height==1?'a':height==2?'b':'c');row.time=today;
+        row.owner=miner;row.merit=merit;row.best=best;row.gap=1500;row.judged=true;
+        return row;
+    };
+    QSettings().setValue("social/meritRecordsExpanded",true);
+    ui::SocialView view(path,service);
+    view.resize(1050,680);
+    view.show();view.setIdentity(A());view.refresh();
+    app.processEvents();
+    auto* rail=find<QListWidget>(view,"pgn-social-chat-channels");
+    check(rail->count()==5,"Records must keep one network room and three local threads");
+    auto* parent=rail->item(1);
+    auto* day=rail->item(4);
+    auto* overview=find<QWidget>(view,"pgn-social-merit-overview");
+    auto* title=find<QLabel>(view,"pgn-social-global-channel");
+    const auto activate=[&](QListWidgetItem* item){rail->setCurrentItem(item);rail->itemActivated(item);app.processEvents();};
+    QVector<social::ChainGold> canonical{gold(1,30,-1),gold(2,31,30)};
+    view.setChainGolds(canonical);
+    check(day->data(ui::ChannelUnreadRole).toInt()==0,"First index read must not create unread records");
+    activate(parent);
+    check(overview->isVisible(),"Activating the parent shows the three holders");
+    const auto before=rooms.size();
+    find<QPushButton>(view,"pgn-social-merit-open-2")->click();
+    check(rail->currentItem()==day&&title->text().endsWith("Today")&&!overview->isVisible(),"Parent button opens the Today thread");
+    const auto* bounds=find<QLabel>(view,"pgn-social-merit-interval");
+    check(bounds->isVisible()&&!bounds->text().isEmpty(),"The day's UTC boundaries are visible in local time");
+    check(rooms.size()==before,"A local thread must not issue another room read");
+    canonical<<gold(3,32,31);
+    view.setChainGolds(canonical);
+    check(day->data(ui::ChannelUnreadRole).toInt()==0&&rail->item(2)->data(ui::ChannelUnreadRole).toInt()==1,
+          "A fresh record is read in the open thread only");
+    canonical.removeLast();
+    view.setChainGolds(canonical);
+    check(rail->item(2)->data(ui::ChannelUnreadRole).toInt()==0,"A reorganisation clears orphan unread records");
+    rail->setFocus();
+    key(rail,Qt::Key_Left);app.processEvents();
+    check(day->isHidden()&&overview->isVisible()&&!QSettings().value("social/meritRecordsExpanded").toBool(),
+          "Left arrow collapses records, selects the parent and stores the choice");
+    key(rail,Qt::Key_Right);app.processEvents();
+    check(!day->isHidden(),"Right arrow expands the record threads");
+    const auto capture=qEnvironmentVariable("PGN_SOL12_CAPTURES");
+    if(!capture.isEmpty()){
+        check(QDir().mkpath(capture),"Could not create the capture directory");
+        check(view.grab().save(capture+"/merit-overview.png"),"Could not capture records overview");
+        activate(day);
+        check(view.grab().save(capture+"/merit-today.png"),"Could not capture Today");
+    }
+}
 int main(int argc,char** argv){
  try{
     if(qEnvironmentVariableIsEmpty("PGN_SOCIAL_NATIVE_TEST")&&!test::prepareOffscreen())return 2;QApplication app(argc,argv);app.setFont(QFont("Segoe UI",10));
     QTemporaryDir temp;check(temp.isValid(),"No temporary draft directory");
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat,QSettings::UserScope,temp.path()+"/settings");
+    checkMeritThreads(app,temp.path()+"/merit/drafts.json");
     test::v4::run(app,temp.path()+"/v4-contract");
     test::chat::run(temp.path()+"/send-contract/drafts.json");
     test::utc::run(app,temp.path()+"/utc-contract/drafts.json");

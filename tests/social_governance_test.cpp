@@ -326,6 +326,35 @@ static void twoOwnersOutOfThree(){
 }
 // Profile pictures: who may take one down, and what is hidden.
 static void profilePictures(){
+    const QString otherAdmin=member('6');
+    const QVector<Event> rankGrants{by(Alex,10,{ops::grant(Bob,"moderator"),ops::grant(Carl,"moderator"),
+        ops::grant(Ann,"administrator"),ops::grant(otherAdmin,"administrator")})};
+    const std::array<QString,4> actors{Eve,Bob,Ann,Alex};
+    const std::array<QString,4> targets{Dave,Carl,otherAdmin,Robert};
+    for(size_t actor=0;actor<actors.size();++actor){
+        for(size_t target=0;target<targets.size();++target){
+            auto history=rankGrants;
+            const auto removal=by(actors[actor],20,{ops::removeFace(targets[target],18)});
+            history<<removal;
+            const auto state=resolve(history,Owners);
+            need(state.faceShown(targets[target],18)==(actor<=target),"existing portrait rule for the 16 actor/target rank pairs");
+            need(state.faceShown(targets[target],19),"a later portrait is visible for every rank pair");
+        }
+    }
+    {
+        const auto removal=by(Bob,30,{ops::removeFace(Eve,25)});
+        const auto crossed=by(Eve,29,{ops::removeFace(Bob,25)});
+        const auto revokedBefore=by(Alex,20,{ops::revoke(Bob,"moderator")});
+        auto replay=rankGrants;
+        replay<<removal<<crossed<<removal;
+        const auto state=resolve(replay,Owners);
+        std::reverse(replay.begin(),replay.end());
+        const auto restarted=resolve(replay,Owners);
+        need(!state.faceShown(Eve,25)&&state.faceShown(Bob,25),"only the authorized crossed removal is applied");
+        need(restarted.faceless==state.faceless&&restarted.faceShown(Eve,26),"replay and reconstruction agree and permit a later portrait");
+        replay<<revokedBefore;
+        need(resolve(replay,Owners).faceShown(Eve,25),"a role lost before removal cannot authorize it");
+    }
     QVector<Event> log{by(Alex,10,{ops::grant(Bob,"moderator"),ops::grant(Carl,"moderator")})};auto s=resolve(log,Owners);
     need(s.faceShown(Eve,100)&&s.faceShown(Alex,100),"a profile picture is hidden though nobody decided so");
     need(refusal(s,Bob,ops::removeFace(Eve,50),50).isEmpty(),"a moderator cannot take down a member's picture");

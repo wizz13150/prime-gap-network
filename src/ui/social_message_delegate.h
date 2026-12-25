@@ -237,7 +237,13 @@ public:
         // Under it, the fact in its colour, then the block and the time.
         const int line=card.top()+34;int at=left;
         QFont title=face(10,QFont::Bold);title.setLetterSpacing(QFont::AbsoluteSpacing,.5);painter->setFont(title);
-        {const QString words=record?QStringLiteral("ALL-TIME RECORD"):message.cardTitle.toUpper().trimmed();  // the only records kept
+        {
+         QString words=message.cardTitle.toUpper().trimmed();
+         if(record)switch(message.recordWindow){
+             case social::Window::Day:words="DAILY RECORD";break;
+             case social::Window::Week:words="WEEKLY RECORD";break;
+             default:words="ALL-TIME RECORD";break;
+         }
          const auto shown=painter->fontMetrics().elidedText(words,Qt::ElideRight,qMax(20,width-14));const int pill=painter->fontMetrics().horizontalAdvance(shown)+14;
          painter->setPen(Qt::NoPen);painter->setBrush(tint(edge,38));painter->drawRoundedRect(QRectF(at,line,pill,18),9,9);
          painter->setPen(edge);painter->drawText(QRect(at,line,pill,18),Qt::AlignCenter,shown);at+=pill+9;}

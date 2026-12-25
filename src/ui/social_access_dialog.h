@@ -44,6 +44,7 @@ private:
     // Members
     QListWidget *members_{},*memberRoles_{};QLineEdit *memberSearch_{},*addMember_{},*banReason_{};QPushButton *addMemberButton_{},*copyMember_{},*applyRoles_{},*timeout_{},*endTimeout_{},*ban_{},*unban_{};
     QComboBox* timeoutFor_{};QLabel *memberName_{},*memberId_{},*memberState_{},*memberNote_{};QWidget* memberCard_{};SocialFaceBadge* memberFace_{};
+    QPushButton* removePortrait_{};
     QString member_;bool memberRolesDirty_{};
     // Channels
     QListWidget *rooms_{},*writers_{},*reactors_{};QPushButton *newRoom_{},*newCategory_{},*roomUp_{},*roomDown_{},*saveRoom_{},*deleteRoom_{};

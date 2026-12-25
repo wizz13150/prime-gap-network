@@ -17,7 +17,7 @@ inline const QVector<Channel>& shippedChannels(){
         {"lounge","lounge","Everything else"},
         // What the chain tells, apart and last: the Golds no longer bury the records (Alex, 20 Dec 2026). The
         // records keep the id both shared until then, so what was written there stays.
-        {"records-golds","merit-records","All-time merit records, told by the chain",0,"On the chain"},
+        {"records-golds","merit-records","Gold merit records from the chain: All time, This week and Today",0,"On the chain"},
         {"golds","golds","Every Gold found, told by the chain",0,"On the chain"},
     };
     return list;

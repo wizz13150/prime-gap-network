@@ -118,13 +118,15 @@ public:
                 painter.setPen(Qt::NoPen);painter.setBrush(item.ink);
                 if(item.fraction>0)painter.drawRoundedRect(item.rect,item.fraction,item.fraction);else painter.fillRect(item.rect,item.ink);
                 break;
-            case MinerProfileItem::Avatar:
+            case MinerProfileItem::Avatar:{
                 painter.setPen(item.fraction>0?QPen(color(Gold),2):Qt::NoPen);
                 painter.setBrush(avatar(item.subject));
                 painter.drawEllipse(item.rect.adjusted(1,1,-1,-1));
-                if(SocialDrawFace(&painter,item.rect.adjusted(2,2,-2,-2),item.faceSubject))break;
+                const auto portrait=item.rect.adjusted(2,2,-2,-2);
+                if(SocialDrawFace(&painter,portrait,item.faceSubject)||SocialDrawFace(&painter,portrait,item.subject))break;
                 painter.setPen(item.ink);painter.drawText(item.rect,item.align,item.text);
                 break;
+            }
             case MinerProfileItem::Rosette:
                 (item.rosette?gapRosetteIcon(tiers[item.rosette-1],false):quadrigantiumRosetteIcon()).paint(&painter,item.rect);
                 break;

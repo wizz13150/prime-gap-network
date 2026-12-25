@@ -11,7 +11,7 @@ add_test(NAME social-view COMMAND pgn-social-view-test)
 set_tests_properties(social-view PROPERTIES TIMEOUT 120 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
 # Offscreen Social tests, buildable without the application or a node.
-foreach(unit social-faces social-profile-picture social-display-stability)
+foreach(unit social-faces social-profile-picture social-display-stability social-merit-records social-governance)
     string(REPLACE "-" "_" source "${unit}")
     add_executable(pgn-${unit}-test ../${source}_test.cpp)
     target_include_directories(pgn-${unit}-test PRIVATE ../../src)
@@ -20,3 +20,4 @@ foreach(unit social-faces social-profile-picture social-display-stability)
     add_test(NAME ${unit} COMMAND pgn-${unit}-test)
     set_tests_properties(${unit} PROPERTIES TIMEOUT 30 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endforeach()
+set_tests_properties(social-governance PROPERTIES TIMEOUT 180)

@@ -8,6 +8,8 @@ namespace pgn::ui {
 constexpr int ChannelUnreadRole=Qt::UserRole+70;
 constexpr int ChannelNameRole=Qt::UserRole+71;
 constexpr int ChannelCategoryRole=Qt::UserRole+72;   // on the first channel of a group: its title, drawn above it
+constexpr int ChannelRecordWindowRole=Qt::UserRole+73;
+constexpr int ChannelRecordFoldRole=Qt::UserRole+74;
 constexpr int ChannelCategoryHeight=38;
 inline QString SocialUnreadLabel(int unread){return unread>99?QStringLiteral("99+"):QString::number(unread);}
 // One channel in the rail: "#", its name, and how many messages wait there.
@@ -38,12 +40,26 @@ public:
         if(unread>0&&!selected){painter->setPen(Qt::NoPen);painter->setBrush(D::color(D::Accent));painter->drawRoundedRect(QRect(option.rect.left(),row.center().y()-5,3,11),1.5,1.5);}
         QFont font=option.font;font.setPixelSize(14);font.setWeight(unread>0||selected?QFont::DemiBold:QFont::Normal);painter->setFont(font);
         const QFontMetrics metrics(font);
-        painter->setPen(D::color(D::TextFaint));painter->drawText(QRect(row.left()+9,row.top(),16,row.height()),Qt::AlignVCenter|Qt::AlignLeft,"#");
+        painter->setPen(D::color(D::TextFaint));
+        const bool child=index.data(ChannelRecordWindowRole).isValid();
+        const auto fold=index.data(ChannelRecordFoldRole);
+        if(child){
+            const int x=row.left()+17,y=row.center().y();
+            painter->drawLine(x,option.rect.top(),x,index.data(ChannelRecordWindowRole).toInt()==2?y:option.rect.bottom());
+            painter->drawLine(x,y,x+8,y);
+        }else if(fold.isValid()){
+            const QPoint center(row.left()+14,row.center().y());
+            QPolygon chevron;
+            if(fold.toBool())chevron<<center+QPoint(-4,-2)<<center+QPoint(0,2)<<center+QPoint(4,-2);
+            else chevron<<center+QPoint(-2,-4)<<center+QPoint(2,0)<<center+QPoint(-2,4);
+            painter->drawPolyline(chevron);
+        }else painter->drawText(QRect(row.left()+9,row.top(),16,row.height()),Qt::AlignVCenter|Qt::AlignLeft,"#");
         QFont small=option.font;small.setPixelSize(11);small.setWeight(QFont::Bold);const QFontMetrics smallMetrics(small);
         const QRect badge=badgeRect(row,smallMetrics,unread);
         const int right=badge.isValid()?badge.left()-6:row.right()-8;
         painter->setPen(D::color(selected||unread>0?D::Text:hover?D::TextSoft:D::TextMuted));
-        const QRect nameRect(row.left()+27,row.top(),qMax(0,right-row.left()-27),row.height());
+        const int indent=child?32:27;
+        const QRect nameRect(row.left()+indent,row.top(),qMax(0,right-row.left()-indent),row.height());
         painter->drawText(nameRect,Qt::AlignVCenter|Qt::AlignLeft,metrics.elidedText(index.data(ChannelNameRole).toString(),Qt::ElideRight,nameRect.width()));
         if(badge.isValid()){painter->setPen(Qt::NoPen);painter->setBrush(D::color(D::Accent));painter->drawRoundedRect(badge,9.5,9.5);
             painter->setFont(small);painter->setPen(D::color(D::Deep));painter->drawText(badge,Qt::AlignCenter,SocialUnreadLabel(unread));}
