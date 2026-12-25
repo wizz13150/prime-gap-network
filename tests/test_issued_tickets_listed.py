@@ -175,8 +175,8 @@ class OwnReservation(unittest.TestCase):
         return gateway
 
     @staticmethod
-    def piece(request, owner, number, issued):
-        return SimpleNamespace(request=request, owner=owner, range=number, issued=issued)
+    def piece(request, owner, number, issued, worker=0):
+        return SimpleNamespace(request=request, owner=owner, range=number, issued=issued, worker=worker)
 
     def page(self, gateway, **extra):
         return gateway.work_view({"head_hash": "b" * 64, "kind": "tickets", "offset": 0, "limit": 20, **extra})
@@ -316,6 +316,14 @@ class OwnReservation(unittest.TestCase):
                          ("197", "2060", "2070", "assigned"))
         self.assertEqual((lease["issued_time"], lease["deadline_time"]), (START, START + HOUR))
         self.assertEqual(state["active_lease_count"], 1)
+
+    def test_each_ticket_names_the_card_that_holds_it(self):
+        """Alex, 25 Dec 2026: two cards at work, each with its next ticket (its number plus 32), and tab 02 showed one
+        ticket searching. The page names the card, as signed in each reservation."""
+        held = [self.piece("1" * 64, OWNER, 196, START, 33), self.piece("2" * 64, OWNER, 197, START + 60, 32),
+                self.piece("3" * 64, OWNER, 198, START + 120, 0), self.piece("4" * 64, OWNER, 199, START + 180, 1)]
+        leases = self.page(self.gateway(held))["view"]["state"]["leases"]
+        self.assertEqual({lease["request"][0]: lease["worker"] for lease in leases}, {"1": 33, "2": 32, "3": 0, "4": 1})
 
     def test_a_reported_ticket_is_listed_once(self):
         mine = self.piece("1" * 64, OWNER, 196, START)

@@ -1034,7 +1034,7 @@ class PlannedWorkGateway(LightGateway):
         """Bind adjacent pages to the same live prefix. The head covers the settled suffix."""
         import json
         prefix = (
-            [(key, owner, number, issued) for key, owner, number, issued in assigned],
+            [tuple(row) for row in assigned],
             [(r.request, r.owner, r.identity.hex()) for _, _, r, _ in pending],
             [(row["request"], row["miner_script"], row["report_root"], row.get("state"),
               row.get("reported_time")) for row, _, _ in claims],
@@ -1390,7 +1390,8 @@ class PlannedWorkGateway(LightGateway):
         """Live winning reservations learned locally or from peers, without a known report.
 
         Robert, 11 Dec 2026: a miner that had not found a Gold yet saw none of its tickets, because the page
-        listed only an issuer's tickets. Each row is (request, owner, range, issue time), as live_unreported.
+        listed only an issuer's tickets. Each row is (request, owner, range, issue time), as live_unreported, then the
+        number of the card, signed in the reservation (Alex, 25 Dec 2026: a second card of a miner read "Reserved").
         """
         assignments = self.ticket_assignments
         if not rules_for(self.genesis).self_reservation or assignments is None:
@@ -1417,18 +1418,18 @@ class PlannedWorkGateway(LightGateway):
             included = placed(pieces, head["head_height"]) if placed and head is not None else set()
         except (AttributeError, sqlite3.Error, CoreRpcError, CoreObservationError):
             return []
-        return sorted(((p.request, p.owner, p.range, p.issued) for p in pieces if p.request not in included),
+        return sorted(((p.request, p.owner, p.range, p.issued, p.worker) for p in pieces if p.request not in included),
                       key=lambda row: (-row[3], row[0], row[1]))
 
     def _time_own_reservations(self, view, rows):
-        """The hour of an own reservation is signed in it: its issue, and E. Nothing moves it."""
-        hours = {(request, owner): issued for request, owner, _, issued in rows}
+        """The hour of an own reservation is signed in it: its issue, and E. Nothing moves it. So is its card."""
+        signed = {(request, owner): (issued, worker) for request, owner, _, issued, worker in rows}
         for lease in view["state"].get("leases", ()):
             if lease.get("state") != "assigned" or lease.get("source") != "gateway_pending":
                 continue
-            issued = hours.get((lease.get("request"), lease.get("miner_script")))
+            issued, worker = signed.get((lease.get("request"), lease.get("miner_script")), (None, None))
             if type(issued) is int and issued > 0:
-                lease.update(issued_time=issued, issued_time_source="issuer_wall", deadline_clock="issuer_time",
+                lease.update(worker=worker, issued_time=issued, issued_time_source="issuer_wall", deadline_clock="issuer_time",
                              deadline_time=issued + reserved_seconds(self.genesis, issued),
                              compute_deadline_source="issuer_hour")
 
@@ -1453,7 +1454,7 @@ class PlannedWorkGateway(LightGateway):
         if not rows:
             return
         leases = []
-        for request, owner, physical, _ in rows:
+        for request, owner, physical, *_ in rows:
             number = self._ticket_rules().ticket_number(physical)
             start, end = self._public_range(state, number)
             _wire(_hash(request) and start < end, "issued Gold ticket range")
