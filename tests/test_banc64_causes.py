@@ -17,6 +17,7 @@ import test_oui_du_responsable as yes
 import light_peer_client as peers  # noqa: E402
 from light_frames import LightPeers  # noqa: E402
 from light_gateway import HeadChanged  # noqa: E402
+from self_reservations import SelfReservation  # noqa: E402
 
 ar, m, once = yes.ar, yes.m, yes.once
 GENESIS = "23a5458ef0b8cfadbc7071db6de3a7c1c5aacb43d8c7f21c97c8ce2ae32c5be1"
@@ -117,6 +118,86 @@ class ASilentNode(unittest.TestCase):
                     self.assertEqual(answer, (200, {"accepted": True}))
                     self.assertIs(finder.home(), spare)
                     spare.ask.assert_called_once_with(route, payload, timeout=ANY)
+
+    def finder_with_spare(self):
+        finder = peers.FullNodeFinder(CHAIN, Mock())
+        home = finder._home = Mock(host="127.0.0.1", port=1)
+        spare = finder._spare = Mock(host="127.0.0.1", port=2)
+        home.closed.is_set.return_value = spare.closed.is_set.return_value = False
+        return finder, home, spare
+
+    def test_a_core_503_moves_a_status_read_to_the_spare(self):
+        finder, home, spare = self.finder_with_spare()
+        home.ask.return_value = 503, peers.error("core_observation_unavailable")
+        status = {"genesis": CHAIN, "ready": True, "light_door": True, "head_height": 17}
+        spare.ask.return_value = 200, status
+
+        self.assertEqual(finder.ask("/v1/status"), (200, status))
+        self.assertIs(finder.home(), spare)
+        home.ask.assert_called_once_with("/v1/status", None, timeout=ANY)
+        spare.ask.assert_called_once_with("/v1/status", None, timeout=ANY)
+
+    def test_an_uncertain_allocation_is_not_replayed_on_the_spare(self):
+        unavailable = (503, peers.error("core_observation_unavailable"))
+        for route in ("/v1/open-audit-work", "/v1/compact-audit-take"):
+            for failure in (unavailable, peers.NoWorkReply("response missing"), peers.PeerError("connection lost")):
+                with self.subTest(route=route, failure=failure):
+                    finder, home, spare = self.finder_with_spare()
+                    if isinstance(failure, Exception):
+                        home.ask.side_effect = failure
+                    else:
+                        home.ask.return_value = failure
+                    spare.ask.return_value = 200, {"accepted": True}
+                    payload = {"worker": 1}
+
+                    result = finder.ask(route, payload)
+
+                    home.ask.assert_called_once_with(route, payload, timeout=ANY)
+                    self.assertNotIn(route, [sent.args[0] for sent in spare.ask.call_args_list])
+                    self.assertEqual(result, unavailable)
+
+    def test_a_spare_cannot_refuse_the_first_relays_uncertain_deposit(self):
+        finder, home, spare = self.finder_with_spare()
+        unavailable = (503, peers.error("core_observation_unavailable"))
+        home.ask.return_value = unavailable
+        spare.ask.return_value = 200, {"reservation": {"kept": False, "refusal": "full"}}
+        payload = {"reservation": {"request": "ab" * 32}}
+
+        self.assertEqual(finder.ask("/v1/self-reservation", payload), unavailable)
+        home.ask.assert_called_once_with("/v1/self-reservation", payload, timeout=ANY)
+        spare.ask.assert_called_once_with("/v1/self-reservation", payload, timeout=ANY)
+
+    def test_only_a_self_reserved_report_is_replayed_after_a_core_503(self):
+        unavailable = (503, peers.error("core_observation_unavailable"))
+        owner = "0014" + "12" * 20
+        lease = SelfReservation(CHAIN, owner, 7, "ab" * 32, 1_800_000_000, "01" * 16, "c2lnbmF0dXJl").lease_wire()
+        other_epoch = lease[:-80] + "ed" * 32 + lease[-16:]
+        for actor, proof, allowed in ((owner, lease, True), (owner, other_epoch, False),
+                                      ("0014" + "34" * 20, lease, False)):
+            with self.subTest(actor=actor, allowed=allowed):
+                finder, home, spare = self.finder_with_spare()
+                home.ask.return_value = unavailable
+                spare.ask.return_value = 200, {"report_staged": True}
+                payload = {"actor_script": actor, "assigned_ticket": proof}
+                outcome = finder.ask("/v1/planned-report", payload)
+                if allowed:
+                    self.assertIs(finder.home(), spare)
+                    self.assertEqual(outcome, spare.ask.return_value)
+                    spare.ask.assert_called_once_with("/v1/planned-report", payload, timeout=ANY)
+                else:
+                    self.assertIs(finder.home(), home)
+                    self.assertEqual(outcome, unavailable)
+                    spare.ask.assert_not_called()
+
+    def test_the_acceptance_of_an_audit_offer_does_not_move_to_a_spare(self):
+        finder, home, spare = self.finder_with_spare()
+        home.ask.side_effect = peers.NoWorkReply("response missing")
+        route = "/v1/open-audit-answer"
+        payload = {"answers": {"taken": {"request": "ab" * 32}}}
+
+        self.assertEqual(finder.ask(route, payload), (503, peers.error("core_observation_unavailable")))
+        self.assertIs(finder.home(), spare)
+        spare.ask.assert_not_called()
 
     def test_finder_keeps_the_spare_it_promoted_on_a_closed_socket(self):
         finder = peers.FullNodeFinder(CHAIN, Mock())

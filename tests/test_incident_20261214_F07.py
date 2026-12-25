@@ -11,6 +11,7 @@ class FirstDoor(Grants):
         tickets = exp.LightReservations(None, g.genesis, f.OWNER)
         client = object.__new__(exp.LightWorkClient)
         client.genesis, known = g.genesis, []
+        client._gateways, client._preferred = known, None
 
         def exchange(gateway, route, payload, head, key):
             if not known:
