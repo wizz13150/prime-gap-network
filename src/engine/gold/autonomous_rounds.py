@@ -11,7 +11,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import platform
+import random
 import sqlite3
 from threading import Lock, RLock
 import threading
@@ -227,6 +227,8 @@ class AutonomousWorker:
                 reply = worker._open_audit_exchange(at or worker.cycle._ready_head(), "answer",
                                                     dict(request=taken[0][0], answers=answers))
             except Exception as error:
+                if seen is not None:
+                    seen.append(None)  # its reply may be lost, and its search held all the same
                 if number and _refused(error):
                     return False  # a decision: nothing is held
                 continue
@@ -439,13 +441,20 @@ class AutonomousWorker:
             # never computed twice (Astra, 20 Dec 2026).
             return "kept", since, kept["answer"]
         seen = []
-        if not self.tell_taken(worker, None, (task,), since, seen):
+        told = self.tell_taken(worker, None, (task,), since, seen)
+        if kept is None and _known(seen):
+            return _not_mine(worker, task)
+        if not told:
             # Silence or a refusal keeps the first second until its hour is over: only a door that says it no longer
             # holds this search (forgotten) is asked for a new one.
             if not (kept and seen and isinstance(seen[-1], dict) and seen[-1].get("forgotten") is True):
                 return None  # two miners never compute one audit: decided before the native batch starts
-            since, _ = _search_second(worker, task, fresh=since)
-            if not self.tell_taken(worker, None, (task,), since):
+            since, _ = _search_second(worker, task, forgotten=since)
+            seen = []
+            told = self.tell_taken(worker, None, (task,), since, seen)
+            if _known(seen):
+                return _not_mine(worker, task)
+            if not told:
                 return None
         redraw = seen[-1].get("redraw") if seen and isinstance(seen[-1], dict) else None
         # Signed as before too (93ef19f0): a node older than the second of a search holds it for two minutes.
@@ -627,32 +636,32 @@ def _leave_to_any_card(worker, task):
 
 
 # The nodes know a search by its miner and its second, and nothing else in the message can tell two computers of one
-# identity apart: asked in the same second, one audit was computed by both. Each card names its own seconds, one in
-# sixteen, the last one passed: well within what a node accepts (SKEW), read by every version.
-SECOND_LANES = 16
+# identity apart: asked in the same second, one audit was computed by both. Each names a second drawn among the last
+# ones (never lanes drawn once: two computers in one lane shared all their seconds, review of 25 Dec 2026), well within
+# what a node accepts (SKEW) and read by every version. A node of this version also says when it knew that search
+# (note_taken, "known").
+SECOND_SPAN = 32
 
 
-def _own_second(worker, now):
-    """The last second that belongs to this card: by its place among the four of its identity (CardPlaces), which no
-    other computer has, and by its computer, for the moments when two of them have not heard of each other yet."""
+def _own_second(worker, now, forgotten=None):
+    """A second just passed, among those of this card's place of its identity (CardPlaces) once it has one: no other
+    computer has that place. Never the one its door forgot."""
     client = getattr(worker, "client", worker)
     place = getattr(getattr(client, "_places", None), "place", None)
-    if type(place) is not int:
-        place = getattr(client, "worker", 0)
-    computer = hashlib.sha256(repr((platform.node(), str(getattr(client, "card_root", "")))).encode()).digest()[0]
-    lane = (place % 4 + 4 * (computer % 4)) if type(place) is int else 0
-    return now - (now - lane) % SECOND_LANES
+    step, lane = (4, place % 4) if type(place) is int else (1, 0)
+    last = now - (now - lane) % step
+    return random.choice([second for second in range(last, now - SECOND_SPAN, -step) if second != forgotten])
 
 
-def _search_second(worker, task, fresh=False):
+def _search_second(worker, task, forgotten=None):
     """(second, kept): the second this miner's search of this audit began and its kept record, read again when this
     very search (same chain, miner, report and place) began less than its hold ago; else now and None, written
     before the door is asked. Called under the cards' claim (perform), so a sibling card never reads a second another one is using.
-    fresh: the second its door forgot."""
+    forgotten: the second its door forgot, never named again."""
     path, record, now = _search_file(worker, task), _search_record(worker, task), int(time.time())
     if path is None:
-        return _own_second(worker, now), None
-    if not fresh:
+        return _own_second(worker, now, forgotten), None
+    if forgotten is None:
         try:
             kept = json.loads(path.read_text())
             since = kept.get("since")
@@ -661,9 +670,7 @@ def _search_second(worker, task, fresh=False):
                 return since, kept
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             pass
-    clock, now = now, _own_second(worker, now)
-    if now <= fresh:
-        now = clock  # its door forgot the search of that very second: a later one
+    now = _own_second(worker, now, forgotten)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         part = path.with_suffix(".part")
@@ -682,6 +689,22 @@ def _search_second(worker, task, fresh=False):
 
 
 _sending, _sending_lock = set(), Lock()
+
+
+def _known(seen):
+    """Did the door hold this search before it was ever asked for it? Read in the reply to the very first question: after
+    a lost reply, the search it knows may be this one."""
+    return bool(seen) and isinstance(seen[0], dict) and seen[0].get("known") is True
+
+
+def _not_mine(worker, task):
+    """Another computer of this identity named the same second first: that search is its own, not kept here."""
+    path = _search_file(worker, task)
+    if path is not None:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def _keep_answer(worker, task, since, body):
@@ -1459,13 +1482,15 @@ class AutonomousRounds:
                             # None on the same draw, or while the new one cannot be read yet: asked again in 3 s.
                             redraw = self._redraw(*keys[0], actor, since)
                             if redraw is not None:
-                                return dict(request=request, accepted=False, outranked=False, redraw=redraw)
+                                return dict(request=request, accepted=False, outranked=False, redraw=redraw, known=True)
                         reply = dict(request=request, accepted=held, outranked=outranked)
+                        if again:
+                            reply["known"] = True  # for a computer that never asked (_known); older ones do not look
                         if held and all(self._late(key, slot) for key, slot, _ in keys):
                             reply["late"] = True  # an older miner does not look at it, and keeps its audit
                         return reply
                 time.sleep(max(0.0, min(settled - time.time(), HEAD_WAIT_STEPS * HEAD_WAIT_SECONDS + 1)))
-        accepted, crossed, foreign = True, [], False
+        accepted, crossed, foreign, known = True, [], False, False
         with self.lock:
             view = self._owner_view()
             for index, (number, report, beacon, slot) in enumerate(taken):
@@ -1481,6 +1506,7 @@ class AutonomousRounds:
                 if not self._free(found[0], found[1], slot, actor, since):
                     accepted = False
                     continue
+                known |= since is not None and self._began((number, report), slot, actor) == since  # it came just now
                 if since is not None and self._began((number, report), slot, actor) is None:
                     crossed.append((number, report, slot))
                     if not self._owned_here(view, found[1], slot):
@@ -1493,6 +1519,7 @@ class AutonomousRounds:
                 (self.takes if since is None else self.searches).setdefault((number, report), {})[beacon, slot] = \
                     encode_piece(dict(genesis=self.service.genesis, actor=actor, head=head, request=request,
                                       taken=taken, item=index, signature=signature, **_since(since)))
+        known = dict(known=True) if known else {}
         if self.announce is not None:
             self.announce()
         if view is not None:
@@ -1517,8 +1544,8 @@ class AutonomousRounds:
                 number, report, beacon, slot = taken[0]
                 redraw = self._redraw((number, report), slot, beacon, actor, since)
                 if redraw is not None:
-                    return dict(request=request, accepted=False, outranked=False, redraw=redraw)
-        return dict(request=request, accepted=accepted)
+                    return dict(request=request, accepted=False, outranked=False, redraw=redraw, **known)
+        return dict(request=request, accepted=accepted, **known)
 
     def _redraw(self, report, slot, beacon, actor, since):
         """The current offer of this one audit for the miner whose search of it is still held here when only its draw
