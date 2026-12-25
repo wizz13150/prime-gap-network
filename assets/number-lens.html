@@ -5738,6 +5738,7 @@ show(location.hash.slice(1));
   const mine = g => { const n = store.own.gaps.length; if (mineFor !== n) { mineFor = n; mineSet = new Set(store.own.gaps.map(x => x.lower)); } return g.own || mineSet.has(g.lower); };
   const NOTE = 'font-size="13" font-weight="600" stroke="#081b20" stroke-width="4" stroke-linejoin="round" paint-order="stroke"';
   const TC = {above: "#ffd479", chance: "#69efc5", below: "#7fb8ff", note: "#a7c8d1", check: "#ffad4a", gold: "#ffd479"};
+  const noteWidth = text => { const pen = document.createElement("canvas").getContext("2d"); pen.font = "600 13px " + getComputedStyle(document.body).fontFamily; return pen.measureText(text).width; };
   const tag = (x, y, text, color, anchor = "start") => '<text x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" text-anchor="' + anchor + '" fill="' + color + '" ' + NOTE + ">" + esc(text) + "</text>";
   function notes(o, X, Y, d) {
     const bottom = o.h - BOTTOM, right = o.w - RIGHT, inside = (x, y) => x >= L && x <= right && y >= TOP && y <= bottom;
@@ -5758,7 +5759,7 @@ show(location.hash.slice(1));
         s += '<circle cx="' + x.toFixed(1) + '" cy="' + y.toFixed(1) + '" r="10" fill="none" stroke="#fff6c9" stroke-width="2.4"/><path d="M' + x.toFixed(1) + " " + y.toFixed(1) + "L" + tx.toFixed(1) + " " + (ty + 4).toFixed(1) + '" stroke="#fff6c9" stroke-width="1.2"/>' + tag(tx + (left ? -4 : 4), ty, o.record(top), "#fff6c9", left ? "end" : "start");
       }
     }
-    if (o.badge) { const b = o.badge(d); if (b) s += '<g><rect x="' + (right - 12 - b.text.length * 7.4).toFixed(1) + '" y="' + (TOP + 6) + '" width="' + (b.text.length * 7.4 + 12).toFixed(1) + '" height="24" rx="12" fill="#0b2a30" stroke="' + b.color + '"/>' + tag(right - 6, TOP + 23, b.text, b.color, "end") + "</g>"; }
+    if (o.badge) { const b = o.badge(d), wide = b ? noteWidth(b.text) : 0; if (b) s += '<g><rect x="' + (right - 24 - wide).toFixed(1) + '" y="' + (TOP + 6) + '" width="' + (wide + 24).toFixed(1) + '" height="24" rx="12" fill="#0b2a30" stroke="' + b.color + '"/>' + tag(right - 12, TOP + 23, b.text, b.color, "end") + "</g>"; }
     return s;
   }
   const pinned = (o, X, Y) => { const pin = window.pgnLensPin, pt = pin && o.pts.find(p => p.gap?.lower === pin.lower); return pt ? '<circle cx="' + X(pt.x).toFixed(1) + '" cy="' + Y(pt.y).toFixed(1) + '" r="8" fill="none" stroke="#ffd700" stroke-width="2.5"/>' : ""; };
