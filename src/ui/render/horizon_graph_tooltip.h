@@ -45,23 +45,3 @@ inline void draw(QPainter& painter,const QRectF& bounds,const QPointF& cursor,
     painter.restore();
 }
 }
-
-// Transparent child overlay also works over nested constellation canvases.
-class HorizonGraphBubble final : public QWidget {
-public:
-    explicit HorizonGraphBubble(QWidget* host):QWidget(host) {
-        setAttribute(Qt::WA_TransparentForMouseEvents);setAttribute(Qt::WA_NoSystemBackground);hide();
-    }
-    void present(QWidget* source,QPointF cursor,QPointF target,QString html,QColor accent=QColor("#69efc5")) {
-        auto* host=parentWidget();setGeometry(host->rect());
-        const auto offset=source->mapTo(host,QPoint());m_cursor=cursor+offset;m_target=target+offset;
-        m_html=std::move(html);m_accent=accent;show();raise();update();
-    }
-protected:
-    void paintEvent(QPaintEvent*) override {
-        QPainter p(this);p.setRenderHint(QPainter::Antialiasing);
-        HorizonGraphTooltip::draw(p,QRectF(rect()).adjusted(8,8,-8,-8),m_cursor,m_target,m_accent,m_html);
-    }
-private:
-    QPointF m_cursor,m_target;QString m_html;QColor m_accent;
-};

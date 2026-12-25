@@ -65,7 +65,6 @@ public:
         updateGeometry();
         update();
     }
-    bool namePending() const { return pending_; }
 
     QSize sizeHint() const override {
         const auto suffix = pending_ ? fontMetrics().horizontalAdvance(pendingSuffix()) : 0;

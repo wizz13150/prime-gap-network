@@ -16,7 +16,6 @@
 #include <QPointer>
 #include <QPushButton>
 #include <QTimer>
-#include <QToolButton>
 #include <QToolTip>
 #include <QVariantAnimation>
 #include <functional>
@@ -203,7 +202,6 @@ public:
         const auto hint = QStringLiteral("Switch to %1 with a restart.").arg(app::horizonRoleLabel(target));
         mode->setToolTip(hint);
         mode->setAccessibleDescription(hint);
-        addExchangeHint(row);
         row->addWidget(mode);
         presentNotice(notice, startup.warning);
 
@@ -239,6 +237,8 @@ public:
     // The full node's /v1/network-index ("index" of PGN_LIGHT_NETWORK_INDEX_V1), or {"unsupported": true} from an
     // older full node. An empty object leaves the last one in place.
     void setNetworkIndex(const QJsonObject& index) {
+        asking_ = false;
+        if (details_) details_->setUnanswered(index.isEmpty());
         if (index.isEmpty()) return;
         index_ = word_ = index;
         received_.start();
@@ -287,8 +287,13 @@ private:
         if (refreshNetworkIndex && (!received_.isValid() || received_.elapsed() >= 60000) &&
             (!requested_.isValid() || requested_.elapsed() >= 60000)) {
             requested_.start();
-            refreshNetworkIndex();
+            askNetworkIndex();
         }
+    }
+    void askNetworkIndex() {
+        if (!refreshNetworkIndex) return;
+        asking_ = true;
+        refreshNetworkIndex();
     }
 
     void presentExchanges() {
@@ -299,7 +304,8 @@ private:
         exchanges_->setState(shown.value("state").toString(), word.label);
         exchanges_->setAccessibleName(word.label);
         exchanges_->setAccessibleDescription(word.tooltip);
-        exchanges_->setToolTip(word.tooltip + QStringLiteral("\n\nThis computer: ") + measured.label + u'\n' + measured.tooltip);
+        exchanges_->setToolTip(word.tooltip + QStringLiteral("\n\nThis computer: ") + measured.label + u'\n' + measured.tooltip +
+            QStringLiteral("\n\nThe whole network counts the full nodes seen in the chain over 24 hours. Click for the details."));
     }
 
     void openNetworkIndex() {
@@ -307,38 +313,15 @@ private:
             details_ = new NetworkIndexDialog(window());
             details_->setAttribute(Qt::WA_DeleteOnClose);
             details_->setNodeName(networkNodeName);
+            details_->onRefresh = [this] { askNetworkIndex(); };
+            details_->reading = [this] { return asking_; };
             details_->setLightMinerLimit(lightMinerLimitDirectory);
         }
         details_->present(index_, received_.isValid() ? received_.elapsed() : -1);
         details_->show();
         details_->raise();
         details_->activateWindow();
-        if (refreshNetworkIndex) refreshNetworkIndex();
-    }
-
-    void addExchangeHint(QHBoxLayout* row) {
-        const auto summary = QStringLiteral("How the whole network is doing: Fluid, Busy, Saturated or Unknown.");
-        const auto detail = QStringLiteral(
-            "Full nodes sign their usage and refusal counts once a minute. "
-            "The index counts this node and others seen in the chain over 24 hours. With fewer than two, it shows Unknown. "
-            "The waits in the tooltip are this computer's own: a slow answer can come from the internet connection "
-            "or from a busy full node.");
-        auto* hint = new QToolButton(this);
-        hint->setObjectName("pgn-startup-gateway-exchanges-hint");
-        hint->setText("?");
-        hint->setFixedSize(24, 24);
-        hint->setFocusPolicy(Qt::StrongFocus);
-        hint->setAccessibleName(summary);
-        hint->setAccessibleDescription(detail);
-        hint->setStatusTip(summary);
-        hint->setToolTip(summary + "\n" + detail);
-        hint->setStyleSheet(
-            "QToolButton{color:#81aeb7;background:transparent;border:1px solid transparent;border-radius:5px;}"
-            "QToolButton:hover,QToolButton:focus{color:#c9eee7;background:#0e2228;border-color:#397781;}");
-        connect(hint, &QToolButton::clicked, hint, [hint]{
-            QToolTip::showText(hint->mapToGlobal(QPoint(0, hint->height())), hint->toolTip(), hint);
-        });
-        row->addWidget(hint, 0, Qt::AlignVCenter);
+        askNetworkIndex();
     }
 
     static void presentNotice(QLabel* notice, const QString& message) {
@@ -350,6 +333,7 @@ private:
     QPointer<QMessageBox> confirmation_;
     HorizonGatewayLabel* exchanges_{};
     QPointer<NetworkIndexDialog> details_;
+    bool asking_{};
     QJsonObject index_, word_;
     QElapsedTimer received_, wordReceived_, summaryReceived_, requested_;
     GatewayExchangeWindow window_;

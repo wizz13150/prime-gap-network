@@ -93,7 +93,7 @@
     {id: "back-to-the-block", family: "Source + Export", title: "From a number back to its block", minutes: 4, intro: "Follow a gap from its merit to the block and the coinbase that published it.",
       steps: [
         {view: "provenance", need: ready,
-          say: () => "<b>Volume II methodology</b> lists every block Horizon has read, with the Gold gap and the near misses it published. <b>In which block was the highest-merit gap published?</b>",
+          say: () => "<b>Block ledger</b> lists every block Horizon has read, with the Gold gap and the near misses it published. <b>In which block was the highest-merit gap published?</b>",
           ask: {label: "Block height", expect: () => best().height, tol: 0, hint: "The detail of the highest dot in “Gaps by place and merit” gives its block."},
           after: () => "Block " + n0(best().height) + (best().gold ? ", as its Gold gap." : ", as a near miss.")},
         {view: "provenance", need: ready,

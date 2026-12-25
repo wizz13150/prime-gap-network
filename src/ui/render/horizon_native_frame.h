@@ -11,6 +11,7 @@
 #include <QLibrary>
 #include <QObject>
 #include <QPointer>
+#include <QSet>
 #include <QTimer>
 #include <QWidget>
 #ifdef Q_OS_WIN
@@ -71,44 +72,45 @@ inline void ApplyFrontierNativeFrame(QWidget* window)
 #endif
 }
 
-// QMainWindow adapters use Horizon's same lifecycle triggers without having
-// to replace their own window class or any mining lifecycle behavior.
+// Every window of Horizon wears the same dark frame: installed once on the application, it follows the main window, the
+// first-start window, each dialog and each message box, today's and tomorrow's. The Network window kept a white title bar
+// because only two windows had been named here (Alex, 25 Dec 2026). Menus, tooltips and frameless tools have no frame.
 class HorizonNativeFrameTheme final : public QObject {
 public:
-    explicit HorizonNativeFrameTheme(QWidget* window) : QObject(window), window_(window)
+    explicit HorizonNativeFrameTheme(QObject* scope) : QObject(scope) { scope->installEventFilter(this); }
+    static bool framed(const QWidget* window)
     {
-        window->installEventFilter(this);
-        schedule();
+        const auto type = window->windowType();
+        return window->isWindow() && (type == Qt::Window || type == Qt::Dialog) && !(window->windowFlags() & Qt::FramelessWindowHint);
     }
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override
     {
-        if (watched == window_) {
-            switch (event->type()) {
-            case QEvent::Show:
-            case QEvent::WinIdChange:
-            case QEvent::WindowActivate:
-            case QEvent::WindowStateChange:
-                schedule();
-                break;
-            default:
-                break;
-            }
+        switch (event->type()) {
+        case QEvent::Show:
+        case QEvent::WinIdChange:
+        case QEvent::WindowActivate:
+        case QEvent::WindowStateChange:
+            if (watched->isWidgetType() && framed(static_cast<QWidget*>(watched))) follow(static_cast<QWidget*>(watched), event->type() == QEvent::Show);
+            break;
+        default:
+            break;
         }
         return QObject::eventFilter(watched, event);
     }
 private:
-    void schedule()
+    void follow(QWidget* window, bool opening)
     {
-        if (pending_) return;
-        pending_ = true;
-        QTimer::singleShot(0, this, [this] {
-            pending_ = false;
-            if (window_) ApplyFrontierNativeFrame(window_);
+        // Qt says "show" just before Windows draws the frame: dark from its first image, never a white flash.
+        if (opening && window->internalWinId()) ApplyFrontierNativeFrame(window);
+        if (pending_.contains(window)) return;
+        pending_.insert(window);
+        QTimer::singleShot(0, this, [this, window, alive = QPointer<QWidget>(window)] {
+            pending_.remove(window);
+            if (alive && alive->internalWinId()) ApplyFrontierNativeFrame(alive);
         });
     }
-    QPointer<QWidget> window_;
-    bool pending_{};
+    QSet<QWidget*> pending_;
 };
 
 // Place of a fourth caption button, left of Minimise. Every value is in physical pixels; buttons is relative to the frame.

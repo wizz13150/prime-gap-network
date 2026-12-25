@@ -1,6 +1,5 @@
 #pragma once
 #include <QApplication>
-#include <QEventLoop>
 #include <QHBoxLayout>
 #include <QIcon>
 #include <QLabel>

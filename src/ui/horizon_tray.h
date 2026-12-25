@@ -96,7 +96,15 @@ public:
         setFixedWidth(380);clock_.start();
         pulse_.setInterval(40);connect(&pulse_,&QTimer::timeout,this,[this]{update();});
         values_.onStep=[this]{update(tiles());update(cards());};
+        fade_.onStep=[this]{setWindowOpacity(shown_?fade_.at():1.-fade_.at());};
+        fade_.onDone=[this]{if(!shown_&&isVisible())hide();};
     }
+    // The card comes and goes in a short fade (Alex, 25 Dec 2026: "ça apparaît trop brutalement").
+    void appear(){if(std::exchange(shown_,true)&&isVisible())return;setWindowOpacity(0);show();raise();fade_.play(FadeInMs);}
+    void leave(){if(!isVisible()||!std::exchange(shown_,false))return;fade_.play(FadeOutMs);}
+    void vanish(){shown_=false;hide();}
+    bool shown()const{return shown_&&isVisible();}
+    motion::Motion& fade(){return fade_;}
     void setMark(const QPixmap& mark){mark_=mark;}
     void setState(const TrayCardState& state){
         const auto drawn=bars();
@@ -227,12 +235,12 @@ protected:
         }
     }
 private:
-    static constexpr int RollMs=380,LightMs=1100;
+    static constexpr int RollMs=380,LightMs=1100,FadeInMs=160,FadeOutMs=120;
     QRect tiles()const{return {8,Top,width()-16,Tiles};}
     QRect cards()const{return {8,Top+Tiles+Chart+WorkerHead-4,width()-16,height()};}
     TrayCardState state_;QList<double> history_;QPixmap mark_;QElapsedTimer clock_;QTimer pulse_;
-    bool known_{};int length_{RollMs};QStringList before_;QList<double> from_;QList<bool> turned_;
-    motion::Motion values_{this},block_{this,[this]{return tiles();}},peers_{this,[this]{return tiles();}};
+    bool known_{},shown_{};int length_{RollMs};QStringList before_;QList<double> from_;QList<bool> turned_;
+    motion::Motion values_{this},block_{this,[this]{return tiles();}},peers_{this,[this]{return tiles();}},fade_{this};
 };
 
 inline QString HorizonTrayMenuStyle(){
@@ -263,6 +271,8 @@ class HorizonTray final:public QObject{
 public:
     using Sample=std::function<QJsonObject()>;
     HorizonTray(QWidget* window,Sample sample,QObject* parent=nullptr):QObject(parent),window_(window),sample_(std::move(sample)){
+        // A pointer that only crosses the icon opens nothing: it must rest there, as on every other icon of Windows.
+        dwell_.setSingleShot(true);dwell_.setInterval(DwellMs);QObject::connect(&dwell_,&QTimer::timeout,this,[this]{if(stillThere())showCard(spot_);});
         button_=new QToolButton;button_->setObjectName("pgn-hide-to-tray");button_->setAutoRaise(true);button_->setFixedSize(34,30);
         button_->setIcon(hideIcon());button_->setIconSize(QSize(22,22));button_->setCursor(Qt::PointingHandCursor);
         button_->setAccessibleName("Hide beside the clock");button_->setFocusPolicy(Qt::StrongFocus);
@@ -279,7 +289,7 @@ public:
         menu_->addAction("Open Horizon",this,[this]{restore();});
         menu_->addSeparator();
         menu_->addAction("Quit Horizon",this,[this]{restore();if(window_)window_->close();});
-        QObject::connect(menu_,&QMenu::aboutToShow,this,[this]{card_.hide();});
+        QObject::connect(menu_,&QMenu::aboutToShow,this,[this]{dwell_.stop();card_.vanish();});
         icon_->setContextMenu(menu_);
         QObject::connect(icon_,&QSystemTrayIcon::activated,this,[this](QSystemTrayIcon::ActivationReason reason){
             if(reason==QSystemTrayIcon::Trigger||reason==QSystemTrayIcon::DoubleClick)restore();});
@@ -309,28 +319,32 @@ public:
         if(at.y()<area.top())at.setY(anchor.bottom()+8);
         at.setX(qBound(area.left()+8,at.x(),area.right()-card_.width()-8));
         at.setY(qBound(area.top()+8,at.y(),area.bottom()-card_.height()-8));
-        card_.move(at);card_.show();card_.raise();
+        card_.move(at);card_.appear();
     }
-    // The pointer is on the icon: the card opens there and stays while the pointer does.
+    // The pointer is on the icon: once it has rested there, the card opens and stays while the pointer does.
     void pointerOnIcon(){
         if(menu_&&menu_->isVisible())return;
         const QPoint pointer=QCursor::pos();
         spot_=icon_?icon_->geometry():QRect();
         if(!spot_.contains(pointer))spot_=QRect(pointer-QPoint(20,20),QSize(40,40));  // among the hidden icons
-        away_=0;if(!card_.isVisible())showCard(spot_);
+        away_=0;if(card_.shown())return;
+        if(card_.isVisible())card_.appear();else if(!dwell_.isActive())dwell_.start();
     }
     void watchPointer(){
-        if(menu_&&menu_->isVisible()){if(card_.isVisible())card_.hide();return;}
+        if(menu_&&menu_->isVisible()){dwell_.stop();card_.vanish();return;}
         const QPoint pointer=QCursor::pos();
 #ifndef Q_OS_WIN
         const QRect anchor=icon_&&icon_->isVisible()?icon_->geometry():QRect();
         if(!anchor.isEmpty()&&anchor.adjusted(-2,-2,2,2).contains(pointer)){pointerOnIcon();return;}
 #endif
-        if(!card_.isVisible())return;
+        if(dwell_.isActive()&&!stillThere())dwell_.stop();
+        if(!card_.shown())return;
         if(spot_.adjusted(-2,-2,2,2).contains(pointer)||card_.geometry().contains(pointer)){away_=0;return;}
-        if(++away_>=3)card_.hide();
+        if(++away_>=3)card_.leave();
     }
+    static constexpr int DwellMs=500;
 private:
+    bool stillThere()const{return spot_.adjusted(-2,-2,2,2).contains(QCursor::pos())&&(!icon_||trayPointerStillOnIcon());}
     void listen(){listenToTrayHover([this]{QMetaObject::invokeMethod(this,[this]{if(trayPointerStillOnIcon())pointerOnIcon();},Qt::QueuedConnection);});}
     double railProgress()const{
         const auto* rail=window_?window_->findChild<QWidget*>("pgn-ticket-progress-rail"):nullptr;
@@ -338,7 +352,7 @@ private:
         return ok?value:-1;
     }
     QPointer<QWidget> window_;Sample sample_;QToolButton* button_{};QSystemTrayIcon* icon_{};QMenu* menu_{};
-    HorizonTrayCard card_;QTimer hover_,refresh_;QRect spot_;int away_{};
+    HorizonTrayCard card_;QTimer hover_,refresh_,dwell_;QRect spot_;int away_{};
 };
 
 }

@@ -410,10 +410,10 @@ void ComponentVersionsDialog::refreshLocal(){
  const auto profile=context_.profileIdentity;
  if(preparedRequest_.value("action")=="install"&&preparedProfileIdentity_!=profile)invalidatePreparedUpdate();
  localBusy_=true;refresh_->setEnabled(false);localSummary_->setText("Checking installed files…");
- auto* watcher=new QFutureWatcher<QJsonObject>(this);localWatcher_=watcher;const QPointer<ComponentVersionsDialog> weak(this);
+ auto* watcher=new QFutureWatcher<QJsonObject>(this);const QPointer<ComponentVersionsDialog> weak(this);
  connect(watcher,&QFutureWatcher<QJsonObject>::finished,this,[weak,watcher,profile]{
   if(!weak||weak->closing_)return;
-  weak->localBusy_=false;weak->localWatcher_=nullptr;
+  weak->localBusy_=false;
   const auto value=watcher->result();watcher->deleteLater();
   if(componentProfileIdentity(weak->context_)!=profile){weak->invalidatePreparedUpdate();return;}
   weak->inventoryProfileIdentity_=profile;weak->presentLocal(value);weak->refresh_->setEnabled(true);

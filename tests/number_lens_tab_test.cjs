@@ -79,7 +79,7 @@ const stale = /27,?637|2,455|previous test chain|synthetic|simulated coverage|te
         const disorder = tiles.some(t => t.nextElementSibling?.matches("p.live, p.truth")) ? "tiles before the verdict" :
           !tiles.some(t => !t.closest(".plate")) && plates[0]?.querySelector(".viz-scroll") && plates[0].querySelector(":scope > h3 + .tokens") && !plates.some((b, i) => i && b.querySelector(".tokens")) ? "tiles inside the figure" :
           new Set(tiles.map(t => t.closest(".plate")?.querySelector("h3")?.innerText + "|" + t.innerText)).size < tiles.length ? "a block of tiles twice" : "";
-        return {disorder, frames: pane.querySelectorAll("iframe").length, images: pane.querySelectorAll("img").length, text: pane.innerText, title: h?.innerText, left: [box(h), box(lead)], font: s && s.fontSize + " " + s.fontWeight, first: h?.nextElementSibling === lead,
+        return {disorder, frames: pane.querySelectorAll("iframe").length, images: pane.querySelectorAll("img").length, text: pane.innerText, title: h?.innerText, left: [box(pane.querySelector(".line-thread"))], font: s && s.fontSize + " " + s.fontWeight, first: h?.nextElementSibling === lead,
           lead: lead?.innerText || "", inside, tools: [...pane.querySelectorAll(":scope > .tools button, :scope > .tools select")].filter(e => e.offsetParent).map(e => Math.round(e.getBoundingClientRect().height))};
       })()`);
       if (!seen) { check(false, `${key}: no view`); continue; }
@@ -187,11 +187,14 @@ const stale = /27,?637|2,455|previous test chain|synthetic|simulated coverage|te
     check(boxed.zoomed && boxed.x[1] - boxed.x[0] < first.x[1] - first.x[0], "range-atlas: Shift + drag does not zoom into a box");
     await run(`document.querySelector('#native-range-atlas svg[data-chart]').dispatchEvent(new MouseEvent("dblclick", {bubbles: true}))`);
     check(!(await view()).zoomed, "range-atlas: double-click does not show the whole range");
-    // Alex, 20 Dec 2026: the wheel zooms with no key held; the only button is Reset view, shown once zoomed.
+    // Alex, 25 Dec 2026: the wheel scrolls the page until a click gives it to the picture; the only button is Reset view.
     const shown = sel => run(`[...document.querySelectorAll(${JSON.stringify(sel)})].filter(e => getComputedStyle(e).display !== "none").map(e => e.textContent)`);
     check(JSON.stringify(await shown("#native-range-atlas .svg-tools > *")) === "[]", "range-atlas: zoom buttons are shown while nothing is zoomed");
     await run(`(() => { const svg = document.querySelector('#native-range-atlas svg[data-chart]'), r = svg.getBoundingClientRect(); svg.dispatchEvent(new WheelEvent("wheel", {bubbles: true, cancelable: true, deltaY: -120, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2})); })()`);
-    check((await view()).zoomed, "range-atlas: the wheel alone does not zoom");
+    check(!(await view()).zoomed, "range-atlas: the wheel zooms before any click");
+    await run(`document.querySelector('#native-range-atlas svg[data-chart]').dispatchEvent(new PointerEvent("pointerdown", {bubbles: true, button: 0}));document.dispatchEvent(new PointerEvent("pointerup", {bubbles: true, button: 0}))`);
+    await run(`(() => { const svg = document.querySelector('#native-range-atlas svg[data-chart]'), r = svg.getBoundingClientRect(); svg.dispatchEvent(new WheelEvent("wheel", {bubbles: true, cancelable: true, deltaY: -120, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2})); })()`);
+    check((await view()).zoomed, "range-atlas: after a click the wheel does not zoom");
     check(JSON.stringify(await shown("#native-range-atlas .svg-tools > *")) === '["Reset view"]', "range-atlas: once zoomed, Reset view is not the only button: " + JSON.stringify(await shown("#native-range-atlas .svg-tools > *")));
     await run(`document.querySelector('#native-range-atlas [data-zoom="all"]').click()`);
     check(!(await view()).zoomed, "range-atlas: Reset view does not bring the whole range back");
@@ -199,7 +202,7 @@ const stale = /27,?637|2,455|previous test chain|synthetic|simulated coverage|te
     const railWidth = () => run(`Math.round(document.getElementById("lens-rail").getBoundingClientRect().width)`), railOpen = await railWidth();
     await run(`document.querySelector("#lens-rail [data-rail-fold]").click()`);
     const railFolded = await railWidth();
-    check(railFolded < 50 && railOpen > 150 && await run(`getComputedStyle(document.getElementById("lens-rail-list")).display === "none"`), `the menu does not fold (${railOpen} then ${railFolded} px)`);
+    check(railFolded < 50 && railOpen > 150 && await run(`[...document.querySelectorAll("#lens-rail-list [data-key]")].every(b => b.offsetHeight >= 30)`), `the menu does not fold (${railOpen} then ${railFolded} px)`);
     await run(`document.querySelector("#lens-rail [data-rail-fold]").click()`);
     check(await railWidth() === railOpen, "the menu does not open again");
     await run(`document.querySelector('#lens-rail-list [data-key="lessons"]').click()`);

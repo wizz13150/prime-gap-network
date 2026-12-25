@@ -1,6 +1,7 @@
 #include <cstring>
 // R27. Windows ABI, inert title-bar surface. The Qt lifecycle runs off screen.
 #include <QApplication>
+#include <QDialog>
 #include <QDir>
 #include <QWidget>
 #include <QJsonArray>
@@ -64,5 +65,13 @@ int main(int argc,char** argv){
     QEvent changed(QEvent::WinIdChange);
     QApplication::sendEvent(&window,&changed);
     record("newWindow");
+    // Any window opened later wears the same frame; a frameless tool or a menu has none.
+    QDialog dialog(&window);
+    dialog.show();
+    record("dialog");
+    QWidget tool(&window,Qt::Tool|Qt::FramelessWindowHint),menu(&window,Qt::Popup);
+    tool.show();
+    menu.show();
+    record("frameless");
     std::cout<<QJsonDocument(result).toJson(QJsonDocument::Compact).constData()<<'\n';
 }

@@ -17,17 +17,6 @@ inline bool validAuthStatus(const AuthSession& s,const Identity& identity){
     QSet<QString> ids;for(const auto& d:s.devices){if(d.id.isEmpty()||d.id.size()>256||d.label.size()>80||ids.contains(d.id))return false;ids.insert(d.id);}
     return s.state!=AuthState::Verified||verifiedSession(s,identity);
 }
-inline QString actionLabel(AccessAction action){
-    switch(action){
-    case AccessAction::CreateRole:return "Create role";case AccessAction::EditRole:return "Save role";
-    case AccessAction::DeleteRole:return "Delete role";case AccessAction::MoveRole:return "Move role";
-    case AccessAction::AssignRole:return "Assign role";case AccessAction::RemoveRole:return "Remove role";
-    case AccessAction::KickMember:return "Remove member";case AccessAction::BanMember:return "Ban member";
-    case AccessAction::SetOverwrite:return "Save channel permissions";case AccessAction::RemoveContent:return "Remove content";
-    case AccessAction::PinContent:return "Pin content";
-    case AccessAction::ReactContent:return "React";
-    }return {};
-}
 inline QString validateAccess(const AccessSnapshot& s,const Identity& identity){
     if(!validAuthStatus(s.session,identity)||!verifiedSession(s.session,identity))return "Moderator rights require a current session verified by the service.";
     if(!s.authenticated||s.identity!=identity||s.community.isEmpty()||s.community.size()>256||s.revision.isEmpty()||s.revision.size()>256

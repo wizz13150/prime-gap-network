@@ -733,7 +733,7 @@ void MiningTicketProgress::paintEvent(QPaintEvent*){
  // The ticket's exact fraction has its own quiet track. The deforming field
  // above is event presentation and can never advance this measurement.
  constexpr double trackY=84.,trackHeight=9.;
- const QPointF trackStart(field.left(),trackY),trackEnd(field.right(),trackY);
+ const QPointF trackEnd(field.right(),trackY);
  const QRectF trackBox(field.left(),trackY-trackHeight/2,field.width(),trackHeight);
  const auto block=[&painter](const QRectF& area,const QBrush& brush,const QPen& pen=Qt::NoPen){
   painter.setPen(pen);painter.setBrush(brush);painter.drawRoundedRect(area,2,2);

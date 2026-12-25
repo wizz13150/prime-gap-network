@@ -256,7 +256,7 @@
       '<button type="button" data-zoom="left" aria-label="Move left">←</button><button type="button" data-zoom="right" aria-label="Move right">→</button>' +
       '<button type="button" data-zoom="up" aria-label="Move up">↑</button><button type="button" data-zoom="down" aria-label="Move down">↓</button>' +
       '<button type="button" data-zoom="out" aria-label="Zoom out">−</button><button type="button" data-zoom="in" aria-label="Zoom in">+</button><button type="button" data-zoom="all">Show all</button>' +
-      '<span class="state">Showing everything</span><span class="hint">Ctrl + wheel zooms · drag moves · Shift + drag zooms into a box · double-click shows everything</span></div>' +
+      '<span class="state">Showing everything</span><span class="hint">Click, then the wheel zooms · drag moves · Shift + drag zooms into a box · double-click shows everything</span></div>' +
       '<div class="range" data-range="' + id + '" role="group" aria-label="Choose the window shown"><span class="axis-name">' + esc(o.xl) + '</span>' + field("x0", "from") + field("x1", "to") +
       '<span class="axis-name">' + esc(o.yl) + '</span>' + field("y0", "from") + field("y1", "to") + '<button type="button" data-range-apply>Show this window</button><span class="count" aria-live="polite"></span><p class="range-error" role="alert" hidden></p></div>' +
       '<div class="viz-scroll medium"><svg data-chart="' + id + '" tabindex="0" viewBox="0 0 ' + charts[id].w + " " + charts[id].h + '" role="img" aria-label="' + esc(o.title) + '. Arrow keys move, plus and minus zoom, zero shows everything."></svg></div>' +

@@ -25,11 +25,8 @@
 #include "booking/decimal_range.h"
 #include "booking/range_identity.h"
 #include "mining_status_button.h"
-#include "verification_stage_counts.h"
 #include "candidate_archive.h"
 #include "run_filter.h"
-#include "timeline_clock.h"
-#include "device_strip_layout.h"
 #include "display_rate.h"
 #include "gauge_layout.h"
 #include "metric_caption.h"
@@ -42,11 +39,7 @@
 #include "horizon_difficulty_graph.h"
 #include "horizon_graph_tooltip.h"
 #include "target_curve.h"
-#include "run_kpi.h"
 #include "search_geometry.h"
-#include "tooltip_layout.h"
-#include "device_control_sidecar.h"
-#include "gpu_controller_ui.h"
 #include "device_provenance.h"
 #include "miner_selection.h"
 #include "graph_view.h"
@@ -54,85 +47,36 @@
 #include "horizon_graph_model.h"
 #include "horizon_workspace_style.h"
 #include "gap_event_geometry.h"
-#include "golden_s6_identity.h"
 #include "official_crt_catalogue.h"
-#include "merit_threshold.h"
 #include "prime_gap_signal.h"
 #include "producer_rail.h"
 #include "proof_state.h"
 #include "proof_timeline.h"
 #include "verifier_progress.h"
-#include "verifier_display_state.h"
-#include <QApplication>
-#include <QAbstractTextDocumentLayout>
-#include <QButtonGroup>
-#include <QCommandLineParser>
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDebug>
-#include <QDialog>
-#include <QDialogButtonBox>
-#include <QDir>
 #include <QElapsedTimer>
-#include <QFile>
-#include <QFileInfo>
-#include <QFontDatabase>
 #include <QFontMetrics>
-#include <QFrame>
-#include <QFormLayout>
-#include <QGraphicsDropShadowEffect>
-#include <QHBoxLayout>
 #include <QHash>
-#include <QIcon>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QJsonParseError>
-#include <QLabel>
-#include <QLineEdit>
-#include <QLibrary>
 #include <QLocale>
-#include <QLockFile>
-#include <QMainWindow>
-#include <QMessageBox>
-#include <QMetaObject>
 #include <QMouseEvent>
-#include <QNetworkAccessManager>
-#include <QNetworkReply>
-#include <QNetworkRequest>
 #include <QPainter>
 #include <QPainterPath>
-#include <QProcess>
 #include <QUuid>
 #include <QProcessEnvironment>
-#include <QProgressBar>
-#include <QPointer>
-#include <QPushButton>
-#include <QComboBox>
 #include <QRegularExpression>
-#include <QScreen>
-#include <QScrollArea>
 #include <QSettings>
 #include <QSet>
-#include <QSignalBlocker>
-#include <QShortcut>
-#include <QStackedWidget>
-#include <QStandardPaths>
-#include <QSpinBox>
-#include <QStyle>
 #include <QSysInfo>
-#include <QTabBar>
-#include <QTabWidget>
-#include <QThread>
 #include <QStringList>
 #include <QTimer>
 #include <QVariantAnimation>
 #include <QEasingCurve>
-#include <QTimeZone>
-#include <QTextDocument>
-#include <QUrl>
 #include <QVector>
-#include <QVBoxLayout>
 #include <QWheelEvent>
 #include <QPixmap>
 #include <QWidget>
@@ -165,12 +109,6 @@ struct LastPaintExecution {
     LastPaintExecution(QWidget* value,const char* name):widget(value),property(name){timer.start();}
     ~LastPaintExecution(){widget->setProperty(property,timer.nsecsElapsed());}
 };
-QString CompactHash(const QString& value)
-{
-    if (value.size() < 25) return value;
-    return value.left(13) + QString::fromUtf8("\u2026") + value.right(10);
-}
-
 QString HexIntegerToDecimal(const QString& source)
 {
     QString hex = source.trimmed();
@@ -205,30 +143,6 @@ QString HexIntegerToDecimal(const QString& source)
     const qsizetype firstNonZero = decimal.indexOf(
         QRegularExpression(QStringLiteral("[1-9]")));
     return firstNonZero < 0 ? QStringLiteral("0") : decimal.mid(firstNonZero);
-}
-
-bool DecimalDifferenceEquals(const QString& left, const QString& right,
-                             const QString& expected)
-{
-    static const QRegularExpression decimal(QStringLiteral("^[1-9][0-9]*$"));
-    if (!decimal.match(left).hasMatch() || !decimal.match(right).hasMatch() ||
-        !decimal.match(expected).hasMatch() || right.size() < left.size() ||
-        (right.size() == left.size() && right <= left)) return false;
-    QString difference(right.size(), QLatin1Char('0'));
-    int borrow = 0;
-    int leftIndex = left.size() - 1;
-    for (int rightIndex = right.size() - 1; rightIndex >= 0;
-         --rightIndex, --leftIndex) {
-        int value = right.at(rightIndex).digitValue() - borrow -
-                    (leftIndex >= 0 ? left.at(leftIndex).digitValue() : 0);
-        if (value < 0) { value += 10; borrow = 1; } else borrow = 0;
-        difference[rightIndex] = QChar(QLatin1Char('0').unicode() + value);
-    }
-    if (borrow != 0) return false;
-    qsizetype first = 0;
-    while (first + 1 < difference.size() &&
-           difference.at(first) == QLatin1Char('0')) ++first;
-    return difference.mid(first) == expected;
 }
 
 QString JsonText(const QJsonObject& object, const char* key)
@@ -271,24 +185,11 @@ struct FrontierDeviceControlCommand {
 class ObservatoryCanvas final : public QWidget
 {
 public:
-    ObservatoryCanvas(QString cliPath, QWidget* parent = nullptr, bool legacyR4Mode = false)
-        : QWidget(parent),
-          m_cliPath(QDir::toNativeSeparators(std::move(cliPath))),
-          m_logo(QStringLiteral(":/frontier/app-icon.png")),
-          m_legacyR4Mode(legacyR4Mode)
+    explicit ObservatoryCanvas(QWidget* parent)
+        : QWidget(parent), m_logo(QStringLiteral(":/frontier/app-icon.png"))
     {
-        // Rendering is reused; previous engines, private laboratory profiles,
-        // executable fingerprints, and wallet RPC are not part of this module.
-        // Every device card opens small (Alex, 9 Dec 2026): the user's own choice, saved below, opens it.
-        // The historical Horizon screen opens on chronology; the newer
-        // Frontier scientific screen opens on physical gap length.  Both
-        // meanings stay available through the explicit axis switch.
-        m_graphXAxisMode = legacyR4Mode ? FrontierGraphXAxis::Time
-                                        : FrontierGraphXAxis::Length;
-        // Horizon is a persistent observatory: before the first new run,
-        // CURRENT is empty while the archive and LATEST GAP tile describe
-        // history. Open the legacy/Diamond surface on that same dataset.
-        m_showFullHistory = legacyR4Mode;
+        m_graphXAxisMode = FrontierGraphXAxis::Time;
+        m_showFullHistory = true;
         m_host = QSysInfo::machineHostName();
         if (m_host.isEmpty()) {
             m_host = QProcessEnvironment::systemEnvironment().value(QStringLiteral("COMPUTERNAME"));
@@ -334,9 +235,6 @@ public:
                 includeLane(iterator.value());
             }
             const int desiredRenderIntervalMs = 125;
-            if (m_animation.interval() != desiredRenderIntervalMs) {
-                m_animation.setInterval(desiredRenderIntervalMs);
-            }
             double target = std::clamp(std::log10(1.0 + workPerSecond) / 6.0, 0.0, 1.0);
             if (workPerSecond <= 0.0 && m_hasResourceTelemetry) {
                 double peakUtilization = 0.0;
@@ -373,14 +271,6 @@ public:
         // stop() drops obsolete pending work and joins the one bounded worker
         // before QObject destruction begins.
         m_graphProjectionWorker.stop();
-    }
-
-    QImage graphControlQaImage(const QSize& size) {
-        // Actual Golden graph painter; no RPC, journals, controllers or miners.
-        QImage image(size,QImage::Format_ARGB32_Premultiplied);image.fill(QColor("#02131a"));
-        QPainter painter(&image);painter.setRenderHint(QPainter::Antialiasing);
-        drawCandidatePlot(painter,QRectF(QPointF(),QSizeF(size)));
-        return image;
     }
 
     void bindObservationCatalog(const QString& database) {
@@ -473,7 +363,7 @@ public:
 
     void setTelemetrySnapshot(const FrontierTelemetrySnapshot& snapshot, bool secondary = false)
     {
-        if (m_legacyR4Mode && snapshot.sourceMode == QLatin1String("live") &&
+        if (snapshot.sourceMode == QLatin1String("live") &&
             !snapshot.runId.isEmpty() && snapshot.observedUtc.isValid() &&
             snapshot.state != QLatin1String("stopped") &&
             snapshot.state != QLatin1String("failed")) {
@@ -502,7 +392,7 @@ public:
                                         const FrontierTelemetrySnapshot& snapshot)
     {
         if (stableId.isEmpty()) return;
-        if (m_legacyR4Mode && snapshot.sourceMode == QLatin1String("live") &&
+        if (snapshot.sourceMode == QLatin1String("live") &&
             !snapshot.runId.isEmpty() && snapshot.observedUtc.isValid() &&
             snapshot.state != QLatin1String("stopped") &&
             snapshot.state != QLatin1String("failed")) {
@@ -527,13 +417,6 @@ public:
         if(maximum>0&&requested>0&&control.status!=FrontierDeviceControlStatus::Pending&&m_draggingBudgetDevice!=sample.gpuUuid)
             control.budgetPercent=qRound(100.*requested/maximum);
         setAdditionalTelemetrySnapshot(sample.gpuUuid,sample);
-    }
-
-    void setVerifierTelemetrySnapshot(const FrontierTelemetrySnapshot& snapshot)
-    {
-        m_verifierTelemetry = snapshot;
-        m_hasVerifierTelemetry = true;
-        update();
     }
 
     void beginGraphDataBatch()
@@ -568,9 +451,6 @@ public:
             m_graphDataBatchDirty = false;
             ++m_graphProjectionGeneration;
             update();
-        }
-        if (!m_resolvingPendingGapEvents && !m_pendingGapEvents.isEmpty()) {
-            requestPendingGapDifficultyRange();
         }
     }
 
@@ -789,120 +669,6 @@ public:
         markGraphDataChanged();
     }
 
-    void setGapNetworkOutcome(const QString& runId,
-                              const QString& candidateId,
-                              const QString& outcome,
-                              const QDateTime& observedUtc)
-    {
-        const QString canonicalRunId = runId.trimmed();
-        const QString canonicalCandidateId = candidateId.trimmed();
-        const QString canonicalOutcome = outcome.trimmed().toLower();
-        if (canonicalRunId.isEmpty() || canonicalCandidateId.isEmpty() ||
-            canonicalOutcome.isEmpty() || !observedUtc.isValid()) return;
-        if (!canonicalOutcome.contains(QStringLiteral("accept")) &&
-            !canonicalOutcome.contains(QStringLiteral("reject")) &&
-            !canonicalOutcome.contains(QStringLiteral("stale"))) return;
-        const QDateTime canonicalUtc = observedUtc.toUTC();
-        const QString key = gapNetworkOutcomeKey(canonicalRunId, canonicalCandidateId);
-        const auto isNegative = [](const QString& value) {
-            const QString lowered = value.toLower();
-            return lowered.contains(QStringLiteral("reject")) ||
-                lowered.contains(QStringLiteral("stale"));
-        };
-        const auto existing = m_gapNetworkOutcomes.constFind(key);
-        if (existing != m_gapNetworkOutcomes.cend()) {
-            // A terminal node verdict outranks a reordered or late positive
-            // heartbeat; restart replay must not repaint red as accepted.
-            if (isNegative(existing->first) && !isNegative(canonicalOutcome)) return;
-            if (existing->second > canonicalUtc) return;
-            if (existing->second == canonicalUtc && existing->first == canonicalOutcome) return;
-        }
-        m_gapNetworkOutcomes.insert(key, qMakePair(canonicalOutcome, canonicalUtc));
-        bool changed = false;
-        for (CandidatePoint& point : m_candidates) {
-            if (point.runId != canonicalRunId ||
-                point.candidateId.compare(canonicalCandidateId, Qt::CaseInsensitive) != 0) {
-                continue;
-            }
-            if (isNegative(point.networkOutcome) && !isNegative(canonicalOutcome)) continue;
-            if (point.networkOutcomeUtc.isValid() && point.networkOutcomeUtc > canonicalUtc) continue;
-            if (point.networkOutcome == canonicalOutcome &&
-                point.networkOutcomeUtc == canonicalUtc) continue;
-            point.networkOutcome = canonicalOutcome;
-            point.networkOutcomeUtc = canonicalUtc;
-            if (isNegative(canonicalOutcome)) {
-                point.terminalDisposition = canonicalOutcome.contains(QStringLiteral("stale"))
-                    ? QStringLiteral("STALE") : QStringLiteral("REJECTED");
-                m_candidateTerminalDispositions.insert(
-                    point.candidateId.trimmed().toLower(), point.terminalDisposition);
-            }
-            changed = true;
-        }
-        if (changed) update();
-    }
-
-    void markGapEventTerminal(const QString& candidateId,
-                              FrontierGapTerminalDisposition disposition)
-    {
-        const QString key = candidateId.trimmed().toLower();
-        if (key.isEmpty() || disposition == FrontierGapTerminalDisposition::None) return;
-        const QString label = disposition == FrontierGapTerminalDisposition::Rejected
-            ? QStringLiteral("REJECTED") : QStringLiteral("STALE");
-        m_candidateTerminalDispositions.insert(key, label);
-        bool changed = false;
-        for (CandidatePoint& point : m_candidates) {
-            if (point.candidateId.trimmed().compare(key, Qt::CaseInsensitive) != 0 ||
-                point.terminalDisposition == label) {
-                continue;
-            }
-            point.terminalDisposition = label;
-            point.proofTransitionAtMs = QDateTime::currentMSecsSinceEpoch();
-            changed = true;
-        }
-        if (changed) update();
-    }
-
-    HorizonDifficultyGraph* networkDifficultyGraph() const
-    { return m_difficultyMode ? m_difficultyMode->graph() : nullptr; }
-    void addLegacyDifficultySample(const QDateTime& observedUtc, double difficulty,
-                                  bool blockTimestamp = false)
-    {
-        if (!m_legacyR4Mode || !observedUtc.isValid() ||
-            !std::isfinite(difficulty) || difficulty <= 0.0) return;
-        const qint64 timestamp = observedUtc.toUTC().toMSecsSinceEpoch();
-        if (m_difficultyMode) m_difficultyMode->graph()->appendObservation(
-            HorizonDifficulty::Coin::Gapcoin, QStringLiteral("gapcoin-wallet-observations-v1"),
-            timestamp, difficulty, blockTimestamp ? HorizonDifficulty::Clock::BlockUtc
-                                                  : HorizonDifficulty::Clock::ObservationUtc);
-        const auto position = std::lower_bound(
-            m_legacyDifficulty.begin(), m_legacyDifficulty.end(), timestamp,
-            [](const QPair<qint64, double>& sample, qint64 value) {
-                return sample.first < value;
-            });
-        if (position != m_legacyDifficulty.end() && position->first == timestamp) {
-            position->second = difficulty;
-        } else {
-            m_legacyDifficulty.insert(position, qMakePair(timestamp, difficulty));
-        }
-        constexpr qsizetype kMaximumSamples = 20000;
-        if (m_legacyDifficulty.size() > kMaximumSamples) {
-            m_legacyDifficulty.remove(0, m_legacyDifficulty.size() - kMaximumSamples);
-        }
-        markGraphDataChanged();
-    }
-
-    void addLegacyDifficultyCoverage(qint64 minimumUtcMs, qint64 maximumUtcMs)
-    {
-        if (!m_legacyR4Mode || maximumUtcMs < minimumUtcMs) return;
-        m_legacyDifficultyCoverage.append(qMakePair(minimumUtcMs, maximumUtcMs));
-        constexpr qsizetype kMaximumCoverageRanges = 64;
-        if (m_legacyDifficultyCoverage.size() > kMaximumCoverageRanges) {
-            m_legacyDifficultyCoverage.remove(
-                0, m_legacyDifficultyCoverage.size() - kMaximumCoverageRanges);
-        }
-        resolvePendingGapEvents();
-    }
-
     void setResourceTelemetry(const FrontierResourceTelemetrySnapshot& snapshot)
     {
         if (snapshot.sequence == m_resourceTelemetry.sequence &&
@@ -1054,19 +820,6 @@ public:
         return descriptions;
     }
 
-    void setGpuControllerSnapshot(const FrontierGpuControllerUi::Snapshot& snapshot)
-    {
-        m_gpuControllerSnapshot = snapshot;
-        update();
-    }
-
-    void setLegacyDifficultyRangeHandler(
-        std::function<void(qint64, qint64)> handler)
-    {
-        m_legacyDifficultyRangeHandler = std::move(handler);
-        requestPendingGapDifficultyRange();
-    }
-
     void resolveDeviceControl(const QString& deviceId,
                               const QString& requestId,
                               bool applied,
@@ -1084,42 +837,6 @@ public:
         iterator->status = applied ? FrontierDeviceControlStatus::Applied
                                    : FrontierDeviceControlStatus::Rejected;
         iterator->detail = detail;
-        update();
-    }
-
-    void setQaCollapsedDevices(const QStringList& deviceIds)
-    {
-        if (!deviceIds.isEmpty()) m_collapsedDevices.clear();
-        for (const QString& deviceId : deviceIds) {
-            if (!deviceId.trimmed().isEmpty()) m_collapsedDevices[deviceId] = true;
-        }
-        update();
-    }
-
-    void setQaGraphState(bool fullHistory, int zoomSteps)
-    {
-        m_showFullHistory = fullHistory;
-        m_qaPendingZoomSteps = std::max(0, zoomSteps);
-        update();
-    }
-
-    void setMinimumMeritFilterMode(bool enabled)
-    {
-        m_minimumMeritFilterMode = enabled;
-        if (enabled) m_showFullHistory = true;
-        update();
-    }
-
-    void setQaDeviceScrollEnd(bool scrollEnd)
-    {
-        m_qaDeviceScrollEnd = scrollEnd;
-        update();
-    }
-
-    void setExactReceiptInventory(qulonglong count)
-    {
-        if (m_exactReceiptInventory == count) return;
-        m_exactReceiptInventory = count;
         update();
     }
 
@@ -1266,19 +983,13 @@ protected:
             for (const auto& hit : m_deviceControlHits)
                 qInfo() << "QA_GAPCOIN_HIT" << hit.kind << hit.toggle << hit.supported;
         }
-        if (event->button() == Qt::LeftButton && m_legacyR4Mode) {
+        if (event->button() == Qt::LeftButton) {
             for (const auto& preset : m_legacyTimeScaleHits) {
                 if (!preset.first.contains(event->position())) continue;
                 const int presetIndex = std::clamp(
                     preset.second, 0,
                     static_cast<int>(FrontierTimeRangePresetCount) - 1);
                 m_legacyTimeRangeIndex = presetIndex;
-                m_legacyShowAllHistory = FrontierTimeRangePresets[presetIndex].allHistory;
-                if (!m_legacyShowAllHistory) {
-                    m_legacyIntervalHours = std::max(1, static_cast<int>(
-                        FrontierTimeRangePresets[presetIndex].spanMs /
-                        (60LL * 60LL * 1000LL)));
-                }
                 m_graphZoomActive = false;
                 m_hoveredEventId.clear();
                 update();
@@ -1298,22 +1009,9 @@ protected:
                 return;
             }
         }
-        if (event->button() == Qt::LeftButton && !m_legacyR4Mode &&
-            m_graphXAxisMode == FrontierGraphXAxis::Time) {
-            for (const auto& range : m_graphRangeHits) {
-                if (!range.first.contains(event->position())) continue;
-                if (m_graphRange == range.second) break;
-                m_graphRange = range.second;
-                m_graphZoomActive = false;
-                m_hoveredEventId.clear();
-                update();
-                event->accept();
-                return;
-            }
-        }
         if (event->button() == Qt::LeftButton && m_graphResetHit.contains(event->position())) {
             m_graphZoomActive = false;
-            if(m_nativeAllCatalog){m_legacyTimeRangeIndex=static_cast<int>(FrontierTimeRangePresetCount)-1;m_legacyShowAllHistory=true;}
+            if(m_nativeAllCatalog){m_legacyTimeRangeIndex=static_cast<int>(FrontierTimeRangePresetCount)-1;}
             m_hoveredEventId.clear();
             update();
             event->accept();
@@ -1633,7 +1331,6 @@ protected:
     }
 
 public:
-    double animationPhaseForQa() const { return m_phase; }
     QJsonArray miningDeviceRates() const {
         QJsonArray result;
         for(const auto& card:miningLaneCards()){
@@ -1754,42 +1451,20 @@ private:
         return QString::fromUtf8(QJsonDocument(identity).toJson(QJsonDocument::Compact));
     }
 
-    bool legacyDifficultyCovers(qint64 observedUtcMs) const
-    {
-        for (const auto& coverage : m_legacyDifficultyCoverage) {
-            if (observedUtcMs >= coverage.first && observedUtcMs <= coverage.second) return true;
-        }
-        return false;
-    }
-
     std::optional<double> applicableNetworkDifficulty(const QDateTime& observedUtc) const
     {
         if (!observedUtc.isValid()) return std::nullopt;
-        if (m_legacyR4Mode) {
-            const qint64 observedUtcMs = observedUtc.toUTC().toMSecsSinceEpoch();
-            if (legacyDifficultyCovers(observedUtcMs)) {
-                return FrontierApplicableNetworkDifficulty(m_legacyDifficulty, observedUtcMs);
-            }
-            // A newly discovered live gap must not disappear from the graph
-            // while the authenticated historical staircase is being fetched.
-            // The wallet snapshot is authoritative only in a narrow live
-            // window; it is never projected backwards onto old history.
-            const qint64 liveAgeMs = std::llabs(
-                QDateTime::currentDateTimeUtc().toMSecsSinceEpoch() - observedUtcMs);
-            const QJsonValue liveDifficulty = m_telemetry.raw.value(
-                QStringLiteral("legacy_network_difficulty"));
-            if (liveAgeMs <= 10 * 60 * 1000 && liveDifficulty.isDouble() &&
-                std::isfinite(liveDifficulty.toDouble()) &&
-                liveDifficulty.toDouble() > 0.0) {
-                return liveDifficulty.toDouble();
-            }
-            return std::nullopt;
+        const qint64 observedUtcMs = observedUtc.toUTC().toMSecsSinceEpoch();
+        const qint64 liveAgeMs = std::llabs(
+            QDateTime::currentDateTimeUtc().toMSecsSinceEpoch() - observedUtcMs);
+        const QJsonValue liveDifficulty = m_telemetry.raw.value(
+            QStringLiteral("legacy_network_difficulty"));
+        if (liveAgeMs <= 10 * 60 * 1000 && liveDifficulty.isDouble() &&
+            std::isfinite(liveDifficulty.toDouble()) &&
+            liveDifficulty.toDouble() > 0.0) {
+            return liveDifficulty.toDouble();
         }
-        if (!m_targetCurve.accepted) return std::nullopt;
-        const FrontierTargetCurvePoint* target =
-            m_targetCurve.snapshot.lookupAtOrBefore(observedUtc);
-        return target == nullptr ? std::nullopt
-                                 : std::optional<double>{target->targetMerit};
+        return std::nullopt;
     }
 
     void rememberPendingGapEvent(const QString& key,
@@ -1797,37 +1472,7 @@ private:
                                  bool secondary)
     {
         m_pendingGapEvents.insert(key, PendingGapEvent{event, secondary});
-        // A history chunk can contribute thousands of target-dependent rows.
-        // Scan their range once at endGraphDataBatch(), never after every row.
-        if (!m_resolvingPendingGapEvents && m_graphDataBatchDepth == 0)
-            requestPendingGapDifficultyRange();
     }
-
-    void requestPendingGapDifficultyRange()
-    {
-        if (!m_legacyR4Mode || !m_legacyDifficultyRangeHandler ||
-            m_pendingGapEvents.isEmpty()) return;
-        qint64 minimumUtcMs = std::numeric_limits<qint64>::max();
-        qint64 maximumUtcMs = std::numeric_limits<qint64>::min();
-        for (auto iterator = m_pendingGapEvents.cbegin();
-             iterator != m_pendingGapEvents.cend(); ++iterator) {
-            const qint64 observedUtcMs =
-                iterator->event.observedUtc.toUTC().toMSecsSinceEpoch();
-            minimumUtcMs = std::min(minimumUtcMs, observedUtcMs);
-            maximumUtcMs = std::max(maximumUtcMs, observedUtcMs);
-        }
-        if (minimumUtcMs > maximumUtcMs) return;
-        // Include a small predecessor/successor margin so the staircase lookup
-        // always has the block target in force immediately before the event.
-        constexpr qint64 kDifficultyMarginMs = 60'000;
-        minimumUtcMs -= kDifficultyMarginMs;
-        maximumUtcMs += kDifficultyMarginMs;
-        const auto handler = m_legacyDifficultyRangeHandler;
-        QTimer::singleShot(0, this, [handler, minimumUtcMs, maximumUtcMs] {
-            handler(minimumUtcMs, maximumUtcMs);
-        });
-    }
-
     void resolvePendingGapEvents()
     {
         if (m_pendingGapEvents.isEmpty() || m_resolvingPendingGapEvents) return;
@@ -1840,7 +1485,6 @@ private:
         }
         endGraphDataBatch();
         m_resolvingPendingGapEvents = false;
-        requestPendingGapDifficultyRange();
     }
 
     FrontierGapGraphIngestionDecision candidateGraphDecision(
@@ -2001,7 +1645,7 @@ private:
         if(lane.raw.contains("pgn_cpu_inventory")&&!lane.raw.value("pgn_cpu_control").toBool())return;
         const auto explicitState=lane.raw.value("pgn_device_enabled");
         const auto legacyState=lane.raw.value("legacy_miner_bound");
-        if(!explicitState.isBool()&&!(m_legacyR4Mode&&legacyState.isBool()))return;
+        if(!explicitState.isBool()&&!legacyState.isBool())return;
         const bool enabled=explicitState.toBool(legacyState.toBool());
         // Repainting an older telemetry frame must not undo a newer command ACK.
         if(control.observationSeen&&control.observationSequence==lane.sequence&&
@@ -2145,140 +1789,8 @@ private:
         return result;
     }
 
-    void drawModulo30Signature(QPainter& painter, const QPointF& center)
-    {
-        // Number-theory signature: primes > 5 can only occupy these eight
-        // residue classes modulo 30.  It is deliberately tiny: an easter egg,
-        // not decoration competing with the mining telemetry.
-        const QColor mint(QStringLiteral("#69efc5"));
-        const QColor cyan(QStringLiteral("#46c8ee"));
-        const QVector<int> residues{1, 7, 11, 13, 17, 19, 23, 29};
-        constexpr qreal radius = 20.0;
-        painter.save();
-        painter.setBrush(Qt::NoBrush);
-        painter.setPen(QPen(QColor(48, 104, 108, 105), 1));
-        painter.drawEllipse(center, radius, radius);
-        painter.setPen(QPen(QColor(52, 101, 105, 48), 1));
-        painter.drawEllipse(center, radius - 5.0, radius - 5.0);
-        for (int index = 0; index < residues.size(); ++index) {
-            const double angle = (-90.0 + residues.at(index) * 12.0) *
-                3.14159265358979323846 / 180.0;
-            const QPointF direction(std::cos(angle), std::sin(angle));
-            const QPointF node = center + direction * radius;
-            painter.setPen(Qt::NoPen);
-            painter.setBrush(index % 2 == 0 ? Alpha(mint, 205) : Alpha(cyan, 205));
-            painter.drawEllipse(node, 2.15, 2.15);
-        }
-        painter.setFont(Font(6, QFont::DemiBold, true));
-        painter.setPen(QColor(QStringLiteral("#8eb8b4")));
-        painter.drawText(QRectF(center.x() - 14, center.y() - 8, 28, 12),
-                         Qt::AlignCenter, QStringLiteral("MOD"));
-        painter.setFont(Font(8, QFont::DemiBold, true));
-        painter.setPen(QColor(QStringLiteral("#e8f7f4")));
-        painter.drawText(QRectF(center.x() - 14, center.y() + 1, 28, 12),
-                         Qt::AlignCenter, QStringLiteral("30"));
-        painter.restore();
-        m_uiTooltipHits.append({QRectF(center.x() - radius - 5, center.y() - radius - 5,
-                                       (radius + 5) * 2, (radius + 5) * 2),
-            QStringLiteral("Prime wheel modulo 30: every prime greater than 5 lies in residue class 1, 7, 11, 13, 17, 19, 23 or 29")});
-    }
-
-    void drawPrimePipeline(QPainter& painter,
-                           const QRectF& area,
-                           const QVector<const FrontierTelemetrySnapshot*>& lanes,
-                           int activeVerifierCount)
-    {
-        const QColor mint(QStringLiteral("#69efc5"));
-        const QColor cyan(QStringLiteral("#46c8ee"));
-        const QColor amber(QStringLiteral("#ffad4a"));
-        const QColor exact(QStringLiteral("#75ff9f"));
-        const QColor quiet(QStringLiteral("#50716f"));
-        bool searchActive = false;
-        bool survivorSignal = false;
-        bool pairSignal = false;
-        for (const FrontierTelemetrySnapshot* lane : lanes) {
-            if (!minerLaneLive(*lane)) continue;
-            searchActive = true;
-            bool ok = false;
-            const qulonglong survivors = lane->survivors.toULongLong(&ok);
-            survivorSignal = survivorSignal || (ok && survivors > 0);
-            pairSignal = pairSignal ||
-                (lane->gapPairsWindowPerSecond && *lane->gapPairsWindowPerSecond > 0.0) ||
-                (lane->epochGapPairsPerSecond && *lane->epochGapPairsPerSecond > 0.0) ||
-                (lane->gapPairsTestedPerSecond && *lane->gapPairsTestedPerSecond > 0.0);
-        }
-        bool candidateSignal = false;
-        bool exactSignal = immutableExactReceiptCount() > 0;
-        for (auto iterator = m_candidates.crbegin(); iterator != m_candidates.crend(); ++iterator) {
-            if (!iterator->observedUtc.isValid() ||
-                iterator->observedUtc.toMSecsSinceEpoch() < m_uiSessionStartedUtcMs) continue;
-            candidateSignal = true;
-            const QString state = iterator->status.toLower();
-            if (state.startsWith(QStringLiteral("exact")) ||
-                state.contains(QStringLiteral("certified")) ||
-                state.contains(QStringLiteral("verified"))) exactSignal = true;
-            break;
-        }
-
-        struct Stage { QString label; bool active; QColor color; };
-        const QVector<Stage> stages{
-            {QStringLiteral("SEARCH"), searchActive, cyan},
-            {QStringLiteral("SIEVE"), searchActive, mint},
-            {QStringLiteral("SURVIVORS"), survivorSignal, mint},
-            {QStringLiteral("PAIRS"), pairSignal, amber},
-            {QStringLiteral("PRP"), candidateSignal || activeVerifierCount > 0, amber},
-            {QStringLiteral("EXACT"), exactSignal, exact},
-        };
-
-        painter.save();
-        painter.setBrush(QColor(2, 13, 20, 205));
-        painter.setPen(QPen(QColor(42, 82, 88, 105), 1));
-        painter.drawRoundedRect(area, 10, 10);
-        const qreal labelWidth = 142.0;
-        painter.setFont(Font(7, QFont::DemiBold, true));
-        painter.setPen(QColor(QStringLiteral("#89aaa7")));
-        painter.drawText(QRectF(area.left() + 12, area.top(), labelWidth - 18, area.height()),
-                         Qt::AlignLeft | Qt::AlignVCenter,
-                         QStringLiteral("PRIME FILTER PIPELINE"));
-        const qreal lineLeft = area.left() + labelWidth;
-        const qreal lineRight = area.right() - 14.0;
-        const qreal y = area.center().y();
-        const qreal step = stages.size() > 1
-            ? (lineRight - lineLeft) / (stages.size() - 1) : 0.0;
-        painter.setPen(QPen(QColor(58, 91, 96, 100), 1.3));
-        painter.drawLine(QPointF(lineLeft, y), QPointF(lineRight, y));
-        for (int index = 0; index < stages.size(); ++index) {
-            const Stage& stage = stages.at(index);
-            const QPointF node(lineLeft + index * step, y);
-            const QColor stageColor = stage.active ? stage.color : quiet;
-            if (stage.active) {
-                painter.setPen(Qt::NoPen);
-                painter.setBrush(Alpha(stageColor, 26));
-                painter.drawEllipse(node, 9.0, 9.0);
-            }
-            painter.setBrush(QColor(2, 15, 22, 245));
-            painter.setPen(QPen(Alpha(stageColor, stage.active ? 235 : 115),
-                                stage.active ? 2.0 : 1.0));
-            painter.drawEllipse(node, 4.0, 4.0);
-            if (stage.active) {
-                painter.setBrush(stageColor);
-                painter.setPen(Qt::NoPen);
-                painter.drawEllipse(node, 1.7, 1.7);
-            }
-            painter.setFont(Font(6, QFont::DemiBold, true));
-            painter.setPen(Alpha(stageColor, stage.active ? 225 : 130));
-            painter.drawText(QRectF(node.x() - step * 0.46, area.top() + 2,
-                                    step * 0.92, 11),
-                             Qt::AlignCenter, stage.label);
-        }
-        painter.restore();
-        m_uiTooltipHits.append({area,
-            QStringLiteral("Live prime-gap pipeline. Color is state, not decoration: search → sieve → survivors → adjacent pairs → probable-prime verification → exact receipt")});
-    }
-
     [[nodiscard]] qulonglong immutableExactReceiptCount() const
     {
-        if (m_exactReceiptInventory > 0) return m_exactReceiptInventory;
         if(m_cachedExactGeneration==m_graphProjectionGeneration)return m_cachedExactCount;
         qulonglong count = 0;
         for (const CandidatePoint& point : m_candidates) {
@@ -2333,14 +1845,6 @@ private:
         }
         return progress.caughtUp() ? QStringLiteral("IDLE")
                                    : QStringLiteral("AWAITING RATE");
-    }
-
-    [[nodiscard]] FrontierVerifierDisplayState verifierDisplayState(
-        const FrontierTelemetrySnapshot& lane) const
-    {
-        return FrontierVerifierDisplay(
-            true, minerLaneLive(lane), lane.terminalSealed,
-            lane.state.toStdString(), verifierProgress(lane));
     }
 
     [[nodiscard]] bool deviceHasFreshGapPulse(const QString& deviceId,
@@ -2429,17 +1933,6 @@ private:
                                        m_uiSessionStartedUtcMs);
     }
 
-    std::optional<qulonglong> sessionCandidateDelta(
-        const FrontierTelemetrySnapshot& lane) const
-    {
-        if (lane.runId.isEmpty()) return std::nullopt;
-        bool currentOk = false;
-        const qulonglong current = lane.cumulativeGapCandidates.toULongLong(&currentOk);
-        const auto baseline = m_sessionCandidateBaselines.constFind(lane.runId);
-        if (!currentOk || baseline == m_sessionCandidateBaselines.cend()) return std::nullopt;
-        return FrontierSessionCounterDelta(current, baseline.value());
-    }
-
     void setBudgetFromPosition(const DeviceControlHit& hit, qreal x)
     {
         DeviceControlState& state = m_deviceControls[hit.deviceId];
@@ -2486,11 +1979,6 @@ private:
     void recordLaneSample(const FrontierTelemetrySnapshot& snapshot, bool secondary)
     {
         if (!snapshot.authoritative || snapshot.stale || snapshot.sequence < 0) return;
-        if (!snapshot.runId.isEmpty() && !m_sessionCandidateBaselines.contains(snapshot.runId)) {
-            bool baselineOk = false;
-            const qulonglong baseline = snapshot.cumulativeGapCandidates.toULongLong(&baselineOk);
-            if (baselineOk) m_sessionCandidateBaselines.insert(snapshot.runId, baseline);
-        }
         QVector<LaneSample>& history = secondary ? m_secondaryHistory : m_primaryHistory;
         if (!history.isEmpty() && history.constLast().sequence == snapshot.sequence) return;
         LaneSample sample;
@@ -2723,19 +2211,12 @@ private:
         painter.setFont(Font(22, QFont::DemiBold));
         painter.setPen(QColor(QStringLiteral("#edf9f7")));
         painter.drawText(QPointF(96, 35), QStringLiteral("PGN HORIZON"));
-        if (m_legacyR4Mode && !m_pgnBookingModel) {
+        if (!m_pgnBookingModel) {
             painter.setFont(Font(10, QFont::DemiBold));
             painter.setPen(QColor(QStringLiteral("#b9d7ef")));
             painter.drawText(QPointF(97, 59),
                 QStringLiteral("PRIME GAP NETWORK · GPU SEARCH · Δ = q − p"));
         }
-        if (!m_legacyR4Mode) {
-            painter.setFont(Font(10, QFont::DemiBold));
-            painter.setPen(mint);
-            painter.drawText(QPointF(97, 59),
-                             QStringLiteral("PRIME GAP OBSERVATORY · Δ = q − p"));
-        }
-        if (!m_legacyR4Mode) drawModulo30Signature(painter, QPointF(382, 36));
 
         const bool rpcAuthoritative=m_chainObservation&&m_chainObservation->freshAt(QDateTime::currentDateTimeUtc());
         setProperty("pgn_wallet_connected",rpcAuthoritative);
@@ -2745,9 +2226,7 @@ private:
         }else if(m_chainObservation){
             rpcTelemetry=QStringLiteral("WALLET RPC · STALE · LAST HEIGHT %1").arg(m_chainObservation->height);
         } else {
-            rpcTelemetry = m_legacyR4Mode
-                ? QStringLiteral("WALLET RPC · AWAITING CONNECTION")
-                : QStringLiteral("RPC OFFLINE · CHAIN DATA HIDDEN");
+            rpcTelemetry = QStringLiteral("WALLET RPC · AWAITING CONNECTION");
         }
         painter.setFont(Font(10, QFont::DemiBold, true));
         painter.setPen(rpcAuthoritative ? mint : QColor(QStringLiteral("#ff7e91")));
@@ -2759,9 +2238,7 @@ private:
         }
 
         const QVector<const FrontierTelemetrySnapshot*> lanes = minerLanes();
-        int liveMinerCount = 0;
-        for (const FrontierTelemetrySnapshot* lane : lanes) liveMinerCount += minerLaneLive(*lane) ? 1 : 0;
-        const qreal kpiLeft = m_legacyR4Mode ? 96.0 : 450.0;
+        const qreal kpiLeft = 96.0;
         drawRunKpis(painter, QRectF(kpiLeft, 43, width() - kpiLeft - 20, 31), lanes);
     }
 
@@ -2830,95 +2307,6 @@ private:
         painter.restore();
     }
 
-    void drawLaneDashboard(QPainter& painter,
-                           const QRectF& card,
-                           const FrontierTelemetrySnapshot& lane,
-                           const QVector<LaneSample>& history,
-                           const QString& laneName,
-                           const QColor& color)
-    {
-        painter.save();
-        QLinearGradient panel(card.topLeft(), card.bottomRight());
-        panel.setColorAt(0.0, QColor(7, 31, 34, 220));
-        panel.setColorAt(1.0, QColor(3, 13, 24, 235));
-        painter.setBrush(panel);
-        painter.setPen(QPen(Alpha(color, 90), 1));
-        painter.drawRoundedRect(card, 14, 14);
-
-        const bool live = lane.authoritative && !lane.stale;
-        painter.setFont(Font(10, QFont::DemiBold, true));
-        painter.setPen(live ? color : QColor(QStringLiteral("#ff7e91")));
-        painter.drawText(QRectF(card.left() + 16, card.top() + 11, card.width() - 32, 18),
-                         Qt::AlignLeft | Qt::AlignVCenter,
-                         QStringLiteral("GPU %1  /  %2  /  %3")
-                             .arg(laneName,
-                                  lane.gpuName.isEmpty() ? QStringLiteral("NO PHYSICAL SOURCE") : lane.gpuName,
-                                  live ? lane.state.toUpper() : QStringLiteral("DISCONNECTED")));
-
-        // A driver observation is not a median or kernel-duty estimate. The
-        // same raw value (including zero) feeds every device presentation.
-        const auto rawUtil = lane.gpuSmUtilPercent;
-        bool usedOk = false;
-        bool totalOk = false;
-        const double used = lane.gpuVramUsedBytes.toDouble(&usedOk);
-        const double total = lane.gpuVramTotalBytes.toDouble(&totalOk);
-        const double vram = usedOk && totalOk && total > 0.0 ? used / total : 0.0;
-        drawGauge(painter, QPointF(card.left() + 74, card.top() + 84), 43,
-                  rawUtil.value_or(0.0) / 100.0, color,
-                  live && rawUtil
-                      ? QStringLiteral("%1%").arg(*rawUtil, 0, 'f', 0)
-                      : QStringLiteral("--"),
-                  QStringLiteral("GPU BUSY · RAW"));
-        drawGauge(painter, QPointF(card.left() + 174, card.top() + 84), 43, vram, color,
-                  live ? QStringLiteral("%1%").arg(vram * 100.0, 0, 'f', 0) : QStringLiteral("--"),
-                  QStringLiteral("VRAM"));
-
-        const auto rateText = [](const std::optional<double>& rate) {
-            if (!rate) return QStringLiteral("NOT EMITTED");
-            if (*rate >= 1.0e9) return QStringLiteral("%1 G/s").arg(*rate / 1.0e9, 0, 'f', 2);
-            if (*rate >= 1.0e6) return QStringLiteral("%1 M/s").arg(*rate / 1.0e6, 0, 'f', 2);
-            if (*rate >= 1.0e3) return QStringLiteral("%1 K/s").arg(*rate / 1.0e3, 0, 'f', 1);
-            return QStringLiteral("%1 /s").arg(*rate, 0, 'f', 0);
-        };
-        const qreal infoX = card.left() + 232;
-        painter.setFont(Font(8, QFont::DemiBold, true));
-        painter.setPen(Alpha(color, 170));
-        painter.drawText(QRectF(infoX, card.top() + 43, card.right() - infoX - 12, 14),
-                         Qt::AlignLeft, QStringLiteral("PHYSICAL TELEMETRY"));
-        painter.setFont(Font(10, QFont::DemiBold, true));
-        painter.setPen(QColor(QStringLiteral("#effcf9")));
-        painter.drawText(QRectF(infoX, card.top() + 61, card.right() - infoX - 12, 18),
-                         Qt::AlignLeft,
-                         QStringLiteral("%1 W   ·   %2 °C")
-                             .arg(lane.gpuPowerWatts ? QString::number(*lane.gpuPowerWatts, 'f', 1)
-                                                     : QStringLiteral("--"),
-                                  lane.gpuTemperatureC ? QString::number(*lane.gpuTemperatureC, 'f', 0)
-                                                       : QStringLiteral("--")));
-        painter.setFont(Font(13, QFont::DemiBold, true));
-        painter.setPen(color);
-        painter.drawText(QRectF(infoX, card.top() + 84, card.right() - infoX - 12, 22),
-                         Qt::AlignLeft,
-                         rateText(lane.e2ePositionsPerSecond ? lane.e2ePositionsPerSecond
-                                                             : lane.kernelPositionsPerSecond));
-        painter.setFont(Font(7, QFont::Normal, true));
-        painter.setPen(Alpha(QColor(QStringLiteral("#cce4df")), 150));
-        bool cardBestMeritOk = false;
-        const double cardBestMerit = lane.bestMerit.toDouble(&cardBestMeritOk);
-        const QString cardBestMeritText = cardBestMeritOk && std::isfinite(cardBestMerit)
-            ? QString::number(cardBestMerit, 'f', 6)
-            : QStringLiteral("NOT EMITTED");
-        painter.drawText(QRectF(infoX, card.top() + 110, card.right() - infoX - 12, 30),
-                         Qt::AlignLeft | Qt::TextWordWrap,
-                         QStringLiteral("SEQ %1  ·  %2\nBEST %3 / MERIT %4")
-                             .arg(lane.sequence)
-                             .arg(lane.domainId)
-                             .arg(lane.bestSpan.isEmpty() ? QStringLiteral("NOT EMITTED") : lane.bestSpan)
-                             .arg(cardBestMeritText));
-        drawSparkline(painter, QRectF(card.left() + 18, card.bottom() - 53, card.width() - 36, 40),
-                      history, color);
-        painter.restore();
-    }
-
     QColor candidateColor(const QString& status) const
     {
         const QString lowered = status.toLower();
@@ -2962,18 +2350,6 @@ private:
                                                 : QStringLiteral("GPU"));
     }
 
-    QColor candidateBandColor(const CandidatePoint& point) const
-    {
-        if (!point.computeShift) return QColor(QStringLiteral("#71858b"));
-        const auto index = FrontierShiftBandIndex(*point.computeShift);
-        if (!index) return QColor(QStringLiteral("#71858b"));
-        const std::array<QColor, 5> colors{
-            QColor(QStringLiteral("#69efc5")), QColor(QStringLiteral("#46c8ee")),
-            QColor(QStringLiteral("#b58cff")), QColor(QStringLiteral("#ffd166")),
-            QColor(QStringLiteral("#ff8f70"))};
-        return colors.at(*index);
-    }
-
     QString candidateTargetContext(const CandidatePoint& point) const
     {
         if (!m_targetCurve.accepted || !point.observedUtc.isValid() ||
@@ -3002,9 +2378,8 @@ private:
         // actual source revisions. Keep their axes/buttons/hit maps too,
         // instead of re-typesetting the same complete graph at animation rate.
         const bool fixedWindow=m_graphXAxisMode==FrontierGraphXAxis::Length ||
-            (m_legacyR4Mode&&FrontierTimeRangePresets[std::clamp(m_legacyTimeRangeIndex,0,
-              static_cast<int>(FrontierTimeRangePresetCount)-1)].allHistory) ||
-            (!m_legacyR4Mode&&m_graphRange==FrontierGraphRange::All);
+            FrontierTimeRangePresets[std::clamp(m_legacyTimeRangeIndex,0,
+                static_cast<int>(FrontierTimeRangePresetCount)-1)].allHistory;
         const bool largeCatalogue=m_nativeAllCatalog||(m_observationCatalog&&m_showFullHistory&&m_observationCatalog->lengthBounds().points>4096);
         if((m_candidates.size()<=4096&&!largeCatalogue)||!fixedWindow||(m_difficultyMode&&m_difficultyMode->active())){
             setProperty("pgn_plot_cache_hit",false);
@@ -3016,9 +2391,9 @@ private:
                 QString::number(m_nativeAllCatalog?m_nativeAllCatalog->serial():0)+"/"+
                 QString::number(m_nativeCurrentCatalog?m_nativeCurrentCatalog->serial():0)+"/"+
                 QString::number(static_cast<int>(m_graphXAxisMode))+"/"+
-                QString::number(m_showFullHistory)+"/"+QString::number(m_minimumMeritFilterMode)+"/"+
+                QString::number(m_showFullHistory)+"/"+
                 QString::number(m_legacyTimeRangeIndex)+"/"+QString::number(m_graphZoomActive)+"/"+
-                QString::number(m_qaPendingZoomSteps)+"/"+QString::number(devicePixelRatioF())+"/"+
+                QString::number(devicePixelRatioF())+"/"+
                 QString::number(plot.x(),'g',17)+"/"+QString::number(plot.y(),'g',17)+"/"+
                 QString::number(plot.width(),'g',17)+"/"+QString::number(plot.height(),'g',17)+"/"+
                 QString::number(m_graphView.minTimeMs,'g',17)+"/"+QString::number(m_graphView.maxTimeMs,'g',17)+"/"+
@@ -3082,7 +2457,6 @@ private:
         m_candidateHits.clear();
         m_legacyTimeScaleHits.clear();
         m_graphXAxisModeHits.clear();
-        m_graphRangeHits.clear();
         if (m_difficultyMode) {
             m_difficultyMode->position(plot, 136);
             if (m_difficultyMode->active()) {
@@ -3105,19 +2479,11 @@ private:
         // the rounded plot clip must never trim the first glyphs.
         // Horizon's time presets occupy two header rows. Keep their summary
         // on a third, disjoint row instead of painting both at y=top+28.
-        const QRectF graph = plot.adjusted(88, plot.width()<900 ? 112 : m_legacyR4Mode ? 66 : 44,
-                                           m_legacyR4Mode ? -70 : -20, -48);
+        const QRectF graph = plot.adjusted(88, plot.width()<900 ? 112 : 66, -70, -48);
         m_candidateGraphRect = graph;
         m_graphXAxisHit = QRectF(graph.left(), graph.bottom(), graph.width(), 31);
         m_graphYAxisHit = QRectF(plot.left() + 2, graph.top(),
                                  graph.left() - plot.left() - 4, graph.height());
-        painter.setPen(QPen(QColor(55, 101, 110, 75), 1));
-        if (!m_legacyR4Mode) {
-            for (int i = 0; i <= 5; ++i) {
-                const qreal x = graph.left() + graph.width() * i / 5.0;
-                painter.drawLine(QPointF(x, graph.top()), QPointF(x, graph.bottom()));
-            }
-        }
         // Keep labels disjoint even in the minimum-height live layout.
         const int graphIntervals = std::clamp(static_cast<int>(graph.height()/24.0),1,FrontierGraphIntervalCount);
         // Horizontal grid lines are drawn at the actual visible merit ticks
@@ -3125,25 +2491,13 @@ private:
         painter.setFont(Font(10, QFont::DemiBold, true));
         painter.setPen(QColor(QStringLiteral("#dcefed")));
         painter.drawText(QRectF(plot.left() + 16, plot.top() + 7,
-                                plot.width() - (plot.width()<900 ? 32 : m_legacyR4Mode ? 510 : 350), 18),
+                                plot.width() - (plot.width()<900 ? 32 : 510), 18),
                          Qt::AlignLeft,
-                         m_legacyR4Mode
-                             ? (m_graphZoomActive
-                                    ? QStringLiteral("LIVE GAP DISTRIBUTION · %1 × MERIT · ZOOMED")
-                                    : QStringLiteral("LIVE GAP DISTRIBUTION · %1 × MERIT"))
-                                   .arg(m_graphXAxisMode == FrontierGraphXAxis::Time
-                                            ? QStringLiteral("TIME") : QStringLiteral("LENGTH"))
-                             : m_minimumMeritFilterMode
-                             ? (m_graphZoomActive
-                                    ? QStringLiteral("MINIMUM MERIT FILTER A/B · %1 × MERIT · ZOOMED")
-                                    : QStringLiteral("MINIMUM MERIT FILTER A/B · %1 × MERIT"))
-                                   .arg(m_graphXAxisMode == FrontierGraphXAxis::Time
-                                            ? QStringLiteral("TIME") : QStringLiteral("LENGTH"))
-                             : (m_graphZoomActive
-                                    ? QStringLiteral("PRIME-GAP MAP · %1 × MERIT · ZOOMED")
-                                    : QStringLiteral("PRIME-GAP MAP · %1 × MERIT"))
-                                   .arg(m_graphXAxisMode == FrontierGraphXAxis::Time
-                                            ? QStringLiteral("TIME") : QStringLiteral("LENGTH")));
+                         (m_graphZoomActive
+                              ? QStringLiteral("LIVE GAP DISTRIBUTION · %1 × MERIT · ZOOMED")
+                              : QStringLiteral("LIVE GAP DISTRIBUTION · %1 × MERIT"))
+                             .arg(m_graphXAxisMode == FrontierGraphXAxis::Time
+                                      ? QStringLiteral("TIME") : QStringLiteral("LENGTH")));
         m_currentRunToggleHit = HorizonGraphControls::current(plot);
         m_fullHistoryToggleHit = HorizonGraphControls::history(plot);
         m_graphResetHit = HorizonGraphControls::reset(plot);
@@ -3156,13 +2510,8 @@ private:
             QStringLiteral("Show gaps emitted by the current mining run. Persisted history is retained but hidden.")});
         m_uiTooltipHits.append({m_fullHistoryToggleHit,
             QStringLiteral("Show every persisted exact gap from this installation across miner and UI restarts.")});
-        const qreal axisButtonWidth = 56.0;
-        const qreal axisButtonGap = 4.0;
-        const qreal axisStart = plot.left() + 16.0;
         const QRectF timeAxisButton=HorizonGraphControls::axis(plot,0);
         const QRectF lengthAxisButton=HorizonGraphControls::axis(plot,1);
-        m_graphTimeAxisHit = timeAxisButton;
-        m_graphLengthAxisHit = lengthAxisButton;
         drawToggle(timeAxisButton, QStringLiteral("TIME"),
                    m_graphXAxisMode == FrontierGraphXAxis::Time);
         drawToggle(lengthAxisButton, QStringLiteral("LENGTH"),
@@ -3173,30 +2522,7 @@ private:
             QStringLiteral("Chronological X axis. Trading ranges below are minutes/hours/days/years, never months.")});
         m_uiTooltipHits.append({lengthAxisButton,
             QStringLiteral("Physical gap length q − p. Dense views render every raw observation into its pixel footprint; no averages or sampling. Imported observations are grey because their device/proof provenance is not promoted.")});
-        m_graphRangeHits.clear();
-        if (!m_legacyR4Mode && m_graphXAxisMode == FrontierGraphXAxis::Time) {
-            const QVector<FrontierGraphRangePreset> ranges = FrontierGraphRangePresets();
-            const qreal rangeStart = axisStart + 2.0 * (axisButtonWidth + axisButtonGap) + 8.0;
-            const qreal available = std::max<qreal>(120.0, plot.right() - rangeStart - 12.0);
-            const qreal rangeGap = 3.0;
-            const qreal buttonWidth = std::clamp<qreal>(
-                (available - rangeGap * std::max<qsizetype>(0, ranges.size() - 1)) /
-                    std::max<qsizetype>(1, ranges.size()), 36.0, 55.0);
-            for (int index = 0; index < ranges.size(); ++index) {
-                const FrontierGraphRangePreset& preset = ranges.at(index);
-                const QRectF button(rangeStart + index * (buttonWidth + rangeGap),
-                                    plot.top() + 28.0, buttonWidth, 19.0);
-                drawToggle(button, QString::fromLatin1(preset.label).toUpper(),
-                           m_graphRange == preset.range);
-                m_graphRangeHits.append({button, preset.range});
-                m_uiTooltipHits.append({button,
-                    preset.durationMs
-                        ? QStringLiteral("TIME axis: show the latest %1 of observed events.")
-                              .arg(QString::fromLatin1(preset.label))
-                        : QStringLiteral("TIME axis: show ALL retained history.")});
-            }
-        }
-        if (m_legacyR4Mode && m_graphXAxisMode == FrontierGraphXAxis::Time) {
+        if (m_graphXAxisMode == FrontierGraphXAxis::Time) {
             for (int index = 0; index < static_cast<int>(FrontierTimeRangePresetCount); ++index) {
                 const FrontierTimeRangePreset& preset = FrontierTimeRangePresets[index];
                 const QRectF button=HorizonGraphControls::timeRangeButton(plot,index);
@@ -3218,8 +2544,6 @@ private:
                          Qt::AlignCenter,
                            m_graphXAxisMode == FrontierGraphXAxis::Time
                                ? QStringLiteral("TIME · UTC")
-                               : m_minimumMeritFilterMode
-                              ? QStringLiteral("LENGTH · EXACT GAP SIZE Δ · NETWORK-ELIGIBLE EVENTS")
                               : QStringLiteral("LENGTH · GAP SIZE Δ · ACTIVE SEARCH-POLICY OUTPUT"));
         painter.save();
         painter.translate(plot.left() + 26, graph.center().y());
@@ -3227,7 +2551,7 @@ private:
         painter.drawText(QRectF(-graph.height() / 2.0, 0, graph.height(), 14),
                           Qt::AlignCenter, QStringLiteral("MERIT   Δ / ln(p)"));
         painter.restore();
-        if (m_legacyR4Mode && m_graphXAxisMode == FrontierGraphXAxis::Time) {
+        if (m_graphXAxisMode == FrontierGraphXAxis::Time) {
             painter.save();
             painter.translate(plot.right() - 13, graph.center().y());
             painter.rotate(90);
@@ -3278,7 +2602,6 @@ private:
             m_graphProjectionInputGeneration != m_graphProjectionGeneration ||
             m_graphProjectionInputXAxisMode != m_graphXAxisMode ||
             m_graphProjectionInputFullHistory != m_showFullHistory ||
-            m_graphProjectionInputMinimumMeritFilter != m_minimumMeritFilterMode ||
             m_graphProjectionInputActiveRunIds != activeRunIds;
         if (projectionSourceChanged) {
             // Rebuild the lossless index only when data, axis semantics, the
@@ -3289,10 +2612,6 @@ private:
             m_graphProjectionInput.reserve(m_candidates.size());
             m_graphProjectionCurrentEventCount = 0;
             m_graphProjectionHistoryEventCount = 0;
-            m_graphProjectionCurrentAcceptedCount = 0;
-            m_graphProjectionCurrentRejectedCount = 0;
-            m_graphProjectionCurrentStaleCount = 0;
-            m_graphProjectionCurrentPendingCount = 0;
             m_graphProjectionMeritBoundsValid = false;
             for (std::size_t archiveIndex = 0; archiveIndex < m_candidates.size(); ++archiveIndex) {
                 const CandidatePoint& point = m_candidates[archiveIndex];
@@ -3306,29 +2625,10 @@ private:
                 const QString statusLower = point.status.toLower();
                 const bool filterPoint = statusLower.contains(QStringLiteral("filter_off")) ||
                     statusLower.contains(QStringLiteral("filter_on"));
-                const bool current = FrontierGapGraphAdmits(
-                    m_minimumMeritFilterMode, filterPoint,
-                    includeCandidate(point, activeRunIds, false));
-                const bool history = FrontierGapGraphAdmits(
-                    m_minimumMeritFilterMode, filterPoint,
-                    includeCandidate(point, activeRunIds, true));
-                if (current) {
-                    ++m_graphProjectionCurrentEventCount;
-                    switch (FrontierClassifyGraphStatus(point.status, point.networkOutcome)) {
-                    case FrontierGraphStatus::Accepted:
-                        ++m_graphProjectionCurrentAcceptedCount;
-                        break;
-                    case FrontierGraphStatus::Rejected:
-                        ++m_graphProjectionCurrentRejectedCount;
-                        break;
-                    case FrontierGraphStatus::Stale:
-                        ++m_graphProjectionCurrentStaleCount;
-                        break;
-                    case FrontierGraphStatus::Pending:
-                        ++m_graphProjectionCurrentPendingCount;
-                        break;
-                    }
-                }
+                if (filterPoint) continue;
+                const bool current = includeCandidate(point, activeRunIds, false);
+                const bool history = includeCandidate(point, activeRunIds, true);
+                if (current) ++m_graphProjectionCurrentEventCount;
                 if (history) ++m_graphProjectionHistoryEventCount;
                 if (!(m_showFullHistory ? history : current)) continue;
                 // Unknown discovery dates belong to LENGTH/archive, never to
@@ -3358,7 +2658,6 @@ private:
             m_graphProjectionInputActiveRunIds = activeRunIds;
             m_graphProjectionInputXAxisMode = m_graphXAxisMode;
             m_graphProjectionInputFullHistory = m_showFullHistory;
-            m_graphProjectionInputMinimumMeritFilter = m_minimumMeritFilterMode;
             m_graphProjectionInputValid = true;
         }
         const std::vector<FrontierCandidateProjectionRecord>& projectionInput =
@@ -3382,15 +2681,6 @@ private:
                              QStringLiteral("CONSENSUS TARGET · %1 AUTHENTICATED SAMPLES")
                                  .arg(m_targetCurve.snapshot.points.size()));
         }
-        const QString currentSummary = (currentEventCount<0||historyEventCount<0)?QStringLiteral("HISTORY LOADING · source records retained"):QStringLiteral(
-            "CURRENT %1 · A %2 / R %3 / S %4 · PENDING %5 · HISTORY %6 · SHOWING %7")
-            .arg(currentEventCount)
-            .arg(m_graphProjectionCurrentAcceptedCount)
-            .arg(m_graphProjectionCurrentRejectedCount)
-            .arg(m_graphProjectionCurrentStaleCount)
-            .arg(m_graphProjectionCurrentPendingCount)
-            .arg(historyEventCount)
-            .arg(points.size());
         const auto nativeCaption=pgn::ui::nativeHistoryCaption(currentEventCount,historyEventCount,
             m_nativeAllCatalog&&m_nativeAllCatalog->ready()?m_nativeAllCatalog->timeBounds().points:0,
             m_observationCatalog?m_observationCatalog->lengthBounds().points:0,m_graphXAxisMode==FrontierGraphXAxis::Time);
@@ -3398,15 +2688,10 @@ private:
         const auto summaryWidth=std::max(0.0,graph.width()-(m_targetCurve.accepted?260.0:0.0));
         painter.drawText(QRectF(graph.right()-summaryWidth, graph.top() - 16, summaryWidth, 13),
                          Qt::AlignRight,
-                         m_legacyR4Mode
-                             ? painter.fontMetrics().elidedText(nativeCaption,Qt::ElideRight,static_cast<int>(summaryWidth))
-                             : m_minimumMeritFilterMode
-                             ? currentSummary + QStringLiteral("  ·  FILTER OFF RED / ON GREEN")
-                             : currentSummary);
+                         painter.fontMetrics().elidedText(nativeCaption,Qt::ElideRight,static_cast<int>(summaryWidth)));
         m_uiTooltipHits.append({QRectF(graph.left(), graph.top() - 18, graph.width(), 17),
-            m_legacyR4Mode?pgn::ui::nativeHistoryExplanation(historyEventCount,
-                m_nativeAllCatalog&&m_nativeAllCatalog->ready()?m_nativeAllCatalog->timeBounds().points:0,m_graphXAxisMode==FrontierGraphXAxis::Time):
-            QStringLiteral("CURRENT is the union of every authoritative CPU/GPU producer lane. A/R/S/PENDING form a disjoint status partition, so their sum equals CURRENT; rejected or stale terminal outcomes remain red after restart.")});
+             pgn::ui::nativeHistoryExplanation(historyEventCount,
+                 m_nativeAllCatalog&&m_nativeAllCatalog->ready()?m_nativeAllCatalog->timeBounds().points:0,m_graphXAxisMode==FrontierGraphXAxis::Time)});
 
         // Imported/rich-record caches are separate datasets. Until the native
         // catalogue is ready they cannot stand in for FULL HISTORY or CURRENT.
@@ -3436,9 +2721,6 @@ private:
         // from starving the async raster. This changes no sample or timestamp.
         const qint64 legacyNow = nativeReady&&timeAxis&&nativeBounds.points>0
             ?qint64(std::ceil(nativeBounds.maxX)):QDateTime::currentMSecsSinceEpoch();
-        const std::optional<qint64> selectedTimeRange =
-            (!m_legacyR4Mode && timeAxis)
-                ? FrontierGraphRangeDurationMs(m_graphRange) : std::nullopt;
         const FrontierTimeRangePreset& activeTimeRange = FrontierTimeRangePresets[
             std::clamp(m_legacyTimeRangeIndex, 0,
                        static_cast<int>(FrontierTimeRangePresetCount) - 1)];
@@ -3449,26 +2731,19 @@ private:
         // The chart always exposes exactly six divisions, independently of
         // the CURRENT RUN / FULL HISTORY dataset selector.  ALL is the only
         // data-driven exception.
-        qint64 minTime = (m_legacyR4Mode && timeAxis && legacyDefaultSpanMs > 0)
-                                        ? legacyNow - legacyDefaultSpanMs
-                         : (selectedTimeRange ? legacyNow - *selectedTimeRange
-                                              : (projectionInput.empty() ? 0
-                                                                          : m_graphProjectionMinimumX));
-        qint64 maxTime = (m_legacyR4Mode && timeAxis && legacyDefaultSpanMs > 0)
-                                        ? legacyNow
-                         : (selectedTimeRange ? legacyNow
-                                               : (projectionInput.empty() ? 1
-                                                                           : m_graphProjectionMaximumX));
-        double minMerit = m_minimumMeritFilterMode ? 1.0 : 18.0;
-        double maxMerit = m_minimumMeritFilterMode ? 20.0 : 23.0;
+        qint64 minTime = timeAxis && legacyDefaultSpanMs > 0 ? legacyNow - legacyDefaultSpanMs
+            : (projectionInput.empty() ? 0 : m_graphProjectionMinimumX);
+        qint64 maxTime = timeAxis && legacyDefaultSpanMs > 0 ? legacyNow
+            : (projectionInput.empty() ? 1 : m_graphProjectionMaximumX);
+        double minMerit = 18.0;
+        double maxMerit = 23.0;
         bool meritBoundsInitialized = false;
-        if (m_graphProjectionMeritBoundsValid &&
-            (!m_legacyR4Mode || !timeAxis) && !selectedTimeRange) {
+        if (m_graphProjectionMeritBoundsValid && !timeAxis) {
             minTime = std::min(minTime, m_graphProjectionMinimumX);
             maxTime = std::max(maxTime, m_graphProjectionMaximumX);
         }
         const bool includeImported=m_observationCatalog&&m_observationCatalog->ready()&&
-            m_showFullHistory&&!m_minimumMeritFilterMode&&!timeAxis&&
+            m_showFullHistory&&!timeAxis&&
             m_observationCatalog->lengthBounds().points>0;
         if(includeImported){
             const auto& bounds=m_observationCatalog->lengthBounds();
@@ -3480,7 +2755,7 @@ private:
             minTime = std::max<qint64>(0, minTime - 1);
             maxTime += 1;
         }
-        if (m_legacyR4Mode && timeAxis && activeTimeRange.allHistory && !projectionInput.empty()) {
+        if (timeAxis && activeTimeRange.allHistory && !projectionInput.empty()) {
             // ALL is data-driven: include the complete selected dataset and
             // stop at its last immutable event.  Extending the right edge to
             // the live clock made already-found gaps visibly drift left while
@@ -3540,34 +2815,6 @@ private:
             maxMerit = currentTarget->targetMerit;
             meritBoundsInitialized = true;
         }
-        if (!meritBoundsInitialized && m_legacyR4Mode && timeAxis &&
-            !m_legacyDifficulty.isEmpty()) {
-            const auto firstVisibleDifficulty = std::lower_bound(
-                m_legacyDifficulty.cbegin(), m_legacyDifficulty.cend(), minTime,
-                [](const QPair<qint64, double>& sample, qint64 timestamp) {
-                    return sample.first < timestamp;
-                });
-            const auto includeDifficulty = [&](double value) {
-                if (!std::isfinite(value) || value <= 0.0) return;
-                if (!meritBoundsInitialized) {
-                    minMerit = value;
-                    maxMerit = value;
-                    meritBoundsInitialized = true;
-                } else {
-                    minMerit = std::min(minMerit, value);
-                    maxMerit = std::max(maxMerit, value);
-                }
-            };
-            // Difficulty is a staircase.  The sample immediately preceding
-            // the viewport remains active at its left edge.
-            if (firstVisibleDifficulty != m_legacyDifficulty.cbegin()) {
-                includeDifficulty(std::prev(firstVisibleDifficulty)->second);
-            }
-            for (auto sample = firstVisibleDifficulty;
-                 sample != m_legacyDifficulty.cend() && sample->first <= maxTime; ++sample) {
-                includeDifficulty(sample->second);
-            }
-        }
         if(includeImported){
             const auto& bounds=m_observationCatalog->lengthBounds();
             minMerit=meritBoundsInitialized?std::min(minMerit,bounds.minY):bounds.minY;
@@ -3575,9 +2822,9 @@ private:
             meritBoundsInitialized=true;
         }
         const bool finiteNativeTimeWindow = timeAxis &&
-            (m_legacyR4Mode ? !activeTimeRange.allHistory : selectedTimeRange.has_value());
+            !activeTimeRange.allHistory;
         const bool selectedNativeY = nativeReady && pgn::ui::nativeWindowYFitAllowed(
-            timeAxis,finiteNativeTimeWindow,m_graphZoomActive,!m_legacyDifficulty.isEmpty());
+            timeAxis,finiteNativeTimeWindow,m_graphZoomActive,false);
         if(nativeReady&&nativeBounds.points>0&&!selectedNativeY){
             minMerit=meritBoundsInitialized?std::min(minMerit,nativeBounds.minY):nativeBounds.minY;
             maxMerit=meritBoundsInitialized?std::max(maxMerit,nativeBounds.maxY):nativeBounds.maxY;
@@ -3602,13 +2849,6 @@ private:
         // Keep both auto-fit and manual interaction geometry independent from
         // rounded labels. Integral merit ticks are selected INSIDE this view.
         m_graphView = requestedView;
-        if (!m_graphZoomActive && m_qaPendingZoomSteps > 0) {
-            m_graphView = (m_graphXAxisMode == FrontierGraphXAxis::Time)
-                ? FrontierZoomGraphView(m_graphView, 0.15, 0.5, m_qaPendingZoomSteps)
-                : FrontierZoomGapGraphView(m_graphView, 0.15, 0.5, m_qaPendingZoomSteps);
-            m_graphZoomActive = true;
-            m_qaPendingZoomSteps = 0;
-        }
         minTime = qRound64(m_graphView.minTimeMs);
         maxTime = qRound64(m_graphView.maxTimeMs);
         minMerit = m_graphView.minMerit;
@@ -3626,7 +2866,7 @@ private:
             static_cast<std::uint64_t>(nativeBounds.revision)};
         const pgn::ui::CatalogYFit nativeYFit{
             nativeReady&&pgn::ui::nativeWindowYFitAllowed(timeAxis,finiteNativeTimeWindow,
-                m_graphZoomActive,!m_legacyDifficulty.isEmpty()),
+                m_graphZoomActive,false),
             currentTarget?std::optional<double>{currentTarget->targetMerit}:std::nullopt};
         const pgn::ui::CatalogRaster* nativeFrame = nullptr;
         if(nativeReady){
@@ -3644,23 +2884,13 @@ private:
                 m_graphView={double(minTime),double(maxTime),minMerit,maxMerit};
         }
         setProperty("pgn_native_window_fit_requested",nativeYFit.enabled);
-        setProperty("pgn_native_staircase_fit_excluded",finiteNativeTimeWindow&&!m_legacyDifficulty.isEmpty());
+        setProperty("pgn_native_staircase_fit_excluded",false);
         m_graphPresentedView = {double(minTime),double(maxTime),minMerit,maxMerit};
-        if (m_legacyR4Mode && timeAxis && m_legacyDifficultyRangeHandler &&
-            (std::llabs(minTime - m_lastDifficultyRequestMinMs) >= 60000 ||
-             std::llabs(maxTime - m_lastDifficultyRequestMaxMs) >= 60000)) {
-            m_lastDifficultyRequestMinMs = minTime;
-            m_lastDifficultyRequestMaxMs = maxTime;
-            const auto handler = m_legacyDifficultyRangeHandler;
-            QTimer::singleShot(0, this, [handler, minTime, maxTime] {
-                handler(minTime, maxTime);
-            });
-        }
         m_graphBoundsValid = maxTime > minTime && maxMerit > minMerit;
         const auto niceMeritTicks = FrontierVisibleMeritTicks(
             {double(minTime), double(maxTime), minMerit, maxMerit},
             std::clamp(int(graph.height()/30.0),3,12),
-            m_legacyR4Mode && timeAxis);
+            timeAxis);
         const auto meritTicks = FrontierBorderTicks(minMerit, maxMerit,
             niceMeritTicks, graph.height(), 20.);
         const double meritStep = niceMeritTicks.size() > 1
@@ -3723,7 +2953,7 @@ private:
         // Interior legacy ticks remain integral. The exact viewport endpoints
         // are independent of those ticks and never reshape the data domain.
         int meritDecimals = 0;
-        if (!(m_legacyR4Mode && timeAxis)) {
+        if (!timeAxis) {
             double scaledStep = meritStep;
             while (meritDecimals < 9 && std::abs(scaledStep - std::round(scaledStep)) > 1.0e-7) {
                 ++meritDecimals; scaledStep *= 10.0;
@@ -3758,11 +2988,7 @@ private:
                              Qt::AlignRight,
                              QStringLiteral("NETWORK M%1").arg(threshold, 0, 'f', 3));
         }
-        if (m_legacyR4Mode && timeAxis) {
-            // The right axis describes the same merit-domain transform even
-            // before RPC has supplied a difficulty history.  Keep its rounded
-            // scale visible at all times; only the authoritative curve itself
-            // is withheld while the wallet is offline.
+        if (timeAxis) {
             painter.setFont(Font(8, QFont::DemiBold, true));
             painter.setPen(QColor(226, 140, 255, 175));
             for (double value : meritTicks) {
@@ -3771,64 +2997,6 @@ private:
                 painter.drawText(QRectF(graph.right() + 5, y - 8, 46, 16),
                                  Qt::AlignLeft | Qt::AlignVCenter,
                                  QString::number(value, 'f', meritDecimals));
-            }
-            if (!m_legacyDifficulty.isEmpty()) {
-                // Difficulty is itself a merit threshold.  Both axes share
-                // one exact vertical transform; an independent right-axis
-                // auto-scale would visually invert gap-vs-difficulty order.
-                QPainterPath difficultyPath;
-                const auto sampleAtOrAfter = std::lower_bound(
-                    m_legacyDifficulty.cbegin(), m_legacyDifficulty.cend(), minTime,
-                    [](const QPair<qint64, double>& sample, qint64 timestamp) {
-                        return sample.first < timestamp;
-                    });
-                auto cursor = sampleAtOrAfter;
-                bool started = false;
-                double currentDifficulty = 0.0;
-                const auto difficultyY = [&](double value) {
-                    return graph.bottom() - graph.height() *
-                        (value - minMerit) / (maxMerit - minMerit);
-                };
-                if (sampleAtOrAfter != m_legacyDifficulty.cbegin()) {
-                    currentDifficulty = std::prev(sampleAtOrAfter)->second;
-                    difficultyPath.moveTo(graph.left(), difficultyY(currentDifficulty));
-                    started = true;
-                } else if (sampleAtOrAfter != m_legacyDifficulty.cend() &&
-                           sampleAtOrAfter->first <= maxTime) {
-                    currentDifficulty = sampleAtOrAfter->second;
-                    const qreal firstX = graph.left() + graph.width() *
-                        (sampleAtOrAfter->first - minTime) /
-                        static_cast<double>(maxTime - minTime);
-                    difficultyPath.moveTo(firstX, difficultyY(currentDifficulty));
-                    started = true;
-                    ++cursor;
-                }
-                for (; cursor != m_legacyDifficulty.cend() && cursor->first <= maxTime;
-                     ++cursor) {
-                    const qreal x = graph.left() + graph.width() *
-                        (cursor->first - minTime) /
-                        static_cast<double>(maxTime - minTime);
-                    if (!started) {
-                        currentDifficulty = cursor->second;
-                        difficultyPath.moveTo(x, difficultyY(currentDifficulty));
-                        started = true;
-                        continue;
-                    }
-                    // Network difficulty is constant between block changes.
-                    // Draw a true staircase instead of a misleading diagonal.
-                    difficultyPath.lineTo(x, difficultyY(currentDifficulty));
-                    currentDifficulty = cursor->second;
-                    difficultyPath.lineTo(x, difficultyY(currentDifficulty));
-                }
-                if (started) {
-                    difficultyPath.lineTo(graph.right(), difficultyY(currentDifficulty));
-                }
-                painter.save();
-                painter.setClipRect(graph, Qt::IntersectClip);
-                painter.setPen(QPen(QColor(226, 140, 255, 105), 1.35));
-                painter.setBrush(Qt::NoBrush);
-                painter.drawPath(difficultyPath);
-                painter.restore();
             }
             qint64 currentRunStartMs = -1;
             for (const std::string& activeRunId : activeRunIds) {
@@ -4204,10 +3372,8 @@ private:
                     .arg(normalHtml(point.segment));
             }
             html += row(QStringLiteral("GAP"), gapLine);
-            const QString leftPrimeDisplay = m_legacyR4Mode
-                ? HexIntegerToDecimal(point.left) : point.left;
-            const QString rightPrimeDisplay = m_legacyR4Mode
-                ? HexIntegerToDecimal(point.right) : point.right;
+            const QString leftPrimeDisplay = HexIntegerToDecimal(point.left);
+            const QString rightPrimeDisplay = HexIntegerToDecimal(point.right);
             if (!leftPrimeDisplay.isEmpty()) {
                 html += row(QStringLiteral("LEFT PRIME"),
                             breakableHtml(leftPrimeDisplay));
@@ -4254,8 +3420,7 @@ private:
             html += row(QStringLiteral("DIGITS"),
                         endpointDigits > 0 ? QString::number(endpointDigits)
                                            : QString::fromUtf8("—"));
-            html += row(m_legacyR4Mode ? QStringLiteral("NOMINAL BITS")
-                                       : QStringLiteral("ACTUAL BITS"),
+            html += row(QStringLiteral("NOMINAL BITS"),
                         geometry.actualNumberBits
                             ? QString::number(*geometry.actualNumberBits)
                             : QString::fromUtf8("—"));
@@ -4269,66 +3434,6 @@ private:
                 m_mousePosition,QPointF(targetX,targetY),color,html);
         }
         painter.restore();
-    }
-
-    void drawIndexPill(QPainter& painter,
-                       const QRectF& area,
-                       const QString& label,
-                       const std::optional<double>& ratio,
-                       const QString& rawValue,
-                       const QColor& accent)
-    {
-        const QColor state = !ratio ? QColor(QStringLiteral("#73908f"))
-                                    : (*ratio >= 1.0 ? QColor(QStringLiteral("#78f0aa"))
-                                                     : QColor(QStringLiteral("#ffad4a")));
-        painter.save();
-        painter.setBrush(QColor(1, 12, 20, 218));
-        painter.setPen(QPen(Alpha(state, 125), 1));
-        painter.drawRoundedRect(area, 8, 8);
-        painter.setFont(Font(7, QFont::DemiBold, true));
-        painter.setPen(Alpha(accent, 175));
-        painter.drawText(area.adjusted(9, 4, -7, -area.height() / 2.0),
-                         Qt::AlignLeft | Qt::AlignVCenter, label);
-        painter.setFont(Font(9, QFont::DemiBold, true));
-        painter.setPen(state);
-        const QString index = ratio ? QStringLiteral("%1×").arg(*ratio, 0, 'f', 2)
-                                    : QStringLiteral("NOT CALIBRATED");
-        painter.drawText(area.adjusted(9, area.height() / 2.0 - 4, -7, -3),
-                         Qt::AlignLeft | Qt::AlignVCenter, index);
-        if (!rawValue.isEmpty()) {
-            painter.setFont(Font(7, QFont::Normal, true));
-            painter.setPen(QColor(QStringLiteral("#9fc5c0")));
-            painter.drawText(area.adjusted(7, area.height() / 2.0 - 4, -8, -3),
-                             Qt::AlignRight | Qt::AlignVCenter, rawValue);
-        }
-        painter.restore();
-    }
-
-    void drawGpuControllerBadge(QPainter& painter,
-                                const QRectF& area,
-                                const QString& gpuUuid)
-    {
-        if (gpuUuid.isEmpty()) return;
-        const FrontierGpuControllerUi::Snapshot& controller = m_gpuControllerSnapshot;
-        const QString summary = controller.deviceSummary(gpuUuid);
-        const bool attention = !controller.configValid || controller.liveMutationViolation ||
-            summary.contains(QStringLiteral("BLOCKED")) ||
-            summary.contains(QStringLiteral("FAIL-CLOSED"));
-        const bool waiting = !attention &&
-            (summary.contains(QStringLiteral("WAITING")) ||
-             summary.contains(QStringLiteral("NOT CONFIGURED")));
-        const QColor color = attention ? QColor(QStringLiteral("#ff7e91"))
-            : waiting ? QColor(QStringLiteral("#ffad4a"))
-                      : QColor(QStringLiteral("#69efc5"));
-        painter.save();
-        painter.setFont(Font(7, QFont::DemiBold, true));
-        painter.setPen(Alpha(color, 205));
-        painter.drawText(area, Qt::AlignLeft | Qt::AlignVCenter,
-                         QFontMetrics(painter.font()).elidedText(
-                             summary, Qt::ElideRight, qFloor(area.width())));
-        painter.restore();
-        m_uiTooltipHits.append({area.intersected(m_deviceStripRect),
-            summary + QStringLiteral(" · ") + controller.controllerSummary()});
     }
 
     void drawThrottleBadge(QPainter& painter,
@@ -4636,8 +3741,7 @@ private:
                            ? QStringLiteral("%1%").arg(*lane.gpuSmUtilPercent, 0, 'f', 0)
                            : QString::fromUtf8("—"),
                        deviceKind == QLatin1String("CPU")
-                           ? (m_legacyR4Mode ? QStringLiteral("HOST LOAD")
-                                             : QStringLiteral("CPU"))
+                           ? QStringLiteral("HOST LOAD")
                            : QStringLiteral("GPU BUSY"), color});
         if (verifier) {
             const FrontierVerifierProgress progress = verifierProgress(lane);
@@ -4653,7 +3757,7 @@ private:
                            0.0, QString::number(progress.totalPending()),
                            QStringLiteral("PENDING"), QColor(QStringLiteral("#ffad4a"))});
         } else {
-            if (m_legacyR4Mode && !diamondLane) {
+            if (!diamondLane) {
                 const QJsonValue ppsValue = lane.raw.value(QStringLiteral("legacy_estimated_pps"));
                 const std::optional<double> minerPps = property("pgn_network_ticket_frame").isValid()?lane.e2ePositionsPerSecond:ppsValue.isDouble() &&
                     std::isfinite(ppsValue.toDouble()) && ppsValue.toDouble() >= 0.0
@@ -4795,51 +3899,15 @@ private:
         // absent.
         const bool managedDevice = pgn::ui::miningSourceManaged(this,stableDeviceId,lane.raw.value("pgn_cpu_control").toBool());
         const bool controlConnected = static_cast<bool>(m_deviceControlHandler) && managedDevice;
-        const bool budgetControlConnected = controlConnected && !m_legacyR4Mode;
-        const FrontierVerifierDisplayState verifierDisplay = exactVerifierCard
-            ? verifierDisplayState(lane) : FrontierVerifierDisplayState::Unavailable;
-        const bool verifierOnline = verifierDisplay == FrontierVerifierDisplayState::Online;
-        const bool verifierArchive = verifierDisplay == FrontierVerifierDisplayState::SealedArchive;
         const QRectF statePill(pod.right() - 156, pod.top() + 7, 120, 17);
-        const QColor controlColor = control.status==FrontierDeviceControlStatus::Pending?QColor("#ffad4a"):m_legacyR4Mode ? (control.known && control.enabled ? color : QColor(QStringLiteral("#739da8")))
-            : verifierOnline
-            ? QColor(QStringLiteral("#8ee7c3"))
-            : (!controlConnected ? QColor(QStringLiteral("#739da8"))
-            : (control.status == FrontierDeviceControlStatus::Rejected
-            ? QColor(QStringLiteral("#ff7e91"))
-            : (control.status == FrontierDeviceControlStatus::Pending
-                   ? QColor(QStringLiteral("#ffad4a"))
-                   : color)));
+        const QColor controlColor = control.status == FrontierDeviceControlStatus::Pending ? QColor("#ffad4a")
+            : (control.known && control.enabled ? color : QColor(QStringLiteral("#739da8")));
         painter.setBrush(Alpha(controlColor, 42));
         painter.setPen(QPen(Alpha(controlColor, 190), 1));
         painter.drawRoundedRect(statePill, 8, 8);
         painter.setFont(Font(7, QFont::DemiBold, true));
         painter.setPen(controlColor);
-        const QString controlSuffix = control.status == FrontierDeviceControlStatus::Pending
-            ? QStringLiteral("PENDING")
-            : (control.status == FrontierDeviceControlStatus::Rejected
-                   ? QStringLiteral("REJECTED")
-                   : (control.status == FrontierDeviceControlStatus::Applied
-                           ? QStringLiteral("APPLIED") : QStringLiteral("READY")));
-        const bool wideDrainArrow = controlConnected && !m_legacyR4Mode && !exactVerifierCard && offersDrain(control);
-        painter.drawText(wideDrainArrow ? statePill.adjusted(0, 0, -15, 0) : statePill, Qt::AlignCenter,
-                         m_legacyR4Mode
-                             ? deviceControlCaption(control)
-                         : exactVerifierCard
-                             ? (verifierOnline ? QStringLiteral("VERIFIER ONLINE")
-                                : (verifierArchive ? QStringLiteral("SEALED EXACT ARCHIVE")
-                                                   : QStringLiteral("VERIFIER OFFLINE")))
-                             : (controlConnected
-                              ? (control.enabled && control.draining
-                                      ? QStringLiteral("LAST TICKET · STOPS AFTER IT")
-                                     : control.status == FrontierDeviceControlStatus::Idle
-                                      ? QStringLiteral("SIDECAR READY")
-                                     : QStringLiteral("%1 · %2")
-                                           .arg(control.enabled ? QStringLiteral("ON") : QStringLiteral("OFF"),
-                                                controlSuffix))
-                               : QStringLiteral("NO CONTROL SIDECAR")));
-        const QRectF wideDrainZone = wideDrainArrow ? drawDrainArrow(painter, statePill, controlColor) : QRectF{};
-        const QRectF wideMenuHit = wideDrainArrow ? wideDrainZone.adjusted(0, -5, 5, 5).intersected(m_deviceStripRect) : QRectF{};
+        painter.drawText(statePill, Qt::AlignCenter, deviceControlCaption(control));
         if (!control.detail.isEmpty()) {
             m_uiTooltipHits.append({statePill.intersected(m_deviceStripRect),
                 QStringLiteral("%1 · REQUEST %2")
@@ -5050,8 +4118,7 @@ private:
              lane.gpuSmUtilPercent ? QStringLiteral("%1%").arg(*lane.gpuSmUtilPercent, 0, 'f', 0)
                                    : unavailable,
              deviceKind == QLatin1String("CPU")
-                 ? (m_legacyR4Mode ? QStringLiteral("HOST LOAD")
-                                   : QStringLiteral("CPU"))
+                 ? QStringLiteral("HOST LOAD")
                  : QStringLiteral("GPU BUSY"),
              deviceKind == QLatin1String("CPU")
                  ? QStringLiteral("Instant physical CPU utilization")
@@ -5091,7 +4158,7 @@ private:
                            QStringLiteral("Physical device temperature on a fixed 0–100 °C scale; orange from 75 °C and red from 85 °C"),
                            temperatureAccent});
         }
-        if (m_legacyR4Mode && !diamondLane) {
+        if (!diamondLane) {
             meters.append({property("pgn_network_ticket_frame").isValid()?lane.e2ePositionsPerSecond:legacyPps, property("pgn_network_ticket_frame").isValid()?positionScale:legacyPpsScale, compactGaugeRate(property("pgn_network_ticket_frame").isValid()?lane.e2ePositionsPerSecond:legacyPps),
                            QStringLiteral("pos/s"),
                            QString("%1: cumulative position delta / actual source span. Raw adjacent: %2 positions/s over %3ns. Not certified coverage.").arg(QStringLiteral("RAW SOURCE INTERVAL"),pgnRate(lane.e2ePositionsPerSecond),lane.raw.value("pgn_source_interval_ns").toString()),
@@ -5200,41 +4267,15 @@ private:
         painter.setPen(controlColor);
         painter.drawText(
             budgetLabel, Qt::AlignCenter,
-            m_legacyR4Mode && lane.raw.value(QStringLiteral("lab_highshift")).toBool(false)
+            lane.raw.value(QStringLiteral("lab_highshift")).toBool(false)
                 ? QStringLiteral("EXTERNAL CRT TEST · READ ONLY")
-            : m_legacyR4Mode
-                ? QStringLiteral("PROCESS CONTROL · %1")
-                      .arg(!control.known?QStringLiteral("ENGINE WAIT"):
-                           control.enabled?QStringLiteral("ENGINE ON"):QStringLiteral("ENGINE OFF"))
-            : !controlConnected
-                ? (deviceKind == QLatin1String("CPU")
-                       ? QStringLiteral("NO CPU CONTROL SIDECAR")
-                       : QStringLiteral("NO GPU CONTROL SIDECAR"))
-                : QStringLiteral("%1 %2 %3% · %4")
-                      .arg(deviceKind == QLatin1String("CPU") ? QStringLiteral("THREADS")
-                                                               : QStringLiteral("POWER/WORK"))
-                      .arg(control.status == FrontierDeviceControlStatus::Applied
-                               ? QStringLiteral("BUDGET") : QStringLiteral("SIDECAR REQUEST"))
-                      .arg(control.budgetPercent)
-                      .arg(controlSuffix));
-        const QRectF slider(pod.right() - 202, pod.top() + (nativePgn?130:118), 187, 7);
-        const QRectF visibleToggle = (wideDrainArrow ? statePill.adjusted(0, 0, -15, 0) : statePill).intersected(m_deviceStripRect);
-        QRectF visibleSlider;
-        if (budgetControlConnected) {
-            painter.setPen(Qt::NoPen);
-            painter.setBrush(QColor(35, 71, 78, 220));
-            painter.drawRoundedRect(slider, 4, 4);
-            const qreal filled = slider.width() * control.budgetPercent / 100.0;
-            painter.setBrush(Alpha(controlColor, 210));
-            painter.drawRoundedRect(QRectF(slider.left(), slider.top(), filled, slider.height()), 4, 4);
-            painter.setBrush(controlColor);
-            painter.drawEllipse(QPointF(slider.left() + filled, slider.center().y()), 4.5, 4.5);
-            visibleSlider = slider.adjusted(-4, -5, 4, 5).intersected(m_deviceStripRect);
-        }
-        if (controlConnected && (!visibleToggle.isEmpty() || !visibleSlider.isEmpty())) {
-            m_deviceControlHits.append({controlId, deviceKind, visibleToggle, visibleSlider,
-                                        true, wideMenuHit});
-        }
+             : QStringLiteral("PROCESS CONTROL · %1")
+                    .arg(!control.known ? QStringLiteral("ENGINE WAIT")
+                                        : control.enabled ? QStringLiteral("ENGINE ON") : QStringLiteral("ENGINE OFF")));
+         const auto visibleToggle = statePill.intersected(m_deviceStripRect);
+         if (controlConnected && !visibleToggle.isEmpty()) {
+             m_deviceControlHits.append({controlId, deviceKind, visibleToggle, {}, true});
+         }
         drawSparkline(painter, QRectF(pod.left() + 12, pod.bottom() - 13, pod.width() - 24, 8),
                       history, color, false);
         const auto historyArea = QRectF(pod.left() + 12, pod.bottom() - 18, pod.width() - 24, 15)
@@ -5250,7 +4291,7 @@ private:
                                "Latest observation: %1").arg(age)});
         }
         }else{
-            if(controlConnected)m_deviceControlHits.append({controlId,deviceKind,(wideDrainArrow?statePill.adjusted(0,0,-15,0):statePill).intersected(m_deviceStripRect),{},true,wideMenuHit});
+            if(controlConnected)m_deviceControlHits.append({controlId,deviceKind,statePill.intersected(m_deviceStripRect),{},true});
             drawCpuThreadBudget(painter,pod,lane,stableDeviceId,color,controlConnected);
         }
         painter.restore();
@@ -5352,7 +4393,7 @@ private:
                 const QColor accent = deviceIdentityColor(device.deviceId, device.kind);
                 cards.append({lane,
                               m_resourceHistories.value(device.deviceId),
-                               cpu && m_legacyR4Mode
+                               cpu
                                    ? QStringLiteral("HOST CPU %1").arg(index)
                                    : QStringLiteral("%1 %2").arg(device.kind).arg(index),
                                accent,
@@ -5587,8 +4628,7 @@ private:
             m_plotImageKey.clear();
             m_candidateGraphRect={};m_graphXAxisHit={};m_graphYAxisHit={};
             m_graphResetHit={};m_currentRunToggleHit={};m_fullHistoryToggleHit={};
-            m_graphTimeAxisHit={};m_graphLengthAxisHit={};
-            m_graphXAxisModeHits.clear();m_graphRangeHits.clear();m_legacyTimeScaleHits.clear();m_candidateHits.clear();
+            m_graphXAxisModeHits.clear();m_legacyTimeScaleHits.clear();m_candidateHits.clear();
         }
         m_pgnCentralArea={};m_pgnSummaryPages.clear();m_pgnBookingHits.clear();m_bookingRailNavigation.clear();m_bookingRailArea={};
         setProperty("pgn_central_summary_rectangle",QRectF{});
@@ -5767,11 +4807,6 @@ private:
                 }
             }
         }
-        if (minerLaneLive(m_verifierTelemetry) && m_verifierTelemetry.observedUtc.isValid()) {
-            ++activeVerifierCount;
-            verifierObservedMs = std::max(verifierObservedMs,
-                                           m_verifierTelemetry.observedUtc.toMSecsSinceEpoch());
-        }
         const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
         const CandidatePoint* intervalEvent = nullptr;
         if(m_intervalCacheGeneration!=m_graphProjectionGeneration || m_intervalCacheRuns!=activeRunIds){
@@ -5815,16 +4850,8 @@ private:
         }
         const FrontierPrimeGapVisualState intervalVisual = FrontierPrimeGapVisual(
             signalKind, signalAgeMs, activeVerifierCount > 0, verifierObservedMs, nowMs);
-        if (m_legacyR4Mode) {
-            drawLegacyActivityMatrix(painter, left + 48, right - 48,
-                                     producerY + 7, verifierY - 7);
-        }
-        if (!m_legacyR4Mode) {
-            drawPrimePipeline(painter,
-                              QRectF(scene.left() + 130, scene.top() + 159,
-                                     scene.width() - 260, 31),
-                              lanes, activeVerifierCount);
-        }
+        drawLegacyActivityMatrix(painter, left + 48, right - 48,
+                                 producerY + 7, verifierY - 7);
         const QColor leftBoundaryColor = intervalVisual.exactLocked
             ? QColor(QStringLiteral("#75ff9f")) : mint;
         const QColor rightBoundaryColor = intervalVisual.exactLocked
@@ -5837,10 +4864,6 @@ private:
                      QStringLiteral("q"), QStringLiteral("RIGHT PRIME"),
                      intervalVisual.boundaryIntensity, intervalVisual.exactLocked,
                      m_pgnBookingModel&&scene.width()<700);
-        if (!m_legacyR4Mode) {
-            drawPrimeGapInterval(painter, left, right, centerY + 57,
-                                 intervalVisual, signalKind, intervalEvent);
-        }
         const bool benchmarkOnly = !lanes.isEmpty() && std::all_of(
             lanes.cbegin(), lanes.cend(), [](const FrontierTelemetrySnapshot* lane) {
                 return lane->sourceMode == QLatin1String("benchmark");
@@ -5877,67 +4900,54 @@ private:
                          .arg(activeMinerCount).arg(lanes.size())));
         drawProducerRail(painter, left, right, producerY, lanes, producerState);
 
-        const FrontierVerifierDisplayState verifierDisplay = m_hasVerifierTelemetry
-            ? verifierDisplayState(m_verifierTelemetry)
-            : FrontierVerifierDisplayState::Unavailable;
-        const bool verifierArchive = verifierDisplay == FrontierVerifierDisplayState::SealedArchive;
-        bool verifierActive = activeVerifierCount > 0 || verifierArchive;
-        bool structuredVerifier = m_hasVerifierTelemetry || activeVerifierCount > 0;
-        QString verifierState = verifierArchive
-            ? QStringLiteral("SEALED EXACT ARCHIVE · %1")
-                  .arg(verifierProgressText(m_verifierTelemetry))
-            : (activeVerifierCount > 0 && m_hasVerifierTelemetry
-            ? QStringLiteral("%1 · %2")
-                  .arg(verifierProgressText(m_verifierTelemetry),
-                       verifierRateText(m_verifierTelemetry))
-            : (m_chainObservation && m_chainObservation->freshAt(QDateTime::currentDateTimeUtc())
-                   ? QStringLiteral("CHAIN IDENTITY VERIFIED / SCIENTIFIC VERIFIER WAITING")
-                   : QStringLiteral("VERIFIER SOURCE OFFLINE")));
-        if (m_legacyR4Mode) {
-            if (diamondProducer) {
-                structuredVerifier = true;
-                const qulonglong pending = diamondCandidates > diamondExact
-                    ? diamondCandidates - diamondExact : 0;
-                verifierActive = diamondCandidates > 0;
-                verifierState = QStringLiteral(
-                    "DIAMOND EXACT PIPELINE · CANDIDATES %1 · EXACT %2 · PENDING %3")
-                    .arg(diamondCandidates).arg(diamondExact).arg(pending);
-            } else {
-            // Every legacy CPU/GPU worker owns an independent result journal.
-            // Reading only the first active lane made the central verifier
-            // appear offline while another device was already validating
-            // exact gaps.  Aggregate all live lanes, as the footer does.
-            const auto legacyCount = [&lanes](const char* key) -> int {
-                int total = 0;
-                const QString field = QString::fromLatin1(key);
-                for (const FrontierTelemetrySnapshot* legacyLane : lanes) {
-                    if (legacyLane) total += legacyLane->raw.value(field).toInt(0);
-                }
-                return total;
-            };
-            const int validated = legacyCount("legacy_verifier_host_validated");
-            const int submitted = legacyCount("legacy_verifier_submitted");
-            const int pending = legacyCount("legacy_verifier_pending_canonical");
-            const int rejected = legacyCount("legacy_verifier_rejected");
-            const int chainErrors = legacyCount("legacy_verifier_chain_errors");
-            structuredVerifier = structuredVerifier || validated > 0 || pending > 0 || chainErrors > 0;
-            verifierActive = (validated > 0 || pending > 0) && chainErrors == 0;
-            if (chainErrors > 0) {
-                verifierState = QStringLiteral("VERIFIER INTEGRITY ERROR · %1 BROKEN EVENT CHAINS")
-                    .arg(chainErrors);
-            } else if (pending > 0 && validated == 0) {
-                verifierState = QStringLiteral("NODE ACCEPTED %1 · SUBMITTED %2 · LOCAL TRACE NOT PROVIDED · CANONICAL CONFIRMATION PENDING")
-                    .arg(pending).arg(submitted);
-            } else if (pending > 0) {
-                verifierState = QStringLiteral("HOST EXACT %1 · SUBMITTED %2 · NODE ACCEPTED %3 · CANONICAL CONFIRMATION PENDING")
-                    .arg(validated).arg(submitted).arg(pending);
-            } else if (validated > 0) {
-                verifierState = QStringLiteral("HOST EXACT %1 · SUBMITTED %2 · REJECTED/STALE %3")
-                    .arg(validated).arg(submitted).arg(rejected);
-            } else {
-                verifierState = QStringLiteral("WAITING FOR FIRST STRUCTURED VERIFICATION CHAIN");
+        bool verifierActive = activeVerifierCount > 0;
+        bool structuredVerifier = activeVerifierCount > 0;
+        QString verifierState = m_chainObservation && m_chainObservation->freshAt(QDateTime::currentDateTimeUtc())
+            ? QStringLiteral("CHAIN IDENTITY VERIFIED / SCIENTIFIC VERIFIER WAITING")
+            : QStringLiteral("VERIFIER SOURCE OFFLINE");
+        if (diamondProducer) {
+            structuredVerifier = true;
+            const qulonglong pending = diamondCandidates > diamondExact
+                ? diamondCandidates - diamondExact : 0;
+            verifierActive = diamondCandidates > 0;
+            verifierState = QStringLiteral(
+                "DIAMOND EXACT PIPELINE · CANDIDATES %1 · EXACT %2 · PENDING %3")
+                .arg(diamondCandidates).arg(diamondExact).arg(pending);
+        } else {
+        // Every legacy CPU/GPU worker owns an independent result journal.
+        // Reading only the first active lane made the central verifier
+        // appear offline while another device was already validating
+        // exact gaps.  Aggregate all live lanes, as the footer does.
+        const auto legacyCount = [&lanes](const char* key) -> int {
+            int total = 0;
+            const QString field = QString::fromLatin1(key);
+            for (const FrontierTelemetrySnapshot* legacyLane : lanes) {
+                if (legacyLane) total += legacyLane->raw.value(field).toInt(0);
             }
-            }
+            return total;
+        };
+        const int validated = legacyCount("legacy_verifier_host_validated");
+        const int submitted = legacyCount("legacy_verifier_submitted");
+        const int pending = legacyCount("legacy_verifier_pending_canonical");
+        const int rejected = legacyCount("legacy_verifier_rejected");
+        const int chainErrors = legacyCount("legacy_verifier_chain_errors");
+        structuredVerifier = structuredVerifier || validated > 0 || pending > 0 || chainErrors > 0;
+        verifierActive = (validated > 0 || pending > 0) && chainErrors == 0;
+        if (chainErrors > 0) {
+            verifierState = QStringLiteral("VERIFIER INTEGRITY ERROR · %1 BROKEN EVENT CHAINS")
+                .arg(chainErrors);
+        } else if (pending > 0 && validated == 0) {
+            verifierState = QStringLiteral("NODE ACCEPTED %1 · SUBMITTED %2 · LOCAL TRACE NOT PROVIDED · CANONICAL CONFIRMATION PENDING")
+                .arg(pending).arg(submitted);
+        } else if (pending > 0) {
+            verifierState = QStringLiteral("HOST EXACT %1 · SUBMITTED %2 · NODE ACCEPTED %3 · CANONICAL CONFIRMATION PENDING")
+                .arg(validated).arg(submitted).arg(pending);
+        } else if (validated > 0) {
+            verifierState = QStringLiteral("HOST EXACT %1 · SUBMITTED %2 · REJECTED/STALE %3")
+                .arg(validated).arg(submitted).arg(rejected);
+        } else {
+            verifierState = QStringLiteral("WAITING FOR FIRST STRUCTURED VERIFICATION CHAIN");
+        }
         }
         const auto localProof=pgn::ui::localSourceProofPresentation(property("pgn_local_source_proof").value<QJsonObject>(),activeRunIds);
         if(!structuredVerifier&&localProof.present){verifierState=localProof.caption;verifierActive=localProof.active;}
@@ -6050,9 +5060,7 @@ private:
             painter.setFont(Font(9, QFont::DemiBold, true));
             painter.setPen(quiet);
             const QString status = QStringLiteral("NO LIVE MINER STREAM");
-            const QRectF idleStatus = m_legacyR4Mode
-                ? QRectF(left + 100, centerY - 25, right - left - 200, 32)
-                : QRectF(left + 100, centerY - 22, right - left - 200, 44);
+            const QRectF idleStatus(left + 100, centerY - 25, right - left - 200, 32);
             painter.drawText(idleStatus,
                              Qt::AlignCenter | Qt::TextWordWrap,
                              status);
@@ -6076,7 +5084,7 @@ private:
         const QString laneIdentity = lane.gpuUuid.isEmpty() ? lane.runId : lane.gpuUuid;
         const QColor laneColor = deviceIdentityColor(
             laneIdentity, cpuLane ? QStringLiteral("CPU") : QStringLiteral("GPU"));
-        const qreal panelInset = diamondLane ? 76.0 : (m_legacyR4Mode && height()<900 ? 72.0 : 154.0);
+        const qreal panelInset = diamondLane ? 76.0 : (height()<900 ? 72.0 : 154.0);
         const qreal panelHeight = diamondLane ? 164.0 : 62.0;
         const QRectF informationPanel(left + panelInset,
                                       centerY - panelHeight / 2.0,
@@ -6615,312 +5623,148 @@ private:
     {
         if(m_pgnBookingModel){const qreal railHeight=std::max(68.,32.+bookingOverview(right-left-28).height);
             drawBookingRail(painter,QRectF(left+2,y+1,right-left-4,railHeight));return;}
-        const QColor cyan(QStringLiteral("#46c8ee"));
-        const QColor text(QStringLiteral("#dbeceb"));
         const QVector<const FrontierTelemetrySnapshot*> lanes = minerLanes();
-        const FrontierTelemetrySnapshot* liveLane = nullptr;
-        for (const FrontierTelemetrySnapshot* lane : lanes) {
-            if (minerLaneLive(*lane)) {
-                liveLane = lane;
-                break;
-            }
-        }
-
-        std::optional<int> liveBits;
-        std::optional<int> liveShift;
-        if (liveLane) {
-            liveBits = liveLane->numberBits;
-            liveShift = liveLane->computeShift;
-        }
-
-        if (m_legacyR4Mode) {
-            const QColor mint(QStringLiteral("#69efc5"));
-            const QRectF area(left + 2, y + 1, right - left - 4, 36);
-            painter.setPen(QPen(QColor(48, 110, 120, 170), 1));
-            painter.setBrush(QColor(3, 24, 31, 235));
-            painter.drawRoundedRect(area, 8, 8);
-            constexpr int minimumShift = 14;
-            constexpr int maximumShift = 1024;
-            const auto shiftX = [area](int shift) {
-                const double ratio = (std::log2(static_cast<double>(shift)) - std::log2(14.0)) /
-                    (std::log2(1024.0) - std::log2(14.0));
-                return area.left() + 12.0 + std::clamp(ratio, 0.0, 1.0) *
-                    (area.width() - 24.0);
-            };
-            const std::array<int, 8> ticks{14, 32, 64, 128, 256, 512, 768, 1024};
-            for (const int shift : ticks) {
-                const qreal x = shiftX(shift);
-                painter.setPen(QPen(QColor(80, 141, 149, 145), 1));
-                painter.drawLine(QPointF(x, area.top() + 13), QPointF(x, area.bottom() - 4));
-                painter.setFont(Font(7, QFont::DemiBold, true));
-                painter.setPen(QColor(QStringLiteral("#8bb8c5")));
-                painter.drawText(QRectF(x - 24, area.top() + 1, 48, 11),
-                                 Qt::AlignCenter, QString::number(shift));
-            }
-            QHash<int, int> activeShiftCounts;
-            QHash<int, QStringList> activeShiftResources;
-            QHash<int, QVector<QColor>> activeShiftColors;
-            for (const FrontierTelemetrySnapshot* lane : lanes) {
-                if (!lane || !minerLaneLive(*lane) || !lane->computeShift) continue;
-                const int shift = std::clamp(*lane->computeShift, minimumShift, maximumShift);
-                activeShiftCounts[shift] += 1;
-                const bool cpu = lane->engineId.contains(QStringLiteral("cpu"),
-                                                         Qt::CaseInsensitive);
-                QString identity = cpu ? QStringLiteral("CPU") : QStringLiteral("GPU");
-                if (!lane->gpuName.trimmed().isEmpty()) {
-                    identity += QStringLiteral(" · %1").arg(lane->gpuName.trimmed());
-                }
-                if (!cpu && !lane->gpuUuid.isEmpty()) {
-                    identity += QStringLiteral(" · UUID …%1").arg(lane->gpuUuid.right(8));
-                }
-                activeShiftResources[shift].append(identity);
-                const QString stableIdentity = lane->gpuUuid.isEmpty()
-                    ? lane->runId : lane->gpuUuid;
-                activeShiftColors[shift].append(deviceIdentityColor(
-                    stableIdentity, cpu ? QStringLiteral("CPU") : QStringLiteral("GPU")));
-            }
-            struct ShiftMarker {
-                int shift{};
-                int resources{};
-                qreal x{};
-                QStringList identities;
-                QVector<QColor> colors;
-            };
-            QVector<ShiftMarker> markers;
-            for (auto iterator = activeShiftCounts.cbegin(); iterator != activeShiftCounts.cend(); ++iterator) {
-                markers.append({iterator.key(), iterator.value(), shiftX(iterator.key()),
-                                activeShiftResources.value(iterator.key()),
-                                activeShiftColors.value(iterator.key())});
-            }
-            std::sort(markers.begin(), markers.end(), [](const ShiftMarker& a, const ShiftMarker& b) {
-                return a.x < b.x;
-            });
-            // Preserve an exact hairline for every active shift.  Labels are
-            // then collision-clustered in screen space, so dozens of devices
-            // cannot overwrite one another or become invisible.
-            for (const ShiftMarker& marker : markers) {
-                const int colorCount = std::max(1, static_cast<int>(marker.colors.size()));
-                const qreal totalWidth = std::min<qreal>(8.0, colorCount * 1.8);
-                for (int colorIndex = 0; colorIndex < colorCount; ++colorIndex) {
-                    const QColor color = marker.colors.isEmpty()
-                        ? mint : marker.colors.at(colorIndex);
-                    const qreal offset = colorCount == 1 ? 0.0
-                        : -totalWidth / 2.0 + (colorIndex + 0.5) * totalWidth / colorCount;
-                    painter.setPen(QPen(Alpha(color, 220), 1.5));
-                    painter.drawLine(QPointF(marker.x + offset, area.top() + 12),
-                                     QPointF(marker.x + offset, area.bottom() - 1));
-                }
-            }
-            struct MarkerCluster {
-                QVector<ShiftMarker> members;
-                qreal center{};
-                int resources{};
-            };
-            QVector<MarkerCluster> clusters;
-            for (const ShiftMarker& marker : markers) {
-                if (clusters.isEmpty() || marker.x - clusters.back().center > 46.0) {
-                    clusters.append({{marker}, marker.x, marker.resources});
-                } else {
-                    MarkerCluster& cluster = clusters.back();
-                    const int previousResources = cluster.resources;
-                    cluster.resources += marker.resources;
-                    cluster.center = (cluster.center * previousResources + marker.x * marker.resources) /
-                        std::max(1, cluster.resources);
-                    cluster.members.append(marker);
-                }
-            }
-            for (const MarkerCluster& cluster : clusters) {
-                const qreal halfWidth = std::min<qreal>(31.0,
-                    11.0 + std::log2(cluster.resources + 1.0) * 4.0);
-                const QRectF active(cluster.center - halfWidth, area.top() + 13,
-                                    halfWidth * 2.0, area.height() - 15);
-                QVector<QColor> clusterColors;
-                for (const ShiftMarker& member : cluster.members) {
-                    clusterColors += member.colors;
-                }
-                if (clusterColors.isEmpty()) clusterColors.append(mint);
-                QLinearGradient identityGradient(active.topLeft(), active.topRight());
-                for (int colorIndex = 0; colorIndex < clusterColors.size(); ++colorIndex) {
-                    const qreal position = clusterColors.size() == 1 ? 0.0
-                        : colorIndex / static_cast<qreal>(clusterColors.size() - 1);
-                    identityGradient.setColorAt(position, Alpha(clusterColors.at(colorIndex), 180));
-                }
-                painter.setBrush(identityGradient);
-                painter.setPen(QPen(clusterColors.constFirst(), 2));
-                painter.drawRoundedRect(active, 6, 6);
-                painter.setFont(Font(7, QFont::DemiBold, true));
-                painter.setPen(QColor(QStringLiteral("#ffffff")));
-                const QString label = cluster.members.size() == 1
-                    ? (cluster.resources > 1
-                           ? QStringLiteral("%1×%2").arg(cluster.resources).arg(cluster.members.first().shift)
-                           : QString::number(cluster.members.first().shift))
-                    : QStringLiteral("%1 DEV").arg(cluster.resources);
-                painter.drawText(active, Qt::AlignCenter, label);
-                QStringList exactShifts;
-                QStringList identities;
-                for (const ShiftMarker& member : cluster.members) {
-                    exactShifts.append(member.resources > 1
-                        ? QStringLiteral("%1×%2").arg(member.resources).arg(member.shift)
-                        : QString::number(member.shift));
-                    for (const QString& identity : member.identities) {
-                        identities.append(QStringLiteral("SHIFT %1 · %2")
-                                              .arg(member.shift).arg(identity));
-                    }
-                }
-                m_uiTooltipHits.append({active,
-                    QStringLiteral("%1 ACTIVE RESOURCES · EXACT SHIFTS %2\n%3")
-                        .arg(cluster.resources)
-                        .arg(exactShifts.join(QStringLiteral(", ")),
-                             identities.join(QLatin1Char('\n')))});
-            }
-            m_uiTooltipHits.append({area,
-                QStringLiteral("Search geometry rail · no network consensus geometry is inferred")});
-            return;
-        }
-
-        painter.setFont(Font(10, QFont::DemiBold, true));
-        painter.setPen(cyan);
-        painter.drawText(QRectF(left, y - 29, 300, 18),
-                         Qt::AlignLeft | Qt::AlignVCenter,
-                         QStringLiteral("SEARCH SHIFT RANGES / NUMBER SIZE"));
-        if (liveLane && FrontierHasExactLiveGeometry(liveBits, liveShift)) {
-            QStringList emitted;
-            if (liveBits) emitted.append(QStringLiteral("%1 BITS").arg(*liveBits));
-            if (liveShift) emitted.append(QStringLiteral("SHIFT %1").arg(*liveShift));
-            const bool benchmarkGeometry = liveLane->sourceMode == QLatin1String("benchmark");
-            const QString geometryState = QStringLiteral("%1 · %2")
-                .arg(benchmarkGeometry ? QStringLiteral("BENCHMARK") : QStringLiteral("LIVE"))
-                .arg(emitted.join(QStringLiteral(" · ")));
-            const QRectF stateRect(right - 360, y - 29, 360, 18);
-            painter.setBrush(QColor(3, 25, 31, 235));
-            painter.setPen(QPen(Alpha(cyan, 135), 1));
-            painter.drawRoundedRect(stateRect, 8, 8);
-            painter.setFont(Font(8, QFont::DemiBold, true));
-            painter.setPen(text);
-            painter.drawText(stateRect.adjusted(8, 0, -8, 0), Qt::AlignCenter, geometryState);
-            m_uiTooltipHits.append({stateRect,
-                benchmarkGeometry
-                    ? QStringLiteral("number_bits and compute_shift carried by the active benchmark adapter; not scientific live-miner telemetry")
-                    : QStringLiteral("Exact number_bits/bit_length and compute_shift emitted by the active miner")});
-        }
-
-        painter.setPen(QPen(QColor(48, 110, 120, 125), 1));
-        painter.drawLine(QPointF(left, y), QPointF(right, y));
-        const std::array<QColor, 5> bandColors{
-            QColor(QStringLiteral("#69efc5")), QColor(QStringLiteral("#46c8ee")),
-            QColor(QStringLiteral("#b58cff")), QColor(QStringLiteral("#ffd166")),
-            QColor(QStringLiteral("#ff8f70"))};
-        const qreal legendWidth = (right - left) / static_cast<qreal>(FrontierShiftBands.size());
-        for (std::size_t index = 0; index < FrontierShiftBands.size(); ++index) {
-            const FrontierShiftBand& band = FrontierShiftBands.at(index);
-            const QColor& bandColor = bandColors.at(index);
-            const bool liveActive = liveShift && *liveShift >= band.from &&
-                *liveShift <= band.to;
-            const QRectF area(left + index * legendWidth + 2, y + 8,
-                              legendWidth - 4, 21);
-            painter.setPen(QPen(Alpha(bandColor, liveActive ? 255 : 110),
-                                liveActive ? 2.3 : 1));
-            painter.setBrush(Alpha(bandColor, liveActive ? 125 : 22));
-            painter.drawRoundedRect(area, 7, 7);
-            painter.setFont(Font(8, QFont::DemiBold, true));
-            painter.setPen(liveActive ? QColor(QStringLiteral("#ffffff")) : bandColor);
-            const bool benchmarkActive = liveActive && liveLane &&
-                liveLane->sourceMode == QLatin1String("benchmark");
-            const QString suffix = liveActive
-                ? (benchmarkActive ? QStringLiteral(" · BENCH") : QStringLiteral(" · LIVE"))
-                : QString{};
-            const QString label = QString::fromLatin1(band.label);
-            painter.drawText(area, Qt::AlignCenter, label + suffix);
-            const QString tooltip = liveActive
-                ? (benchmarkActive
-                       ? QStringLiteral("Benchmark adapter carried compute_shift %1 inside informational range %2; number bits: %3")
-                       : QStringLiteral("Active miner emitted compute_shift %1 inside informational range %2; exact number bits: %3"))
-                      .arg(*liveShift)
-                      .arg(label)
-                      .arg(liveBits ? QString::number(*liveBits) : QStringLiteral("unavailable"))
-                : QStringLiteral("%1 is an informational/filter range, not an engine restriction")
-                      .arg(label);
-            m_uiTooltipHits.append({area, tooltip});
-        }
-    }
-
-    void drawPrimeGapInterval(QPainter& painter,
-                              qreal left,
-                              qreal right,
-                              qreal y,
-                              const FrontierPrimeGapVisualState& visual,
-                              FrontierPrimeGapSignalKind kind,
-                              const CandidatePoint* event)
-    {
-        painter.save();
-        const QColor idle(QStringLiteral("#5b8785"));
-        const QColor candidate(QStringLiteral("#ffad4a"));
-        const QColor exact(QStringLiteral("#75ff9f"));
-        const qreal start = left + 35;
-        const qreal finish = right - 35;
-        const qreal midpoint = (start + finish) / 2.0;
-        const QColor bracketColor = visual.exactLocked ? exact : idle;
-        painter.setPen(QPen(Alpha(bracketColor,
-                                  qRound(75.0 * visual.boundaryIntensity)), 1.2,
-                                  Qt::DotLine, Qt::RoundCap));
-        painter.drawLine(QPointF(start, y), QPointF(finish, y));
-        painter.setPen(QPen(Alpha(bracketColor,
-                                  qRound(115.0 * visual.boundaryIntensity)), 1.2));
-        painter.drawLine(QPointF(start, y - 6), QPointF(start, y + 4));
-        painter.drawLine(QPointF(finish, y - 6), QPointF(finish, y + 4));
-        if (!m_legacyR4Mode) {
+        const QColor mint(QStringLiteral("#69efc5"));
+        const QRectF area(left + 2, y + 1, right - left - 4, 36);
+        painter.setPen(QPen(QColor(48, 110, 120, 170), 1));
+        painter.setBrush(QColor(3, 24, 31, 235));
+        painter.drawRoundedRect(area, 8, 8);
+        constexpr int minimumShift = 14;
+        constexpr int maximumShift = 1024;
+        const auto shiftX = [area](int shift) {
+            const double ratio = (std::log2(static_cast<double>(shift)) - std::log2(14.0)) /
+                (std::log2(1024.0) - std::log2(14.0));
+            return area.left() + 12.0 + std::clamp(ratio, 0.0, 1.0) *
+                (area.width() - 24.0);
+        };
+        const std::array<int, 8> ticks{14, 32, 64, 128, 256, 512, 768, 1024};
+        for (const int shift : ticks) {
+            const qreal x = shiftX(shift);
+            painter.setPen(QPen(QColor(80, 141, 149, 145), 1));
+            painter.drawLine(QPointF(x, area.top() + 13), QPointF(x, area.bottom() - 4));
             painter.setFont(Font(7, QFont::DemiBold, true));
-            painter.setPen(Alpha(bracketColor, qRound(155.0 * visual.boundaryIntensity)));
-            painter.drawText(QRectF(midpoint - 72, y - 30, 144, 14),
-                             Qt::AlignCenter, QStringLiteral("Δ = q − p"));
+            painter.setPen(QColor(QStringLiteral("#8bb8c5")));
+            painter.drawText(QRectF(x - 24, area.top() + 1, 48, 11),
+                             Qt::AlignCenter, QString::number(shift));
         }
-
-        if (visual.transferVisible) {
-            const qreal head = start + (finish - start) * visual.transferProgress;
-            painter.setPen(QPen(Alpha(candidate, 42), 8, Qt::SolidLine, Qt::RoundCap));
-            painter.drawLine(QPointF(start, y), QPointF(head, y));
-            painter.setPen(QPen(Alpha(candidate, 235), 2.2, Qt::SolidLine, Qt::RoundCap));
-            painter.drawLine(QPointF(start, y), QPointF(head, y));
-            painter.setPen(Qt::NoPen);
-            painter.setBrush(candidate);
-            painter.drawEllipse(QPointF(head, y), 3.2, 3.2);
+        QHash<int, int> activeShiftCounts;
+        QHash<int, QStringList> activeShiftResources;
+        QHash<int, QVector<QColor>> activeShiftColors;
+        for (const FrontierTelemetrySnapshot* lane : lanes) {
+            if (!lane || !minerLaneLive(*lane) || !lane->computeShift) continue;
+            const int shift = std::clamp(*lane->computeShift, minimumShift, maximumShift);
+            activeShiftCounts[shift] += 1;
+            const bool cpu = lane->engineId.contains(QStringLiteral("cpu"),
+                                                     Qt::CaseInsensitive);
+            QString identity = cpu ? QStringLiteral("CPU") : QStringLiteral("GPU");
+            if (!lane->gpuName.trimmed().isEmpty()) {
+                identity += QStringLiteral(" · %1").arg(lane->gpuName.trimmed());
+            }
+            if (!cpu && !lane->gpuUuid.isEmpty()) {
+                identity += QStringLiteral(" · UUID …%1").arg(lane->gpuUuid.right(8));
+            }
+            activeShiftResources[shift].append(identity);
+            const QString stableIdentity = lane->gpuUuid.isEmpty()
+                ? lane->runId : lane->gpuUuid;
+            activeShiftColors[shift].append(deviceIdentityColor(
+                stableIdentity, cpu ? QStringLiteral("CPU") : QStringLiteral("GPU")));
         }
-
-        QString label = QStringLiteral("SEARCHING THE VOID BETWEEN p AND q");
-        QColor labelColor = idle;
-        // Task CH: before the first GPU speed nothing is searched yet. The caption names the real
-        // startup step in amber, with dots that count the wait instead of a frozen "searching".
-        const QString startupStep = property("pgn_mining_startup_step").toString();
-        if (!startupStep.isEmpty() && !visual.exactLocked && !visual.transferVisible) {
-            const qint64 now = QDateTime::currentMSecsSinceEpoch();
-            const double pulse = 0.5 + 0.5 * std::sin(double(now % 1400) / 1400.0 * 2.0 * 3.14159265358979323846);
-            label = QStringLiteral("STARTING · %1 %2").arg(startupStep, QString(int((now / 400) % 4), QChar(0x00B7)).leftJustified(3, QChar(' ')));
-            labelColor = Alpha(QColor(QStringLiteral("#ffbd69")), qRound(150 + 105 * pulse));
-        } else if (visual.exactLocked && event) {
-            label = QStringLiteral("EXACT Δ %1 · MERIT %2")
-                        .arg(QString::number(event->gap, 'f', 0),
-                             QString::number(event->merit, 'f', 6));
-            labelColor = exact;
-        } else if (visual.transferVisible && event) {
-            label = QStringLiteral("CANDIDATE Δ %1 · MERIT %2")
-                        .arg(QString::number(event->gap, 'f', 0),
-                             QString::number(event->merit, 'f', 6));
-            labelColor = candidate;
-        } else if (kind == FrontierPrimeGapSignalKind::Rejected && visual.rejectedFade) {
-            // Rejection deliberately emits no result label: the interval only
-            // fades, then returns to its static idle state.
-            label.clear();
+        struct ShiftMarker {
+            int shift{};
+            int resources{};
+            qreal x{};
+            QStringList identities;
+            QVector<QColor> colors;
+        };
+        QVector<ShiftMarker> markers;
+        for (auto iterator = activeShiftCounts.cbegin(); iterator != activeShiftCounts.cend(); ++iterator) {
+            markers.append({iterator.key(), iterator.value(), shiftX(iterator.key()),
+                            activeShiftResources.value(iterator.key()),
+                            activeShiftColors.value(iterator.key())});
         }
-        if (!label.isEmpty()) {
-            const QRectF badge(midpoint - 126, y - 9, 252, 18);
-            painter.setBrush(QColor(2, 14, 21, 238));
-            painter.setPen(QPen(Alpha(labelColor, 150), 1));
-            painter.drawRoundedRect(badge, 8, 8);
-            painter.setFont(Font(8, QFont::DemiBold, true));
-            painter.setPen(Alpha(labelColor, 225));
-            painter.drawText(badge, Qt::AlignCenter, label);
+        std::sort(markers.begin(), markers.end(), [](const ShiftMarker& a, const ShiftMarker& b) {
+            return a.x < b.x;
+        });
+        // Preserve an exact hairline for every active shift.  Labels are
+        // then collision-clustered in screen space, so dozens of devices
+        // cannot overwrite one another or become invisible.
+        for (const ShiftMarker& marker : markers) {
+            const int colorCount = std::max(1, static_cast<int>(marker.colors.size()));
+            const qreal totalWidth = std::min<qreal>(8.0, colorCount * 1.8);
+            for (int colorIndex = 0; colorIndex < colorCount; ++colorIndex) {
+                const QColor color = marker.colors.isEmpty()
+                    ? mint : marker.colors.at(colorIndex);
+                const qreal offset = colorCount == 1 ? 0.0
+                    : -totalWidth / 2.0 + (colorIndex + 0.5) * totalWidth / colorCount;
+                painter.setPen(QPen(Alpha(color, 220), 1.5));
+                painter.drawLine(QPointF(marker.x + offset, area.top() + 12),
+                                 QPointF(marker.x + offset, area.bottom() - 1));
+            }
         }
-        painter.restore();
+        struct MarkerCluster {
+            QVector<ShiftMarker> members;
+            qreal center{};
+            int resources{};
+        };
+        QVector<MarkerCluster> clusters;
+        for (const ShiftMarker& marker : markers) {
+            if (clusters.isEmpty() || marker.x - clusters.back().center > 46.0) {
+                clusters.append({{marker}, marker.x, marker.resources});
+            } else {
+                MarkerCluster& cluster = clusters.back();
+                const int previousResources = cluster.resources;
+                cluster.resources += marker.resources;
+                cluster.center = (cluster.center * previousResources + marker.x * marker.resources) /
+                    std::max(1, cluster.resources);
+                cluster.members.append(marker);
+            }
+        }
+        for (const MarkerCluster& cluster : clusters) {
+            const qreal halfWidth = std::min<qreal>(31.0,
+                11.0 + std::log2(cluster.resources + 1.0) * 4.0);
+            const QRectF active(cluster.center - halfWidth, area.top() + 13,
+                                halfWidth * 2.0, area.height() - 15);
+            QVector<QColor> clusterColors;
+            for (const ShiftMarker& member : cluster.members) {
+                clusterColors += member.colors;
+            }
+            if (clusterColors.isEmpty()) clusterColors.append(mint);
+            QLinearGradient identityGradient(active.topLeft(), active.topRight());
+            for (int colorIndex = 0; colorIndex < clusterColors.size(); ++colorIndex) {
+                const qreal position = clusterColors.size() == 1 ? 0.0
+                    : colorIndex / static_cast<qreal>(clusterColors.size() - 1);
+                identityGradient.setColorAt(position, Alpha(clusterColors.at(colorIndex), 180));
+            }
+            painter.setBrush(identityGradient);
+            painter.setPen(QPen(clusterColors.constFirst(), 2));
+            painter.drawRoundedRect(active, 6, 6);
+            painter.setFont(Font(7, QFont::DemiBold, true));
+            painter.setPen(QColor(QStringLiteral("#ffffff")));
+            const QString label = cluster.members.size() == 1
+                ? (cluster.resources > 1
+                       ? QStringLiteral("%1×%2").arg(cluster.resources).arg(cluster.members.first().shift)
+                       : QString::number(cluster.members.first().shift))
+                : QStringLiteral("%1 DEV").arg(cluster.resources);
+            painter.drawText(active, Qt::AlignCenter, label);
+            QStringList exactShifts;
+            QStringList identities;
+            for (const ShiftMarker& member : cluster.members) {
+                exactShifts.append(member.resources > 1
+                    ? QStringLiteral("%1×%2").arg(member.resources).arg(member.shift)
+                    : QString::number(member.shift));
+                for (const QString& identity : member.identities) {
+                    identities.append(QStringLiteral("SHIFT %1 · %2")
+                                          .arg(member.shift).arg(identity));
+                }
+            }
+            m_uiTooltipHits.append({active,
+                QStringLiteral("%1 ACTIVE RESOURCES · EXACT SHIFTS %2\n%3")
+                    .arg(cluster.resources)
+                    .arg(exactShifts.join(QStringLiteral(", ")),
+                         identities.join(QLatin1Char('\n')))});
+        }
+        m_uiTooltipHits.append({area,
+            QStringLiteral("Search geometry rail · no network consensus geometry is inferred")});
     }
 
     void drawBoundary(QPainter& painter,
@@ -7006,9 +5850,9 @@ private:
             painter.drawLine(QPointF(left + 45, y - 6), QPointF(left + 57, y + 6));
             painter.drawLine(QPointF(left + 57, y - 6), QPointF(left + 45, y + 6));
         }
-        const qreal annotationLeft = left + (m_legacyR4Mode && height()<900 ? 64 : 210);
-        const qreal annotationRight = right - (m_legacyR4Mode && height()<900 ? 64 : 210);
-        const qreal annotationY = m_legacyR4Mode && height()<900 ? y+6 : (annotationBelow ? y + 6 : y - 30);
+        const qreal annotationLeft = left + (height()<900 ? 64 : 210);
+        const qreal annotationRight = right - (height()<900 ? 64 : 210);
+        const qreal annotationY = height()<900 ? y+6 : (annotationBelow ? y + 6 : y - 30);
         painter.setFont(Font(9, QFont::DemiBold));
         painter.setPen(color);
         painter.drawText(QRectF(annotationLeft, annotationY, 155, 15),
@@ -7056,13 +5900,10 @@ private:
             benchmarkOnly = benchmarkOnly && benchmark;
             const std::optional<double> rate = benchmark
                 ? FrontierFirstEmittedProducerRate({lane->gapPairsTestedPerSecond})
-                : (m_legacyR4Mode
-                       ? FrontierFirstEmittedProducerRate(
-                             {lane->gapPairsWindowPerSecond,
-                              lane->gapPairsTestedPerSecond,
-                              lane->powmPerSecond})
-                       : FrontierFirstEmittedProducerRate(
-                             {lane->e2eWindowPositionsPerSecond}));
+                 : FrontierFirstEmittedProducerRate(
+                       {lane->gapPairsWindowPerSecond,
+                        lane->gapPairsTestedPerSecond,
+                        lane->powmPerSecond});
             if (rate && std::isfinite(*rate) && *rate > 0.0) maxRate = std::max(maxRate, *rate);
             const bool cpu = lane->engineId.contains(QStringLiteral("cpu"),
                                                      Qt::CaseInsensitive);
@@ -7129,9 +5970,9 @@ private:
             painter.drawLine(QPointF(left + 45, y - 6), QPointF(left + 57, y + 6));
             painter.drawLine(QPointF(left + 57, y - 6), QPointF(left + 45, y + 6));
         }
-        const qreal annotationLeft = left + (m_legacyR4Mode && height()<900 ? 64 : 210);
-        const qreal annotationRight = right - (m_legacyR4Mode && height()<900 ? 64 : 210);
-        const bool compactAnnotation=m_pgnBookingModel||(m_legacyR4Mode && height()<900);
+        const qreal annotationLeft = left + (height()<900 ? 64 : 210);
+        const qreal annotationRight = right - (height()<900 ? 64 : 210);
+        const bool compactAnnotation=m_pgnBookingModel||(height()<900);
         const QRectF annotationBand(annotationLeft - 8, y - (compactAnnotation ? 9 : 27),
                                     annotationRight - annotationLeft + 16, 19);
         if(m_pgnBookingModel)setProperty("pgn_booking_producer_annotation",annotationBand);
@@ -7153,52 +5994,6 @@ private:
         painter.restore();
     }
 
-    void drawVaultMaterial(QPainter& painter,
-                           const QRectF& scene,
-                           qreal left,
-                           qreal right,
-                           qreal top)
-    {
-        const QColor mint(QStringLiteral("#69efc5"));
-        // This retained presentation has no qualified PGN capability backend.
-        // Unavailable is not a claim that the eventual wallet lacks a feature.
-        const bool helpOk=false;
-        const bool mentionsVault=false;
-        const qreal bottom = scene.bottom() - 17;
-        painter.save();
-        painter.setClipRect(QRectF(left, top, right - left, std::max(0.0, bottom - top)));
-        painter.setPen(QPen(QColor(62, 143, 129, 65), 1));
-        painter.setBrush(Qt::NoBrush);
-        for (int row = 0; row < 4; ++row) {
-            for (int column = 0; column < 56; ++column) {
-                const qreal x = left + 22 + column * ((right - left - 44) / 55.0);
-                const qreal y = top + 19 + row * 12;
-                QPolygonF grain;
-                grain << QPointF(x, y - 2.2) << QPointF(x + 2.2, y) << QPointF(x, y + 2.2)
-                      << QPointF(x - 2.2, y);
-                painter.drawPolygon(grain);
-            }
-        }
-        painter.setClipping(false);
-        painter.setFont(Font(8, QFont::DemiBold));
-        painter.setPen(Alpha(mint, 160));
-        const bool telemetryLive = m_hasTelemetry && m_telemetry.authoritative && !m_telemetry.stale;
-        const QString state = telemetryLive
-                                  ? QStringLiteral("SCIENTIFIC MATERIAL / BEST SPAN %1 / EXACT QUEUE %2 / CERTIFICATE %3")
-                                        .arg(m_telemetry.bestSpan.isEmpty() ? QStringLiteral("NOT EMITTED")
-                                                                           : m_telemetry.bestSpan,
-                                             m_telemetry.exactPending.isEmpty() ? QStringLiteral("NOT EMITTED")
-                                                                                : m_telemetry.exactPending,
-                                             m_telemetry.certificateStatus.toUpper())
-                                  : (mentionsVault
-                                         ? QStringLiteral("VAULT COMMAND DETECTED / MATERIAL COUNTS NOT YET BOUND")
-                                         : (helpOk
-                                                ? QStringLiteral("VAULT RPC NOT EXPOSED / EMPTY LATTICE, NO FABRICATED COUNT")
-                                                : QStringLiteral("VAULT SURFACE UNKNOWN / RPC OFFLINE")));
-        painter.drawText(QRectF(left + 35, top + 54, right - left - 70, 15), Qt::AlignCenter, state);
-        painter.restore();
-    }
-
     void drawBottomTelemetry(QPainter& painter)
     {
         const QRectF strip(0, height() - 18, width(), 18);
@@ -7207,55 +6002,37 @@ private:
         painter.drawLine(QPointF(0, strip.top() + 0.5), QPointF(width(), strip.top() + 0.5));
         painter.setFont(Font(8, QFont::Normal, true));
         painter.setPen(QColor(QStringLiteral("#6f918f")));
-        const QString cliName = QFileInfo(m_cliPath).fileName().isEmpty()
-            ? QStringLiteral("NOT CONFIGURED")
-            : QFileInfo(m_cliPath).fileName();
-        // The unified app does not require the retired legacy CLI. This is
-        // LOCAL runtime state, never a peer/wallet/GPU connectivity assertion.
         const QString executionCaption=property("pgn_relay_runtime_source").toString()==QStringLiteral("native-in-process")
             ? (property("pgn_native_runtime_started").toBool()?QStringLiteral("UNIFIED NATIVE APP"):QStringLiteral("NATIVE APP UNAVAILABLE"))
-            : QStringLiteral("CLI %1").arg(cliName);
+            : QStringLiteral("CLI NOT CONFIGURED");
         setProperty("pgn_execution_footer",executionCaption);
         QString verifierFooter;
-        bool footerStructured=m_hasVerifierTelemetry;
-        if (m_legacyR4Mode) {
-            int validated = 0;
-            int pending = 0;
-            int chainErrors = 0;
-            bool liveMiner = false;
-            for (const FrontierTelemetrySnapshot* lane : minerLanes()) {
-                if (!lane) continue;
-                liveMiner = liveMiner || minerLaneLive(*lane);
-                validated += lane->raw.value(
-                    QStringLiteral("legacy_verifier_host_validated")).toInt(0);
-                pending += lane->raw.value(
-                    QStringLiteral("legacy_verifier_pending_canonical")).toInt(0);
-                chainErrors += lane->raw.value(
-                    QStringLiteral("legacy_verifier_chain_errors")).toInt(0);
-            }
-            verifierFooter = chainErrors > 0
-                // Existing real chain/host evidence always takes precedence.
-                ? QStringLiteral("ERROR %1").arg(chainErrors)
-                : validated > 0
-                    ? QStringLiteral("HOST EXACT %1%2")
-                          .arg(validated)
-                          .arg(pending > 0
-                                   ? QStringLiteral(" · NODE PENDING %1").arg(pending)
-                                   : QString{})
-                    : liveMiner ? QStringLiteral("WAITING FOR FIRST GAP")
-                                : QStringLiteral("IDLE");
-            footerStructured=footerStructured||validated>0||pending>0||chainErrors>0;
-        } else {
-            verifierFooter = m_hasVerifierTelemetry &&
-                    verifierDisplayState(m_verifierTelemetry) ==
-                        FrontierVerifierDisplayState::Online
-                ? QStringLiteral("ONLINE")
-                : (m_hasVerifierTelemetry &&
-                           verifierDisplayState(m_verifierTelemetry) ==
-                               FrontierVerifierDisplayState::SealedArchive
-                       ? QStringLiteral("ARCHIVE 2/2")
-                       : QStringLiteral("OFFLINE"));
+        int validated = 0;
+        int pending = 0;
+        int chainErrors = 0;
+        bool liveMiner = false;
+        for (const FrontierTelemetrySnapshot* lane : minerLanes()) {
+            if (!lane) continue;
+            liveMiner = liveMiner || minerLaneLive(*lane);
+            validated += lane->raw.value(
+                QStringLiteral("legacy_verifier_host_validated")).toInt(0);
+            pending += lane->raw.value(
+                QStringLiteral("legacy_verifier_pending_canonical")).toInt(0);
+            chainErrors += lane->raw.value(
+                QStringLiteral("legacy_verifier_chain_errors")).toInt(0);
         }
+        verifierFooter = chainErrors > 0
+            // Existing real chain/host evidence always takes precedence.
+            ? QStringLiteral("ERROR %1").arg(chainErrors)
+            : validated > 0
+                ? QStringLiteral("HOST EXACT %1%2")
+                      .arg(validated)
+                      .arg(pending > 0
+                               ? QStringLiteral(" · NODE PENDING %1").arg(pending)
+                               : QString{})
+                : liveMiner ? QStringLiteral("WAITING FOR FIRST GAP")
+                            : QStringLiteral("IDLE");
+        const bool footerStructured = validated>0 || pending>0 || chainErrors>0;
         QSet<QString> localActiveRuns;for(const auto* lane:minerLanes())if(lane&&minerLaneLive(*lane))localActiveRuns.insert(lane->runId);
         const auto localProof=pgn::ui::localSourceProofPresentation(property("pgn_local_source_proof").value<QJsonObject>(),localActiveRuns);
         if(!footerStructured&&localProof.present)verifierFooter=localProof.caption;
@@ -7271,15 +6048,10 @@ private:
             property("pgn_independent_verification_receipt").value<QJsonObject>(),
             property("pgn_independent_verification_error").toString());
         // The archived receipt stays available in Exact records only.
-        const FrontierGpuControllerUi::Snapshot& controller = m_gpuControllerSnapshot;
         const QString controllerFooter = m_deviceControlHandler
             ? QStringLiteral("NATIVE GPU ON/OFF CONNECTED") : labCrtTest
             ? QStringLiteral("EXTERNAL CRT TEST · GPU READ-ONLY")
-            : !controller.configured
-            ? QStringLiteral("GPU CTRL OFF")
-            : !controller.configValid || controller.liveMutationViolation
-                ? QStringLiteral("GPU CTRL FAIL-CLOSED")
-                : QStringLiteral("GPU CTRL 82–84 C DRY-RUN");
+            : QStringLiteral("GPU CTRL OFF");
         const QString footer = QStringLiteral(
             "HOST %1  ·  %2  ·  %3 ACTIVE STREAMS  ·  VERIFIER %4  ·  %5")
             .arg(m_host.isEmpty() ? QStringLiteral("UNAVAILABLE") : m_host,
@@ -7292,11 +6064,10 @@ private:
                          QFontMetrics(painter.font()).elidedText(
                              footer, Qt::ElideRight, qFloor(width() - 40)));
         m_uiTooltipHits.append({strip, historicalProof.tooltip +
-            (historicalProof.tooltip.isEmpty()?QString{}:QStringLiteral(" · "))+controller.controllerSummary() +
-            (controller.error.isEmpty() ? QString{} : QStringLiteral(" · %1").arg(controller.error))});
+            (historicalProof.tooltip.isEmpty()?QString{}:QStringLiteral(" · ")) +
+            QStringLiteral("THERMAL GUARD OFF · OPTIONAL · NO CONFIG")});
     }
 
-    QString m_cliPath;
     QString m_host;
     QPixmap m_logo;
     QTimer m_animation;
@@ -7306,8 +6077,6 @@ private:
     FrontierTelemetrySnapshot m_secondaryTelemetry;
     bool m_hasSecondaryTelemetry{false};
     QHash<QString, FrontierTelemetrySnapshot> m_additionalTelemetry;
-    FrontierTelemetrySnapshot m_verifierTelemetry;
-    bool m_hasVerifierTelemetry{false};
     FrontierResourceTelemetrySnapshot m_resourceTelemetry;
     bool m_hasResourceTelemetry{false};
     // RR: the 5 s inventory as received, the live-value stamps and their expiry check.
@@ -7318,8 +6087,6 @@ private:
     FrontierTargetCurveLoadResult m_targetCurve;
     QHash<QString, QVector<LaneSample>> m_resourceHistories;
     HorizonDifficultyMode* m_difficultyMode{};
-    QVector<QPair<qint64, double>> m_legacyDifficulty;
-    QVector<QPair<qint64, qint64>> m_legacyDifficultyCoverage;
     QHash<QString, PendingGapEvent> m_pendingGapEvents;
     bool m_resolvingPendingGapEvents{false};
     int m_graphDataBatchDepth{0};
@@ -7337,18 +6104,12 @@ private:
     mutable QHash<QString, QColor> m_deviceIdentityColors;
     QHash<QString, DeviceControlState> m_deviceControls;
     QHash<QString, bool> m_collapsedDevices;
-    QHash<QString, qulonglong> m_sessionCandidateBaselines;
-    qulonglong m_exactReceiptInventory{0};
     QVector<DeviceControlHit> m_deviceControlHits;
     QVector<DeviceCollapseHit> m_deviceCollapseHits;
     QVector<UiTooltipHit> m_uiTooltipHits;
     std::function<void(const FrontierDeviceControlCommand&)> m_deviceControlHandler;
     std::function<bool(const QString&)> m_deviceDrainHandler;
     QString m_selectedCard;std::function<void(const QString&)> m_cardSelectHandler;QVector<QPair<QRectF,QString>> m_cardSelectHits;
-    FrontierGpuControllerUi::Snapshot m_gpuControllerSnapshot;
-    std::function<void(qint64, qint64)> m_legacyDifficultyRangeHandler;
-    qint64 m_lastDifficultyRequestMinMs{std::numeric_limits<qint64>::min() / 2};
-    qint64 m_lastDifficultyRequestMaxMs{std::numeric_limits<qint64>::min() / 2};
     QString m_draggingBudgetDevice;
     QVector<LaneSample> m_primaryHistory;
     QVector<LaneSample> m_secondaryHistory;
@@ -7414,14 +6175,9 @@ private:
     std::vector<std::string> m_graphProjectionInputActiveRunIds;
     FrontierGraphXAxis m_graphProjectionInputXAxisMode{FrontierGraphXAxis::Length};
     bool m_graphProjectionInputFullHistory{false};
-    bool m_graphProjectionInputMinimumMeritFilter{false};
     std::vector<FrontierCandidateProjectionRecord> m_graphProjectionInput;
     int m_graphProjectionCurrentEventCount{0};
     int m_graphProjectionHistoryEventCount{0};
-    qulonglong m_graphProjectionCurrentAcceptedCount{0};
-    qulonglong m_graphProjectionCurrentRejectedCount{0};
-    qulonglong m_graphProjectionCurrentStaleCount{0};
-    qulonglong m_graphProjectionCurrentPendingCount{0};
     qint64 m_graphProjectionMinimumX{0};
     qint64 m_graphProjectionMaximumX{0};
     double m_graphProjectionMinimumMerit{0.0};
@@ -7441,14 +6197,8 @@ private:
     QRectF m_currentRunToggleHit;
     QRectF m_fullHistoryToggleHit;
     QRectF m_graphResetHit;
-    QRectF m_graphTimeAxisHit;
-    QRectF m_graphLengthAxisHit;
-    QVector<QPair<QRectF, FrontierGraphRange>> m_graphRangeHits;
-    FrontierGraphRange m_graphRange{FrontierGraphRange::All};
     QVector<QPair<QRectF, int>> m_legacyTimeScaleHits;
-    int m_legacyIntervalHours{4}; // compatibility with older QA state readers
     int m_legacyTimeRangeIndex{static_cast<int>(FrontierTimeRangePresetCount)-1}; // ALL: startup renders retained history
-    bool m_legacyShowAllHistory{true};
     QVector<QPair<QRectF, FrontierGraphXAxis>> m_graphXAxisModeHits;
     FrontierGraphXAxis m_graphXAxisMode{FrontierGraphXAxis::Length};
     QRectF m_graphXAxisHit;
@@ -7458,12 +6208,10 @@ private:
     FrontierGraphView m_graphPresentedView; // complete displayed axes, never the pending target
     bool m_graphZoomActive{false};
     bool m_graphBoundsValid{false};
-    int m_qaPendingZoomSteps{0};
     GraphDragMode m_graphDragMode{GraphDragMode::None};
     QPointF m_graphDragStart;
     FrontierGraphView m_graphDragStartView;
     bool m_graphDragMoved{false};
-    bool m_minimumMeritFilterMode{false};
     QRectF m_deviceStripRect;
     int m_devicePage{0};
     int m_responsiveSection{0};
@@ -7472,14 +6220,12 @@ private:
     QVariantAnimation m_deviceSpring;
     qreal m_deviceScrollX{0.0};
     qreal m_deviceScrollMaximum{0.0};
-    bool m_qaDeviceScrollEnd{false};
     qreal m_deviceDragAnchor{0.0};
     bool m_draggingDevices{false};
     qreal m_phase{0.0};
     int m_stillFrames{0};
     QPixmap m_picture;bool m_pictureStill{};
     double m_activityAnimationRatio{0.0};
-    bool m_legacyR4Mode{false};
     QHash<QString, qreal> m_producerPhases;
     qint64 m_lastProducerAnimationMs{0};
     qint64 m_uiSessionStartedUtcMs{QDateTime::currentDateTimeUtc().toMSecsSinceEpoch()};
@@ -7488,9 +6234,9 @@ private:
 
 }
 namespace pgn::ui {
-QWidget* createMiningCanvas(QWidget* parent) { return new ObservatoryCanvas({}, parent, true); }
+QWidget* createMiningCanvas(QWidget* parent) { return new ObservatoryCanvas(parent); }
 QWidget* createNumberLensCanvas(QWidget* parent) {
-    auto* canvas=new ObservatoryCanvas({},parent,true);
+    auto* canvas=new ObservatoryCanvas(parent);
     canvas->setObjectName("pgn-number-lens-graph");canvas->configureNumberLens();
     return canvas;
 }
@@ -7634,7 +6380,7 @@ return static_cast<ObservatoryCanvas*>(widget)->miningCardStates(); }
 QJsonArray miningDeviceRates(QWidget* widget){return static_cast<ObservatoryCanvas*>(widget)->miningDeviceRates();}
 QRectF miningToggleRect(QWidget* widget,const QString& id) {return static_cast<ObservatoryCanvas*>(widget)->miningToggleRect(id);}
 QRectF miningBudgetRect(QWidget* widget,const QString& id){return static_cast<ObservatoryCanvas*>(widget)->miningBudgetRect(id);}
-void scrollMiningDevicesEnd(QWidget* widget){static_cast<ObservatoryCanvas*>(widget)->setQaDeviceScrollEnd(true);widget->repaint();}
+void scrollMiningDevicesEnd(QWidget* widget){widget->update();widget->repaint();}
 QStringList miningTooltips(QWidget* widget) {return static_cast<ObservatoryCanvas*>(widget)->miningTooltips();}
 void beginHistoryBatch(QWidget* widget) { static_cast<ObservatoryCanvas*>(widget)->beginGraphDataBatch(); }
 void endHistoryBatch(QWidget* widget) { static_cast<ObservatoryCanvas*>(widget)->endGraphDataBatch(); }
