@@ -129,7 +129,7 @@ static void career(const QString& captures){
     p.career=careerOf(900,9000);p.careerSpan=0;items=ui::MinerProfilePanel::layout(p,panel,true);int told=0,sum=0;
     for(const auto& item:items)if(item.kind==ui::MinerProfileItem::Day){++told;sum+=QString(item.tip.section(": ",1).section(' ',0,0)).remove(QChar(0x202f)).toInt();}
     int all=0;for(const auto& d:p.career->days)all+=d.second;check(told>40&&told<=panel.width()/9&&sum==all,"The graph of a long time loses days");
-    p.career=careerOf(1,1);items=ui::MinerProfilePanel::layout(p,panel,true);check(columns(items)==7&&has(items,QString::fromUtf8("25 Dec · 4")),"The first day of a miner has no bar");
+    p.career=careerOf(1,1);p.careerSpan=7;items=ui::MinerProfilePanel::layout(p,panel,true);check(columns(items)==7&&has(items,QString::fromUtf8("25 Dec · 4")),"The first day of a miner has no bar");
     // A Gold that has just come: only today's bar grows and only its line is lit.
     auto was=careerOf(9,536);was->days.last().second-=1;was->recent.removeFirst();p.career=careerOf(9,537);p.careerBefore=was;p.careerSpan=7;
     items=ui::MinerProfilePanel::layout(p,panel,true);int grown=0,lit=0;

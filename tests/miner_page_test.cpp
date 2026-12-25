@@ -95,6 +95,7 @@ static Figures read(const QString& path)
             identity.operatorId = miner.id;
             identity.signingScripts = {miner.id};   // the figures name the owners by their identity
             identity.aliasesComplete = true;
+            identity.provenance = {QString(64, 'a'), "FIXTURE", QDateTime::currentDateTimeUtc(), true};
             miner.publicIdentity = identity;
         }
         out.miners.append(miner);
