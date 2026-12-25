@@ -1031,7 +1031,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  // width, measured on their own labels in their own font (the checked tab's 5 px edge and the notification dot included),
  // never below HorizonPrimaryTabWidth.
  auto* socialNotification=pgn::ui::attachNotificationDot(socialButton);
- // The PGN tab grows when its mining cards appear (one status dot each): all three follow, and the dot moves with SOCIAL's corner.
+ // The PGN tab grows when its mining cards appear (one small card each): all three follow, and the dot moves with SOCIAL's corner.
  const auto sharePrimaryWidth=[pgn,walletButton,socialButton,socialNotification]{
   int need=std::max(HorizonPrimaryTabWidth,pgn->neededWidth());
   for(QAbstractButton* b:{static_cast<QAbstractButton*>(pgn),static_cast<QAbstractButton*>(walletButton),static_cast<QAbstractButton*>(socialButton)}){
@@ -1041,7 +1041,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   socialNotification->move(need-socialNotification->width()-3,3);};
  sharePrimaryWidth();pgn->widthNeeded=sharePrimaryWidth;
  for(auto* tab:{walletButton,socialButton})new pgn::ui::PrimaryTabLight(tab);
- auto* identity=new QLabel("PRIME GAP NETWORK · GPU SOURCE / INDEPENDENT PROOF · WALLET SERVICE NOT CONNECTED");identity->setStyleSheet("color:#7dacb5;font:8px monospace;");identity->setWordWrap(true);identity->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);topBox->addWidget(identity,1);
+ topBox->addStretch(1);
   auto* tabs=new QTabWidget;auto* canvas=pgn::ui::createMiningCanvas();
   auto* miningPage=new QWidget;miningPage->setObjectName("pgn-mining-page");auto* miningLayout=new QVBoxLayout(miningPage);miningLayout->setContentsMargins(0,0,0,0);miningLayout->setSpacing(0);
   pgn::ui::configureMiningDashboard(canvas);miningLayout->addWidget(canvas);auto* ticketProgressRail=new pgn::ui::MiningTicketProgress;miningLayout->addWidget(ticketProgressRail);ticketProgressRail->bindSourceCanvas(canvas);
@@ -1064,7 +1064,6 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   auto* records=pgn::ui::createRecordSubmissionView(root,nullptr,testnetMode);inspectRecords=records;pgn::ui::bindRecordEligibility(records,[miningResults,ticketProgressRail](const QJsonArray& pairs){pgn::ui::presentMiningRecordEligibility(miningResults,pairs);ticketProgressRail->setRecordEligibility(pairs);});miningLayout->addWidget(records);tabs->addTab(miningPage,"Mining");
  auto* productivityTimer=new QTimer(&window);productivityTimer->setInterval(1000);QObject::connect(productivityTimer,&QTimer::timeout,&window,[canvas,miningResults,&inspectWallet]{const auto width=inspectWallet?inspectWallet->property("pgn_network_ticket_width").toString():QString{};pgn::ui::presentMiningProductivity(miningResults,pgn::ui::miningDeviceRates(canvas),width);});productivityTimer->start();
  auto* bookings=new pgn::booking::BookingModel(root,&window);
- if(bookings->source().localValidation)identity->setText("PGN HORIZON · LOCAL ENGINE VALIDATION · NO NETWORK ACCEPTANCE");
  pgn::ui::bindBookingModel(canvas,bookings);
  inspectCanvas=canvas;
  if(!testnetMode)pgn::ui::bindObservationCatalog(canvas,pgn::app::mutableDataRoot(root)+"/runtime/prototype-observations.sqlite");
@@ -1542,15 +1541,13 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     return wallet->finishBeforeClose(closeOwned);
    });
   }
-  if(useLocalCore)inspectWallet=pgn::ui::createWalletCoreView(root,[canvas,identity,miningResults,networkObservation,displayNetwork,gatewayStatus](const auto& observation){
+  if(useLocalCore)inspectWallet=pgn::ui::createWalletCoreView(root,[canvas,miningResults,networkObservation,displayNetwork,gatewayStatus](const auto& observation){
    *networkObservation=observation;displayNetwork();
     if(gatewayStatus)gatewayStatus->observeNativeHead(observation?observation->height:-1,
         observation?observation->tipHash:QString{});
     pgn::ui::observeMiningNetworkTip(miningResults,observation?observation->genesis:QString{},
         observation?observation->tipHash:QString{},observation?observation->height:-1);
   pgn::ui::presentNetwork(canvas,observation);
-  identity->setText(observation?"PRIME GAP NETWORK · VERIFIED WALLET CORE · GPU SOURCE / INDEPENDENT PROOF":
-   "PRIME GAP NETWORK · GPU SOURCE / INDEPENDENT PROOF · WALLET SERVICE NOT CONNECTED");
  },testnetMode,protectedWallet,protectedAtStartup);
   else{
    auto* hub=new pgn::ui::NetworkMetricsHub([lightStatus](int span,auto consume){
@@ -1567,7 +1564,6 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
      hub->observeTip(installedGenesis,tip,height);
     };
    }
-   identity->setText(QStringLiteral("PRIME GAP NETWORK · GPU SOURCE / INDEPENDENT PROOF"));
    displayNetwork();
   }
   if(useLocalCore){

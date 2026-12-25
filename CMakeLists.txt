@@ -104,7 +104,7 @@ target_link_libraries(pgn-worker-close-attempt-test PRIVATE Qt6::Core)
 add_test(NAME worker-close-attempt COMMAND pgn-worker-close-attempt-test)
 
 add_executable(pgn-mining-status-test tests/mining_status_test.cpp)
-target_include_directories(pgn-mining-status-test PRIVATE src/ui/render)
+target_include_directories(pgn-mining-status-test PRIVATE src src/ui/render)
 target_compile_features(pgn-mining-status-test PRIVATE cxx_std_20)
 target_link_libraries(pgn-mining-status-test PRIVATE Qt6::Widgets)
 add_test(NAME mining-status COMMAND pgn-mining-status-test)
