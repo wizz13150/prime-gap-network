@@ -1,6 +1,7 @@
 #include "ui/social_view.h"
 #include "ui/social_news_widget.h"
 #include "ui/loading_outline.h"
+#include "ui/refresh_button.h"
 #include "ui/empty_hint.h"
 #include "social/social_numbers.h"
 #include "social/social_leaderboard_cache.h"
@@ -183,7 +184,7 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
         if(i==0){p.search->setFixedWidth(184);p.search->setPlaceholderText("Search messages");p.search->addAction(SocialIcon(SocialGlyph::Search,QColor("#9bb9bf")),QLineEdit::LeadingPosition);
             auto* members=new QPushButton("Members");members->setObjectName("pgn-social-toggle-members");members->setCheckable(true);members->setChecked(true);members->setIcon(SocialIcon(SocialGlyph::Members,QColor("#bdd5d8")));members->setIconSize({18,18});tools->addWidget(members);
             connect(members,&QPushButton::toggled,this,[this](bool shown){membersPane_->setVisible(shown);});}
-        p.refresh=new QPushButton("Refresh");p.refresh->setObjectName(QString("pgn-social-refresh-%1").arg(i));if(i==0){p.refresh->setIcon(SocialIcon(SocialGlyph::Refresh,QColor("#bdd5d8")));p.refresh->setIconSize({17,17});}tools->addWidget(p.refresh);
+        p.refresh=new QPushButton("Refresh");p.refresh->setObjectName(QString("pgn-social-refresh-%1").arg(i));if(i<3)dressRefreshButton(p.refresh);tools->addWidget(p.refresh);
         connect(p.refresh,&QPushButton::clicked,this,[this,i]{
             auto& page=pages_[i];page.asked=true;
             // A read already in flight can predate the click, including a background fetch.

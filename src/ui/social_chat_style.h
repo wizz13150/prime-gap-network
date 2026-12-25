@@ -11,13 +11,10 @@ QWidget#pgn-social-chat-surface QFrame#pgn-social-channels-pane,
 QWidget#pgn-social-chat-surface QFrame#pgn-social-members-pane,
 QWidget#pgn-social-chat-surface QListWidget#pgn-social-chat-channels,
 QWidget#pgn-social-chat-surface QListWidget#pgn-social-chat-members {background:@Deep;color:@TextSoft;border:0;}
-QWidget#pgn-social-chat-surface QPushButton#pgn-social-toggle-members,
-QWidget#pgn-social-chat-surface QPushButton#pgn-social-refresh-0 {background:@Surface;color:@TextSoft;border:1px solid @Border;border-radius:8px;padding:4px 12px;min-height:28px;font:600 13px "Segoe UI";}
-QWidget#pgn-social-chat-surface QPushButton#pgn-social-toggle-members:hover,
-QWidget#pgn-social-chat-surface QPushButton#pgn-social-refresh-0:hover {background:@Raised;border-color:@BorderStrong;}
+QWidget#pgn-social-chat-surface QPushButton#pgn-social-toggle-members {background:@Surface;color:@TextSoft;border:1px solid @Border;border-radius:8px;padding:4px 12px;min-height:28px;font:600 13px "Segoe UI";}
+QWidget#pgn-social-chat-surface QPushButton#pgn-social-toggle-members:hover {background:@Raised;border-color:@BorderStrong;}
 QWidget#pgn-social-chat-surface QPushButton#pgn-social-toggle-members:checked {background:@Selected;border-color:@BorderStrong;color:@Text;}
-QWidget#pgn-social-chat-surface QPushButton#pgn-social-toggle-members:focus,
-QWidget#pgn-social-chat-surface QPushButton#pgn-social-refresh-0:focus {border:2px solid @AccentDim;padding:3px 11px;}
+QWidget#pgn-social-chat-surface QPushButton#pgn-social-toggle-members:focus {border:2px solid @AccentDim;padding:3px 11px;}
 QWidget#pgn-social-chat-surface QLineEdit#pgn-social-search-0 {background:@Deep;color:@TextSoft;border:1px solid @Border;border-radius:8px;selection-background-color:@Selected;selection-color:@Text;}
 QWidget#pgn-social-chat-surface QLineEdit#pgn-social-search-0:focus {border:1px solid @AccentDim;}
 QWidget#pgn-social-chat-surface QListWidget#pgn-social-list-0 {background:@Base;color:@TextSoft;border:0;border-radius:0;padding:0;outline:0;font:14px "Segoe UI";}
