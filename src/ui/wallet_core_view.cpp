@@ -563,6 +563,8 @@ struct CoreStopPatience{qint64 unanswered,accepted;bool startAgain{};};
 static constexpr CoreStopPatience PatientClose{300000,900000},PatientRestart{60000,900000},UpdaterClose{60000,60000,true};
 static void stopVerifiedWalletCore(WalletCoreView* view,std::function<void(QString)> done,const QString& timeoutMessage,CoreStopPatience patience,bool silent=false){
  const QPointer<pgn::wallet::CoreRuntime> core(view->networkRuntime());
+ // A later stop takes back the start promised by an earlier one: closing Horizon must not leave a new node behind.
+ const int round=core->property("pgn_stop_round").toInt()+1;core->setProperty("pgn_stop_round",round);
  core->suspendRecoveryForMaintenance();
  if(core->startPending()){done("Core startup or ownership recovery is still in progress");return;}
  if(!core->processId()){done({});return;}
@@ -574,8 +576,6 @@ static void stopVerifiedWalletCore(WalletCoreView* view,std::function<void(QStri
   QTimer::singleShot(0,core.data(),[core,previous,done]{if(core)core->onStopped=previous;if(previous)previous();done({});});
  };
  QElapsedTimer waited;waited.start();
- // A later stop takes back the start promised by an earlier one: closing Horizon must not leave a new node behind.
- const int round=core->property("pgn_stop_round").toInt()+1;core->setProperty("pgn_stop_round",round);
  QObject::connect(timer,&QTimer::timeout,core.data(),[core,timer,settled,previous,done,timeoutMessage,patience,waited,round]{
   if(*settled||waited.elapsed()<(core->stopAccepted()?patience.accepted:patience.unanswered))return;
   *settled=true;timer->stop();timer->deleteLater();core->withdrawStop();core->onStopped=previous;
