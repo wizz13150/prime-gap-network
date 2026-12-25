@@ -130,7 +130,7 @@ private:
     int leaderboardStartupRetries_{};
     qint64 leaderboardCacheRevision_{};
     std::array<Page,4> pages_;QTabWidget* tabs_{};QLabel *account_{},*network_{},*status_{};SocialFaceBadge* accountFace_{};QTimer autosave_;
-    SocialNewsWidget* news_{};
+    SocialNewsWidget* news_{};QWidget* contextBar_{};
     bool dirty_{},loadFailed_{},loadingDraft_{},chatPreedit_{};QString loadError_,replyId_,replyPostId_;
     int sortColumn_{3};bool sortDescending_{true};
     QListWidget *channels_{},*members_{},*forumCategories_{};QWidget* membersPane_{};QLabel *channelTitle_{},*channelDescription_{},*memberCount_{};

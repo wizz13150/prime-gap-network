@@ -376,7 +376,7 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
         if(i==3){QWidget::setTabOrder(p.refresh,p.ranking->horizontalHeader());QWidget::setTabOrder(p.ranking->horizontalHeader(),p.ranking);}
     }
     news_=new SocialNewsWidget(store_,services_,tabs_);tabs_->addTab(news_,"News");
-    auto* nav=HorizonCoinNavigation(tabs_,{{"01 CHAT","GLOBAL CHANNEL"},{"02 PUBLICATIONS","IDEAS + UPDATES"},{"03 FORUM","TOPICS + REPLIES"},{"04 MINERS","VERIFIED ACTIVITY"},{"03 NEWS","ANNOUNCEMENTS"}},this);
+    auto* nav=HorizonCoinNavigation(tabs_,{{"01 CHAT","GLOBAL CHANNEL"},{"02 PUBLICATIONS","IDEAS + UPDATES"},{"03 FORUM","TOPICS + REPLIES"},{"04 MINERS","VERIFIED ACTIVITY"},{"03 NEWS","HOME ANNOUNCEMENTS"}},this);
     // Retain legacy pages/drafts, remove them from every user navigation route.
     tabs_->setTabVisible(1,false);tabs_->setTabVisible(2,false);tabs_->setTabText(3,"Leaderboard");
     for(const int legacy:{1,2}){tabs_->widget(legacy)->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Ignored);tabs_->widget(legacy)->setMinimumSize(0,0);}
@@ -385,6 +385,10 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
         group->button(1)->hide();group->button(2)->hide();
         group->button(3)->setText("02 LEADERBOARD\nVERIFIED ACTIVITY");
         auto* button=group->button(4);button->setObjectName("pgn-social-open-news");button->hide();
+        news_->openSection=[this](int number){
+            const social::Section sections[]{social::Section::Chat,social::Section::Miners,social::Section::News};
+            if(number>=1&&number<=3)selectSection(sections[number-1]);
+        };
         news_->accessChanged=[this,button]{
             const bool allowed=news_->canSee();
             if(!allowed&&tabs_->currentIndex()==4)tabs_->setCurrentIndex(0);
@@ -392,7 +396,7 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
         };
     }
     box->addWidget(nav);
-    auto* context=new QWidget;context->setProperty("socialSurface",true);context->setProperty("socialChrome",true);context->setFixedHeight(30);auto* contextBox=new QHBoxLayout(context);contextBox->setContentsMargins(14,2,14,2);contextBox->setSpacing(12);
+    auto* context=contextBar_=new QWidget;context->setProperty("socialSurface",true);context->setProperty("socialChrome",true);context->setFixedHeight(30);auto* contextBox=new QHBoxLayout(context);contextBox->setContentsMargins(14,2,14,2);contextBox->setSpacing(12);
     auto* accountBlock=new QWidget(context);
     auto* accountBox=new QHBoxLayout(accountBlock);
     accountBox->setContentsMargins(0,0,0,0);
@@ -425,6 +429,7 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
     connect(&leaderboardNamesTimer_,&QTimer::timeout,this,&SocialView::refreshLeaderboardNames);
     connect(tabs_,&QTabWidget::currentChanged,this,[this](int i){
         updateStatus();
+        contextBar_->setVisible(i!=4); // News draws its own, with the role and the clock.
         for(const int other:{0,3})tabs_->widget(other)->setSizePolicy(i==4?QSizePolicy::Ignored:QSizePolicy::Preferred,QSizePolicy::Preferred);
         if(i==4){news_->refreshFromService();news_->focusEditor();return;}
         if(i<0||i>=int(pages_.size()))return;

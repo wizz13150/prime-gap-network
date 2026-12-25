@@ -320,7 +320,9 @@ dialog::backdrop{background:#00090db8}
 @media(prefers-reduced-motion:reduce){*,*:after,*:before{animation:none!important;transition:none!important}}
 main{height:clamp(605px,100vh,925px);min-width:1000px;max-width:1540px;margin:0 auto;background:#010b10}
 /* Below this height the bars of Horizon are 10 px thinner. */
-@media(max-height:720px){:root{--vh:calc((100vh + 145px)/100)}main{height:max(615px,100vh)}}
+/* Dialogs sit in the middle of the window of Horizon, not of this page. */
+#detail{bottom:5px}
+@media(max-height:720px){:root{--vh:calc((100vh + 145px)/100)}main{height:max(615px,100vh)}#detail{bottom:3px}}
 .listrow .rosette{width:17px;height:20px}.dbody button.listrow{border-radius:0;text-align:left}.dbody button.listrow .ico{width:15px;height:15px}
 .prime{display:block;overflow-wrap:anywhere;padding:9px 12px;background:#011218;border:1px solid #285661;border-radius:6px;font:14px/1.5 var(--mono);user-select:text;color:#cbf5ef}
 .dbody .discovery-box{height:auto;margin:0 0 14px}
