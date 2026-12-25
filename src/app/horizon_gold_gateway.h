@@ -193,11 +193,13 @@ private:
 
     void refresh() {
         if (!probeComplete_) return;
-        if (!wallet_ || window_->property("pgn_update_shutdown").toBool() || closeWatch_.leaving()) {
+        // An update closes like the user does: a ticket in hand still sends its report through this gateway.
+        const bool updating = window_->property("pgn_update_shutdown").toBool();
+        if (!wallet_ || (updating && !closeWatch_.used()) || closeWatch_.leaving()) {
             stop();
             return;
         }
-        if (closeWatch_.closing()) return;  // the miner is finishing: the gateway stays as it is
+        if (updating || closeWatch_.closing()) return;  // the miner is finishing: the gateway stays as it is
         const QPointer<HorizonGoldGateway> owner(this);
         ui::readWalletLocalConnection(wallet_, [owner](QJsonObject binding, QString error) {
             if (!owner || owner->closeWatch_.closing()) return;

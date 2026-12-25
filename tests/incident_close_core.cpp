@@ -22,14 +22,17 @@ struct CoreRuntime : QObject {
  int busyAnswers{};
  bool managedUpgradePending_{},restartAfterManagedUpgrade_{};
  int stopCalls{}, busyStops{};
+ qint64 pid_{1};
  std::function<void()> onStopped;
  std::unique_ptr<QLockFile> ownershipLock_;
  QElapsedTimer clock_, managedUpgradeRetry_;
  bool connected()const{return connected_;}
  bool startPending()const{return launching;}
  qint64 processId()const{return live?1:0;}
- bool processAlive()const{return live;}
- void launch(){}
+ // As the real one: noticing the end of the process is what tells it.
+ bool processAlive(){if(live&&gone)observeExit();return live;}
+ int launches{};bool gone{};
+ void launch(){++launches;}
  Epoch epoch(){return {};}
  void suspendRecoveryForMaintenance(){suspended=true;}
  void report(QString){}
@@ -41,14 +44,14 @@ struct CoreRuntime : QObject {
   reply({},{});  // Request acknowledged. Exit is a separate observation.
  }
  void observeExit(){
-  live=connected_=false;
+  live=connected_=false;pid_=0;
   //@release
  }
  void stop();
  void stopOwned();
  void askStopAgain();
  void withdrawStop(){stopWanted_=false;}
- bool stopAccepted()const{return stopAccepted_&&live;}
+ //@accepted
 };
 //@stop
 }
@@ -76,11 +79,11 @@ int main(int argc,char** argv){
  QApplication app(argc,argv);
  const auto mode=app.arguments().at(1);
  const bool useLocalCore=mode!="remote", goldOnlyTestnet=true;
- const bool owns=mode=="owned"||mode=="launch"||mode=="busy"||mode=="slow"||mode=="reading";
+ const bool owns=mode=="owned"||mode=="launch"||mode=="busy"||mode=="slow"||mode=="reading"||mode=="update";
  QWidget window;
  pgn::ui::WalletCoreView view;
  QWidget* inspectWallet=&view;
- QLabel* roleNotice=nullptr;
+ QLabel* roleNotice=new QLabel(&window);
  std::optional<HorizonRestart> restart;
  const auto roleTransition=std::make_shared<Transition>();
  window.setProperty("pgn_worker_close_epoch",1);
@@ -106,6 +109,7 @@ int main(int argc,char** argv){
   if(event.isAccepted()){closed=true;early|=core.live;}
  };
  //@guard
+ if(mode=="update")window.setProperty("pgn_update_shutdown",true);
  closeOwned();
  if(!closed)closeOwned();  // A repeated close must not issue another stop.
  QCoreApplication::processEvents();
@@ -121,16 +125,18 @@ int main(int argc,char** argv){
    QCoreApplication::processEvents(QEventLoop::WaitForMoreEvents,20);
  QCoreApplication::processEvents();
  if(core.stopCalls){
-  if(mode=="slow")pass(4500);  // the stop is accepted, the chain is still being written
+  if(mode=="slow"||mode=="update")pass(4500);  // the stop is accepted, the chain is still being written
   early|=closed||next.tryLock();
-  core.observeExit();
+  core.gone=true;pass(1500);  // whoever asks first notices the end; the node's own clock asks every second
+  core.processAlive();pass(50);
  }
- while(!closed&&deadline.elapsed()<6000)
+ while(!closed&&deadline.elapsed()<8000&&mode!="update")
    QCoreApplication::processEvents(QEventLoop::WaitForMoreEvents,20);
  const bool reopened=next.tryLock();
  const bool untouched=external.isLocked()&&!secondOwner.tryLock();
  QJsonObject result{{"closed",closed},{"early",early},{"stops",core.stopCalls},{"busy",core.busyStops},
                     {"reopened",reopened},{"external_preserved",untouched},
-                    {"held_until_verified",held},{"callbacks",callbacks}};
+                    {"held_until_verified",held},{"callbacks",callbacks},{"launches",core.launches},
+                    {"error",view.property("error").toString()+window.property("error").toString()},{"told",roleNotice->text()}};
  puts(QJsonDocument(result).toJson(QJsonDocument::Compact).constData());
 }

@@ -863,7 +863,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   };
   if(goldOnlyTestnet)pgn::ui::stopWalletCoreForClose(inspectWallet,std::move(done),[notice](QString text){
    if(notice){notice->setText(text);notice->show();}
-  });
+  },window.property("pgn_update_shutdown").toBool());
   else pgn::ui::stopWalletCoreForUpdate(inspectWallet,std::move(done));
   return false;
  });

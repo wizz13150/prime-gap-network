@@ -38,7 +38,8 @@ public:
  // The caller no longer waits for the stop: a busy Core is not asked again.
  void withdrawStop(){stopWanted_=false;}
  // Core has said yes to the stop and is still there: it is writing the chain, and will leave by itself.
- bool stopAccepted(){return stopAccepted_&&processAlive();}
+ // Asking changes nothing: the end of the process is noticed, and told by onStopped, elsewhere.
+ bool stopAccepted()const{return stopAccepted_&&pid_!=0;}
  // Suspend background recovery before update code takes any early-return path.
  // This never stops or kills a process; stop() still uses verified native RPC.
  void suspendRecoveryForMaintenance();

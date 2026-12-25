@@ -10,6 +10,7 @@
 #include <atomic>
 #include <functional>
 #include <memory>
+#include <new>
 #include <utility>
 
 namespace pgn::engine {
@@ -43,7 +44,8 @@ inline void readProgram(QObject* owner, const QString& program, const QStringLis
     QObject::connect(asked, &QObject::destroyed, asked, [stopped] { stopped->store(true); }, Qt::DirectConnection);
     readers->start([=, asked = QPointer<QObject>(asked), answer = std::move(answer)] {
         ReadingAnswer result;
-        if (!stopped->load()) {
+        // Without memory left the program is not read this time: the error would otherwise end Horizon from this thread.
+        if (!stopped->load()) try {
             QProcess process;
             QElapsedTimer clock;
             clock.start();
@@ -69,7 +71,7 @@ inline void readProgram(QObject* owner, const QString& program, const QStringLis
                 result.normalExit = process.exitStatus() == QProcess::NormalExit;
                 result.code = process.exitCode();
             } else if (process.state() != QProcess::NotRunning) result.end = ReadingAnswer::End::TimedOut;
-        }
+        } catch (const std::bad_alloc&) { result = {}; }
         auto* app = QCoreApplication::instance();
         if (!app || stopped->load()) return;
         QMetaObject::invokeMethod(app, [asked, answer, result = std::move(result)] {
