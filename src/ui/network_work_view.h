@@ -882,8 +882,42 @@ private:
         setMine(false);if(search_->text()==number)searchChanged(true);else search_->setText(number);
         table_->setFocus(Qt::OtherFocusReason);
     }
+    // The band counts every confirmed ticket of the window under way (Alex, 25 Dec 2026). The page only knows the total and
+    // the first hole: the node counts the window, once for each block. Until it answers the band keeps its last numbers, so
+    // that its counters and its bar move together.
+    struct WindowCount{QString block,start;qint64 tickets{-1};};
+    void showBand(ScientificCoveragePresentation coverage){
+        if(coverage.available&&coverage.rangeStart==window_.start)coverage.countRange(window_.tickets);
+        coverage_->present(coverage);allowFirstMissing();
+    }
+    void presentBand(const ScientificCoveragePresentation& coverage,const QJsonObject& page){
+        const auto genesis=page.value("genesis").toString(),block=page.value("bestblockhash").toString();
+        if(window_.block.isEmpty()){
+            const auto kept=QSettings().value(WindowKey).toStringList();
+            if(kept.size()==4&&kept[0]==genesis&&kept[1]==block)window_={kept[1],kept[2],kept[3].toLongLong()};
+        }
+        const bool known=window_.block==block&&window_.start==coverage.rangeStart,asked=windowAsked_==block+coverage.rangeStart;
+        if(!coverage.available||!windowReader_||known||asked){showBand(coverage);return;}
+        if(coverage_->firstMissing().isEmpty())showBand(coverage);
+        const auto ask=block+coverage.rangeStart;windowAsked_=ask;const QPointer<NetworkWorkView> guard(this);
+        windowReader_(coverage.rangeStart,coverage.rangeEnd,1,[guard,ask,coverage,genesis,block](QJsonObject value,QString error){
+            if(!guard||guard->windowAsked_!=ask)return;
+            guard->windowAsked_.clear();
+            if(error.isEmpty())error=pgn::wallet::validateTicketAtlas(value,genesis,coverage.rangeStart,coverage.rangeEnd,1);
+            if(error.isEmpty()){
+                const auto tickets=value.value("totals").toObject().value("audits_passed").toObject().value("tickets").toInteger(-1);
+                // Counted at a newer block: shown, and asked again with the next page.
+                const bool exact=value.value("bestblockhash").toString()==block;
+                guard->window_={exact?block:QString("-"),coverage.rangeStart,tickets};
+                if(exact)QSettings().setValue(WindowKey,QStringList{genesis,block,coverage.rangeStart,QString::number(tickets)});
+            }
+            guard->showBand(coverage);
+        });
+    }
+    static constexpr const char* WindowKey="network/window_tickets";
+    WindowCount window_;QString windowAsked_;TicketAtlasView::Reader windowReader_;
     ScientificCoveragePresentation presentCoverage(const QJsonObject& page){
-        const auto coverage=scientificCoveragePresentation(page);coverage_->present(coverage);allowFirstMissing();
+        const auto coverage=scientificCoveragePresentation(page);presentBand(coverage,page);
         // Robert 20 Dec 2026: the ticket bar opens a few tickets before the first missing one, not on the settled history.
         if(atlas_){std::optional<pgn::wallet::AtlasInteger> from;
             if(coverage.available)try{const auto value=page.value("scientific_coverage").toObject();
@@ -1380,7 +1414,7 @@ public:
         search_->addAction(searchGlass(),QLineEdit::LeadingPosition);
         scope_=new TicketScope;scope_->onScope=[this](bool mine){setMine(mine);};status_=new QLabel("Connecting to verified network work…");summary_=new FactLine;summary_->setObjectName("pgn-work-summary");summary_->setWordWrap(true);status_->hide();status_->setStyleSheet("color:#edc17c;font:12px 'Segoe UI';");summary_->setStyleSheet("color:#a3c2c4;font:12px 'Segoe UI';");summary_->setWordWrap(false);summary_->setAlignment(Qt::AlignRight|Qt::AlignVCenter);
         workspace_=new QSplitter(Qt::Vertical);workspace_->setObjectName("pgn-network-map-split");workspace_->setChildrenCollapsible(false);workspace_->setHandleWidth(6);
-        const auto nearestReader=atlas;
+        const auto nearestReader=atlas;windowReader_=atlas;
         if(atlas){atlas_=new TicketAtlasView(std::move(atlas));atlas_->inspect=[this](const QString& id,const QString& number){revealRequested_=true;inspect(id,number);};atlas_->dismiss=[this]{dismissSelection();};atlas_->onViewportChanged=[this]{if(onAtlasProjectionChanged)onAtlasProjectionChanged();};workspace_->addWidget(atlas_);}
         content_=new QSplitter(Qt::Horizontal);content_->setObjectName("pgn-network-evidence-split");content_->setChildrenCollapsible(false);content_->setHandleWidth(6);workspace_->addWidget(content_);box->addWidget(workspace_,1);
         table_=new QTableWidget(0,7);table_->setObjectName("pgn-network-ticket-table");tableHint_=new EmptyHint(table_,"The tickets appear as soon as the node answers.");

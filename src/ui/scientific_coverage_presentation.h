@@ -16,7 +16,11 @@ struct ScientificCoveragePresentation {
     // The range under way: one step of the third digit of the numbers, 1.50e20 to 1.51e20.
     QString rangeFrom,rangeTo,rangePercent;
     double rangeDone{};
-    qint64 rangeTickets{},rangeTotal{};
+    // Its confirmed tickets, wherever they are in it (Alex, 25 Dec 2026): the page does not give them, the node counts
+    // them between rangeStart and rangeEnd. -1 until then.
+    qint64 rangeTickets{-1},rangeTotal{};
+    QString rangeStart,rangeEnd;
+    void countRange(qint64 tickets);
     // The next tickets nobody holds yet, lowest first, when the issuer gave them. Empty otherwise.
     QStringList nextUnissued;
 };

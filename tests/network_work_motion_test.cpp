@@ -3,6 +3,9 @@
 #include "motion_bench.h"
 #include "ui/panel_style.h"
 #include "ui/network_work_view.h"
+#include <QSettings>
+#include <QTemporaryDir>
+#include <boost/multiprecision/cpp_int.hpp>
 #include <QLineEdit>
 #include <QPushButton>
 #include <QScrollBar>
@@ -18,6 +21,7 @@ struct Ticket { int number; Step step; };
 struct Node {
     QList<Ticket> tickets;  // newest first
     int confirmed{40};
+    QString tip = QString(64, 'b');
     QHash<QString, QList<int>> waiting;
     QHash<QString, QList<int>> paid;
     QJsonObject page() const
@@ -41,7 +45,7 @@ struct Node {
             }
             leases.append(lease);
         }
-        const QString genesis(64, 'a'), best(64, 'b');
+        const QString genesis(64, 'a'), best = tip;
         const auto end = [this](int more) { return "150" + QString::number(confirmed + more).rightJustified(4, '0') + "00000000000000"; };
         return {{"leases", leases}, {"reports", reports}, {"audits", audits}, {"genesis", genesis}, {"bestblockhash", best}, {"height", 150}, {"active_lease_count", tickets.size()},
                 {"scientific_coverage", QJsonObject{{"genesis", genesis}, {"bestblockhash", best}, {"height", 150}, {"origin", "150000000000000000000"}, {"range_width", "100000000000000"},
@@ -76,6 +80,98 @@ struct Tab {
     QImage rows() { return table->grab().toImage(); }
     bool still() const { return !moves->moving() && !moves->opening()->moving() && moves->news().isEmpty(); }
 };
+// What Core counts between two places: the confirmed tickets of the window, holes included.
+QJsonObject windowCount(const Node& node, const QString& start, const QString& end, int tickets)
+{
+    using Int = boost::multiprecision::cpp_int;
+    const Int from(start.toStdString()), width("100000000000000");
+    const auto text = [](const Int& value) { return QString::fromStdString(value.str()); };
+    const auto amount = [&](int n) { return QJsonObject{{"tickets", n}, {"positions", text(width * n)}}; };
+    QJsonObject stages;
+    for (const auto* name : pgn::wallet::AtlasStates) stages.insert(name, amount(QString(name) == "audits_passed" ? tickets : 0));
+    QJsonArray details;
+    for (int i = 0; i < std::min(tickets, 100); ++i)
+        details.append(QJsonObject{{"request", QString::number(i + 1, 16).rightJustified(64, '0')}, {"start", text(from + width * i)}, {"end", text(from + width * (i + 1))},
+                                   {"ticket_number", QString::number(i + 1)}, {"stage", "audits_passed"}, {"miner_script", "0014" + QString(40, '7')}});
+    return {{"schema", "PGN_TICKET_ATLAS_V1"}, {"genesis", QString(64, 'a')}, {"bestblockhash", node.tip}, {"height", 150}, {"current_assignments_complete", true},
+            {"range_origin", start}, {"range_limit", "300000000000000000000"}, {"ticket_width", text(width)}, {"start", start}, {"end", end}, {"tracked_assignments", tickets},
+            {"visible_assignments", tickets}, {"details_truncated", tickets > 100}, {"details", details}, {"totals", stages},
+            {"bins", QJsonArray{QJsonObject{{"start", start}, {"end", end}, {"stages", stages}}}}};
+}
+// Alex, 25 Dec 2026: the window counts every confirmed ticket in it, not only those in a row.
+void windowOfTickets()
+{
+    QTemporaryDir home;
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, home.path());
+    Node node;
+    node.tickets.append({47, Searching});
+    int asked = 0, counted = 46;
+    bool holds = false, broken = false;
+    std::function<void()> late;
+    const auto open = [&] {
+        auto view = std::make_unique<NetworkWorkView>([&](int, NetworkWorkView::Result done) { done(node.page(), {}); }, [](const QString&, NetworkWorkView::Result done) { done({}, "none"); }, nullptr,
+            [&](const QString& start, const QString& end, int bins, auto done) {
+                if (bins != 1) return done({}, "no map here");
+                ++asked;
+                check(start == "150000000000000000000" && end == "151000000000000000000", "the whole window is asked, from 1.50e20 to 1.51e20");
+                const auto value = broken ? QJsonObject{} : windowCount(node, start, end, counted);
+                if (holds) late = [done, value] { done(value, {}); };
+                else done(value, broken ? QString("Core did not answer") : QString());
+            });
+        view->resize(1366, 820);
+        view->show();
+        pass(60);
+        return view;
+    };
+    const auto band = [](NetworkWorkView& view) { return view.findChild<QLabel*>("pgn-scientific-coverage"); };
+    const auto drawn = [&](NetworkWorkView& view) { return band(view)->grab().toImage(); };
+    const auto expected = [&](NetworkWorkView& view, int tickets) {
+        CoverageBanner plain;
+        plain.setObjectName(band(view)->objectName());
+        plain.resize(band(view)->size());
+        auto coverage = scientificCoveragePresentation(node.page());
+        coverage.countRange(tickets);
+        plain.present(coverage);
+        return plain.grab().toImage();
+    };
+    const auto read = [](NetworkWorkView& view) {
+        for (auto* button : view.findChildren<QPushButton*>()) if (button->text() == "Refresh") button->click();
+        QApplication::processEvents();
+    };
+    auto view = open();
+    check(drawn(*view) == expected(*view, 46), "46 tickets of the window, 40 of them in a row: the band says 46");
+    const int first = asked;
+    read(*view); read(*view);
+    check(asked == first, "the same block is counted once");
+    // A block with four tickets, and a node that takes its time: the band waits, then all of it moves together.
+    const auto before = drawn(*view);
+    node.confirmed += 4; node.tip = QString(64, 'c'); counted = 50; holds = true;
+    read(*view); pass(150);
+    check(asked == first + 1 && drawn(*view) == before, "until the node has counted, the band keeps its last numbers");
+    holds = false;
+    Paints paints(band(*view));
+    late(); pass(300);
+    check(paints.count > 3, "the counters and the bar move together");
+    pass(1300);
+    check(drawn(*view) == expected(*view, 50), "then the band says 50");
+    // The node fails: the other figures go on, the last count stays, and the next page asks again.
+    node.confirmed += 1; node.tip = QString(64, 'd'); counted = 51; broken = true;
+    read(*view); pass(1300);
+    check(drawn(*view) == expected(*view, 50), "without an answer the last count stays");
+    broken = false;
+    read(*view); pass(1300);
+    check(drawn(*view) == expected(*view, 51), "and the next page brings the count");
+    view.reset();
+    // Horizon opened again before its node answers.
+    broken = true;
+    view = open();
+    check(drawn(*view) == expected(*view, 51), "opened again, the count of the same block is there at once");
+    view.reset();
+    node.tip = QString(64, 'e');
+    view = open();
+    check(drawn(*view) == expected(*view, -1) && drawn(*view) != expected(*view, 0), "a count of another block is never shown: no figure rather than a wrong one");
+}
 QImage plain(Node& node)
 {
     Quiet::on = true;
@@ -211,6 +307,7 @@ int main(int argc, char** argv)
         if (hidden) { tab.view.show(); pass(100); }
         Quiet::on = false;
     }
+    windowOfTickets();
     std::cout << (failed ? "FAILED" : "PASS network work motion") << std::endl;
     return failed ? 1 : 0;
 }

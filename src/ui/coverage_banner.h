@@ -63,10 +63,11 @@ public:
     void present(const ScientificCoveragePresentation& coverage){
         // Tickets confirmed since the last reading (Alex, 24 Dec 2026, choice 24A): their digits roll and the bar of the
         // window slides to its new end. The first reading, another window or a shorter chain take their place at once.
-        const bool grew=coverage_.available&&coverage.available&&coverage.confirmedTickets>coverage_.confirmedTickets;
-        const bool same=coverage_.available&&coverage.available&&coverage.confirmedTickets==coverage_.confirmedTickets&&coverage.firstMissing==coverage_.firstMissing&&coverage.rangeDone==coverage_.rangeDone;
+        const bool sameRange=coverage.rangeStart==coverage_.rangeStart&&coverage_.rangeTickets>=0;
+        const bool grew=coverage_.available&&coverage.available&&(coverage.confirmedTickets>coverage_.confirmedTickets||(sameRange&&coverage.rangeTickets>coverage_.rangeTickets));
+        const bool same=coverage_.available&&coverage.available&&coverage.confirmedTickets==coverage_.confirmedTickets&&coverage.firstMissing==coverage_.firstMissing&&coverage.rangeStart==coverage_.rangeStart&&coverage.rangeTickets==coverage_.rangeTickets;
         if(!same)motion_.finish();
-        if(grew){before_=coverage_;if(coverage.rangeFrom!=before_.rangeFrom||coverage.rangeDone<before_.rangeDone)before_.rangeDone=coverage.rangeDone;}
+        if(grew){before_=coverage_;if(!sameRange||coverage.rangeDone<before_.rangeDone)before_.rangeDone=coverage.rangeDone;}
         coverage_=coverage;setText(coverage.text);setAccessibleDescription(coverage.text);placeFirst();update();
         if(grew)motion_.play(Glide,QEasingCurve::Linear);
     }
@@ -75,7 +76,7 @@ public:
         if(!coverage_.available)return coverage_.tooltip;
         const auto at=places();
         if(x<at.range-Gap/2)return "The whole search, one box per number size, from 68 to 95 bits.\nA box fills up as its numbers are searched in a row, with no hole.";
-        if(!at.counters||x<at.tickets-Gap/2)return "The window being searched now: "+QString::number(coverage_.rangeTotal)+" ranges, one for each ticket.\nThe bar counts the tickets confirmed in a row, with no hole.";
+        if(!at.counters||x<at.tickets-Gap/2)return "The window being searched now: "+QString::number(coverage_.rangeTotal)+" ranges, one for each ticket.\nThe bar counts every ticket confirmed in it. Tickets are drawn at random, so its holes fill up little by little.";
         if(x<at.tickets+at.counters/2)return "Tickets whose range is searched and audited, written in the chain.";
         return "The lowest ticket not confirmed yet.\nTickets are drawn at random, so later ones may already be confirmed.";
     }
@@ -177,7 +178,7 @@ private:
                 p.save();p.setClipPath(shape);motion::drawGlow(p,{done.right()-4,done.center().y()},26,QColor("#d9fff1"),.9*motion::bump(motion_.at(),0,1));p.restore();}
         }
         p.setPen(QColor("#1b555c"));p.setBrush(Qt::NoBrush);p.drawPath(shape);
-        facts(p,x,width,{"From",c.rangeFrom},{"Consecutive tickets",QString("%1 / %2").arg(c.rangeTickets).arg(c.rangeTotal)},{"To",c.rangeTo});
+        facts(p,x,width,{"From",c.rangeFrom},{"Tickets",QString("%1 / %2").arg(c.rangeTickets<0?QString("\u2026"):QString::number(c.rangeTickets)).arg(c.rangeTotal)},{"To",c.rangeTo});
     }
 };
 }

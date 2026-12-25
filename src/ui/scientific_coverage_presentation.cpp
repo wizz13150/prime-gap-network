@@ -67,8 +67,12 @@ static void fillDomain(ScientificCoveragePresentation& out,const Integer& origin
  out.searchedFrom=ticketRangeStartText(decimal(origin));out.searchedTo=scientificSpan(decimal(end),5);out.searched=scientificSpan(decimal(end-origin));
  const Integer step=boost::multiprecision::pow(Integer{10},RangeStepDigits),from=end/step*step,to=from+step,begin=std::max(origin,from);
  out.rangeFrom=rangeBound(from,RangeStepDigits);out.rangeTo=rangeBound(to,RangeStepDigits);
- out.rangeDone=share(end-begin,to-begin);out.rangePercent=end>begin&&out.rangeDone<.01?QStringLiteral("<1%"):QString::number(int(out.rangeDone*100))+QLatin1Char('%');
- out.rangeTickets=Integer((end-begin)/width).convert_to<qint64>();out.rangeTotal=Integer((to-begin+width-1)/width).convert_to<qint64>();
+ out.rangeTotal=Integer((to-begin+width-1)/width).convert_to<qint64>();out.rangeStart=decimal(begin);out.rangeEnd=decimal(to);
+}
+void ScientificCoveragePresentation::countRange(qint64 tickets){
+ if(tickets<0||tickets>rangeTotal||tickets>confirmedTickets)return;
+ rangeTickets=tickets;rangeDone=rangeTotal>0?double(tickets)/rangeTotal:0;
+ rangePercent=tickets>0&&tickets*100<rangeTotal?QStringLiteral("<1%"):QString::number(rangeTotal>0?tickets*100/rangeTotal:0)+QLatin1Char('%');
 }
 ScientificCoveragePresentation scientificCoveragePresentation(const QJsonObject& snapshot){
  const auto unavailable=ScientificCoveragePresentation{QStringLiteral("The progress of the search shows here as soon as the node gives it"),

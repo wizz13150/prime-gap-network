@@ -44,13 +44,18 @@ int main(int argc,char**argv){
   need(now.available&&now.confirmedTickets==1834&&now.firstMissing=="1650");
   need(now.firstBits==68&&now.lastBits==95&&now.bits==68&&now.domainPercent=="0.28%"&&now.skipped>.0164&&now.skipped<.0165);
   need(now.searchedFrom=="1.5e20"&&now.searchedTo=="1.5041e20");
-  need(now.searched=="4.122e17"&&now.rangeFrom=="1.50e20"&&now.rangeTo=="1.51e20"&&now.rangePercent=="41%");
-  need(now.rangeTickets==1649&&now.rangeTotal==4000);
-  // One ticket before the end is not 100%; the next range then starts from zero.
-  need(at(3999).rangePercent=="99%");
-  // One ticket done is more than nothing.
-  need(at(1).rangePercent=="<1%"&&at(1).domainPercent=="<0.01%");
-  const auto next=at(4000);need(next.rangeFrom=="1.51e20"&&next.rangeTo=="1.52e20"&&next.rangePercent=="0%"&&next.rangeTickets==0);
+  need(now.searched=="4.122e17"&&now.rangeFrom=="1.50e20"&&now.rangeTo=="1.51e20");
+  // Alex, 25 Dec 2026: every confirmed ticket of the window counts, not only those in a row. The page does not know them.
+  need(now.rangeTickets==-1&&now.rangePercent.isEmpty()&&now.rangeTotal==4000);
+  need(now.rangeStart=="150000000000000000000"&&now.rangeEnd=="151000000000000000000");
+  const auto counted=[&](const Integer& index,qint64 tickets){auto c=at(index);c.countRange(tickets);return c;};
+  need(counted(1649,1700).rangeTickets==1700&&counted(1649,1700).rangePercent=="42%"&&counted(1649,1700).rangeDone==.425);
+  // More than the whole chain has, or more than the window holds, is not a count.
+  need(counted(1649,1835).rangeTickets==-1&&counted(3999,4001).rangeTickets==-1&&counted(1649,-1).rangeTickets==-1);
+  // One ticket before the end is not 100%; one ticket done is more than nothing.
+  need(counted(3999,3999).rangePercent=="99%"&&counted(1,1).rangePercent=="<1%"&&counted(1,40).rangePercent=="1%"&&counted(0,0).rangePercent=="0%");
+  need(at(1).domainPercent=="<0.01%");
+  const auto next=at(4000);need(next.rangeFrom=="1.51e20"&&next.rangeTo=="1.52e20"&&next.rangeStart=="151000000000000000000"&&next.rangeTickets==-1);
   // 2^68: the 68 box is full, the search stands in 69 bits. The numbers skipped before the origin never counted as done.
   const Integer last=((Integer{1}<<68)-origin)/w;
   need(at(last).bits==68&&at(last).domainDone>.999&&at(last).domainPercent=="99.9%");
