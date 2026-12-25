@@ -225,7 +225,7 @@ public:
             ui::HomeFact item;
             item.kind = ui::HomeKind::Gold;
             item.id = gold.block;
-            item.time = QDateTime::fromSecsSinceEpoch(gold.time, QTimeZone::UTC);
+            item.time = QDateTime::fromSecsSinceEpoch(gold.time, QTimeZone::utc());
             item.actor = words(gold.owner);
             item.block = quint64(gold.height);
             if (gold.gap >= 0) item.gap = quint64(gold.gap);
@@ -277,7 +277,7 @@ public:
                 ui::HomeFact item;
                 item.kind = ui::HomeKind::Payment;
                 item.id = id;
-                item.time = QDateTime::fromSecsSinceEpoch(seconds, QTimeZone::UTC);
+                item.time = QDateTime::fromSecsSinceEpoch(seconds, QTimeZone::utc());
                 item.amount = pgn::wallet::exactAtomicField(row, "amount");
                 if (transactionIds.contains(id)) {
                     // This is a transaction list. An amount of one output does
@@ -355,7 +355,7 @@ public:
             const auto time = row.at(0).toInteger(-1);
             const auto settled = count(row.at(1));
             if (time <= 0 || !settled) return {};
-            const auto day = QDateTime::fromSecsSinceEpoch(time, QTimeZone::UTC).date();
+            const auto day = QDateTime::fromSecsSinceEpoch(time, QTimeZone::utc()).date();
             result.days[day] += *settled;
             result.total += *settled;
             hours[(time / 3600) * 3600] += *settled;
@@ -365,7 +365,7 @@ public:
         std::shared_ptr<std::vector<ui::HomePoint>> currentSeries;
         for (auto it = hours.cbegin(); it != hours.cend(); ++it) {
             if (cancel && cancel->load(std::memory_order_relaxed)) return {};
-            const auto time = QDateTime::fromSecsSinceEpoch(it.key(), QTimeZone::UTC);
+            const auto time = QDateTime::fromSecsSinceEpoch(it.key(), QTimeZone::utc());
             if (time.date() != currentDay) {
                 currentDay = time.date();
                 currentSeries = std::make_shared<std::vector<ui::HomePoint>>();

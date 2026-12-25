@@ -2513,7 +2513,7 @@ void SocialView::memberActions(QMenu* menu,const QString& member,const QString& 
                 [this,member,caption,removal,me]{
                     if(!rules_||me!=identity_.subject||
                        socialPortraitRemoval(*rules_,me,member,QDateTime::currentMSecsSinceEpoch())!=removal)return;
-                    if(removal->own)publishFace({},true);
+                    if(removal->own)publishProfilePicture({},true,[](bool,const QString&){});
                     else decide({gov::ops::removeFace(removal->signer,removal->published)},"Removing the profile picture of "+caption);
                 });
         });

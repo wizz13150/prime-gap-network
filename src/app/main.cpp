@@ -764,6 +764,10 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  const bool useLocalCore=pgn::app::horizonRoleUsesLocalCore(startupRole.role);
  const auto roleTransition=std::make_shared<pgn::app::HorizonRoleTransition>(startupRole.role,rolePath);
  QLabel* roleNotice=nullptr;
+ const auto releaseVersion=goldOnlyTestnet?pgn::ui::inspectInstalledPackageComponentVersions(
+     pgn::ui::walletComponentVersionsContext(root,pgn::wallet::coreRuntimeDirectory(root,testnetMode),testnetMode),
+     pgn::ui::ComponentInventory::Manifest).value("release_version").toString():QString{};
+ startupWindow.version=releaseVersion;
  markStartup(3,"Building the interface");
  const bool legacyResidentViewer=startup.developerLegacy&&(startupArguments.contains("--resident-viewer")||startupArguments.contains("--observe-only"));
  QString config=startup.developerLegacy&&argc>2&&!QString::fromLocal8Bit(argv[2]).startsWith("--")?QString::fromLocal8Bit(argv[2]):QString{};
@@ -772,10 +776,6 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  HorizonMainWindow window;window.setProperty("pgn_startup_profile_state",startup.profileState);window.setProperty("pgn_startup_testnet",testnetMode);window.setProperty("pgn_startup_developer_legacy",startup.developerLegacy);window.setProperty("pgn_startup_root",root);window.setWindowTitle(testnetMode?"PGN Horizon · TESTNET":"PGN Horizon · Prime Gap Network");window.setWindowIcon(QIcon(":/frontier/app-icon.png"));
  window.setProperty("pgn_startup_role",pgn::app::horizonRoleLabel(startupRole.role));
  if(goldOnlyTestnet){
-  const auto installedPackage=pgn::ui::inspectInstalledPackageComponentVersions(
-      pgn::ui::walletComponentVersionsContext(root,pgn::wallet::coreRuntimeDirectory(root,testnetMode),testnetMode),
-      pgn::ui::ComponentInventory::Manifest);
-  const auto releaseVersion=installedPackage.value("release_version").toString();
   const auto title=QStringLiteral("PGN Horizon · GOLD TESTNET");
   window.setWindowTitle(releaseVersion.isEmpty()?title:title+QStringLiteral(" · %1").arg(releaseVersion));
  }

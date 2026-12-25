@@ -1031,7 +1031,8 @@ target_link_libraries(pgn-canvas-smoke PRIVATE pgn-mining-ui)
 add_test(NAME canvas-smoke COMMAND pgn-canvas-smoke)
 set_tests_properties(canvas-smoke PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 add_executable(PGN-Horizon WIN32 src/app/main.cpp src/ui/horizon_tray_hover.cpp src/mining/native_bridge.cpp src/mining/cpu_controller_client.cpp src/ui/diagnostic_doctor_view.cpp src/ui/diagnostic_timeline_view.cpp assets/pgn.qrc assets/emoji/emoji.qrc)
-target_sources(PGN-Horizon PRIVATE src/ui/home_view.cpp)
+target_sources(PGN-Horizon PRIVATE src/ui/home_view.cpp src/ui/startup_screen.cpp)
+target_link_libraries(PGN-Horizon PRIVATE $<$<PLATFORM_ID:Windows>:gdi32>)
 # main.cpp is one very large file: GCC needs 2.7 GB for it by default, which a 16 GB PC with a
 # browser open does not always have. Collecting the compiler's memory more often keeps the peak
 # near 1.7 GB; only the compile time changes, never the object code.
@@ -1980,6 +1981,12 @@ if(Python3_Interpreter_FOUND)
     set_tests_properties(work-view-all-nodes PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
+add_executable(pgn-startup-window-test tests/startup_window_test.cpp src/ui/startup_screen.cpp assets/pgn.qrc)
+set_target_properties(pgn-startup-window-test PROPERTIES AUTORCC ON)
+target_include_directories(pgn-startup-window-test PRIVATE src)
+target_compile_features(pgn-startup-window-test PRIVATE cxx_std_20)
+target_link_libraries(pgn-startup-window-test PRIVATE Qt6::Widgets $<$<PLATFORM_ID:Windows>:gdi32>)
+add_test(NAME startup-window COMMAND pgn-startup-window-test)
 add_executable(pgn-horizon-tray-test tests/horizon_tray_test.cpp src/ui/horizon_tray_hover.cpp)
 target_include_directories(pgn-horizon-tray-test PRIVATE src)
 target_compile_features(pgn-horizon-tray-test PRIVATE cxx_std_20)

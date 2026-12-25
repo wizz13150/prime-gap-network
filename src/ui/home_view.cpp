@@ -1093,7 +1093,7 @@ void HomeView::Display::updateToday()
     if (state.periodDay.isValid()) day = state.periodDay;
     date->setVisible(day.isValid() && period != HomePeriod::AllTime);
     date->setText(day.isValid() && period != HomePeriod::AllTime
-        ? utcDateText(day.startOfDay(QTimeZone::UTC).toSecsSinceEpoch()).left(10) + QStringLiteral(" UTC") : unknown);
+        ? utcDateText(day.startOfDay(QTimeZone::utc()).toSecsSinceEpoch()).left(10) + QStringLiteral(" UTC") : unknown);
     totals[0]->setText(count(state.totals.ranges));
     totals[1]->setText(count(state.totals.bestGap));
     totals[2]->setText(count(state.totals.personalGap));
