@@ -308,6 +308,10 @@ int main(int argc, char** argv)
     check(starts == 1 && resumes == 1 && stops == 1, "changing plans launches no work");
     push("recoveryStart")->click();
     check(starts == 2 && requested.duration == 1200s, "duration is passed in wall-clock time");
+    check(!push("recoveryStart")->isEnabled(), "a request waits for its answer");
+    push("recoveryStart")->click();
+    check(starts == 2, "two clicks are one request");
+    view.present(state);
 
     edit("recoveryFirstDate")->setText(QStringLiteral("2026-12-10"));
     edit("recoveryLastDate")->setText(QStringLiteral("2026-12-19"));
@@ -317,6 +321,7 @@ int main(int argc, char** argv)
     push("recoveryStart")->click();
     check(starts == 3 && requested.firstDate == sys_days{year{2026}/12/10}
           && requested.lastDate == sys_days{year{2026}/12/19}, "date range delegated");
+    view.present(state);
     edit("recoveryLastDate")->setText(QStringLiteral("2026-02-30"));
     check(!push("recoveryStart")->isEnabled() && estimate().contains(QStringLiteral("Lists: —")), "invalid dates cannot start");
 
@@ -326,6 +331,7 @@ int main(int argc, char** argv)
     proof.png(QStringLiteral("13-plan-count"));
     push("recoveryStart")->click();
     check(starts == 4 && requested.count == 2 && stops == 1, "count delegated");
+    view.present(state);
     state.measuredHundredthTime.reset();
     state.freeBytes.reset();
     view.present(state);
@@ -334,6 +340,7 @@ int main(int argc, char** argv)
     push("recoveryAll")->click();
     proof.frames(QStringLiteral("50a-05-back-to-all"), true);
     check(starts == 4 && resumes == 1 && stops == 1, "selector transitions never launch work");
+    view.present(state);
 
     RecoveryState large;
     large.tickets.emplace();

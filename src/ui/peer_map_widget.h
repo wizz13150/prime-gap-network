@@ -334,8 +334,13 @@ public:
     // the Work list alone) the same reading is drawn again.
     void setPeers(std::vector<PeerFacts> peers, qint64 now, bool reading = false)
     {
-        // Someone comes or leaves: that is seen to its end, and what was read meanwhile follows it.
-        if (reading && read_.moving() && (!arrived_.isEmpty() || !gone_.empty())) { next_.emplace(std::move(peers), now); return; }
+        // Someone comes or leaves: that is seen to its end, and a reading of the same peers follows it.
+        next_.reset();
+        if (reading && read_.moving() && (!arrived_.isEmpty() || !gone_.empty())
+            && std::ranges::is_permutation(peers, peers_, {}, &PeerFacts::id, &PeerFacts::id)) {
+            next_.emplace(std::move(peers), now);
+            return;
+        }
         QHash<qint64, QPointF> drawnAt;
         for (const auto& placed : placed_) drawnAt.insert(peers_[placed.index].id, drawn(placed));
         glide_.finish();
