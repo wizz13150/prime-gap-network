@@ -367,6 +367,8 @@ class NodeDown(unittest.TestCase):
                 folder = Path(self.stack.enter_context(TemporaryDirectory()))
                 signer = Mock(return_value=SIGNATURE)
                 args = (dict(head_hash=HEAD), CHAIN, OWNER, signer, folder, {})
+                places = work.CardPlaces(folder, 0, CHAIN, OWNER)
+                self.stack.enter_context(patch.object(work.LightWorkClient, "_card_places", lambda *_: places))
                 present, self.now = self.now, self.now - age  # the first node's clock is right too
                 with patch.object(work, "time", lambda: self.now):
                     with self.assertRaises(work.WorkServiceUnavailable):
@@ -375,6 +377,7 @@ class NodeDown(unittest.TestCase):
                 lost = work.LightReservations(folder, CHAIN, OWNER)
                 self.assertTrue(lost.pending)
                 first = lost.piece
+                self.assertTrue(places.mine(first))
                 for node in (self.b, self.c):
                     node.server.failures[DEPOSIT] = refusal
                 seen = []
@@ -395,6 +398,10 @@ class NodeDown(unittest.TestCase):
                 self.assertNotEqual(quote["assigned_ticket"], first.lease_wire())
                 self.assertEqual(quote["assigned_ticket"], saved.piece.lease_wire())
                 self.assertEqual(signer.call_count, 2)
+                # The first node comes back and shows the lost ticket: still this card's own, and over.
+                self.assertTrue(work.CardPlaces(folder, 0, CHAIN, OWNER).mine(first))
+                self.assertEqual({key: row[3] for key, row in places.signed.items()},
+                                 {first.generation: True, saved.piece.generation: False})
 
     def test_compact_take_with_lost_reply_is_not_sent_to_a_second_relay(self):
         self.start_nodes()
