@@ -252,7 +252,7 @@ NativeBlockScienceCheck VerifyNativeCandidateBlockScience(const CCoinsView& view
     if(!due)return {NativeBlockScienceVerdict::NativeHistoryHeld,{},{}};
     // While the chain owes a Gold, one block only may follow: the one that pays it. VerifyNativeScienceCoinbase imposes
     // the rest of its body, once its pay is known.
-    if(due->gold&&(*payload!=DuePaymentPayload(*due->gold)||block.vtx.size()!=1||block.nVersion!=4||
+    if(due->gold&&(*payload!=DuePaymentPayload(ranges.policy->Chain(),*due->gold)||block.vtx.size()!=1||block.nVersion!=4||
        block.GetBlockTime()!=DuePaymentTime(parent)))return {NativeBlockScienceVerdict::ScienceRejected,{},{}};
     std::optional<CandidateBlockScienceProof> proof;
     if(!due->gold)try{proof=Decode(*payload,*policy.policy,budget);}catch(const std::invalid_argument&){return {NativeBlockScienceVerdict::InvalidEncoding,{},{}};}
@@ -446,13 +446,9 @@ NativeBlockScienceCheck VerifyNativeCandidateBlockScience(const CCoinsView& view
     }
     if (std::ranges::any_of(rosette_claims,[&](const auto& item) {
             return (due->gold && item.claim.gap_id==due->gold->gap_id) || std::ranges::any_of(due->rosettes,
-                [&](const auto& row) { return row.owed.claim.gap_id==item.claim.gap_id; });
+                [&](const auto& owed) { return owed.claim.gap_id==item.claim.gap_id; });
         })) return {NativeBlockScienceVerdict::ScienceRejected,{},{}};
-    std::vector<VerifiedGoldRosetteClaim> due_rosettes;
-    for (const auto& row : due->rosettes) {
-        rosette_payout.push_back(row.owed.claim);
-        due_rosettes.push_back(row.owed);
-    }
+    for (const auto& owed : due->rosettes) rosette_payout.push_back(owed.claim);
     std::optional<int32_t> next_ticket_plan;
     if (archive_free) {
         const auto range=GoldPhysicalRange(ranges.policy->Definition(),reservation->Start());
@@ -492,7 +488,7 @@ NativeBlockScienceCheck VerifyNativeCandidateBlockScience(const CCoinsView& view
         const auto gap=decodeCertifiedGap(proof->evidence.scientific_bytes,{definition.proof,definition.evidence.scientific});
         verified_gap.emplace(gap.lower,gap.gap);
     }
-    if (std::ranges::any_of(due_rosettes,[&](const auto& owed) { return owed.claim.gap_id==checked.candidate->Science().Science().Key(); }))
+    if (std::ranges::any_of(due->rosettes,[&](const auto& owed) { return owed.claim.gap_id==checked.candidate->Science().Science().Key(); }))
         return {NativeBlockScienceVerdict::ScienceRejected,{},checked.verdict};
     science=std::move(checked.candidate);
     science_verdict=checked.verdict;
@@ -503,7 +499,7 @@ NativeBlockScienceCheck VerifyNativeCandidateBlockScience(const CCoinsView& view
         block.vtx.size(),*ranges.policy,*policy.policy,*science,next_ticket_plan,installs_first_handover,
         gold_lease_carrier_height,gold_lease_identity,std::move(ticket_deposits),
         std::move(rosette_claims),std::move(rosette_payout),
-        std::move(verified_gap),std::move(due_rosettes),due->gold ? std::optional{parent.nHeight+1} : std::nullopt},science_verdict};
+        std::move(verified_gap),due->rosettes,due->gold ? std::optional{parent.nHeight+1} : std::nullopt},science_verdict};
 }
 FactHistoryStep PrepareNativeBlockScienceForward(const CCoinsView& view,const CBlockIndex& parent,
     const CBlockIndex& proposed,const VerifiedNativeBlockScience& candidate){

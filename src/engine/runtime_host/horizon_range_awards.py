@@ -19,7 +19,6 @@ import struct
 import sys
 
 import horizon_scientific_gaps as science
-from gold_chain_rules import rules_for
 from horizon_core_rpc import CoreRpc
 from horizon_gold_proof import compact, push
 from horizon_gold_publications import Reader
@@ -32,7 +31,6 @@ RANGE_ORIGIN = 0
 SEGMENTS = 100  # Core PartitionCount: the hundredths a report commits
 COIN_SCALE = 10**10
 RED, BRONZE, SILVER, GOLD, QUADRIGANTIUM = range(5)
-AWARD_COLOURS = dict(silver=SILVER, bronze=BRONZE, red=RED)
 MAX_REPORTS = 64 * 2**20
 
 COMMON = """
@@ -111,16 +109,8 @@ def certified_gap(evidence):
     return reader.integer(), reader.integer()
 
 
-DUE_GOLD = b"PGN/DUE-GOLD-PAYMENT/1\0"  # a block that pays a Gold the chain owed (Core pgn/due_payments.h)
-
-
 def gold_gap(payload):
     reader = Reader(payload)
-    if payload.startswith(DUE_GOLD):
-        reader.take(len(DUE_GOLD) + 32)
-        found = reader.integer(), reader.integer()
-        reader.end()
-        return found
     membership = payload.startswith(b"PGN/SCIENCE-BLOCK/2\0")
     reader.domain(b"PGN/SCIENCE-BLOCK/2\0" if membership else b"PGN/SCIENCE-BLOCK/1\0")
     reader.take(64)
@@ -260,7 +250,6 @@ def read_awards(rpc, reports, height):
     """
     era, rewards, exceptional, exceptional_target = reward_policy(read_genesis(rpc))
     awards, times, targets = [], {}, {}
-    payable_gaps_known = rules_for(rpc.genesis).payable_gaps_known
     pots, pending, golds = Counter(), [], 0
     tickets = {report["ticket_request"]: report for report in reports.values() if "ticket_request" in report}
     for at in range(1, height + 1):
@@ -286,11 +275,6 @@ def read_awards(rpc, reports, height):
         else:
             raise ValueError(f"Block {at} pays less than its Gold award")
 
-        if payable_gaps_known(block["time"]):
-            # Core pays the rosettes of an audited report without a claim, in the very next block.
-            pending += [(gap_identity(int(row["lower_prime"]), int(row["gap"])), AWARD_COLOURS[row["award"]], row["owner"],
-                         int(row["gap"]), int(row["lower_prime"]))
-                        for row in rpc.call("getpgnduepayments", [block["hash"]]) if row["award"] != "gold"]
         owed = Counter()
         for colour in (SILVER, BRONZE, RED):
             pots[colour] += grant[colour]

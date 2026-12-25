@@ -5018,7 +5018,7 @@ static std::shared_ptr<const CBlock> DuePaymentBlock(ChainstateManager& manager)
     block.nNonce = 0;
     const CScript envelope = CScript{} << OP_RETURN
         << std::vector<unsigned char>{BlockScienceEnvelopeTag.begin(), BlockScienceEnvelopeTag.end()}
-        << DuePaymentPayload(*due->gold);
+        << DuePaymentPayload(chain, *due->gold);
     CMutableTransaction coinbase;
     coinbase.vin.resize(1);
     coinbase.vin[0].prevout.SetNull();

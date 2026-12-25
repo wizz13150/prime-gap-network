@@ -30,7 +30,6 @@ from light_work_client import (LightWorkClient, WorkAuditAnswerRefused, WorkAudi
 from merit_policy import minimum_gap_ratio
 from native_audit_partitions import native_audit_counts, prepare_native_audit
 from open_gold_audits import OpenGoldAuditOpening, place_from_wire
-from payable_gaps import carries_gaps
 from gold_chain_rules import rules_for
 from pgn_session import atomic_bytes
 from report_commitment import canonical_bytes, hash_text
@@ -897,8 +896,6 @@ class CompactAuditHandoff:
     def _build_rosettes(self, state, report, seconds=None):
         """The proofs of every near miss of one retained report, as the script a node takes; empty without any.
         seconds: the time all of them may take together."""
-        if carries_gaps(report):
-            return ""  # the chain pays them by itself: there is nothing to claim
         until = None if seconds is None else monotonic() + seconds
         # The exact generation may survive under network-report-<root>.json
         # even if a newer ticket has replaced the unversioned report.

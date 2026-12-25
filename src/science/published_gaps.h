@@ -82,7 +82,6 @@ inline const QByteArray ProofTag("PGNPROOF-UNAPPROVED-1");
 inline const QByteArray NearMissTag("PGN-GOLD-ROSETTE-CLAIMS-1");
 inline const QByteArray ScienceV1("PGN/SCIENCE-BLOCK/1", 20);  // the terminating zero is part of each domain
 inline const QByteArray ScienceV2("PGN/SCIENCE-BLOCK/2", 20);
-inline const QByteArray DueGold("PGN/DUE-GOLD-PAYMENT/1", 23);  // a Gold the chain owed: its report was judged before
 inline const QByteArray NearMissV1("PGN/GOLD-ROSETTE-CLAIMS/1", 26);
 inline const QByteArray NearMissV2("PGN/GOLD-ROSETTE-CLAIMS/2", 26);
 inline const QByteArray CertifiedPrefix("PGN certified gap V");
@@ -161,17 +160,6 @@ inline boost::multiprecision::cpp_int integer(Reader& reader)
     return value;
 }
 
-// A lower prime, then its gap length.
-inline std::pair<QString, quint64> gapNumbers(Reader& reader, QString* upper)
-{
-    const auto lower = integer(reader);
-    const auto gap = integer(reader);
-    if (lower < 3 || gap <= 0 || gap > (boost::multiprecision::cpp_int(1) << 32)) throw Malformed("impossible gap");
-    const boost::multiprecision::cpp_int upperPrime = lower + gap;
-    *upper = QString::fromStdString(upperPrime.str());
-    return {QString::fromStdString(lower.str()), gap.convert_to<quint64>()};
-}
-
 // "PGN certified gap V1|V2": the lower prime and the gap length come first.
 inline std::pair<QString, quint64> certifiedGap(QByteArrayView evidence, QString* upper)
 {
@@ -181,7 +169,12 @@ inline std::pair<QString, quint64> certifiedGap(QByteArrayView evidence, QString
         (evidence[prefix] != '1' && evidence[prefix] != '2') || evidence[prefix + 1] != '\0')
         throw Malformed("unknown certified gap version");
     reader.take(quint64(prefix + 2));
-    return gapNumbers(reader, upper);
+    const auto lower = integer(reader);
+    const auto gap = integer(reader);
+    if (lower < 3 || gap <= 0 || gap > (boost::multiprecision::cpp_int(1) << 32)) throw Malformed("impossible gap");
+    const boost::multiprecision::cpp_int upperPrime = lower + gap;
+    *upper = QString::fromStdString(upperPrime.str());
+    return {QString::fromStdString(lower.str()), gap.convert_to<quint64>()};
 }
 
 // OP_RETURN <tag> <payload>, with standard push opcodes. Returns the payload
@@ -254,17 +247,10 @@ inline bool isHex(const QString& text)
 inline PublishedGap goldGap(QByteArrayView payload)
 {
     Reader reader(payload);
-    PublishedGap gap;
-    gap.kind = PublishedGap::Kind::Gold;
-    if (reader.startsWith(DueGold)) {
-        reader.domain(DueGold);
-        gap.request = displayHash(reader.take(32));
-        std::tie(gap.lower, gap.gap) = gapNumbers(reader, &gap.upper);
-        reader.end();
-        return gap;
-    }
     const bool membership = reader.startsWith(ScienceV2);
     reader.domain(membership ? ScienceV2 : ScienceV1);
+    PublishedGap gap;
+    gap.kind = PublishedGap::Kind::Gold;
     gap.request = displayHash(reader.take(32));
     reader.take(32);  // report root
     reader.field(MaxSignatureBytes);
