@@ -7,7 +7,7 @@
 #include <QTextDocument>
 
 namespace pgn::ui {
-// One line of facts parted by " \u00b7 ", the block first and bold: "Block 874 \u00b7 23/12/2026 02:28 \u00b7 Rate 30 tickets/h". Where the place
+// One line of facts parted by " \u00b7 ", the block first and bold: "Block 874 \u00b7 23/12/2026 02:28 \u00b7 Computed 30.0 tickets/h". Where the place
 // is short, whole facts leave and none is cut in the middle: first the hour, which the axis below shows too, then the last
 // ones. The tooltip keeps the whole line.
 class FactLine final : public QLabel {

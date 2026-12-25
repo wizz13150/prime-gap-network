@@ -1250,6 +1250,11 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   }
   done({},QStringLiteral("Waiting for the ticket series source"));
  });
+ if(networkPower){
+  animation->setPowerReader([feed=QPointer<pgn::ui::NetworkPowerFeed>(networkPower)](const std::vector<qint64>& times){
+   return feed?feed->at(times):std::vector<std::optional<double>>(times.size());});
+  networkPower->changed=[before=networkPower->changed,graph=QPointer<pgn::ui::AuditAnimationView>(animation)]{if(before)before();if(graph)graph->powerChanged();};
+ }
  showRecordBlocks=[animation=QPointer<pgn::ui::AuditAnimationView>(animation)](const QJsonArray& records){if(animation)animation->setRecordBlocks(records);};
  networkWork->onAtlasProjectionChanged=[animation]{animation->reproject();};animation->onAtlasCommand=[networkWork](const QJsonObject& command){networkWork->atlasCommand(command);};networkWork->setAuditAnimation(animation);networkWork->graphStep=[graph=QPointer<pgn::ui::AuditAnimationView>(animation)]{return graph?graph->loadingStep():QString{};};auditAnimation=animation;}
 #endif

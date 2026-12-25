@@ -885,15 +885,26 @@ private:
     // The band counts every confirmed ticket of the window under way (Alex, 25 Dec 2026). The page only knows the total and
     // the first hole: the node counts the window, once for each block. Until it answers the band keeps its last numbers, so
     // that its counters and its bar move together.
-    struct WindowCount{QString block,start;qint64 tickets{-1};};
+    struct WindowCount{QString block,start;qint64 tickets{-1};QVector<double> boxes{};bool read{};};
     // Two blocks without a count of their own: no figure rather than one that no longer moves.
     void missedCount(const QString& block){
         if(missedAt_==block)return;
         missedAt_=block;if(++missed_>=2)window_.tickets=-1;
     }
+    // The share of the tickets confirmed in each box of the window.
+    static QVector<double> boxShares(const QJsonObject& value){
+        QVector<double> shares;const auto width=pgn::wallet::atlasInteger(value.value("ticket_width"));
+        for(const auto& one:value.value("bins").toArray()){
+            const auto box=one.toObject();const auto span=pgn::wallet::atlasInteger(box.value("end"))-pgn::wallet::atlasInteger(box.value("start"));
+            const double all=width>0?pgn::wallet::AtlasInteger((span+width-1)/width).convert_to<double>():0;
+            shares.append(all>0?std::clamp(box.value("stages").toObject().value("audits_passed").toObject().value("tickets").toInteger()/all,0.,1.):0);
+        }
+        // Another cut than the one asked, near the end of the domain: the bar stays plain.
+        return shares.size()==ScientificCoveragePresentation::RangeBoxes?shares:QVector<double>{};
+    }
     QString missedAt_;int missed_{};quint64 windowTurn_{};static constexpr int CountMs=4000;
     void showBand(ScientificCoveragePresentation coverage){
-        if(coverage.available&&coverage.rangeStart==window_.start)coverage.countRange(window_.tickets);
+        if(coverage.available&&coverage.rangeStart==window_.start){coverage.countRange(window_.tickets);if(coverage.rangeTickets>=0)coverage.rangeBoxes=window_.boxes;}
         coverage_->present(coverage);allowFirstMissing();
     }
     void presentBand(const ScientificCoveragePresentation& coverage,const QJsonObject& page){
@@ -902,7 +913,8 @@ private:
             const auto kept=QSettings().value(WindowKey).toStringList();
             if(kept.size()==4&&kept[0]==genesis&&kept[1]==block)window_={kept[1],kept[2],kept[3].toLongLong()};
         }
-        const bool known=window_.block==block&&window_.start==coverage.rangeStart,asked=windowAsked_==block+coverage.rangeStart;
+        // The count kept from the last session has no boxes: they are asked once.
+        const bool known=window_.block==block&&window_.start==coverage.rangeStart&&window_.read,asked=windowAsked_==block+coverage.rangeStart;
         // The count of this very block is on its way: the band keeps its last numbers until it is there.
         if(asked&&coverage.available&&!coverage_->firstMissing().isEmpty())return;
         if(!coverage.available){windowAsked_.clear();++aroundTurn_;around_={};} // no late answer brings the figures back
@@ -911,10 +923,10 @@ private:
         const auto ask=block+coverage.rangeStart;windowAsked_=ask;const auto turn=++windowTurn_;const QPointer<NetworkWorkView> guard(this);
         // A count that takes too long holds nothing: the page goes on without it, and the next one asks again.
         QTimer::singleShot(CountMs,this,[this,turn,coverage,block]{if(windowTurn_!=turn||windowAsked_.isEmpty())return;windowAsked_.clear();missedCount(block);showBand(coverage);});
-        windowReader_(coverage.rangeStart,coverage.rangeEnd,1,[guard,turn,coverage,genesis,block,where=page.value("scientific_coverage").toObject()](QJsonObject value,QString error){
+        windowReader_(coverage.rangeStart,coverage.rangeEnd,ScientificCoveragePresentation::RangeBoxes,[guard,turn,coverage,genesis,block,where=page.value("scientific_coverage").toObject()](QJsonObject value,QString error){
             if(!guard||guard->windowTurn_!=turn||guard->windowAsked_.isEmpty())return;
             guard->windowAsked_.clear();
-            if(error.isEmpty())error=pgn::wallet::validateTicketAtlas(value,genesis,coverage.rangeStart,coverage.rangeEnd,1);
+            if(error.isEmpty())error=pgn::wallet::validateTicketAtlas(value,genesis,coverage.rangeStart,coverage.rangeEnd,ScientificCoveragePresentation::RangeBoxes);
             // A count that failed: the other figures go on beside the last one. A count made at a newer block than the page
             // would say more tickets than they do: the band keeps its last numbers, once, and the next page asks again.
             const bool exact=error.isEmpty()&&value.value("bestblockhash").toString()==block;
@@ -924,7 +936,7 @@ private:
             else if(kept)guard->missedCount(block);
             if(error.isEmpty()&&!kept&&(exact||guard->missed_<2)){
                 const auto tickets=value.value("totals").toObject().value("audits_passed").toObject().value("tickets").toInteger(-1);
-                guard->window_={exact?block:QString("-"),coverage.rangeStart,tickets};
+                guard->window_={exact?block:QString("-"),coverage.rangeStart,tickets,boxShares(value),true};
                 if(exact)QSettings().setValue(WindowKey,QStringList{genesis,block,coverage.rangeStart,QString::number(tickets)});
             }
             guard->tellPiece(coverage,where,genesis);

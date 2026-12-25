@@ -68,6 +68,7 @@ static void fillDomain(ScientificCoveragePresentation& out,const Integer& origin
  const Integer step=boost::multiprecision::pow(Integer{10},RangeStepDigits),from=end/step*step,to=from+step,begin=std::max(origin,from);
  out.rangeFrom=rangeBound(from,RangeStepDigits);out.rangeTo=rangeBound(to,RangeStepDigits);
  out.rangeTotal=Integer((to-begin+width-1)/width).convert_to<qint64>();out.rangeStart=decimal(begin);out.rangeEnd=decimal(to);
+ out.firstHole=end>=begin&&end<to?share(end-begin,to-begin):-1;
 }
 void ScientificCoveragePresentation::countRange(qint64 tickets){
  if(tickets<0||tickets>rangeTotal||tickets>confirmedTickets)return;

@@ -41,6 +41,18 @@ export class BlockSeries {
     }
 }
 
+// What the cards compute, read at regular times: [seconds, tickets per hour, or null where nothing was read]. It never waits
+// for a block (Alex, 25 Dec 2026: the green curve must be as steady as the cards, and it went from 7 to 70 with the blocks).
+export function workPoints(rows) {
+    return (rows??[]).filter(row=>Array.isArray(row)&&Number.isFinite(row[0])&&(row[1]===null||Number.isFinite(row[1])&&row[1]>=0))
+        .map(([time,rate])=>({time,rate})).sort((a,b)=>a.time-b.time);
+}
+// The reading nearest to a time; none further than ten minutes away, none where nothing was read.
+export function workAt(points, time) {
+    const i=lower(points,time), near=[points[i-1],points[i]].filter(p=>p&&p.rate!==null&&Math.abs(p.time-time)<=600);
+    return near.length?near.reduce((a,b)=>Math.abs(b.time-time)<Math.abs(a.time-time)?b:a).rate:null;
+}
+
 export function tickSize(range, divisions) {
     const raw = Math.max(1,range / Math.max(1,divisions));
     const scale = 10 ** Math.floor(Math.log10(raw));
@@ -77,7 +89,7 @@ export function mountTicketGraph(requestWinner, choosePeriod, tell) {
       #pgn-ticket-graph canvas{width:100%;height:0;flex:1;cursor:crosshair;touch-action:none}
       @media(max-width:720px){#pgn-ticket-graph{font-size:10px}}
       </style>
-      <canvas role="img" aria-label="Tickets settled per hour, two-hour average and block times"></canvas>`;
+      <canvas role="img" aria-label="Tickets computed per hour, two-hour average of the tickets settled, and block times"></canvas>`;
     document.body.appendChild(host);
     const canvas=host.querySelector('canvas'), ctx=canvas.getContext('2d');
     let told='';
@@ -122,7 +134,7 @@ export function mountTicketGraph(requestWinner, choosePeriod, tell) {
     // A new block arrives (Alex, 24 Dec 2026, choice 25A): time slides one step to the left, the new piece of the
     // curves is drawn at the right edge, then the dot of the block opens. The line above the chart names it at once.
     const Slide=600, Piece=[300,800], Opens=[800,1150], Rings=[800,1600];
-    let arrival=null;
+    let arrival=null, work=[];
     const part=(at,[a,b])=>Math.max(0,Math.min(1,(at-a)/(b-a))), soft=u=>u*u*(3-2*u);
     function arrives(known,oldLast,before) {
         const calm=window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
@@ -157,6 +169,11 @@ export function mountTicketGraph(requestWinner, choosePeriod, tell) {
             records.clear();
             for(const [height,merit,color] of m.records??[])
                 if(Number.isInteger(height)&&/^#[0-9a-f]{6}$/i.test(color))records.set(height,{merit:String(merit),color});
+            repaint();
+            return;
+        }
+        if(m.action==='work'){
+            work=workPoints(m.points);
             repaint();
             return;
         }
@@ -210,8 +227,11 @@ export function mountTicketGraph(requestWinner, choosePeriod, tell) {
         const rail=h-20, bottom=rail-12, top=8, width=w-left-right, duration=to-from;
         const x=t=>left+width*(t-from)/duration;
         let max=0;
-        for(let i=start;i<end;i++)max=Math.max(max,pts[i].rate,pts[i].average);
-        const step=tickSize(max,Math.floor((bottom-top)/17));
+        for(let i=start;i<end;i++)max=Math.max(max,pts[i].average);
+        // One reading on each side of the view, so that the curve reaches both edges.
+        const seen=work.slice(Math.max(0,lower(work,from)-1),lower(work,to)+1);
+        for(const p of seen)max=Math.max(max,p.rate??0);
+        const step=Math.max(1,tickSize(max,Math.floor((bottom-top)/17)));  // whole tickets
         const ceiling=Math.max(step,Math.ceil(max/step)*step);
         const y=n=>bottom-(bottom-top)*n/ceiling;
         const line=(x1,y1,x2,y2,c)=>{
@@ -257,12 +277,19 @@ export function mountTicketGraph(requestWinner, choosePeriod, tell) {
             }
             ctx.stroke();
         };
-        curve('rate','#5fd3a899',1);
+        ctx.save();ctx.beginPath();ctx.rect(left,0,width,h);ctx.clip();
+        ctx.beginPath();ctx.lineWidth=1.8;ctx.strokeStyle='#5fd3a8';ctx.lineJoin='round';
+        let joined=false;
+        for(const p of seen){
+            if(p.rate===null){joined=false;continue;}
+            if(joined)ctx.lineTo(x(p.time),y(p.rate));else ctx.moveTo(x(p.time),y(p.rate));
+            joined=true;
+        }
+        ctx.stroke();ctx.restore();
         let lastDot=-Infinity;
         for(let i=start;i<end;i++){
             const p=pts[i],px=x(p.time);
             if(px-lastDot<3)continue;
-            dot(px,y(p.rate),1.6,'#5fd3a8');
             if(!fresh(p))dot(px,rail,2.6,'#ffd700');// The app's Gold: a block is a Gold's (Alex, 22 Dec 2026), never the grey of a ticket being searched (Robert).
             lastDot=px;
         }
@@ -291,17 +318,18 @@ export function mountTicketGraph(requestWinner, choosePeriod, tell) {
             index=Math.min(end-1,Math.max(start,lower(pts,t)));
             if(index>start&&t-pts[index-1].time<pts[index].time-t)index--;
         }
-        const p=pts[index],px=x(p.time),onRail=!!hover&&Math.abs(hover.y-rail)<10;
+        const p=pts[index],computed=workAt(work,p.time),px=x(p.time),onRail=!!hover&&Math.abs(hover.y-rail)<10;
         if(drawn===1||!arrival||hover){
             line(px,top,px,rail+5,'#8aa7ab');
-            dot(px,y(p.rate),3,'#5fd3a8');dot(px,y(p.average),3,'#fff');
+            if(computed!==null)dot(px,y(computed),3,'#5fd3a8');
+            dot(px,y(p.average),3,'#fff');
         }
         focusBlock(onRail?p.height:0);
         if(onRail)dot(px,rail,4.5,'white');
         const record=records.get(p.height);
         say('Block '+p.height+' · '+date(p.time,'full')+(onRail?
             ' · Tickets settled '+p.count+' · Winner '+(winners.get(p.height)??'…'):
-            ' · Rate '+p.rate+' tickets/h · 2 h average '+p.average.toFixed(1)+' tickets/h')+
+            (computed===null?'':' · Computed '+computed.toFixed(1)+' tickets/h')+' · Settled, 2 h average '+p.average.toFixed(1)+' tickets/h')+
             (record?' · Best merit '+record.merit:''),record?.color);
     }
     const custom=(begin,span)=>{

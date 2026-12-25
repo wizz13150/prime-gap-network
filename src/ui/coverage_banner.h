@@ -93,7 +93,7 @@ public:
         if(!coverage_.available)return coverage_.tooltip;
         const auto at=places();
         if(x<at.range-Gap/2)return "The whole search, one box per number size, from 68 to 95 bits.\nA box fills up as its numbers are searched in a row, with no hole.";
-        if(!at.counters||x<at.tickets-Gap/2)return "The window being searched now: "+QString::number(coverage_.rangeTotal)+" ranges, one for each ticket.\nThe bar counts every ticket confirmed in it. Tickets are drawn at random, so its holes fill up little by little.";
+        if(!at.counters||x<at.tickets-Gap/2)return "The window being searched now: "+QString::number(coverage_.rangeTotal)+" ranges, one for each ticket.\nEach box fills up with the tickets confirmed in its part of the window. They are drawn at random, so the holes fill up little by little.\nThe amber line stands on the first ticket still missing.";
         if(x<at.tickets+at.counters/2)return "Tickets whose range is searched and audited, written in the chain.";
         return "The lowest ticket not confirmed yet.\nTickets are drawn at random, so later ones may already be confirmed.";
     }
@@ -220,6 +220,7 @@ private:
             if(boxes>0){p.save();p.setOpacity(boxes);drawPiece(p,x,width,ms);p.restore();return;}
             p.setOpacity(ms<200?1-motion::part(ms,0,140):motion::part(ms,PieceMs-180,PieceMs));
         }
+        if(!c.rangeBoxes.isEmpty()){drawBoxes(p,x,width);rangeFacts(p,x,width);p.setOpacity(1);return;}
         const QRectF bar(x+.5,BarTop+.5,width-1,BarHeight-1);const auto shape=rounded(bar,BarHeight/2.0);
         p.fillPath(shape,QColor("#0a2c33"));
         static const auto curve=motion::standard();
@@ -235,7 +236,38 @@ private:
             p.restore();
         }
         p.setPen(QColor("#1b555c"));p.setBrush(Qt::NoBrush);p.drawPath(shape);
-        facts(p,x,width,{"From",c.rangeFrom},{"Tickets",QString("%1 / %2").arg(c.rangeTickets<0?QString("\u2026"):QString::number(c.rangeTickets)).arg(c.rangeTotal)},{"To",c.rangeTo});p.setOpacity(1);
+        rangeFacts(p,x,width);p.setOpacity(1);
+    }
+    void rangeFacts(QPainter& p,int x,int width)const{
+        const auto& c=coverage_;
+        facts(p,x,width,{"From",c.rangeFrom},{"Tickets",QString("%1 / %2").arg(c.rangeTickets<0?QString("\u2026"):QString::number(c.rangeTickets)).arg(c.rangeTotal)},{"To",c.rangeTo});
+    }
+    // The window as it is, at every moment (Alex, 25 Dec 2026): one box for each fiftieth of it, filled up to the share of its
+    // tickets confirmed, and the amber front on the first missing ticket.
+    void drawBoxes(QPainter& p,int x,int width)const{
+        const auto& c=coverage_;const int n=int(c.rangeBoxes.size());const double step=double(width+2)/n;
+        static const auto curve=motion::standard();const double u=motion_.moving()?motion::eased(curve,motion_.at()):1;
+        const bool from=motion_.moving()&&before_.rangeStart==c.rangeStart&&before_.rangeBoxes.size()==n;
+        const QColor amber("#f3c66b"),mint("#69efc5"),done("#2aa587"),pale("#e6fff6");
+        for(int i=0;i<n;++i){
+            const QRectF box(x+i*step+.5,BarTop+.5,std::max(1.,step-2),BarHeight-1);const auto shape=rounded(box,std::min(2.5,box.width()/3));
+            p.fillPath(shape,QColor("#0a2c33"));
+            const double old=from?before_.rangeBoxes[i]:c.rangeBoxes[i],now=c.rangeBoxes[i],share=motion::between(old,now,u);
+            if(share>0){
+                // One pixel at least: a single confirmed ticket is seen. Never full while one is missing.
+                double high=std::max(1.,box.height()*share);if(now<1)high=std::min(high,box.height()-1.5);
+                const QRectF full(box.left(),box.bottom()-high,box.width(),high);
+                const auto ink=motion::between(motion::between(done,mint,.55*share),pale,now>old?.7*motion::bump(motion_.at(),0,1):0);
+                QLinearGradient light(full.topLeft(),full.bottomLeft());light.setColorAt(0,motion::between(ink,pale,.14));light.setColorAt(1,ink.darker(112));
+                p.save();p.setClipPath(shape,Qt::IntersectClip);p.fillRect(full,light);p.restore();
+            }
+            if(now>old)motion::drawGlow(p,box.center(),16,mint,.8*motion::bump(motion_.at(),0,1));
+        }
+        if(c.firstHole<0)return;
+        const double start=from&&before_.firstHole>=0?before_.firstHole:c.firstHole,at=std::clamp(x+motion::between(start,c.firstHole,u)*width,x+1.,double(x+width-1));
+        motion::drawGlow(p,{at,BarTop+BarHeight/2.},13,amber,.5);
+        QLinearGradient line(0,BarTop-5,0,BarTop+BarHeight+5);line.setColorAt(0,motion::faded(amber,.35));line.setColorAt(.5,QColor("#ffe2a0"));line.setColorAt(1,motion::faded(amber,.35));
+        p.fillRect(QRectF(at-1,BarTop-5,2,BarHeight+10),line);
     }
 };
 }

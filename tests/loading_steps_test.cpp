@@ -242,7 +242,7 @@ int main(int argc, char** argv)
     }
     // A line of facts loses whole facts where the place is short, never half of one.
     {
-        const QString line = QString::fromUtf8("Block 874 \u00b7 23/12/2026 02:28:06 local \u00b7 Rate 30 tickets/h \u00b7 2 h average 35.1 tickets/h \u00b7 Best merit 35.86");
+        const QString line = QString::fromUtf8("Block 874 \u00b7 23/12/2026 02:28:06 local \u00b7 Computed 30.0 tickets/h \u00b7 Settled, 2 h average 35.1 tickets/h \u00b7 Best merit 35.86");
         FactLine facts;
         facts.resize(2000, 24);
         facts.show();

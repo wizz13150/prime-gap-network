@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {BlockSeries, rates, tickSize, windowFor, mountTicketGraph} from '../assets/audit3d/ticket_rate_graph.mjs';
+import {BlockSeries, rates, tickSize, windowFor, workAt, workPoints, mountTicketGraph} from '../assets/audit3d/ticket_rate_graph.mjs';
 
 // Approved v3.2 formulas, deliberately recomputed from scratch for each block.
 function reference(rows) {
@@ -64,7 +64,7 @@ function paint(){while(frames.length)frames.shift()();}
 graph.receive({action:'show'});
 graph.receive({action:'blocks',...chunk,height:2,blocks:[[1700003600,3],[1700000000,0]],done:true});
 paint();
-assert.ok(graph.visible && ticks.includes('0/h') && ticks.includes('3/h'));
+assert.ok(graph.visible && ticks.includes('0/h') && ticks.includes('2/h'),'the scale follows the curves drawn, in whole tickets');
 canvas.onpointermove({offsetX:925,offsetY:80});
 paint();
 assert.match(info.textContent,/Block 2 .*UTC.*Tickets settled 3/);
@@ -88,7 +88,7 @@ paint();
 assert.match(info.textContent,/Block 2 .*local/);
 // Alex 20 Dec 2026: off the chart, the newest point stays shown instead of nothing.
 canvas.onpointerleave();paint();
-assert.match(info.textContent,/Block 2 .*Rate .*2 h average/);
+assert.match(info.textContent,/Block 2 .*Settled, 2 h average/);assert.doesNotMatch(info.textContent,/Computed/);
 // Alex 22 Dec 2026: a block whose Gold beat the best merit of the chain wears the colour of that merit in the
 // ranking, over the gold blocks and whatever its neighbours; the line names the merit when the pointer is on it.
 {
@@ -110,6 +110,32 @@ assert.match(info.textContent,/Block 2 .*Rate .*2 h average/);
     assert.match(info.textContent,/^Block 300 .*2 h average .* · Best merit 35\.86$/);
     graph.receive({action:'records',records:[]});
     assert.ok(drawn().every(d=>d.fill==='#ffd700'),'a list without records gives the gold back');
+}
+// Alex 25 Dec 2026: the green curve is what the cards compute. Steady cards give a level line however the blocks fall, a
+// hole in the readings is never bridged, and the line under the band says the reading of that moment.
+{
+    assert.deepEqual(workPoints([[600,2],[0,1],['x',1],[300,null],[900,-1],[1200,NaN]]),[{time:0,rate:1},{time:300,rate:null},{time:600,rate:2}]);
+    assert.deepEqual(workPoints(undefined),[]);
+    const read=workPoints([[0,40],[300,41],[600,null],[5000,42]]);
+    assert.equal(workAt(read,140),40);assert.equal(workAt(read,160),41);assert.equal(workAt(read,890),null,'where nothing was read, nothing is said');
+    assert.equal(workAt(read,2000),null,'nothing is said far from a reading');assert.equal(workAt([],5),null);
+    const from=1700000000, lines=[], own=context.lineTo, started=context.moveTo;
+    // Fifty-five minutes without a block, then thirty-four tickets at once.
+    const blocks=[[from,5],[from+600,6],[from+3900,3],[from+4200,34],[from+7200,20]].reverse();
+    graph.receive({action:'blocks',tip:'W',height:5,extend:false,offset:0,blocks,done:true});
+    graph.receive({action:'period',seconds:0});
+    const green=()=>{lines.length=0;context.moveTo=(x,y)=>lines.push(['M',context.strokeStyle,x,y]);context.lineTo=(x,y)=>lines.push(['L',context.strokeStyle,x,y]);
+        canvas.onpointerleave();paint();context.lineTo=own;context.moveTo=started;return lines.filter(l=>l[1]==='#5fd3a8');};
+    assert.equal(green().length,0,'no reading, no green curve');
+    const rows=Array.from({length:25},(_,i)=>[from+i*300,40]);
+    graph.receive({action:'work',points:rows});
+    const level=green();
+    assert.equal(level.length,25);assert.equal(new Set(level.map(l=>l[3])).size,1,'steady cards draw a level line');
+    assert.match(info.textContent,/^Block 5 .* · Computed 40\.0 tickets\/h · Settled, 2 h average /);
+    rows[10]=[rows[10][0],null];graph.receive({action:'work',points:rows});
+    assert.equal(green().filter(l=>l[0]==='M').length,2,'a hole in the readings is not bridged');
+    graph.receive({action:'work',points:[]});
+    assert.equal(green().length,0);
 }
 // Alex 24 Dec 2026 (25A): a new block slides the time one step, its piece of curve is drawn, then its dot opens. The line
 // names it at the first image; the last image is the one a plain painting gives; at rest nothing is asked for.
