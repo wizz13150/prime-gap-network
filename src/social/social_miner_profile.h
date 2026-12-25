@@ -30,6 +30,9 @@ struct MinerProfile {
     // From the chain on this computer; none on a Light Miner. before: the same miner before its newest Gold.
     std::shared_ptr<const MinerCareer> career,careerBefore;
     int careerSpan{7};                           // days of the graph; 0: all of them
+    qint64 careerDay{};                          // the day pointed at in the graph (Julian); 0: the newest
+    std::shared_ptr<const MinerProfile> before;  // the same row before the ranking was read again, when that changed it
+    std::shared_ptr<const MinerProfile> other;   // another miner set beside this one, with its career
 };
 inline QString profileNumber(const QString& exact){
     // Thousands separators for readable exact integers; huge values keep the

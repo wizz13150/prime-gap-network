@@ -22,9 +22,10 @@ struct MinerCareer {
     };
     qint64 golds{}, last100{};
     int tip{}, streak{}, longest{};  // streak: Golds in a row up to the newest block; longest: the best it ever had
+    qint64 tipTime{};                    // when the newest block was found
     Gold best;                           // the highest merit
     double before{std::nan("")};         // the best merit of the chain before that Gold
-    QVector<Gold> recent;                // newest first
+    QVector<Gold> recent;                // all of them, newest first
     QVector<QPair<qint64, int>> days;    // every UTC day (Julian) from its first Gold to the newest block, and its Golds
 
     // Whether its best Gold was the best of the whole chain when it was found.

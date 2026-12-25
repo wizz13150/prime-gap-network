@@ -114,7 +114,8 @@ private:
     quint64 leaderboardJumpGeneration_{};
     std::array<bool,5> leaderboardRefreshPending_{};
     MinerCareerReader careerReader_;std::function<void(const QString&)> careerBlock_;
-    QString careerOf_;std::shared_ptr<const social::MinerCareer> career_;int careerSpan_{7};
+    QString careerOf_,careerWith_;std::shared_ptr<const social::MinerCareer> career_,careerOther_;int careerSpan_{7};
+    void compareWith(const QString& id);void showCompared();
     std::function<QString()> leaderboardTipReader_;
     quint64 leaderboardNameGeneration_{};
     quint64 leaderboardNameEpoch_{};
