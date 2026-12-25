@@ -243,7 +243,7 @@ private:
  QString patternPrefix()const{return fixedPrefix()+(patternModes_->checkedId()==1?QString{}:prefix_->text());}
  QString patternSuffix()const{return patternModes_->checkedId()==0?QString{}:suffix_->text();}
  void patternInputChanged(){
-  ++patternRevision_;patternReady_=false;setProperty("pgn_vanity_pattern_ready",false);patternValidation_->stop();prefix_->setVisible(patternModes_->checkedId()!=1);suffix_->setVisible(patternModes_->checkedId()!=0);updatePreview();updateKeyActions();
+  ++patternRevision_;patternReady_=false;setProperty("pgn_vanity_pattern_ready",false);patternValidation_->stop();prefix_->setVisible(patternModes_->checkedId()!=1);suffix_->setVisible(patternModes_->checkedId()!=0);patternJoin_->setVisible(patternModes_->checkedId()!=0);updatePreview();updateKeyActions();
   const QString alphabet=QString("123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz");const auto editable=(patternModes_->checkedId()==1?QString{}:prefix_->text())+patternSuffix();
   for(const auto c:editable)if(!alphabet.contains(c)){patternFeedback_->setStyleSheet(WalletHintStyle()+"color:#ffad4a;");patternFeedback_->setText("Use Base58 letters and digits only: no 0, O, I, l, spaces or symbols.");setProperty("pgn_vanity_validation_pending",false);return;}
   patternFeedback_->setStyleSheet(WalletHintStyle()+"color:#9fc4c4;");patternFeedback_->setText("Checking pattern…");setProperty("pgn_vanity_validation_pending",true);patternValidation_->start();

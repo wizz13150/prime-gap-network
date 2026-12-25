@@ -1863,6 +1863,9 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    pgn::social::CoreSocialRpc rpc=[inspectWallet](pgn::social::CoreSocialCall call,QJsonArray args,auto done){const auto method=call==pgn::social::CoreSocialCall::SubmitEvent?QString("submitsocialevent"):call==pgn::social::CoreSocialCall::ReadEvents?QString("getsocialevents"):QString("getsocialpeers");pgn::ui::requestWalletSocial(inspectWallet,method,args,std::move(done));};
    const auto outbox=pgn::app::mutableDataRoot(root)+"/social/"+genesis+"/"+script+"/outbox.json";
    auto* service=new pgn::social::CoreSocialService(std::move(context),std::move(crypto),std::move(rpc),outbox,socialWeak.data());*socialConnection=service;*socialBinding=wanted;
+   // The announcements live now, newest first: the banner of Home.
+   const auto showNews=[homeFeed,feed=service->newsFeed()]{homeFeed->setNews(feed->rows());};
+   QObject::connect(service->newsFeed(),&QAbstractItemModel::modelReset,homeFeed,showNews);showNews();
    service->leaderboard=[inspectWallet](pgn::social::ReadRequest request,pgn::social::Services::Reply done){QJsonArray args;if(!pgn::social::leaderboardArguments(request,args,true)){done({},"Choose all recorded activity and a valid leaderboard page.");return;}pgn::ui::requestWalletSocial(inspectWallet,"getpgnprofileleaderboard",args,[request,done](QJsonValue value,QString error){if(!error.isEmpty()){done({},error);return;}pgn::social::Snapshot snapshot;const auto failure=pgn::social::decodeLeaderboard(request,value.toObject(),snapshot,true);done(std::move(snapshot),failure);});};
    pgn::social::PublicDisplayRpc displayRpc=[inspectWallet](QString method,QJsonArray args,auto done){pgn::ui::requestWalletDisplayLink(inspectWallet,method,args,std::move(done));};
    pgn::social::NameLinkWalletSigner displaySigner=[inspectWallet,root,socialConnection,pairedNameWallet,portableProfile,profileSlot,owner=QPointer<pgn::social::CoreSocialService>(service)](pgn::social::Identity identity,pgn::social::NameLinkSide side,QString script,QByteArray source,auto done){
@@ -2027,7 +2030,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   // Diagnostic study of 9 Dec 2026, step 3: the checks first ("Health"); the recording, export, storage and
   // reset stay whole in "Advanced tools".
   auto* diagnosticsPage=new QWidget;diagnosticsPage->setObjectName("pgn-diagnostics-page");
-  auto* diagnosticsSections=new QTabWidget(diagnosticsPage);diagnosticsSections->setObjectName("pgn-diagnostics-sections");
+  auto* diagnosticsSections=new QTabWidget(diagnosticsPage);diagnosticsSections->setObjectName("pgn-diagnostics-sections");diagnosticsSections->tabBar()->setStyleSheet(pgn::ui::WalletTabStyle());  // the sub-tabs of the Wallet
   auto* doctor=pgn::ui::createDiagnosticDoctorView();auto* timelinePage=pgn::ui::createDiagnosticTimelineView();diagnosticsSections->addTab(doctor,"Health");diagnosticsSections->addTab(timelinePage,"Timeline");diagnosticsSections->addTab(diagnostics,"Advanced tools");
   {auto* box=new QVBoxLayout(diagnosticsPage);box->setContentsMargins(0,0,0,0);box->addWidget(diagnosticsSections);}
   // Step 6: only safe actions, each an existing path of Horizon; a button shows only on a measured problem.
@@ -2231,9 +2234,10 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  auto* account=dynamic_cast<pgn::ui::WalletAccountPanel*>(inspectWallet->findChild<QWidget*>("pgn-wallet-account"));
  if(!account)account=dynamic_cast<pgn::ui::WalletAccountPanel*>(inspectWallet);
  pgn::ui::HomeView::Actions homeActions;
+ const auto openNotice=std::make_shared<std::function<void(const pgn::social::news::Link&)>>();
  homeActions.refresh=[homeFeed,roleSelector]{homeFeed->refresh();if(roleSelector&&roleSelector->refreshNetworkIndex)roleSelector->refreshNetworkIndex();};
  homeActions.mode=[homeFeed](auto mode){QSettings().setValue("home/mode",int(mode));homeFeed->schedule();};
- homeActions.open=[major,tabs,miningPage,networkWork,inspectWallet,account,homeFeed,social=QPointer(social)](const QString& where,const QString& id){
+ homeActions.open=[openNotice,major,tabs,miningPage,networkWork,inspectWallet,account,homeFeed,social=QPointer(social)](const QString& where,const QString& id){
   const auto walletPage=[inspectWallet,major](int page){
    major->setCurrentIndex(1);
    if(auto* pages=inspectWallet->findChild<QTabWidget*>("pgn-wallet-subtabs"))pages->setCurrentIndex(page);
@@ -2242,8 +2246,8 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   else if(where=="ticket"){major->setCurrentIndex(0);if(networkWork)tabs->setCurrentWidget(networkWork);}
   else if(where=="miners"){major->setCurrentIndex(2);if(social)social->selectSection(pgn::social::Section::Miners);}
   else if(where=="notice"){
-   const QUrl url(id,QUrl::StrictMode);
-   if(url.isValid()&&(url.scheme()=="https"||url.scheme()=="http"))QDesktopServices::openUrl(url);
+   const pgn::social::news::Link link{id.section(':',0,0),id.section(':',1)};
+   if(link.valid()&&*openNotice)(*openNotice)(link);
   }else if(where=="network"){
    walletPage(1);
    if(auto* pages=inspectWallet->findChild<QTabWidget*>("pgn-wallet-network-tabs"))pages->setCurrentIndex(1);
@@ -2578,6 +2582,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     if(link.kind!="page")pgn::ui::inspectWalletReference(inspectWallet,link.kind=="ticket"?"#"+link.value:link.value);
  };
  social->setNewsLinkOpener(openNewsLink);
+ *openNotice=openNewsLink;
  // Connection internals remain available to diagnostic inspection; the public
  // footer has a single stable row for network and component status.
  status->setParent(footer);status->hide();hardwareNotice->setParent(footer);hardwareNotice->hide();box->addWidget(footer);window.setCentralWidget(shell);
@@ -4071,7 +4076,10 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   homeFeed->warming=true;homeFeed->readLedger();
   home->warm([&startupWindow,&window,homeFeed,auditAnimation,networkWork]{
    homeFeed->warming=false;
-   startupWindow.finish();
+   // The waterline of the launch becomes the edge under the navigation (mockup C).
+   const auto* navigation=window.findChild<QWidget*>("horizonCoinNavigation");
+   startupWindow.finish(navigation&&navigation->isVisible()&&!window.isMinimized()?
+    QRect(navigation->mapToGlobal(QPoint(0,navigation->height()-1)),QSize(navigation->width(),1)):QRect{});
    // Keep the optional map and renderer off the interface startup path.
    QTimer::singleShot(0,&window,[auditAnimation,networkWork]{
     if(networkWork)networkWork->prepareStartupMap();

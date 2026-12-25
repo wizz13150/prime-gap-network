@@ -269,7 +269,7 @@ class NetworkIndexView final : public QWidget {
 public:
     std::function<QString(const QString&)> nodeName;
     static constexpr double Margin = 20;
-    static constexpr int RefreshWidth = 150;
+    static constexpr int RefreshWidth = 176;  // "Asking the nodes…" fits in it: the button keeps its place while it reads
     explicit NetworkIndexView(QWidget* parent) : QWidget(parent)
     {
         setObjectName("pgn-network-index-picture");
@@ -446,6 +446,13 @@ private:
     static QColor lampColor(int level) { return level == 0 ? teal() : level == 1 ? QColor("#ffb36b") : QColor("#5f8790"); }
     QRectF map() const { return {Margin, Header, width() - 2 * Margin - Side - Gap, height() - Header - Lamps - Gap - Margin}; }
 
+    static double widthOf(const QString& s, int px, int weight = QFont::Normal)
+    {
+        QFont font(QStringLiteral("Segoe UI"));
+        font.setPixelSize(px);
+        font.setWeight(QFont::Weight(weight));
+        return QFontMetricsF(font).horizontalAdvance(s);
+    }
     static void text(QPainter& p, const QRectF& r, const QString& s, int px, const QColor& color, int flags = Qt::AlignLeft | Qt::AlignVCenter, int weight = QFont::Normal)
     {
         QFont font(QStringLiteral("Segoe UI"));
@@ -533,7 +540,14 @@ private:
         const auto area = map();
         panel(p, area);
         text(p, {area.left() + 16, area.top() + 10, area.width() - 32, 20}, QStringLiteral("Full nodes and their connections"), 13, ink(), Qt::AlignLeft | Qt::AlignVCenter, QFont::DemiBold);
-        text(p, {area.left() + 246, area.top() + 10, area.width() - 262, 20}, QStringLiteral("Each segment is a connection, dots move at the pace of the exchanges"), 12, soft(), Qt::AlignRight | Qt::AlignVCenter);
+        // The rule of the picture keeps to what the title leaves, in the longest words that fit there whole.
+        const double from = area.left() + 16 + widthOf(QStringLiteral("Full nodes and their connections"), 13, QFont::DemiBold) + 24, room = area.right() - 16 - from;
+        for (const auto& rule : {QStringLiteral("Each segment is a connection, dots move at the pace of the exchanges"),
+                                 QStringLiteral("One segment, one connection \u00b7 dots are exchanges"), QStringLiteral("One segment, one connection")})
+            if (widthOf(rule, 12) <= room) {
+                text(p, {from, area.top() + 10, room, 20}, rule, 12, soft(), Qt::AlignRight | Qt::AlignVCenter);
+                break;
+            }
         const auto count = qMin<qsizetype>(picture_.nodes.size(), Most);
         if (!count) {
             text(p, area.adjusted(30, 40, -30, -40), picture_.live ? QStringLiteral("This full node does not list the others.") : QStringLiteral("No reading yet"), 14, soft(), Qt::AlignCenter | Qt::TextWordWrap);
@@ -633,6 +647,16 @@ private:
         return QStringLiteral("Light Miners %1 \u00b7 nodes %2").arg(light).arg(nodes);
     }
 
+    // The name its owner chose, alone: the end of the key follows only when two owners here carry the same one.
+    QString shownName(const QString& owner) const
+    {
+        const auto bare = [this](const QString& of) { return nodeName ? nodeName(of).section(QStringLiteral(" \u00b7 "), 0, 0) : QString{}; };
+        const auto name = bare(owner);
+        if (name.isEmpty()) return name;
+        for (const auto& other : picture_.nodes) if (other.owner != owner && bare(other.owner) == name) return name + QStringLiteral(" \u2026") + owner.right(4);
+        return name;
+    }
+
     // One segment of the ring is one connection the node can hold.
     void drawNode(QPainter& p, const NetworkIndexNode& node, const QPointF& at, double radius, bool above, double nameWidth, const NetworkIndexNode* past = nullptr, double moves = 1)
     {
@@ -660,7 +684,7 @@ private:
              radius > 30 ? 21 : 15, faded ? soft() : ink(), Qt::AlignCenter, QFont::DemiBold);
         if (node.used >= 0)
             text(p, {at.x() - radius, at.y() + radius * .1, 2 * radius, radius * .45}, QStringLiteral("connected"), radius >= 39 ? 11 : radius > 30 ? 10 : 8, soft(), Qt::AlignCenter);
-        const auto known = nodeName ? nodeName(node.owner) : QString{};
+        const auto known = shownName(node.owner);
         const auto name = node.own ? QStringLiteral("Your node") : known.isEmpty() ? QStringLiteral("Node …%1").arg(node.owner.right(6)) : known;
         const double under = above ? at.y() - radius - 56 : at.y() + radius + 8;
         text(p, {at.x() - nameWidth / 2, under, nameWidth, 17}, name, 13, node.own ? QColor("#fff1b8") : ink(), Qt::AlignCenter, QFont::DemiBold);
@@ -744,6 +768,8 @@ public:
     {
         setObjectName("pgn-network-index-details");
         setWindowTitle(QStringLiteral("Network"));
+        // One ground for the picture and for the choice below it.
+        setStyleSheet(QStringLiteral("QDialog#pgn-network-index-details,QDialog#pgn-network-index-details QWidget#pgn-light-miner-limit{background:#020f15;}"));
         auto* box = new QVBoxLayout(this);
         box->setContentsMargins(0, 0, 0, 0);
         view_ = new NetworkIndexView(this);

@@ -193,7 +193,9 @@ public:
   painter->setClipRect(cell.rect,Qt::IntersectClip);
   painter->setFont(cell.font);
   painter->setPen(BackupWarningColor);
-  painter->drawText(bounds,cell.displayAlignment,text);
+  // The style draws its own text one focus margin inside that rectangle: the same here, or the word moves when chosen.
+  const int inset=style->pixelMetric(QStyle::PM_FocusFrameHMargin,&option,option.widget)+1;
+  painter->drawText(bounds.adjusted(inset,0,-inset,0),cell.displayAlignment,text);
   painter->restore();
  }
 };
@@ -357,11 +359,14 @@ WalletManagementPanel::WalletManagementPanel(pgn::wallet::WalletManager* manager
    "QToolButton:disabled{color:#6f9296;border-color:#17434d;}"
    "QWidget#pgn-wallet-detail{background:#0a2830;border:1px solid #17434d;border-radius:8px;}"
    "QTableWidget#pgn-wallet-selector:focus{border-color:#3a8b8b;}"
-   "QPushButton#pgn-wallet-remove{border:0;color:#9fc4c4;padding:0 6px;}"
-   "QPushButton#pgn-wallet-remove:hover{color:#e8fffb;background:#10353e;}"
+   "QPushButton#pgn-wallet-remove{border:0;background:transparent;color:#9fc4c4;font-weight:400;padding:0;text-align:left;}"
+   "QPushButton#pgn-wallet-manage-back-up[pgn_attention=\"true\"]:enabled{border-color:#ffad4a;color:#ffcf8f;}"
+   "QPushButton#pgn-wallet-remove:hover{color:#e8fffb;text-decoration:underline;}"
    "QPushButton#pgn-wallet-remove:disabled{color:#6f9296;}"
    "QWidget#pgn-wallet-management-core{border:1px solid #17434d;border-radius:8px;}"
-   "QToolButton#pgn-wallet-open{padding-right:20px;}"
+   "QToolButton#pgn-wallet-open{padding-right:28px;}"
+   "QToolButton#pgn-wallet-open::menu-indicator{image:url(:/frontier/chevron-down.svg);width:11px;height:7px;"
+   "subcontrol-origin:padding;subcontrol-position:right center;right:10px;}"
    "QToolButton#pgn-wallet-core-disclosure{padding:0 10px;}"));
  auto* outer=new QVBoxLayout(this);
  outer->setContentsMargins(0,0,0,4);
@@ -437,7 +442,7 @@ WalletManagementPanel::WalletManagementPanel(pgn::wallet::WalletManager* manager
  detail_=new QWidget;
  detail_->setObjectName("pgn-wallet-detail");
  detail_->setAttribute(Qt::WA_StyledBackground);
- detail_->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Maximum);
+ detail_->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Preferred);
  auto* detailBox=new QVBoxLayout(detail_);
  detailBox->setContentsMargins(14,12,14,12);
  detailBox->setSpacing(9);
@@ -459,9 +464,7 @@ WalletManagementPanel::WalletManagementPanel(pgn::wallet::WalletManager* manager
  auto* detailActions=new QHBoxLayout;
  detailBackup_=textLabel("pgn-wallet-detail-backup");
  detailBackup_->setWordWrap(false);
- for(auto* action:{load_,select_,backup_})detailActions->addWidget(action);
- detailActions->addWidget(detailBackup_);
- detailActions->addWidget(close_);
+ for(auto* action:{load_,select_,backup_,close_})detailActions->addWidget(action);
  detailActions->addStretch();
  detailBox->addLayout(detailActions);
  detailBox->addWidget(closeReason_);
@@ -480,17 +483,18 @@ WalletManagementPanel::WalletManagementPanel(pgn::wallet::WalletManager* manager
  detailAsOf_->setStyleSheet(WalletCaptionStyle());
  figures->addWidget(detailAsOf_);
  detailAvailable_=textLabel("pgn-wallet-detail-available");
- detailAvailable_->setStyleSheet("font:600 30px 'Cascadia Mono','Consolas',monospace;color:#e8fffb;");
  detailAvailable_->setTextInteractionFlags(Qt::TextSelectableByMouse|Qt::TextSelectableByKeyboard);
  figures->addWidget(detailAvailable_);
  detailImmature_=textLabel("pgn-wallet-detail-immature");
  figures->addWidget(detailImmature_);
+ figures->addSpacing(10);
  auto* historyTitle=textLabel();
  historyTitle->setText("Balance history");
  historyTitle->setStyleSheet(WalletCaptionStyle());
  figures->addWidget(historyTitle);
  balanceChart_=new WalletBalanceChart(detail_);
  figures->addWidget(balanceChart_);
+ figures->addSpacing(10);
  auto* activityTitle=textLabel();
  activityTitle->setText("Recent activity");
  activityTitle->setStyleSheet(WalletCaptionStyle());
@@ -550,15 +554,16 @@ WalletManagementPanel::WalletManagementPanel(pgn::wallet::WalletManager* manager
  detailKind_=detailField("pgn-wallet-detail-kind","Kind");
  detailFolder_=detailField("pgn-wallet-detail-folder","Folder");
  detailUsage_=detailField("pgn-wallet-service-binding","In use");
+ details->addRow("Last backup",detailBackup_);
  detailBody_->addLayout(details,1);
  remove_=new QPushButton("Remove from this list");
  remove_->setObjectName("pgn-wallet-remove");
  removeReason_=textLabel("pgn-wallet-remove-reason");
- auto* removeRow=new QHBoxLayout;
- removeRow->addWidget(remove_,0,Qt::AlignTop);
- removeRow->addWidget(removeReason_,1);
- detailBox->addLayout(removeRow);
- walletLayout_->addWidget(detail_,0,Qt::AlignTop);
+ // Beside the list the sheet is as tall as it, and what leaves the list stays at its foot.
+ detailBox->addStretch(1);
+ detailBox->addWidget(remove_,0,Qt::AlignLeft);
+ detailBox->addWidget(removeReason_);
+ walletLayout_->addWidget(detail_);
 
  coreDisclosure_=new QToolButton;
  coreDisclosure_->setObjectName("pgn-wallet-core-disclosure");
@@ -850,12 +855,11 @@ void WalletManagementPanel::refresh(){
   }
  }
  const bool catalogueIncomplete=!manager_->ready()||manager_->readingList();
- openBalance_->setText(QStringLiteral("%1 · %2")
-  .arg((catalogueIncomplete||total.incomplete)&&total.observed?QStringLiteral("Open wallets (known)"):QStringLiteral("Open wallets"),
-       total.display(testnet)));
- openUnavailable_->setText(QStringLiteral("%1 · %2")
-  .arg((catalogueIncomplete||unavailable.incomplete)&&unavailable.observed?QStringLiteral("Not yet spendable (known)"):QStringLiteral("Not yet spendable"),
-       unavailable.display(testnet)));
+ openBalance_->setText(QStringLiteral("Open wallets · %1").arg(total.display(testnet)));
+ // A sum that misses a wallet says so once, in words.
+ const bool partial=(catalogueIncomplete||total.incomplete||unavailable.incomplete)&&total.observed;
+ openUnavailable_->setText(QStringLiteral("Not yet spendable · %1").arg(unavailable.display(testnet))+
+  (partial?QStringLiteral("  ·  a wallet is not read yet"):QString{}));
  const auto numericFont=amountFont(13);
  auto* balanceHeader=wallets_->horizontalHeaderItem(2);
  balanceHeader->setText(QStringLiteral("Balance (%1)").arg(QString::fromLatin1(wallet::currencyTicker(testnet))));
@@ -920,7 +924,7 @@ void WalletManagementPanel::refresh(){
      item->setToolTip(key==mainKey?"Main wallet":"Set as main");
     }else if(column==1)item->setData(Qt::UserRole,name);
     else if(column==2){
-     item->setFont(numericFont);
+     item->setFont(amount?numericFont:QFont{});
      item->setTextAlignment(Qt::AlignRight|Qt::AlignVCenter);
      item->setForeground(QColor(historical?"#9fc4c4":"#e8fffb"));
      const auto readAt=dateSeconds(row.value("balanceAsOf"));
@@ -1032,11 +1036,15 @@ void WalletManagementPanel::updateWalletActions(){
  detailAsOf_->setText(historical?(asOf>0?QStringLiteral("As of %1").arg(localDateText(asOf)):
                                               QStringLiteral("Last known available balance")):
                                               QStringLiteral("Available balance"));
- detailAvailable_->setText(walletAmount(atomicAmount(row,historical?"lastKnownAvailableAtoms":"available"),testnet));
+ const auto availableAtoms=atomicAmount(row,historical?"lastKnownAvailableAtoms":"available");
+ detailAvailable_->setText(availableAtoms?walletAmount(availableAtoms,testnet):QStringLiteral("Not read yet"));
+ detailAvailable_->setStyleSheet(availableAtoms?QStringLiteral("font:600 24px 'Segoe UI';color:#e8fffb;")
+                                               :QStringLiteral("font:16px 'Segoe UI';color:#9fc4c4;"));
  const auto immature=atomicAmount(row,historical?"lastKnownImmatureAtoms":"immature");
  const auto pending=atomicAmount(row,historical?"lastKnownPendingAtoms":"pending");
  detailImmature_->setText(QStringLiteral("Immature %1  ·  Pending %2")
                          .arg(walletAmount(immature,testnet),walletAmount(pending,testnet)));
+ detailImmature_->setVisible(immature||pending);
  balanceChart_->showHistory(row.value("balanceHistory").toArray());
  const auto activity=row.value("transactions").toArray();
  noActivity_->setVisible(activity.isEmpty());
@@ -1085,10 +1093,17 @@ void WalletManagementPanel::updateWalletActions(){
  closeReason_->setVisible(!closeReason.isEmpty());
  close_->setToolTip(plainTip(closeReason));
  removeReason_->setText(removeReason);
- removeReason_->setVisible(!removeReason.isEmpty());
+ // The Mining wallet never leaves the list: nothing to offer there.
+ remove_->setVisible(!mining);
+ removeReason_->setVisible(!mining&&!removeReason.isEmpty());
  remove_->setToolTip(plainTip(removeReason));
  backup_->setVisible(!mining&&bool(onBackup));
  backup_->setEnabled(known&&available&&loaded);
+ // The key that ends the warning wears its colour.
+ if(const bool attention=backupNeedsAttention(row);backup_->property("pgn_attention").toBool()!=attention){
+  backup_->setProperty("pgn_attention",attention);
+  backup_->style()->unpolish(backup_);backup_->style()->polish(backup_);
+ }
  backup_->setToolTip(loaded?"Save a copy of this wallet to a file.":"Open this wallet first: PGN Core writes the copy itself.");
 }
 

@@ -3,6 +3,7 @@
 #include "ui/home_ledger.h"
 #include "ui/home_state.h"
 #include "ui/merit_palette.h"
+#include "social/social_news.h"
 #include "wallet/exact_rpc_money.h"
 
 #include <QDynamicPropertyChangeEvent>
@@ -92,7 +93,21 @@ public:
 
     QString blockHash(int height) const { return ask ? ui::HomeLedger::blockHash(ask().file, height) : QString{}; }
 
-    void setNotice(QJsonObject notice) { notice_ = std::move(notice); schedule(); }
+    void setNews(const QVector<social::news::Row>& live)
+    {
+        QJsonArray all;
+        for (const auto& row : live) {
+            const auto& link = row.content.link;
+            all.append(QJsonObject{{"text", row.content.text}, {"source", QStringLiteral("PGN team")}, {"time", row.content.start / 1000},
+                {"link", link.kind.isEmpty() ? QString{} : link.kind + u':' + link.value}, {"linkLabel", link.label()}});
+        }
+        notice_ = all.isEmpty() ? QJsonObject{} : all.at(0).toObject();
+        if (all.size() > 1) {
+            all.removeFirst();
+            notice_.insert("others", all);
+        }
+        schedule();
+    }
 
     void head(const QString& hash, qint64 height, const QDateTime& time, std::optional<qint64> peers, const QString& sync)
     {

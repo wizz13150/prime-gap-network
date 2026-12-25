@@ -1748,7 +1748,7 @@ public:
         if(blockPager_){const int tip=value.value("height").toInt(-1);const int pages=tip<0?1:std::max(1,(tip+BlockPageRows)/BlockPageRows);
             const int current=tip<0||rows.isEmpty()?0:std::clamp((tip-pageTop_+BlockPageRows-1)/BlockPageRows,0,pages-1);
             blockPager_->setPages(current,pages,tip>=0);blockPageTotal_->setText(tip<0?QString{}:pages==1?QStringLiteral("1 page"):explorerNumber(pages)+" pages");}
-        summary_->setText("Gold closes a mining epoch. Coordination records carry tickets and audits.");if(selectedTransaction_.isEmpty()&&!detailBusy_)say("Verified chain snapshot · "+value.value("observed_utc").toString());
+        summary_->setText("Gold closes a mining epoch. Coordination records carry tickets and audits.");if(selectedTransaction_.isEmpty()&&!detailBusy_)say("Verified chain snapshot · "+localDateText(QDateTime::fromString(value.value("observed_utc").toString(),Qt::ISODateWithMs).toSecsSinceEpoch(),true));
         if(kept){noteSeen();presentWork();return;}keepSoon();
         const auto top=rows.isEmpty()?QJsonObject{}:rows.first().toObject();const auto topHash=top.value("hash").toString();
         const bool reading=catchUp_.observe(top.value("height").toInteger(-1),top.value("time").toInteger(),ms(),today());behind_=behind_||reading;

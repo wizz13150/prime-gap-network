@@ -994,7 +994,7 @@ function inspector(key){
   case 'target':return ['Network','Difficulty '+difficulty(),table([['Merit a Gold must reach',difficulty()],['Chain height',fmt(D.height)]])+'<p>The chain sets it so that Golds keep their pace.</p>'+visit('ticket','Open Network work')];
   case 'extra':return ['Full node','Extra corpus',kv('On this computer',safe(D.node.extra||'Not available'))+'<p>Full nodes will be able to keep the detailed gaps of every audited ticket and share them. It is not part of this version.</p>'];
   case 'verified':case 'checks':case 'light':case 'peers':return ['Full node · '+(D.node.chain||'PGN'),D.node.sync||'This node',table([['Chain height',fmt(D.height)],['Blocks verified · '+scope(),fmt(d.blocks)],['Audit proofs checked · '+scope(),fmt(d.proofs)],['Peers now',fmt(D.node.peers)],['Light Miners served',fmt(D.node.light)]])+visit('network','Open Peers')];
-  case 'announcement':return ['Announcement',safe(D.notice?.source||'PGN team'),`<p>${safe(D.notice?.text)}</p>`+(D.notice?.link?visit('notice',safe(D.notice.linkLabel||'Open the link'),D.notice.link):'')];
+  case 'announcement':return ['Announcement',safe(D.notice?.source||'PGN team'),(D.notice?[D.notice,...(D.notice.others||[])]:[]).map(n=>`<p>${safe(n.text)}</p>`+(n.link?visit('notice',safe(n.linkLabel||'Open'),n.link):'')).join('')];
   default:return ['Home','Home','<p>Select a figure to see what it is made of.</p>'];
  }
 }

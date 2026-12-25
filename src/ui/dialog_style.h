@@ -39,9 +39,11 @@ inline QString dialogStyle()
         "QLabel[horizonDialogText=\"section\"]{color:%3;font-size:12px;font-weight:600;}"
         "QFrame[horizonDialogPanel=\"true\"]{background:%4;border:1px solid %5;border-radius:8px;}"
         "QScrollArea{background:%1;border:0;}"
+        // The main window asks for small machine letters on its keys and tables: a dialog names its own letters each time.
+        "QAbstractItemView,QHeaderView::section,QTabBar::tab{font-family:'Segoe UI';font-size:13px;font-weight:400;}"
         "QAbstractItemView{background:%4;color:%2;border:1px solid %5;border-radius:8px;"
         " selection-background-color:%6;selection-color:%2;}"
-        "QLineEdit,QComboBox,QTextEdit,QPlainTextEdit{background:%4;color:%2;border:1px solid %5;"
+        "QLineEdit,QComboBox,QTextEdit,QPlainTextEdit{font-family:'Segoe UI';font-size:13px;font-weight:400;background:%4;color:%2;border:1px solid %5;"
         " border-radius:6px;padding:4px 8px;selection-background-color:%6;selection-color:%2;}"
         "QTabWidget::pane{border:0;border-top:1px solid %5;}"
         "QTabBar::tab{color:%3;padding:6px 14px;border:1px solid transparent;"
@@ -51,7 +53,7 @@ inline QString dialogStyle()
         "QScrollBar:vertical{background:%1;width:10px;margin:0;}"
         "QScrollBar::handle:vertical{background:%8;border-radius:4px;min-height:20px;}"
         "QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{height:0;}"
-        "QPushButton{font-weight:600;min-height:26px;max-height:28px;padding:0 12px;color:%2;background:transparent;"
+        "QPushButton{font-family:'Segoe UI';font-size:13px;font-weight:600;min-height:26px;max-height:28px;padding:0 12px;color:%2;background:transparent;"
         " border:1px solid %8;border-radius:6px;}"
         "QPushButton:hover{background:%9;border-color:%7;}"
         "QPushButton:pressed{background:%6;}"
@@ -104,6 +106,7 @@ inline void dressQuestion(QWidget* window)
         for (auto* each : buttons->buttons()) {
             auto* button = qobject_cast<QPushButton*>(each);
             if (!button || button->property("horizonDialogButton").isValid()) continue;
+            button->setIcon({});  // the word says it
             const auto role = buttons->buttonRole(each);
             const bool goes = role == QDialogButtonBox::AcceptRole || role == QDialogButtonBox::YesRole;
             dressDialogButton(button, role == QDialogButtonBox::DestructiveRole ? DialogButton::Dangerous :

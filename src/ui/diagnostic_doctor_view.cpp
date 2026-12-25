@@ -2,6 +2,7 @@
 #include "ui/loading_outline.h"
 #include "ui/diagnostic_doctor_model.h"
 #include "ui/motion_paint.h"
+#include "ui/open_part.h"
 #include "ui/panel_style.h"
 
 #include <QDateTime>
@@ -276,15 +277,15 @@ public:
             head->setObjectName("pgn-doctor-group-head-" + groupKey(g));
             head->setCheckable(true);
             head->setToolButtonStyle(Qt::ToolButtonTextOnly);
-            auto* body = new QWidget;
+            auto* body = new openPart::Panel;  // an opened group stands out from the closed ones around it
             body->setObjectName("pgn-doctor-group-body-" + groupKey(g));
             auto* rows = new QVBoxLayout(body);
-            rows->setContentsMargins(0, 0, 0, 0);
+            rows->setContentsMargins(13, 10, 10, 12);
             rows->setSpacing(6);
             l->addWidget(head);
             l->addWidget(body);
             connect(head, &QToolButton::toggled, body, [this, g, body](bool open) {
-                body->setVisible(open);
+                body->setVisible(open && body->layout()->count() > 0);  // nothing to open before the first result
                 if (!painting) chosen.insert(g, open);
             });
             heads.insert(g, head);
@@ -346,7 +347,7 @@ public:
             // Open where something is not right, unless the reader chose otherwise.
             const bool open = chosen.contains(g) ? chosen.value(g) : trouble || all == 0;
             heads[g]->setChecked(open);
-            body->setVisible(open);
+            body->setVisible(open && all > 0);
         }
         painting = false;
         if (news) ring->fill();
