@@ -266,10 +266,8 @@ public:
                 gold.first=query.value(7).toBool();
                 gold.best=query.value(8).isNull()?-1:query.value(8).toDouble();
                 gold.recordsOnly=recordsOnly;
-                if(!recordsOnly){
-                    const auto number=query.value(5).toString();
-                    gold.rosettes=number.isEmpty()?QList<int>{1,0,0,0}:ticket(number).counts;
-                }
+                gold.ticket=query.value(5).toString();
+                if(!recordsOnly)gold.rosettes=gold.ticket.isEmpty()?QList<int>{1,0,0,0}:ticket(gold.ticket).counts;
                 out.append(std::move(gold));
             }
             return query.completed();

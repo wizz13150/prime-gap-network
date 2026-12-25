@@ -15,40 +15,24 @@ inline QString meritPeriodLabel(Window window){
     return windowLabel(window).section('(',0,0).trimmed();
 }
 
+// One Gold that took the record of its period, and the merit it had to beat; below zero for the first of the period.
+struct MeritStep { ChainGold gold;double before{-1}; };
 struct MeritPeriod {
     Window window{};
     qint64 start{};
     std::optional<qint64> end;
     std::optional<ChainGold> holder,previous;
-    QVector<ChainCard> cards;
+    QVector<MeritStep> steps;    // oldest first, ends with the holder
+    QVector<ChainGold> others;   // the Golds of a short period that took no record
 };
 
 inline bool knownMerit(const ChainGold& gold){
     return gold.height>0&&gold.time>0&&!gold.block.isEmpty()&&!gold.owner.isEmpty()&&std::isfinite(gold.merit)&&gold.merit>=0;
 }
 
-inline ChainCard meritRecord(const ChainGold& gold,double beaten,Window window,
-                            const QHash<QString,QPair<QString,QString>>& names){
-    const auto named=names.value(gold.owner);
-    ChainCard card;
-    card.kind=ChainCard::Kind::MeritRecord;
-    card.id=QString("card:merit:%1:%2").arg(int(window)).arg(gold.block);
-    card.title=QString("Merit record · %1").arg(meritPeriodLabel(window));
-    card.minerId=gold.owner;
-    card.minerName=named.second;
-    card.time=QDateTime::fromSecsSinceEpoch(gold.time,QTimeZone::utc());
-    card.lastActivityHeight=gold.height;
-    card.gap=gold.gap;
-    card.merit=qRound64(gold.merit*100);
-    card.beaten=qRound64(beaten*100);
-    card.text=QString("Reached merit %1 · was %2 · block %3").arg(gold.merit,0,'f',2).arg(beaten,0,'f',2).arg(gold.height);
-    return card;
-}
-
 // The input is one canonical read. Short periods get every Gold in their window;
 // the bounded all-time stream carries the canonical merit that preceded each row.
-inline std::array<MeritPeriod,3> meritPeriods(const QVector<ChainGold>& golds,qint64 now,
-                                             const QHash<QString,QPair<QString,QString>>& names={}){
+inline std::array<MeritPeriod,3> meritPeriods(const QVector<ChainGold>& golds,qint64 now){
     std::array<MeritPeriod,3> periods;
     for(size_t i=0;i<periods.size();++i){
         auto& period=periods[i];
@@ -63,12 +47,14 @@ inline std::array<MeritPeriod,3> meritPeriods(const QVector<ChainGold>& golds,qi
                 continue;
             }
             if(period.end&&gold.time>=*period.end)continue;
-            const double before=period.window==Window::AllTime&&gold.judged?gold.best:period.holder?period.holder->merit:-1;
-            if(before>=0&&std::isfinite(before)&&gold.merit>before)
-                period.cards.append(meritRecord(gold,before,period.window,names));
+            // The all-time read is bounded: the store says what each Gold it returned had to beat.
+            const bool whole=period.window==Window::AllTime;
+            const double before=whole&&gold.judged?(std::isfinite(gold.best)?gold.best:-1):period.holder?period.holder->merit:-1;
+            if(gold.merit>before)period.steps.append({gold,before});
+            else if(!whole)period.others.append(gold);
             if(!period.holder||gold.merit>period.holder->merit)period.holder=gold;
         }
-        if(period.cards.size()>MeritHistoryLimit)period.cards.remove(0,period.cards.size()-MeritHistoryLimit);
+        if(period.steps.size()>MeritHistoryLimit)period.steps.remove(0,period.steps.size()-MeritHistoryLimit);
     }
     return periods;
 }

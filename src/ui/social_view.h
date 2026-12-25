@@ -26,8 +26,8 @@ class QListWidget;class QTextBrowser;class QTableWidget;class QComboBox;class QS
 class QDialog;class QMenu;class QHBoxLayout;
 namespace pgn::ui {
 class SocialFaceBadge;
-class SocialMeritOverview;
 class SocialNewsWidget;
+class SocialMeritPage;
 class ForumThread;class RankedRangesTable;
 class SocialView final:public QWidget {
 public:
@@ -174,7 +174,7 @@ private:
     std::function<void(qint64,RankedRangeAnswer)> rankedRangeAsyncReader_;bool rangesBusy_{},rangesAgain_{},rangesAsked_{},rangesRead_{};
     void presentRankedRanges(const std::optional<QVector<social::RankedRange>>& found);
     std::optional<QVector<social::ChainGold>> chainGolds_;QVector<social::ChainCard> chainCardsFromChain_;
-    SocialMeritOverview* meritOverview_{};
+    SocialMeritPage* meritPage_{};
     QLabel* meritInterval_{};
     QWidget* chatComposer_{};
     std::array<social::MeritPeriod,3> meritPeriods_;

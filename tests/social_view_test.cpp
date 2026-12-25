@@ -4,6 +4,8 @@
 #include "ui/social_view.h"
 #include "social_news_checks.h"
 #include "ui/social_channel_delegate.h"
+#include "ui/social_merit_page.h"
+#include "ui/calm_motion.h"
 #include "ui/quadrigantium_rosette.h"
 #include "ui/render/horizon_workspace_style.h"
 #include "ui/render/horizon_primary_navigation.h"
@@ -154,7 +156,11 @@ static void checkMeritThreads(QApplication& app,const QString& path){
     auto* title=find<QLabel>(view,"pgn-social-global-channel");
     const auto activate=[&](QListWidgetItem* item){rail->setCurrentItem(item);rail->itemActivated(item);app.processEvents();};
     QVector<social::ChainGold> canonical{gold(1,30,-1),gold(2,31,30)};
+    auto* page=static_cast<ui::SocialMeritPage*>(find<QWidget>(view,"pgn-social-merit-page"));
+    activate(day);
+    check(!find<QAbstractScrollArea>(view,"pgn-social-merit-history")->isVisible(),"Unread blocks tell no history");
     view.setChainGolds(canonical);
+    check(!page->moving(),"The first reading of the blocks sets nothing in motion");
     check(day->data(ui::ChannelUnreadRole).toInt()==0,"First index read must not create unread records");
     activate(parent);
     check(overview->isVisible(),"Activating the parent shows the three holders");
@@ -162,12 +168,22 @@ static void checkMeritThreads(QApplication& app,const QString& path){
     find<QPushButton>(view,"pgn-social-merit-open-2")->click();
     check(rail->currentItem()==day&&title->text().endsWith("Today")&&!overview->isVisible(),"Parent button opens the Today thread");
     const auto* bounds=find<QLabel>(view,"pgn-social-merit-interval");
+    auto* history=find<QAbstractScrollArea>(view,"pgn-social-merit-history");
+    auto* messages=find<QListWidget>(view,"pgn-social-list-0");
+    check(history->isVisible()&&history->accessibleName().endsWith("2")&&!messages->isVisible(),"The thread tells its records on the page, not in the message list");
+    check(day->data(ui::ChannelRecordMeritRole).toDouble()==31,"The rail tells the best merit of the day");
     check(bounds->isVisible()&&!bounds->text().isEmpty(),"The day's UTC boundaries are visible in local time");
     check(rooms.size()==before,"A local thread must not issue another room read");
     canonical<<gold(3,32,31);
     view.setChainGolds(canonical);
     check(day->data(ui::ChannelUnreadRole).toInt()==0&&rail->item(2)->data(ui::ChannelUnreadRole).toInt()==1,
           "A fresh record is read in the open thread only");
+    check(page->moving()==!ui::calmMotion(),"A record that falls under the eyes of the reader is shown falling");
+    check(history->accessibleName().endsWith("3"),"A fallen record joins the history of the open thread");
+    auto* search=find<QLineEdit>(view,"pgn-social-search-0");
+    search->setText("32.00");app.processEvents();
+    check(history->accessibleName().endsWith("1"),"The search box filters the records");
+    search->clear();app.processEvents();
     canonical.removeLast();
     view.setChainGolds(canonical);
     check(rail->item(2)->data(ui::ChannelUnreadRole).toInt()==0,"A reorganisation clears orphan unread records");

@@ -1,5 +1,6 @@
 #pragma once
 #include "ui/social_dark.h"
+#include "ui/social_miner_profile_panel.h"
 #include <QPainter>
 #include <QPainterPath>
 #include <QStyledItemDelegate>
@@ -10,6 +11,7 @@ constexpr int ChannelNameRole=Qt::UserRole+71;
 constexpr int ChannelCategoryRole=Qt::UserRole+72;   // on the first channel of a group: its title, drawn above it
 constexpr int ChannelRecordWindowRole=Qt::UserRole+73;
 constexpr int ChannelRecordFoldRole=Qt::UserRole+74;
+constexpr int ChannelRecordMeritRole=Qt::UserRole+75;   // the best merit of a period, beside its name
 constexpr int ChannelCategoryHeight=38;
 inline QString SocialUnreadLabel(int unread){return unread>99?QStringLiteral("99+"):QString::number(unread);}
 // One channel in the rail: "#", its name, and how many messages wait there.
@@ -44,9 +46,13 @@ public:
         const bool child=index.data(ChannelRecordWindowRole).isValid();
         const auto fold=index.data(ChannelRecordFoldRole);
         if(child){
-            const int x=row.left()+17,y=row.center().y();
-            painter->drawLine(x,option.rect.top(),x,index.data(ChannelRecordWindowRole).toInt()==2?y:option.rect.bottom());
-            painter->drawLine(x,y,x+8,y);
+            // The branch of a thread: a stem, a round elbow, and a point that lights when a record waits there.
+            const qreal x=row.left()+14.5,y=row.center().y()+.5;
+            const QColor point=D::color(selected||unread>0?D::Accent:D::TextFaint);
+            painter->setBrush(Qt::NoBrush);painter->setPen(QPen(D::color(D::BorderStrong),1.4));
+            QPainterPath branch(QPointF(x,option.rect.top()-1));branch.lineTo(x,y-7);branch.quadTo(x,y,x+7,y);branch.lineTo(x+11,y);
+            if(index.data(ChannelRecordWindowRole).toInt()<2){branch.moveTo(x,y-7);branch.lineTo(x,option.rect.bottom()+1);}
+            painter->drawPath(branch);painter->setPen(Qt::NoPen);painter->setBrush(point);painter->drawEllipse(QPointF(x+15,y),2.6,2.6);
         }else if(fold.isValid()){
             const QPoint center(row.left()+14,row.center().y());
             QPolygon chevron;
@@ -56,9 +62,13 @@ public:
         }else painter->drawText(QRect(row.left()+9,row.top(),16,row.height()),Qt::AlignVCenter|Qt::AlignLeft,"#");
         QFont small=option.font;small.setPixelSize(11);small.setWeight(QFont::Bold);const QFontMetrics smallMetrics(small);
         const QRect badge=badgeRect(row,smallMetrics,unread);
-        const int right=badge.isValid()?badge.left()-6:row.right()-8;
+        int right=badge.isValid()?badge.left()-6:row.right()-8;
+        if(const auto best=index.data(ChannelRecordMeritRole);best.isValid()&&!badge.isValid()){
+            const auto hundredths=qRound64(best.toDouble()*100);const auto words=social::meritLabel(quint64(hundredths));
+            QFont figure=option.font;figure.setPixelSize(12);figure.setWeight(QFont::DemiBold);painter->setFont(figure);painter->setPen(meritInk(quint64(hundredths),hundredths>=4000));
+            const int wide=QFontMetrics(figure).horizontalAdvance(words);painter->drawText(QRect(right-wide,row.top(),wide,row.height()),Qt::AlignCenter,words);right-=wide+8;painter->setFont(font);}
         painter->setPen(D::color(selected||unread>0?D::Text:hover?D::TextSoft:D::TextMuted));
-        const int indent=child?32:27;
+        const int indent=child?38:27;
         const QRect nameRect(row.left()+indent,row.top(),qMax(0,right-row.left()-indent),row.height());
         painter->drawText(nameRect,Qt::AlignVCenter|Qt::AlignLeft,metrics.elidedText(index.data(ChannelNameRole).toString(),Qt::ElideRight,nameRect.width()));
         if(badge.isValid()){painter->setPen(Qt::NoPen);painter->setBrush(D::color(D::Accent));painter->drawRoundedRect(badge,9.5,9.5);
