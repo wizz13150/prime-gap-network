@@ -538,7 +538,7 @@ bool CoreRuntime::processAlive(){
   // then froze before it died, counts as served.
   const bool crashed=confirmedExit&&!stopping_&&!stopWanted_&&(served_||recovery_.starts()>0)&&faultEvidence_.crashed();
   ++identityGeneration_;pid_=0;processBirth_.clear();clock_.stop();connected_=served_=false;checking_=false;stopping_=stopWanted_=stopAccepted_=false;walletChecking_=walletReady_=false;
-  peerBootstraps_.clear();peersAhead_.reset();walletManager_->invalidate();
+  peerBootstraps_.clear();peersAhead_={};walletManager_->invalidate();
   const auto startupError=confirmedExit&&exitKindAllowed?readCapturedLog(startupErrorLog_,4096):std::nullopt;
   const bool dataDirectoryRefused=startupError&&coreRefusedDataDirectory(
       std::string_view(startupError->constData(),std::size_t(startupError->size())));

@@ -172,7 +172,10 @@ inline ChainObservation projectNativeSynchronization(ChainObservation value,cons
 // So the peers are asked. What a peer announces is only its word: more of them must be ahead than level with us.
 // One block ahead is the ordinary arrival of a block, or one that came between the two readings.
 // `peers`: null when Core did not answer. `ahead` keeps the last answer for that case; unset, nothing is claimed.
-inline ChainObservation projectPeerSynchronization(ChainObservation value,const QJsonArray* peers,std::optional<bool>& ahead){
+// Two blocks told together leave every peer ahead for the moment it takes to check them: a node that was level is said
+// to be reading only when the next answer says so too.
+struct PeersAhead{std::optional<bool> last;bool doubted{};};
+inline ChainObservation projectPeerSynchronization(ChainObservation value,const QJsonArray* peers,PeersAhead& ahead){
     if(peers){
         int before=0,level=0;
         for(const auto& entry:*peers){
@@ -181,10 +184,12 @@ inline ChainObservation projectPeerSynchronization(ChainObservation value,const 
             if(announced<0)continue; // this peer has announced no block yet
             ++(announced>value.height+1?before:level);
         }
-        ahead=before>level;
+        const bool now=before>level;
+        ahead.doubted=now&&ahead.last==false&&!ahead.doubted;
+        if(!ahead.doubted)ahead.last=now;
     }
-    if(!ahead)value.synchronizing.reset();
-    else if(*ahead||(value.headerHeight&&*value.headerHeight>value.height))value.synchronizing=true;
+    if(!ahead.last)value.synchronizing.reset();
+    else if(*ahead.last||(value.headerHeight&&*value.headerHeight>value.height))value.synchronizing=true;
     return value;
 }
 }
