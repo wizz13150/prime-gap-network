@@ -2,7 +2,7 @@
 
 #include <QDateTime>
 #include <QString>
-#include <QtTypes>
+#include <QtGlobal>
 #include <memory>
 #include <optional>
 #include <vector>
