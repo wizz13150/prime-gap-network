@@ -4,6 +4,7 @@
 #include "ui/render/horizon_primary_navigation.h"
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QEventLoop>
 #include <QMainWindow>
 #include <QPolygonF>
 #include <cmath>
@@ -58,12 +59,21 @@ int main(int argc,char** argv){
         if(!t.icon()){
             QCursor::setPos(400,400);for(int i=0;i<5;++i)t.watchPointer();
             require(!t.card()->isVisible(),"a pointer nobody reported on the icon opens nothing");
-            t.pointerOnIcon();require(t.card()->isVisible(),"the pointer on the icon opens the card");
+            // A pointer that crosses the icon opens nothing; one that rests there half a second opens the card in a fade.
+            const auto wait=[](int ms){QEventLoop loop;QTimer::singleShot(ms,&loop,&QEventLoop::quit);loop.exec();};
+            const auto settle=[&]{t.card()->fade().finish();};
+            t.pointerOnIcon();require(!t.card()->isVisible(),"the card does not open at once");
+            wait(200);QCursor::setPos(5,5);t.watchPointer();QCursor::setPos(400,400);wait(450);
+            require(!t.card()->isVisible(),"a pointer that only passes opens nothing");
+            t.pointerOnIcon();wait(300);t.pointerOnIcon();require(!t.card()->isVisible(),"not before half a second");
+            wait(260);require(t.card()->isVisible()&&t.card()->fade().moving()&&t.card()->windowOpacity()<1,"half a second on the icon opens the card, in a fade");
+            settle();require(t.card()->isVisible()&&t.card()->windowOpacity()==1,"the fade ends on the whole card");
             QCursor::setPos(410,408);for(int i=0;i<9;++i)t.watchPointer();
             require(t.card()->isVisible(),"the card stays while the pointer rests on the icon");
             QCursor::setPos(t.card()->geometry().center());for(int i=0;i<9;++i)t.watchPointer();
             require(t.card()->isVisible(),"the card stays while the pointer is on it");
             QCursor::setPos(5,5);for(int i=0;i<3;++i)t.watchPointer();
+            require(t.card()->isVisible()&&!t.card()->shown(),"the card leaves in a fade");settle();
             require(!t.card()->isVisible(),"the card leaves with the pointer");
         }
     }
@@ -77,7 +87,7 @@ int main(int argc,char** argv){
         {"live",QJsonObject{}}};});
     require(tray.hideButton()&&tray.hideButton()->objectName()=="pgn-hide-to-tray","the hide button exists");
     tray.showCard(QRect(900,1040,24,24));
-    auto* card=tray.card();
+    auto* card=tray.card();card->fade().finish();
     require(card->isVisible()&&samples==1,"hovering shows the card with a fresh sample");
     const auto& s=card->state();
     require(s.status=="MINING"&&s.live,"a working miner reads MINING");
