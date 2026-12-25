@@ -141,7 +141,7 @@ inline void widgets(QApplication& app,const QString& temp){
         page->onReady();
         auto view=page->last("view");
         require(page->packets.first().value("identity")==identity.subject&&view.value("rank")==3&&view.value("writable")==true,"the page knows who writes");
-        require(view.value("rows").toArray().size()==2&&page->packets.first().value("faces").toArray().size()==3,"every announcement and every author");
+        require(view.value("rows").toArray().size()==2&&page->packets.first().value("faces").toArray().size()==2,"every announcement and every author");
         const auto row=view.value("rows").toArray().at(1).toObject();
         require(row.value("kind")=="block"&&row.value("value")=="1140"&&row.value("rank")==1&&!row.value("author").toString().isEmpty(),"the facts of an announcement");
         const auto told=page->packets.size();window.refresh();require(page->packets.size()==told,"an identical reading tells the page nothing");

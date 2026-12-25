@@ -36,6 +36,8 @@ void run(sqlite3* base, const QString& sql)
     if (sqlite3_exec(base, sql.toUtf8().constData(), nullptr, nullptr, &problem) != SQLITE_OK) throw std::runtime_error(problem);
 }
 
+QString coins(qint64 value) { return QString::number(value * pgn::wallet::AtomicUnitsPerCoin); }
+
 // Three blocks: one of yesterday, two of today. The tables are those of reward_store.h.
 void ledger(const QString& file, qint64 midnight, int blocks)
 {
@@ -65,9 +67,9 @@ void ledger(const QString& file, qint64 midnight, int blocks)
         const auto h = QString::number(height), time = QString::number(times[height - 1]);
         const auto owner = height == 2 ? other : me;
         insert("block", {{"height", h}, {"hash", "'" + QString(64, QChar('0' + height)) + "'"}, {"time", time}, {"target", QString::number(28 * 65536)}});
-        insert("award", {{"height", h}, {"time", time}, {"kind", "0"}, {"grp", "0"}, {"coin", "1700000000000"}, {"owner", "'" + owner + "'"},
+        insert("award", {{"height", h}, {"time", time}, {"kind", "0"}, {"grp", "0"}, {"coin", coins(17)}, {"owner", "'" + owner + "'"},
             {"gap", QString::number(1300 + height * 2)}, {"merit", QString::number(28 + height)}, {"ticket_number", "'" + h + "'"}, {"lower", "'101'"}});
-        insert("summary", {{"height", h}, {"owner", "'" + owner + "'"}, {"gap", QString::number(1300 + height * 2)}, {"merit", QString::number(28 + height)}, {"coin", "1800000000000"}});
+        insert("summary", {{"height", h}, {"owner", "'" + owner + "'"}, {"gap", QString::number(1300 + height * 2)}, {"merit", QString::number(28 + height)}, {"coin", coins(18)}});
         for (int i = 0; i < height; ++i) {
             const auto request = QString("'r%1-%2'").arg(height).arg(i);
             insert("report", {{"request", request}, {"ticket_request", "'t" + h + "-" + QString::number(i) + "'"}, {"height", h}, {"owner", "'" + owner + "'"}});
@@ -95,7 +97,7 @@ try {
     check(span(0).value("ranges") == 5 && span(1).value("ranges") == 1 && span(2).value("ranges") == 6, "tickets of each period");
     check(span(0).value("blocks") == 2 && span(2).value("blocks") == 3, "blocks of each period");
     check(span(0).value("mine") == 3 && span(2).value("mine") == 4, "the tickets of this person");
-    check(span(0).value("earned") == 1700000 && span(2).value("issued") == 5400000, "amounts in hundredths of a coin");
+    check(span(0).value("earned") == 1700 && span(2).value("issued") == 5400, "amounts in hundredths of a coin");
     check(span(0).value("miners") == 2 && span(1).value("miners") == 1, "miners of each period");
     check(reader.read(question) == chain, "an identical reading");
     check(HomeLedger::blockHash(file, 2) == QString(64, '2') && HomeLedger::blockHash(file, 9).isEmpty(), "the block of a height");
