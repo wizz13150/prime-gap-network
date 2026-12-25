@@ -111,8 +111,11 @@ int main(int argc, char** argv) {
         spin(30);
         need(g.submits == 1 && g.forbidden == 0, "no repeated work and no operation outside the gateway");
         age(root.path() + "/fresh.json");
-        name->ensure("Somebody"); spin(100);
-        need(g.submits == 1 && g.walletSignatures == 2, "an accepted name stays");
+        const auto first = packet.id; name->ensure("Somebody"); spin(100);
+        need(g.submits == 2 && g.walletSignatures == 4 && social::decodeNameLinkPacket(g.submitted, g.genesis, packet).isEmpty() &&
+             packet.previous == first, "another confirmed name follows the accepted one, signed by the same keys");
+        g.display = "Somebody"; for (int i = 0; i < 20; ++i) name->ensure("Somebody");
+        spin(30); need(g.submits == 2, "the new name is sent once");
     }
     for (const auto& [height, anchor] : {std::pair{0, 0}, std::pair{3, 0}, std::pair{6, 0}, std::pair{7, 1}}) {
         Gateway g; g.height = height;
@@ -135,7 +138,7 @@ int main(int argc, char** argv) {
         Gateway g;
         g.onLinkRead = [&g](int read) { if (read == 2) { g.state = "linked"; g.certificate = QString(64, 'c'); } };
         auto name = g.publisher(root.path() + "/taken.json"); name->ensure("Robert"); spin(100);
-        need(g.walletSignatures == 2 && g.linkReads == 2 && g.submits == 0, "the association is read again just before sending");
+        need(g.walletSignatures == 1 && g.linkReads == 2 && g.submits == 0, "the association is read again before the second signature");
     }
     for (const auto state : {"linked", "withdrawn", "conflict"}) {
         Gateway g; g.state = state;
@@ -183,7 +186,9 @@ int main(int argc, char** argv) {
         g.loseReply = false; g.state = "linked"; g.certificate = QString(64, 'c');
         age(path);
         auto name = g.publisher(path); name->ensure("Roberta"); spin(100);
-        need(g.submits == 1 && g.walletSignatures == 2, "an accepted name is not replaced");
+        social::NameLinkPacket packet;
+        need(g.submits == 2 && g.walletSignatures == 4 && social::decodeNameLinkPacket(g.submitted, g.genesis, packet).isEmpty() &&
+             packet.previous == QString(64, 'c'), "another name follows the accepted one, never beside it");
     }
     {
         Gateway g; g.loseReply = true;
