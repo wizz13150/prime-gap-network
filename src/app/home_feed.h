@@ -111,7 +111,7 @@ public:
         QJsonArray all;
         for (const auto& row : live) {
             const auto& link = row.content.link;
-            all.append(QJsonObject{{"text", row.content.text}, {"source", row.name}, {"time", row.content.start / 1000},
+            all.append(QJsonObject{{"text", row.content.text}, {"time", row.content.start / 1000},
                 {"link", link.kind.isEmpty() ? QString{} : link.kind + u':' + link.value}, {"linkLabel", link.label()}});
         }
         notice_ = all.isEmpty() ? QJsonObject{} : all.at(0).toObject();

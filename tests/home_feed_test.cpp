@@ -142,13 +142,12 @@ try {
     using namespace pgn::social::news;
     const auto row = [&](const QString& text, Link link, qint64 start) {
         Row one;
-        one.name = "Nora";
         one.content = {text, std::move(link), start * 1000, (start + 86400) * 1000};
         return one;
     };
     feed.setNews({row("Beta 149 is ready.", {"page", "Updates"}, now), row("See ticket 812.", {"ticket", "812"}, now - 60)});
     auto notice = feed.packet(at).value("notice").toObject();
-    check(notice.value("source") == "Nora" && notice.value("text") == "Beta 149 is ready." && notice.value("link") == "page:Updates" && notice.value("linkLabel") == "Updates"
+    check(notice.value("text") == "Beta 149 is ready." && notice.value("link") == "page:Updates" && notice.value("linkLabel") == "Updates"
         && notice.value("time") == now && notice.value("others").toArray().at(0).toObject().value("link") == "ticket:812", "the live announcements");
     feed.setNews({});
     check(!feed.packet(at).contains("notice"), "the banner leaves with the last announcement");
