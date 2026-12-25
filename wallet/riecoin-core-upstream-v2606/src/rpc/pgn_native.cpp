@@ -668,8 +668,8 @@ RPCMethod getpgnscientifictemplate(){
         throw JSONRPCError(RPC_INVALID_PARAMETER,"Expected self-contained Gold audit proofs");
     }
   }
-  const auto rules = GoldChainRulesFor(manager.GetConsensus().hashGenesisBlock);
-  const bool needs_deposits = !request.params[4].isNull() && AutonomousAuditsActive(rules, tip.nHeight + 1);
+  const bool needs_deposits = !request.params[4].isNull() &&
+      AutonomousAuditsActive(GoldChainRulesFor(manager.GetConsensus().hashGenesisBlock), tip.nHeight + 1);
   if (needs_deposits != !request.params[14].isNull())
     throw JSONRPCError(RPC_INVALID_PARAMETER,"Deposit version does not match the claim height");
   if (needs_deposits) {
@@ -679,7 +679,7 @@ RPCMethod getpgnscientifictemplate(){
     uint64_t remaining = MAX_BLOCK_WEIGHT / WITNESS_SCALE_FACTOR;
     for (const auto& value : deposits.getValues()) {
       const auto script = ReadNativeGoldScript(value, std::min(remaining, budget.maximum_script_bytes));
-      if (!script || !compact_gold_audit::IsAutonomousDeposit(*script, PayableGapsKnown(rules, GetTime())))
+      if (!script || !compact_gold_audit::IsAutonomousDeposit(*script))
         throw JSONRPCError(RPC_INVALID_PARAMETER,"Expected a bounded A2 deposit script");
       remaining -= script->size();
       cb.vout.emplace_back(0, *script);
@@ -1506,13 +1506,10 @@ RPCMethod checkpgnreportdeposits()
             UniValue verdicts{UniValue::VARR};
             for (const auto& value : deposits.getValues()) {
                 const auto script = ReadNativeGoldScript(value, budget.maximum_script_bytes);
-                const auto deposit = script ? ReadAutonomousDeposit(CTxOut{0, *script}, wire,
-                    PayableGapsKnown(rules, GetTime())) : std::nullopt;
-                const auto* const report = deposit ? &deposit->report : nullptr;
+                const auto report = script ? ReadAutonomousDeposit(CTxOut{0, *script}, wire) : std::nullopt;
                 UniValue verdict{UniValue::VOBJ};
                 verdict.pushKV("assigned", report && VerifyAutonomousReportSignature(chain, *report, budget.signature) &&
-                    AutonomousReportAssigned(view, tip, history.archive, rules, *ranges.policy, budget, plans, *report) &&
-                    PayableGapsAdmitted(rules, ranges.policy->Definition(), *deposit));
+                    AutonomousReportAssigned(view, tip, history.archive, rules, *ranges.policy, budget, plans, *report));
                 verdict.pushKV("included", report && AutonomousTicketIncluded(view, chain, *report));
                 verdicts.push_back(std::move(verdict));
             }

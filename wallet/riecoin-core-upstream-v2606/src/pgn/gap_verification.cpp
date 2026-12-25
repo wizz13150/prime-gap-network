@@ -1,7 +1,6 @@
 #include "gap_verification.h"
 #include "fixed_modular.h"
 #include <array>
-#include <vector>
 
 namespace pgn::core {
 namespace {
@@ -20,41 +19,6 @@ bool strongProbablePrime(const Integer &number, const Integer &base,
       return false;
   }
   return false;
-}
-
-constexpr unsigned SieveBound{2000};
-constexpr auto sievePrimes = [] {
-  std::array<unsigned, 302> primes{}; // the odd primes below SieveBound
-  size_t count = 0;
-  for (unsigned n = 3; n < SieveBound; n += 2) {
-    bool prime = true;
-    for (size_t i = 0; prime && i < count; ++i)
-      prime = n % primes[i] != 0;
-    if (prime)
-      primes[count++] = n;
-  }
-  return primes;
-}();
-static_assert(sievePrimes.back() == 1999);
-
-// The numbers lower + 2, lower + 4, ... below lower + gap that no small prime
-// divides. lower is odd and above SieveBound: whatever is left out is composite.
-std::vector<std::uint64_t> sievedPositions(const Integer &lower,
-                                           std::uint64_t gap) {
-  std::vector<bool> divided(gap / 2);
-  for (const unsigned prime : sievePrimes) {
-    const unsigned rest = Integer(lower % prime).convert_to<unsigned>();
-    // The first i with lower + 2i = 0 modulo prime.
-    const unsigned first = rest ? prime - rest : 0;
-    for (std::uint64_t i = first % 2 ? (first + prime) / 2 : first / 2;
-         i < divided.size(); i += prime)
-      divided[i] = true;
-  }
-  std::vector<std::uint64_t> left;
-  for (std::uint64_t i = 1; i < divided.size(); ++i)
-    if (!divided[i])
-      left.push_back(2 * i);
-  return left;
 }
 } // namespace
 bool verifyStrongCompositeWitness(const Integer &number, const Integer &base) {
@@ -116,13 +80,6 @@ GapCheck verifyConsecutiveGap(const Integer &lower, const Integer &gap,
       deterministicPrimeBelowMr12Bound(upper) != PrimeVerdict::Prime)
     return {GapVerdict::Invalid, 0};
   const auto positions = (gap - 1).convert_to<std::uint64_t>();
-  if (lower > SieveBound) { // odd, both ends being primes: 0.4 ms instead of 1.2
-    for (const auto position : sievedPositions(lower, positions + 1))
-      if (deterministicPrimeBelowMr12Bound(lower + position) !=
-          PrimeVerdict::Composite)
-        return {GapVerdict::Invalid, position};
-    return {GapVerdict::Verified, positions};
-  }
   for (std::uint64_t index = 0; index < positions; ++index)
     if (deterministicPrimeBelowMr12Bound(lower + Integer(index) + 1) !=
         PrimeVerdict::Composite)

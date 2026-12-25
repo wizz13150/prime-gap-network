@@ -19,7 +19,6 @@ from gold_audit_proof import (CountCommitment, GoldReport, PARTITION_COUNT, TREE
                               _actor, _digest, _gold_audit_partitions, _leaf, _tree_parent,
                               verify_count_opening)
 from gold_chain_rules import open_audit_seed
-from payable_gaps import payable_gaps_leaf
 from pgn_retention_rule import DOMAIN_START, minimum_gap
 from ticket_intent import _id
 
@@ -114,15 +113,11 @@ def deposit(chain, request, samples):
 
 
 def _public_nodes(data):
-    """Tree layout shared by the M7 baseline and the M8 experiment. Whatever follows the points is the list of the
-    payable gaps (payable_gaps.py): it takes the first leaf after them."""
-    _require(type(data) is bytes and len(data) >= DEPOSIT_SIZE, "Incomplete deposit")
-    data, gaps = data[:DEPOSIT_SIZE], data[DEPOSIT_SIZE:]
+    """Tree layout shared by the M7 baseline and the M8 experiment."""
+    _require(type(data) is bytes and len(data) == DEPOSIT_SIZE, "Incomplete or oversized deposit")
     tree = [b""] * TREE_WIDTH
     tree.extend(data[i:i + 32] for i in range(0, len(data), 32))
     tree.extend([_digest(b"PGN/GOLD/AUDIT-PAD/1")] * (TREE_WIDTH - PARTITION_COUNT))
-    if gaps:
-        tree[TREE_WIDTH + PARTITION_COUNT] = payable_gaps_leaf(gaps)
     for i in range(TREE_WIDTH - 1, 0, -1):
         tree[i] = _tree_parent(tree[2 * i], tree[2 * i + 1])
     return tree

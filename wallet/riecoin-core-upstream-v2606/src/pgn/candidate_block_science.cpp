@@ -309,7 +309,6 @@ NativeBlockScienceCheck VerifyNativeCandidateBlockScience(const CCoinsView& view
     const auto rules = GoldChainRulesFor(chain);
     const bool autonomous = archive_free && parent.nHeight < std::numeric_limits<int32_t>::max() &&
         AutonomousAuditsActive(rules, parent.nHeight + 1);
-    const bool payable_gaps = PayableGapsKnown(rules, block.GetBlockTime());
     if (installs_successor && !ordinary_claim) return {NativeBlockScienceVerdict::ScienceRejected,{},{}};
     if (ordinary_claim) {
         const auto claim=ReadGoldClaim(coinbase,{budget.maximum_payload_bytes,1,budget.signature});
@@ -328,14 +327,12 @@ NativeBlockScienceCheck VerifyNativeCandidateBlockScience(const CCoinsView& view
             // tickets without Gold. Share the verified lane plans across the batch.
             GoldPlanCache plans;
             bool refused_by_rule{false};
-            const auto admitted = [&](const AutonomousDeposit& deposit) {
-                const auto& report = deposit.report;
+            const auto assigned = [&](const GoldClaim& report) {
                 if (rule_refuses(report)) {
                     refused_by_rule = true;
                     return false;
                 }
-                if (!AutonomousReportAssigned(view, parent, history, rules, *ranges.policy, budget, plans, report) ||
-                    !PayableGapsAdmitted(rules, ranges.policy->Definition(), deposit))
+                if (!AutonomousReportAssigned(view, parent, history, rules, *ranges.policy, budget, plans, report))
                     return false;
                 if (report.request != claim->request) {
                     const auto key = AutonomousTicketDepositKey(chain, report);
@@ -349,7 +346,7 @@ NativeBlockScienceCheck VerifyNativeCandidateBlockScience(const CCoinsView& view
                 return true;
             };
             const WireBudget wire{budget.maximum_payload_bytes, budget.maximum_coinbase_outputs, budget.signature};
-            if (!VerifyAutonomousDeposits(coinbase, chain, *claim, *batch, wire, payable_gaps, admitted))
+            if (!VerifyAutonomousDeposits(coinbase, chain, *claim, *batch, wire, assigned))
                 return {refused_by_rule ? NativeBlockScienceVerdict::RuleRefused :
                                           NativeBlockScienceVerdict::ScienceRejected,{},{}};
         }
@@ -373,7 +370,7 @@ NativeBlockScienceCheck VerifyNativeCandidateBlockScience(const CCoinsView& view
     } else {
         // A follow-up reuses the already included report. It opens no new batch.
         if (autonomous && (HasReportBatchRoot(coinbase) || std::ranges::any_of(coinbase.vout,
-                [&](const auto& output) { return IsAutonomousDeposit(output.scriptPubKey, payable_gaps); })))
+                [](const auto& output) { return IsAutonomousDeposit(output.scriptPubKey); })))
             return {NativeBlockScienceVerdict::ScienceRejected,{},{}};
         if (!detached_audits)
             detached_audits=ReadNativeAuditLedger(view,parent,history,budget.policy,budget.schedule,budget.signature);

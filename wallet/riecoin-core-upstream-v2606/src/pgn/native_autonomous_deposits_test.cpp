@@ -1,11 +1,10 @@
 // MIT. Canonical report inclusion with public BIP322 fixtures, offline.
-#include <pgn/native_autonomous_admission.h>
+#include <pgn/native_autonomous_deposits.h>
 #include <pgn/native_test_bip322.h>
 #include <consensus/consensus.h>
 #include <util/strencodings.h>
 #include <util/translation.h>
 
-#include <chrono>
 #include <iostream>
 
 extern const TranslateFn G_TRANSLATION_FUN = [](const char* text) { return std::string(text); };
@@ -60,14 +59,14 @@ struct Fixture {
         return Sign({chain, uint256{id}, anchor});
     }
 
-    GoldClaim Report(uint8_t index, const Hash& count_root = PublicRoot) const
+    GoldClaim Report(uint8_t index) const
     {
         GoldClaim report{};
         report.request.begin()[0] = index;
         report.request.begin()[31] = static_cast<uint8_t>(255 - index);
         report.range = index;
         report.owner = owner;
-        report.proof.count_root = count_root;
+        report.proof.count_root = PublicRoot;
         report.proof.scientific_root.fill(static_cast<uint8_t>(128 + index));
         report.proof.owner_signature = Signature(report, report.request);
         auto& lease = report.lease.emplace();
@@ -80,30 +79,27 @@ struct Fixture {
         return report;
     }
 
-    bool Check(const CMutableTransaction& candidate, bool payable_gaps = false) const
+    bool Check(const CMutableTransaction& candidate) const
     {
         const CTransaction coinbase{candidate};
         const auto winner = ReadGoldClaim(coinbase, Limits);
         const auto batch = ReadReportBatchRoot(coinbase);
         if (!winner || !batch || !VerifyReportCommitment(winner->proof,
                 {ToHash(chain), ToHash(winner->request)}, *batch, parent, owner, Limits.scripts, true)) return false;
-        return VerifyAutonomousDeposits(coinbase, chain, *winner, *batch, Limits, payable_gaps, [&](const AutonomousDeposit& deposit) {
-            const auto& report = deposit.report;
+        return VerifyAutonomousDeposits(coinbase, chain, *winner, *batch, Limits, [&](const GoldClaim& report) {
             return VerifyGoldSelfReservation(chain, WeeklyAuditGoldRules, report.request, report.range,
                                              report.owner, *report.lease, Limits.scripts);
         });
     }
 };
 
-CTxOut Deposit(const GoldClaim& report, const Points& points, const Bytes& gaps = {})
+CTxOut Deposit(const GoldClaim& report, const Points& points)
 {
     DataStream payload;
     payload << BuildGoldClaimScript(report, Limits).value();
     for (const auto& point : points) payload << point;
-    for (const uint8_t byte : gaps) payload << byte;
     const auto* begin = reinterpret_cast<const uint8_t*>(payload.data());
-    const auto tag = gaps.empty() ? AutonomousDepositTag : PayableGapsDepositTag;
-    return CTxOut{0, CScript{} << OP_RETURN << Bytes{tag.begin(), tag.end()}
+    return CTxOut{0, CScript{} << OP_RETURN << Bytes{AutonomousDepositTag.begin(), AutonomousDepositTag.end()}
                                << Bytes{begin, begin + payload.size()}};
 }
 
@@ -163,7 +159,7 @@ void CheckInclusion()
     wrong.back().fill(0xff);
     invalid = second;
     invalid.proof.count_root = Raw("28e845a6636a8d2e6f1091bb1fbc2cada8522aa01f608ca6406b459cef537d8f");
-    need(!ReadAutonomousDeposit(Deposit(invalid, wrong), Limits, false), "Invalid point accepted under its own root");
+    need(!ReadAutonomousDeposit(Deposit(invalid, wrong), Limits), "Invalid point accepted under its own root");
     invalid = second;
     invalid.lease->deadline++;
     changed.vout[3] = Deposit(invalid, f.points);
@@ -172,9 +168,9 @@ void CheckInclusion()
          AutonomousDepositBinding(invalid) != AutonomousDepositBinding(second), "Ticket binding lost its assignment");
     invalid = second;
     invalid.lease->epoch->ordinal++;
-    need(!ReadAutonomousDeposit(Deposit(invalid, f.points), Limits, false), "Different reservation ordinal accepted");
+    need(!ReadAutonomousDeposit(Deposit(invalid, f.points), Limits), "Different reservation ordinal accepted");
     invalid.lease->epoch.reset();
-    need(!ReadAutonomousDeposit(Deposit(invalid, f.points), Limits, false), "Missing self reservation epoch accepted");
+    need(!ReadAutonomousDeposit(Deposit(invalid, f.points), Limits), "Missing self reservation epoch accepted");
     auto large = second;
     large.proof.owner_signature.resize(AutonomousSignatureBytes);
     large.lease->signature.resize(750);
@@ -189,105 +185,6 @@ void CheckInclusion()
     changed.vout[4] = Deposit(third, f.points);
     need(!f.Check(changed), "A deposit must precede placement in the batch");
 }
-
-// The ten gaps paid on testnet ticket 11662 (block 879, 23 Dec 2026): offset of the lower prime, and gap.
-constexpr std::array<std::pair<uint64_t, unsigned>, 10> RealGaps{{
-    {50833558143907, 1184}, {114239601390109, 1220}, {115675212373071, 1306}, {161710821303153, 1146},
-    {166870217232693, 1216}, {168795945508041, 1188}, {171148507121971, 1152}, {189444739505863, 1218},
-    {198783864945463, 1148}, {211159033273893, 1158}}};
-// The same bytes, leaf and root as tests/test_payable_gaps.py.
-const auto RealWire = ParseHex("0aa3032d9c3b2e50021d32dc7ae66762024f5cf1bb34698d0271630f3c13933d0235910580c4976002c91c5fde849952"
-                               "023389f89da89b4002c71e678a4cac6102373ba8f9cab43e02255e2b4b0cc04302");
-const auto GapsRoot = Raw("a36d6d6aab9e8b7cf059eca70ac0a1e4aa67a76cca45556cf7776c46f3a3c15a");
-
-void CheckPayableGaps()
-{
-    const Integer start = Integer{150915250000ULL} * 1000000000ULL, width = 250000000000000ULL;
-    PayableGaps gaps;
-    for (const auto& [offset, gap] : RealGaps) gaps.push_back({offset, static_cast<uint16_t>(gap / 2)});
-    need(EncodePayableGaps(gaps) == RealWire, "The list differs from the one of the engine");
-    need(DecodePayableGaps(RealWire) == gaps, "The list is not read back");
-    need(PayableGapsLeaf(RealWire) == Raw("c2f360066bf4ddb838cf942edee0b6ddc9811c19566fbedd5a2c1006e6d6a85a"),
-         "The leaf differs from the one of the engine");
-    need(EncodePayableGaps({}) == Bytes{0} && DecodePayableGaps(Bytes{0})->empty(), "A ticket without a gap lost its list");
-    auto wire = RealWire;
-    wire.push_back(0);
-    need(!DecodePayableGaps(wire) && !DecodePayableGaps({}), "Wrong length accepted");
-    wire = RealWire;
-    std::swap_ranges(wire.begin() + 1, wire.begin() + 9, wire.begin() + 9);
-    need(!DecodePayableGaps(wire), "Unsorted list accepted");
-    wire = RealWire;
-    std::copy_n(wire.begin() + 1, 8, wire.begin() + 9);
-    need(!DecodePayableGaps(wire), "Repeated gap accepted");
-    wire = Bytes(1 + 101 * PayableGapBytes);
-    wire[0] = 101;
-    need(!DecodePayableGaps(wire) && !EncodePayableGaps(PayableGaps(101, {1, 1})), "Oversized list accepted");
-
-    const auto begin = std::chrono::steady_clock::now();
-    need(VerifyPayableGaps(gaps, start, width), "Ten real gaps were refused");
-    std::cout << "ten real gaps found again in " << std::chrono::duration<double, std::milli>(
-        std::chrono::steady_clock::now() - begin).count() << " ms\n";
-    need(!VerifyPayableGaps(gaps, start + 2, width), "Gaps of another place accepted");
-    need(!VerifyPayableGaps(gaps, start, Integer{211159033273893ULL}), "A gap past the end of its ticket accepted");
-    for (size_t i = 0; i < gaps.size(); ++i) {
-        for (const int by : {-1, 1}) {
-            auto wrong = gaps;
-            wrong[i].half += by;
-            need(!VerifyPayableGaps(wrong, start, width), "A gap between two numbers, one of them composite, accepted");
-        }
-        // Up to the prime after: both ends are primes, one more stands between them.
-        auto wrong = gaps;
-        const Integer lower = start + gaps[i].offset;
-        do ++wrong[i].half;
-        while (deterministicPrimeBelowMr12Bound(lower + 2 * wrong[i].half) != PrimeVerdict::Prime);
-        need(!VerifyPayableGaps(wrong, start, width), "A gap over a prime accepted");
-        const auto check = verifyConsecutiveGap(lower, 2 * wrong[i].half, 100000);
-        need(check.verdict == GapVerdict::Invalid && check.interior_positions_checked == 2 * gaps[i].half,
-             "The prime inside a false gap was not found where it is");
-    }
-    // The sieve and the plain search give one answer, on small numbers and on those of a ticket.
-    for (const Integer& from : {Integer{2}, Integer{1900}, start}) {
-        Integer lower = from;
-        while (deterministicPrimeBelowMr12Bound(lower) != PrimeVerdict::Prime) ++lower;
-        for (int seen = 0; seen < 200; ++seen) {
-            Integer upper = lower + 1;
-            while (deterministicPrimeBelowMr12Bound(upper) != PrimeVerdict::Prime) ++upper;
-            for (Integer gap = 1; gap <= upper - lower + 8; ++gap)
-                need((verifyConsecutiveGap(lower, gap, 100000).verdict == GapVerdict::Verified) == (lower + gap == upper),
-                     "The sieve and the plain search differ");
-            lower = upper;
-        }
-    }
-
-    const Fixture f;
-    auto report = f.Report(1, GapsRoot);
-    const auto deposit = Deposit(report, f.points, RealWire);
-    const auto read = ReadAutonomousDeposit(deposit, Limits, true);
-    need(read && read->gaps == gaps, "A signed list was refused");
-    need(!ReadAutonomousDeposit(deposit, Limits, false) && !IsAutonomousDeposit(deposit.scriptPubKey, false) &&
-         IsAutonomousDeposit(deposit.scriptPubKey, true), "Before the rule the new mark means nothing");
-    auto fewer = gaps;
-    fewer.pop_back();
-    need(!ReadAutonomousDeposit(Deposit(report, f.points, *EncodePayableGaps(fewer)), Limits, true),
-         "A list the owner did not sign accepted");
-    need(!ReadAutonomousDeposit(Deposit(report, f.points), Limits, true), "A signed list was dropped");
-    const auto old = ReadAutonomousDeposit(Deposit(f.Report(1), f.points), Limits, true);
-    need(old && !old->gaps, "A deposit from before the rule was refused");
-
-    RangePoolDefinition pool{start - width, width, 1000, 0, 0};
-    auto rules = ColourGoldRules;
-    need(rules.payable_gaps_from == 0 && !PayableGapsKnown(rules, 1798999999), "The rule is not switched off");
-    need(PayableGapsAdmitted(rules, pool, *old) && !PayableGapsAdmitted(rules, pool, *read), "A list without its rule");
-    rules.payable_gaps_from = ReservationIssued(report.lease->deadline, TwoHoursFrom551f12d3);
-    need(PayableGapsAdmitted(rules, pool, *read) && !PayableGapsAdmitted(rules, pool, *old), "The rule asks for the list");
-    ++rules.payable_gaps_from;
-    need(PayableGapsAdmitted(rules, pool, *old) && !PayableGapsAdmitted(rules, pool, *read), "Too early for the list");
-    --rules.payable_gaps_from;
-    pool.origin -= 2;
-    need(!PayableGapsAdmitted(rules, pool, *read), "Gaps outside their ticket admitted");
-    need(!PayableGapsKnown(rules, rules.payable_gaps_from - 7201) && PayableGapsKnown(rules, rules.payable_gaps_from - 7200),
-         "The mark is read two hours early");
-}
 } // namespace
 } // namespace pgn::core::compact_gold_audit
 
@@ -295,6 +192,5 @@ int main()
 {
     ECC_Context ecc;
     pgn::core::compact_gold_audit::CheckInclusion();
-    pgn::core::compact_gold_audit::CheckPayableGaps();
-    std::cout << "PASS: autonomous Gold and batch deposits, assignment, roots, canonical order and payable gaps.\n";
+    std::cout << "PASS: autonomous Gold and batch deposits, assignment, roots and canonical order.\n";
 }

@@ -15,7 +15,7 @@ from time import monotonic, sleep, time
 from types import SimpleNamespace
 
 from compact_audit_dialogue import AUDIT_SLOTS_PER_TICKET, MAX_PENDING_REPORTS
-from compact_audit_worker import GOLD_FLOOR, compact_report_path, read_state
+from compact_audit_worker import compact_report_path, read_state
 from early_gold_count_proof import EarlyGoldCountProof
 from gold_audit_dialogue import sign_report_release
 from gold_audit_proof import (CountCommitment, EarlyAuditScope, EarlyGoldAudit, GoldReport, MAX_GOLD_CLAIM_HEX, MAX_GOLD_SCRIPT_BYTES,
@@ -32,7 +32,6 @@ from light_work_client import (AHEAD_WORKERS, WorkConnectionError, WorkHeadChang
 from merit_policy import minimum_gap_ratio
 from ticket_start_target import ticket_target
 from native_ticket_job import prepare_native_ticket
-from payable_gaps import report_payable_gaps
 from pgn_session import atomic_bytes
 from report_commitment import (MAX_REPORT_BYTES, canonical_bytes, hash_text, seal_report, validate_computed_report,
                                verify_report_reveal)
@@ -113,7 +112,7 @@ class TicketTaken(WorkServiceUnavailable):
 
 
 def prepare_inclusion_report(rules, height, historical, *, curve, lease, scientific_root,
-                             completed_centiles, sign, parent=None, gaps=b""):
+                             completed_centiles, sign, parent=None):
     """Offline report boundary shared by Gold and ordinary self-reservations.
 
     Only the active format consumes the private science stream. The returned
@@ -122,8 +121,7 @@ def prepare_inclusion_report(rules, height, historical, *, curve, lease, scienti
     if not rules.autonomous_audits_active(height):
         return historical()
     from autonomous_audits import prepare_report
-    return prepare_report(curve, rules, height, lease, 0, scientific_root, completed_centiles, sign, parent=parent,
-                          gaps=gaps)
+    return prepare_report(curve, rules, height, lease, 0, scientific_root, completed_centiles, sign, parent=parent)
 
 
 def signed_ticket_hour(genesis, proof):
@@ -1743,7 +1741,6 @@ class LightTicketCycle:
                 submission = prepare_inclusion_report(
                     rules, placement_height, None, curve=self.autonomous_curve, lease=lease,
                     scientific_root=scientific_root, completed_centiles=samples(),
-                    gaps=report_payable_gaps(body["computed"], GOLD_FLOOR) if rules.payable_gaps_carried(lease.issued) else b"",
                     sign=lambda owner, message: self.sign(message))
                 from autonomous_deposit import Deposit
                 deposit = Deposit.read(self.client.genesis, submission.script, self.autonomous_curve,

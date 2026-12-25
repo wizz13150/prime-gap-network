@@ -106,18 +106,6 @@ class GoldChainRules:
         return (type(parent_median_time) is int and 0 < self.steady_target_from <= parent_median_time
                 and 0 < self.hourly_target_from <= parent_median_time)
 
-    # Core payable_gaps_from (Alex, 24 Dec 2026). 0: no rule. > 0: the report of a reservation issued at this unix time
-    # or later carries its payable gaps (payable_gaps.py), and every node finds them again.
-    payable_gaps_from: int = 0
-
-    def payable_gaps_carried(self, issued):
-        """Core PayableGapsCarried: the report of a reservation issued then carries them."""
-        return 0 < self.payable_gaps_from <= issued
-
-    def payable_gaps_known(self, block_time):
-        """Core PayableGapsKnown: a block of this header time may hold such reports. Before, their mark means nothing."""
-        return self.payable_gaps_from > 0 and type(block_time) is int and block_time >= self.payable_gaps_from - 7200
-
     # Core ticket_move_from / ticket_move_back / ticket_closed_first / ticket_closed_from (Robert and Alex, 23 Dec
     # 2026: back to 1.48e20 on the same chain). The ranges from ticket_move_from up lie ticket_move_back widths below
     # the genesis origin; those from ticket_closed_first to ticket_move_from - 1 take no ticket any more.
@@ -239,8 +227,6 @@ HOURLY_TENTHS_FROM_551F12D3 = 1797624000
 STEADY_TARGET_FROM_551F12D3 = 0
 # Core TimedPriorAnchorFrom551f12d3: the same height. 0: not delivered yet, nothing changes. The delivery sets both.
 TIMED_PRIOR_ANCHOR_FROM_551F12D3 = 967
-# Core PayableGapsFrom551f12d3: the same time. 0: not delivered yet, nothing changes. The delivery sets both.
-PAYABLE_GAPS_FROM_551F12D3 = 0
 # Core TicketMoveFrom551f12d3 and the three constants after it: the same values.
 TICKET_MOVE_FROM_551F12D3 = 5000
 TICKET_MOVE_BACK_551F12D3 = 8000
@@ -252,7 +238,6 @@ COLOUR_RULES = replace(AUTONOMOUS_AUDIT_RULES, claim_anchor_from=1, prior_anchor
                        hourly_tenths_from=HOURLY_TENTHS_FROM_551F12D3,
                        steady_target_from=STEADY_TARGET_FROM_551F12D3,
                        timed_prior_anchor_from=TIMED_PRIOR_ANCHOR_FROM_551F12D3,
-                       payable_gaps_from=PAYABLE_GAPS_FROM_551F12D3,
                        ticket_move_from=TICKET_MOVE_FROM_551F12D3, ticket_move_back=TICKET_MOVE_BACK_551F12D3,
                        ticket_closed_first=TICKET_CLOSED_FIRST_551F12D3,
                        ticket_closed_from=TICKET_CLOSED_FROM_551F12D3)

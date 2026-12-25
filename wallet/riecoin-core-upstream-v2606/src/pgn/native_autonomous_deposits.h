@@ -2,7 +2,6 @@
 #pragma once
 
 #include <pgn/native_compact_gold_claim.h>
-#include <pgn/payable_gaps.h>
 #include <pubkey.h>
 
 #include <algorithm>
@@ -17,9 +16,6 @@
 namespace pgn::core::compact_gold_audit {
 
 inline constexpr std::string_view AutonomousDepositTag{"PGN-A2-DEPOSIT-1"};
-// The same deposit followed by the payable gaps of the ticket (payable_gaps.h).
-inline constexpr std::string_view PayableGapsDepositTag{"PGN-A2-DEPOSIT-2"};
-static_assert(AutonomousDepositTag.size() == PayableGapsDepositTag.size());
 inline constexpr size_t AutonomousDepositBytes{PartitionCount * sizeof(Hash)};
 static_assert(PartitionCount == 100 && TreeWidth == 128 && AutonomousDepositBytes == 3200);
 
@@ -61,19 +57,12 @@ inline uint256 AutonomousDepositBinding(const GoldClaim& report)
             GoldClaimLeaseBinding(*report.lease)).GetHash();
 }
 
-// `payable_gaps`: PayableGapsKnown holds for the block. Otherwise the new mark means nothing, as before the rule.
-inline bool IsAutonomousDeposit(const CScript& script, bool payable_gaps)
+inline bool IsAutonomousDeposit(const CScript& script)
 {
     CScript::const_iterator cursor;
     opcodetype op;
-    return wire_detail::IsTag(script, cursor, op, AutonomousDepositTag) ||
-           (payable_gaps && wire_detail::IsTag(script, cursor, op, PayableGapsDepositTag));
+    return wire_detail::IsTag(script, cursor, op, AutonomousDepositTag);
 }
-
-struct AutonomousDeposit {
-    GoldClaim report;
-    std::optional<PayableGaps> gaps; // empty: a deposit from before the rule
-};
 
 // Both wire formats carry one assigned claim. Before using the common
 // minimal-push decoder, require a data push for the embedded payload.
@@ -107,15 +96,13 @@ inline bool VerifyAutonomousReportSignature(const uint256& chain, const GoldClai
 }
 
 // A single canonical assigned claim script, prefixed with its CompactSize,
-// followed immediately by the 100 raw x-only points in partition order, then
-// by the payable gaps under their own mark.
-inline std::optional<AutonomousDeposit> ReadAutonomousDeposit(const CTxOut& output, WireBudget budget, bool payable_gaps)
+// followed immediately by the 100 raw x-only points in partition order.
+inline std::optional<GoldClaim> ReadAutonomousDeposit(const CTxOut& output, WireBudget budget)
 {
     const auto& script = output.scriptPubKey;
     CScript::const_iterator cursor;
     opcodetype op;
-    const bool lists = payable_gaps && wire_detail::IsTag(script, cursor, op, PayableGapsDepositTag);
-    if (output.nValue != 0 || (!lists && !wire_detail::IsTag(script, cursor, op, AutonomousDepositTag)) ||
+    if (output.nValue != 0 || !wire_detail::IsTag(script, cursor, op, AutonomousDepositTag) ||
         size_t(op) != AutonomousDepositTag.size() ||
         (size_t(script.end() - cursor) > budget.payload_bytes &&
          size_t(script.end() - cursor) - budget.payload_bytes > 5)) return {};
@@ -126,7 +113,7 @@ inline std::optional<AutonomousDeposit> ReadAutonomousDeposit(const CTxOut& outp
     try {
         DataStream stream{std::as_bytes(std::span{payload})};
         auto script_field = wire_detail::ReadScript(stream, AutonomousClaimScriptBytes);
-        if (lists ? stream.size() <= AutonomousDepositBytes : stream.size() != AutonomousDepositBytes) return {};
+        if (stream.size() != AutonomousDepositBytes) return {};
         auto report = ReadAutonomousClaim(std::move(script_field), budget);
         if (!report || !report->lease || report->proof.report_index != 0 ||
             !report->proof.report_path.empty()) return {};
@@ -138,19 +125,12 @@ inline std::optional<AutonomousDeposit> ReadAutonomousDeposit(const CTxOut& outp
         }
         const auto pad = detail::Final(detail::Domain("PGN/GOLD/AUDIT-PAD/1"));
         std::fill(level.begin() + PartitionCount, level.end(), pad);
-        std::optional<PayableGaps> gaps;
-        if (lists) {
-            const std::span wire{reinterpret_cast<const uint8_t*>(stream.data()), stream.size()};
-            gaps = DecodePayableGaps(wire);
-            if (!gaps) return {};
-            level[PartitionCount] = PayableGapsLeaf(wire);
-        }
         for (size_t width = TreeWidth; width > 1; width /= 2) {
             for (size_t i = 0; i < width / 2; ++i)
                 level[i] = detail::Parent(level[2 * i], level[2 * i + 1]);
         }
-        if (level.front() != report->proof.count_root) return {};
-        return AutonomousDeposit{std::move(*report), std::move(gaps)};
+        if (!stream.empty() || level.front() != report->proof.count_root) return {};
+        return report;
     } catch (const std::ios_base::failure&) {
         return {};
     }
@@ -160,19 +140,17 @@ inline std::optional<AutonomousDeposit> ReadAutonomousDeposit(const CTxOut& outp
 // compares the serialized bytes of uint256, as in ReportBatch's _id sort.
 template <typename CheckAssignment>
 inline bool VerifyAutonomousDeposits(const CTransaction& coinbase, const uint256& chain,
-    const GoldClaim& winner, const Hash& batch, WireBudget budget, bool payable_gaps, CheckAssignment check_deposit)
+    const GoldClaim& winner, const Hash& batch, WireBudget budget, CheckAssignment check_assignment)
 {
     if (!winner.lease || !FitsAutonomousClaim(winner, budget)) return false;
     std::vector<Hash> level;
     uint256 previous;
     bool found_winner = false;
     for (const auto& output : coinbase.vout) {
-        if (!IsAutonomousDeposit(output.scriptPubKey, payable_gaps)) continue;
+        if (!IsAutonomousDeposit(output.scriptPubKey)) continue;
         if (level.size() == (size_t{1} << MaximumReportPath)) return false;
-        auto deposit = ReadAutonomousDeposit(output, budget, payable_gaps);
-        if (!deposit) return false;
-        auto* const report = &deposit->report;
-        if (!level.empty() && !(previous < report->request)) return false;
+        auto report = ReadAutonomousDeposit(output, budget);
+        if (!report || (!level.empty() && !(previous < report->request))) return false;
         if (report->request == winner.request) {
             if (level.size() != winner.proof.report_index || report->range != winner.range ||
                 report->round != winner.round || report->owner != winner.owner ||
@@ -181,7 +159,7 @@ inline bool VerifyAutonomousDeposits(const CTransaction& coinbase, const uint256
                 GoldClaimLeaseBinding(*report->lease) != GoldClaimLeaseBinding(*winner.lease)) return false;
             found_winner = true;
         }
-        if (!VerifyAutonomousReportSignature(chain, *report, budget.scripts) || !check_deposit(*deposit))
+        if (!VerifyAutonomousReportSignature(chain, *report, budget.scripts) || !check_assignment(*report))
             return false;
         if (report->request != winner.request) {
             // Every ticket receipt adds one sibling per level. Size it with

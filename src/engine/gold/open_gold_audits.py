@@ -265,18 +265,16 @@ def reports_in_block(rules, block, chain, curve, verify, admits, historical):
     if not rules.autonomous_audits_active(height):
         return historical()
     from autonomous_audits import read_inclusion
-    from autonomous_deposit import DEPOSIT_TAG, GAPS_DEPOSIT_TAG
+    from autonomous_deposit import DEPOSIT_TAG
     from gold_audit_proof import ASSIGNED_CLAIM_TAG
     from gold_publication import pushed_payload
     from horizon_gold_proof import push
 
     batch_tag = b"PGN-GOLD-AUDIT-REPORTS-1"
-    marks = tuple(b"\x6a" + push(tag) for tag in (
-        (DEPOSIT_TAG, GAPS_DEPOSIT_TAG) if rules.payable_gaps_known(block.get("time")) else (DEPOSIT_TAG,)))
     claims, roots, outputs = [], [], []
     for output in block["tx"][0]["vout"]:
         script = bytes.fromhex(output["scriptPubKey"]["hex"])
-        if script.startswith(marks):
+        if script.startswith(b"\x6a" + push(DEPOSIT_TAG)):
             _require(output["value"] == 0, "Nonzero deposit")
             outputs.append((0, script))
         elif script.startswith(b"\x6a" + push(ASSIGNED_CLAIM_TAG)):

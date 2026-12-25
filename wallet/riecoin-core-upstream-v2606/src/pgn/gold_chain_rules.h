@@ -173,11 +173,6 @@ struct GoldChainRules {
     //    rosettes judged with the target of its start (ticket_start_target.h), until each is paid. The header keeps the
     //    target of its block. A Core update sets it: every node must run that Core before the time.
     int64_t ticket_target_from{0};
-    // The report carries its payable gaps (payable_gaps.h) and Core finds them again (Alex, 24 Dec 2026).
-    // 0: no rule, the chain is read as before: an output with the new mark is no deposit.
-    // > 0: the report of a reservation issued at this unix time or later must carry them, any other must not. A Core
-    //    update sets it: every node must run that Core two hours before the time (PayableGapsKnown).
-    int64_t payable_gaps_from{0};
 
     constexpr bool SelfReservation() const
     {
@@ -310,9 +305,6 @@ inline constexpr int64_t FourCardsFrom551f12d3{1798110000};
 // The target of the start of a ticket judges all its gaps. 0: not delivered yet, the chain keeps its rules bit for bit.
 // The delivery sets the time here only: a node tells it to its miners (getpgngoldticketplan).
 inline constexpr int64_t TicketTargetFrom551f12d3{1798110000};
-// The payable gaps in the report. 0: not delivered yet, the chain keeps its rules bit for bit. The same time as
-// PAYABLE_GAPS_FROM_551F12D3 in src/engine/gold/gold_chain_rules.py.
-inline constexpr int64_t PayableGapsFrom551f12d3{0};
 constexpr int64_t ReservedSeconds(std::string_view genesis, int64_t start)
 {
     return TwoHoursFrom551f12d3 > 0 && start >= TwoHoursFrom551f12d3 &&
@@ -324,17 +316,6 @@ constexpr uint64_t ReservationIssued(uint64_t deadline, int64_t two_hours_from)
 {
     const uint64_t length = two_hours_from > 0 && deadline >= uint64_t(two_hours_from) + 3600 ? 7200 : 3600;
     return deadline > length ? deadline - length : 0;
-}
-// True when the report of this reservation carries its payable gaps.
-constexpr bool PayableGapsCarried(const GoldChainRules& rules, uint64_t deadline, int64_t two_hours_from = TwoHoursFrom551f12d3)
-{
-    return rules.payable_gaps_from > 0 && ReservationIssued(deadline, two_hours_from) >= uint64_t(rules.payable_gaps_from);
-}
-// True when a block of this header time may hold such reports. Header times drift by up to two hours: read that much
-// early, they never make the first of these reports wait.
-constexpr bool PayableGapsKnown(const GoldChainRules& rules, int64_t block_time)
-{
-    return rules.payable_gaps_from > 0 && block_time >= rules.payable_gaps_from - 7200;
 }
 // The low six bits of the first generation byte are the card number: a place, and 32 above it for the next ticket of the
 // same card. True when the rule does not hold yet for this reservation, or when it names one of the four places.
@@ -367,7 +348,6 @@ inline constexpr GoldChainRules ColourGoldRules{[] {
     rules.ticket_closed_from = TicketClosedFrom551f12d3;
     rules.four_cards_from = FourCardsFrom551f12d3;
     rules.ticket_target_from = TicketTargetFrom551f12d3;
-    rules.payable_gaps_from = PayableGapsFrom551f12d3;
     return rules;
 }()};
 
