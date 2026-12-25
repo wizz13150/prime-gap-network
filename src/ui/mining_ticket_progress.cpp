@@ -776,9 +776,9 @@ void MiningTicketProgress::paintEvent(QPaintEvent*){
    startupSlices.append(QJsonObject{{"key",step.key},{"color",color.name()},{"x",left},{"width",area.width()}});
   }
   trackSlices=startupSlices;
-  setProperty("pgn_ticket_cycle_fraction",QVariant{});setProperty("pgn_ticket_audit_colors",QVariant{});
+  setProperty("pgn_ticket_cycle_fraction",QVariant{});setProperty("pgn_ticket_audit_colors",QVariant{});setProperty("pgn_ticket_audit_words",QVariant{});
  }else if(cycle.known){
-  double offset=0;QJsonArray auditColors;int auditNumber=0;
+  double offset=0;QJsonArray auditColors,auditWords;int auditNumber=0;
   const auto verdicts=frame_.value("source_stale").toBool()?QJsonArray{}:auditVerdicts_;
   const auto workPhase=frame_.value("phase");
   const bool showAssignedSlice=(workPhase=="Searching"||workPhase=="Auditing"||storageWait)&&!frame_.value("source_stale").toBool();
@@ -790,7 +790,12 @@ void MiningTicketProgress::paintEvent(QPaintEvent*){
    else if(slice.workerReportedCommit)color=auditStatusPresentation("committed").color;
    else if(slice.active&&showAssignedSlice)color=auditStatusPresentation("assigned").color;  // violet while it runs, blue once done
    else if(state=="assigned")color=auditStatusPresentation(state).color;
-   if(slice.role!="search")auditColors.append(color.name());
+   if(slice.role!="search"){
+    auditColors.append(color.name());
+    // The same reading in words, for Home.
+    auditWords.append(state=="passed"?"Passed":state=="failed"?"Mismatch":state=="committed"||slice.workerReportedCommit?"Sent":
+        slice.active&&showAssignedSlice?QString("Computing"):QString("Assigned"));
+   }
    const auto named=color;
    const auto look=steps_.look(stepNumber++,slice.auditRef.value("audit_id").toString(),color,slice.role!="search"&&state=="passed",now);
    color=look.color;
@@ -826,11 +831,11 @@ void MiningTicketProgress::paintEvent(QPaintEvent*){
    trackSlices.append(QJsonObject{{"name",name},{"label",label},{"color",named.name()},{"x",left},{"width",background.width()}});
    offset+=slice.weight;
   }
-  setProperty("pgn_ticket_audit_colors",auditColors);
+  setProperty("pgn_ticket_audit_colors",auditColors);setProperty("pgn_ticket_audit_words",auditWords);
   setProperty("pgn_ticket_cycle_fraction",cycle.preparing?QVariant{}:QVariant(cycle.fraction));
   setProperty("pgn_ticket_cycle_eta_seconds",(active||phase=="Auditing")&&cycle.cycleEta?QVariant(*cycle.cycleEta):QVariant{});
  }else{
-  setProperty("pgn_ticket_cycle_fraction",QVariant{});setProperty("pgn_ticket_audit_colors",QVariant{});
+  setProperty("pgn_ticket_cycle_fraction",QVariant{});setProperty("pgn_ticket_audit_colors",QVariant{});setProperty("pgn_ticket_audit_words",QVariant{});
  }
  QJsonValue cursorX;
  if(cursorAt){

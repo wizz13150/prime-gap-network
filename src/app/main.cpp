@@ -982,7 +982,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
       !issue.isEmpty()?"#ffbd69":syncing?"#8dccff":"#69efc5",syncing);
     networkSummary->setToolTip(issue);
     const bool online=lightStatus->ready();
-     homeFeed->head(lightStatus->verifiedTip(),height,{}, {}, {},state);
+     homeFeed->head(lightStatus->verifiedTip(),height,{}, {},state);
     displayWalletConnection(online,online?QStringLiteral("Verified wallet gateway connected"):
         QStringLiteral("Waiting for a fresh, verified wallet gateway response"));
     return;
@@ -996,7 +996,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    displayWalletConnection(online,online?QStringLiteral("Verified Core connected"):
        QStringLiteral("Waiting for a fresh, verified Core response"));
    if(!online){
-    homeFeed->head({},-1,{}, {}, {},QStringLiteral("Waiting for verified Core"));
+    homeFeed->head({},-1,{}, {},QStringLiteral("Waiting for verified Core"));
     const auto caption=condition==Condition::WarmingUp?QString("CORE · LOADING CHAIN DATA"):
      condition==Condition::Connecting?QString("NETWORK · CONNECTING"):
      condition==Condition::Disconnected?QString("WALLET NODE · DISCONNECTED"):
@@ -1028,7 +1028,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    const auto networkStyle=QString("QLabel{color:%1;font:12px Consolas;padding:3px 8px;}").arg(attention?"#ffbd69":syncing?"#8dccff":"#69efc5");
    if(networkSummary->styleSheet()!=networkStyle)networkSummary->setStyleSheet(networkStyle);
    const auto peersLabel=peers+QString(anchor->peers&&*anchor->peers<=1?" PEER":" PEERS");
-   homeFeed->head(anchor->tipHash,anchor->height,anchor->observedUtc,
+   homeFeed->head(anchor->tipHash,anchor->height,
        anchor->tipTime?QDateTime::fromSecsSinceEpoch(*anchor->tipTime,Qt::UTC):QDateTime{},
        anchor->peers&&*anchor->peers>=0?std::optional<quint64>(quint64(*anchor->peers)):std::nullopt,state);
    networkSummary->setBusy(syncing);
@@ -1090,7 +1090,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   if(lightStatus){
    lightStatus->onHead=[miningResults,installedGenesis,homeFeed,lightStatus](qint64 height,const QString& tip){
     pgn::ui::observeMiningNetworkTip(miningResults,installedGenesis,tip,height);
-    if(lightStatus->ready())homeFeed->head(tip,height,QDateTime::currentDateTimeUtc(),{}, {},QStringLiteral("UP TO DATE"));
+    if(lightStatus->ready())homeFeed->head(tip,height,{}, {},QStringLiteral("UP TO DATE"));
    };
     lightStatus->onMetrics=[miningResults,installedGenesis,homeFeed](const QJsonObject& metrics){
     pgn::ui::presentMiningNetworkMetrics(miningResults,metrics,installedGenesis);
@@ -1100,7 +1100,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   // In a short window the content keeps its readable minimum and scrolls;
   // the viewport itself may shrink so expanded Records never crosses footer.
   resultScroll->setMinimumHeight(0);resultScroll->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Ignored);miningLayout->addWidget(resultScroll,1);
-  auto* records=pgn::ui::createRecordSubmissionView(root,nullptr,testnetMode);inspectRecords=records;pgn::ui::bindRecordEligibility(records,[miningResults,ticketProgressRail](const QJsonArray& pairs){pgn::ui::presentMiningRecordEligibility(miningResults,pairs);ticketProgressRail->setRecordEligibility(pairs);});miningLayout->addWidget(records);tabs->addTab(miningPage,"Mining");
+  auto* records=pgn::ui::createRecordSubmissionView(root,nullptr,testnetMode);inspectRecords=records;pgn::ui::bindRecordEligibility(records,[miningResults,ticketProgressRail,homeFeed](const QJsonArray& pairs){pgn::ui::presentMiningRecordEligibility(miningResults,pairs);ticketProgressRail->setRecordEligibility(pairs);homeFeed->candidates(pairs);});miningLayout->addWidget(records);tabs->addTab(miningPage,"Mining");
  auto* productivityTimer=new QTimer(&window);productivityTimer->setObjectName("pgn-productivity-clock");productivityTimer->setInterval(1000);QObject::connect(productivityTimer,&QTimer::timeout,&window,[canvas,miningResults,&inspectWallet]{const auto width=inspectWallet?inspectWallet->property("pgn_network_ticket_width").toString():QString{};pgn::ui::presentMiningProductivity(miningResults,pgn::ui::miningDeviceRates(canvas),width);});productivityTimer->start();
  auto* bookings=new pgn::booking::BookingModel(root,&window);
  pgn::ui::bindBookingModel(canvas,bookings);
@@ -1232,12 +1232,10 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     done(block.value("hash").toString(),block.value("time").toInteger(-1));
    });
   });
-  if(goldOnlyTestnet)networkWork->onNetworkTicketCounts=[miningResults,homeFeed](qint64 total,qint64 confirmed){
+  if(goldOnlyTestnet)networkWork->onNetworkTicketCounts=[miningResults](qint64 total,qint64 confirmed){
    pgn::ui::presentMiningNetworkTicketCounts(miningResults,total,confirmed);
-   homeFeed->allTimeRanges(confirmed);
   };
-  if(goldOnlyTestnet)networkWork->onNetworkGoldState=[miningResults,homeFeed](const QJsonObject& state){
-   if(state.contains("active_workers"))homeFeed->atWork(state.value("active_workers").toInteger(),state.value("active_miners").toInteger());
+  if(goldOnlyTestnet)networkWork->onNetworkGoldState=[miningResults](const QJsonObject& state){
    pgn::ui::presentMiningNetworkGoldState(miningResults,state);
   };
   networkWork->setTicketCacheAnchorValidator([networkObservation](const QJsonObject& snapshot){
@@ -1278,8 +1276,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   if(goldOnlyTestnet)networkWork->observeAuditRows(rows);
   return networkWork->auditProjection(rows,surface);
  });
- animation->onConfirmedActivity=[homeFeed](const auto& view){homeFeed->auditActivity(view);};
- animation->observeTicketSeries([homeFeed](const auto& tip,const auto& blocks){homeFeed->receiveTickets(tip,blocks);});
+ animation->observeTicketSeries([homeFeed](const auto& tip,const auto& blocks){homeFeed->receiveTickets(blocks);});
  if(goldOnlyTestnet)animation->keepTicketSeries(pgn::app::mutableDataRoot(root)+"/runtime/ticket-curve.json",installedGenesis);
  if(goldOnlyTestnet)animation->setTicketSeriesReader([&inspectWallet,useLocalCore,gatewayStatus](int offset,int limit,auto done){
   if(useLocalCore){
@@ -1765,8 +1762,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   // The same Golds, at the same moment, give the chat its cards and the graph of tab 02 its record block: judged as the
   // card judges it, in the colour of its merit in the ranking. One block only, the current record: the next one takes
   // its place and the former is gold again (Alex, 23 Dec 2026).
-   explorer->onChainGolds=[weak=QPointer<pgn::ui::SocialView>(social),showRecordBlocks,homeFeed](QVector<pgn::social::ChainGold> golds){
-    if(weak)homeFeed->golds(golds,QDateTime::currentDateTimeUtc());
+   explorer->onChainGolds=[weak=QPointer<pgn::ui::SocialView>(social),showRecordBlocks](QVector<pgn::social::ChainGold> golds){
    if(showRecordBlocks){QJsonArray records;
     for(const auto& gold:golds)if(gold.judged&&std::isfinite(gold.merit)&&gold.best>=0&&gold.merit>gold.best&&gold.merit>=pgn::social::MeritRecordFloor)
      records=QJsonArray{QJsonValue(QJsonArray{gold.height,QString::number(gold.merit,'f',2),pgn::ui::leaderboardMeritColor(quint64(gold.merit*100.0),gold.merit>=40.0).name()})};
@@ -2226,41 +2222,34 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  };
  auto* account=dynamic_cast<pgn::ui::WalletAccountPanel*>(inspectWallet->findChild<QWidget*>("pgn-wallet-account"));
  if(!account)account=dynamic_cast<pgn::ui::WalletAccountPanel*>(inspectWallet);
- const auto updates=std::make_shared<QPointer<pgn::ui::ComponentStatusStrip>>();
  pgn::ui::HomeView::Actions homeActions;
- homeActions.refresh=[homeFeed]{homeFeed->schedule();};
- homeActions.period=[homeFeed](auto period){homeFeed->setPeriod(period);};
+ homeActions.refresh=[homeFeed,roleSelector]{homeFeed->refresh();if(roleSelector&&roleSelector->refreshNetworkIndex)roleSelector->refreshNetworkIndex();};
  homeActions.mode=[homeFeed](auto mode){QSettings().setValue("home/mode",int(mode));homeFeed->schedule();};
- homeActions.open=[major,tabs,miningPage,networkWork,inspectWallet,account,updates](pgn::ui::HomeDestination where,const QString& id){
-  using Target=pgn::ui::HomeDestination;
-  switch(where){
-   case Target::Mining:major->setCurrentIndex(0);tabs->setCurrentWidget(miningPage);break;
-   case Target::Ticket:major->setCurrentIndex(0);if(networkWork)tabs->setCurrentWidget(networkWork);break;
-   case Target::Network:
-   case Target::Block:
-   case Target::Headline:
-    major->setCurrentIndex(1);
-    if(auto* pages=inspectWallet->findChild<QTabWidget*>("pgn-wallet-subtabs"))pages->setCurrentIndex(1);
-    if(!id.isEmpty())pgn::ui::inspectWalletBlock(inspectWallet,id);
-    break;
-   case Target::Wallet:
-   case Target::Send:
-   case Target::Receive:
-   case Target::Payment:
-    major->setCurrentIndex(1);
-    if(auto* pages=inspectWallet->findChild<QTabWidget*>("pgn-wallet-subtabs"))pages->setCurrentIndex(0);
-    if(inspectWallet->property("pgn_wallet_setup_required").toBool())break;
-    if(auto* pages=inspectWallet->findChild<QStackedWidget*>("pgn-wallet-pages"))pages->setCurrentIndex(0);
-    if(where==Target::Send){
-     if(auto* send=inspectWallet->findChild<QPushButton*>("pgn-wallet-go-send"))send->click();
-    }else if(account&&where==Target::Receive)account->showReceivingSetup();
-    else if(account&&where==Target::Payment&&!id.isEmpty())account->showTransaction(id);
-    break;
-   case Target::Notice:{
-    const QUrl url(id,QUrl::StrictMode);
-    if(url.isValid()&&(url.scheme()=="https"||url.scheme()=="http"))QDesktopServices::openUrl(url);
-    break;}
-   case Target::Updates:if(*updates)(*updates)->openComponents();break;
+ homeActions.open=[major,tabs,miningPage,networkWork,inspectWallet,account,homeFeed,social=QPointer(social)](const QString& where,const QString& id){
+  const auto walletPage=[inspectWallet,major](int page){
+   major->setCurrentIndex(1);
+   if(auto* pages=inspectWallet->findChild<QTabWidget*>("pgn-wallet-subtabs"))pages->setCurrentIndex(page);
+  };
+  if(where=="mining"||where=="candidate"){major->setCurrentIndex(0);tabs->setCurrentWidget(miningPage);}
+  else if(where=="ticket"){major->setCurrentIndex(0);if(networkWork)tabs->setCurrentWidget(networkWork);}
+  else if(where=="miners"){major->setCurrentIndex(2);if(social)social->selectSection(pgn::social::Section::Miners);}
+  else if(where=="notice"){
+   const QUrl url(id,QUrl::StrictMode);
+   if(url.isValid()&&(url.scheme()=="https"||url.scheme()=="http"))QDesktopServices::openUrl(url);
+  }else if(where=="network"){
+   walletPage(1);
+   if(auto* pages=inspectWallet->findChild<QTabWidget*>("pgn-wallet-network-tabs"))pages->setCurrentIndex(1);
+  }else if(where=="block"){
+   walletPage(1);
+   if(const auto hash=homeFeed->blockHash(id.toInt());!hash.isEmpty())pgn::ui::inspectWalletBlock(inspectWallet,hash);
+  }else{
+   walletPage(0);
+   if(inspectWallet->property("pgn_wallet_setup_required").toBool())return;
+   if(auto* pages=inspectWallet->findChild<QStackedWidget*>("pgn-wallet-pages"))pages->setCurrentIndex(0);
+   if(where=="send"){
+    if(auto* send=inspectWallet->findChild<QPushButton*>("pgn-wallet-go-send"))send->click();
+   }else if(account&&where=="receive")account->showReceivingSetup();
+   else if(account&&where=="payment"&&!id.isEmpty())account->showTransaction(id);
   }
  };
  auto* home=new pgn::ui::HomeView(std::move(homeActions),major);
@@ -2275,35 +2264,60 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  };
  home->onVisibility=homeVisibility;
  if(horizonTray)horizonTray->card()->onDashboardVisibility=[homeVisibility](bool){homeVisibility();};
+ homeFeed->fullNode=useLocalCore;
+ // Who this person is on the chain: the script this Horizon mines for and those of the wallet on screen.
+ homeFeed->ask=[account,toolsButton,installedGenesis,testnetMode,social=QPointer(social)]{
+  pgn::ui::HomeLedger::Ask question;
+  QSettings kept;
+  if(account){
+   question.file=account->earnings()->source?account->earnings()->source().first:QString{};
+   question.wallet=account->walletScripts();
+   // The node names its files once it answers; until then, those of the last time.
+   if(question.file.isEmpty())question.file=kept.value("home/ledger").toString();
+   else if(kept.value("home/ledger")!=question.file)kept.setValue("home/ledger",question.file);
+   if(!QFileInfo(question.file).fileName().startsWith(installedGenesis.left(16)))question.file.clear();
+   if(question.wallet.isEmpty())question.wallet=kept.value("home/wallet_scripts").toStringList();
+   else if(kept.value("home/wallet_scripts").toStringList()!=question.wallet)kept.setValue("home/wallet_scripts",question.wallet);
+  }
+  question.own=question.wallet;
+  if(toolsButton->property("pgn_public_mining_genesis").toString()==installedGenesis){
+   const auto script=pgn::wallet::addressScript(toolsButton->property("pgn_public_audit_address").toString(),
+       testnetMode?pgn::core::PgnTestnetAddressPolicy():pgn::core::BasePgnAddressPolicy());
+   if(!script.isEmpty()&&!question.own.contains(script))question.own.prepend(script);
+  }
+  if(social)question.names=social->property("pgn_miner_names").toHash();
+  return question;
+ };
  const auto readMining=[homeFeed,canvas,ticketProgressRail,miningResults]{
-  homeFeed->mining(canvas->property("pgn_network_ticket_frame").toJsonObject(),
-      canvas->property("pgn_network_desired_on"),canvas->property("pgn_diagnostic_hardware").toJsonObject(),
-      ticketProgressRail->property("pgn_ticket_progress_fraction"),ticketProgressRail->property("pgn_ticket_cycle_eta_seconds"),
-      miningResults->property("pgn_visible_best").toJsonObject());
+  const auto cycle=ticketProgressRail->property("pgn_ticket_cycle_fraction");
+  homeFeed->mining({canvas->property("pgn_network_ticket_frame").toJsonObject(),canvas->property("pgn_diagnostic_hardware").toJsonObject(),
+      miningResults->property("pgn_visible_best").toJsonObject(),canvas->property("pgn_network_desired_on").toBool(),
+      cycle.isValid()?cycle:ticketProgressRail->property("pgn_ticket_progress_fraction"),
+      ticketProgressRail->property("pgn_ticket_cycle_eta_seconds"),ticketProgressRail->property("pgn_ticket_audit_words").toJsonArray()});
  };
  const auto scheduleHome=[homeFeed]{homeFeed->schedule();};
  homeFeed->watch(canvas,{"pgn_network_ticket_frame","pgn_diagnostic_hardware","pgn_network_desired_on"},scheduleHome);
  homeFeed->watch(miningResults,{"pgn_visible_best"},scheduleHome);
- homeFeed->watch(ticketProgressRail,{"pgn_ticket_progress_fraction","pgn_ticket_cycle_eta_seconds"},scheduleHome);
-  const auto readDeliveries=[homeFeed,ticketProgressRail]{
-   const auto reading=ticketProgressRail->property("pgn_ticket_deliveries");
-   if(reading.isValid())homeFeed->deliveries(reading.toJsonArray());
-  };
-  homeFeed->watch(ticketProgressRail,{"pgn_ticket_deliveries"},readDeliveries);
-  readDeliveries();
+ homeFeed->watch(ticketProgressRail,{"pgn_ticket_cycle_fraction","pgn_ticket_progress_fraction","pgn_ticket_cycle_eta_seconds","pgn_ticket_audit_words"},scheduleHome);
+ const auto readChain=[homeFeed]{homeFeed->readLedger();};
+ homeFeed->watch(social,{"pgn_miner_names"},readChain);
+ homeFeed->watch(toolsButton,{"pgn_public_audit_address"},readChain);
+ if(auto* explorer=dynamic_cast<pgn::ui::BlockExplorerView*>(inspectWallet->findChild<QWidget*>("pgn-block-explorer")))
+  explorer->onRewardsRead=[before=std::move(explorer->onRewardsRead),readChain]{if(before)before();readChain();};
  if(account){
-  account->onAccountReading=[homeFeed,account](bool reset){homeFeed->account(*account,reset);};
+  account->onAccountReading=[homeFeed,account,readChain,scripts=account->walletScripts()](bool reset)mutable{
+   homeFeed->account(*account,reset);
+   if(std::exchange(scripts,account->walletScripts())!=account->walletScripts())readChain();
+  };
+  account->watched=[homeFeed]{return homeFeed->homeVisible();};
+  homeFeed->readWallet=[account]{account->refreshWallet();};
   homeFeed->account(*account,true);
  }
  homeFeed->present=[homeFeed,home,horizonTray,traySummary,readMining]{
   readMining();
-  const auto [state,events]=homeFeed->take(QDateTime::currentDateTimeUtc());
-  if(home->isVisible()&&!home->window()->isMinimized())home->present(state,events);
-  if(traySummary&&horizonTray->card()->dashboardVisible()){
-   const auto mode=home->mode()==pgn::ui::HomeMode::Auto
-       ?(state.mining.active==true?pgn::ui::HomeMode::Mining:pgn::ui::HomeMode::FullNode):home->mode();
-   traySummary->present(state,mode);
-  }
+  const auto now=QDateTime::currentDateTimeUtc();
+  if(homeFeed->homeVisible())home->present(homeFeed->packet(now));
+  if(traySummary&&horizonTray->card()->dashboardVisible())traySummary->present(homeFeed->summary(now),home->mode());
  };
  auto* primaryGroup=new QButtonGroup(&window);primaryGroup->setExclusive(true);primaryGroup->addButton(pgn,0);primaryGroup->addButton(walletButton,1);primaryGroup->addButton(socialButton,2);primaryGroup->addButton(homeButton,homeIndex);
  QObject::connect(primaryGroup,&QButtonGroup::idClicked,major,[major,toolsButton](int id){major->setCurrentIndex(id);toolsButton->show();});
@@ -2527,12 +2541,6 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  auto* connectionRow=new QHBoxLayout;connectionRow->setSpacing(12);networkSummary->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);connectionRow->addWidget(networkSummary,1);
  new pgn::ui::ChainCatchUpLine(footer,networkSummary);
  auto* componentStatus=new pgn::ui::ComponentStatusStrip(pgn::ui::walletComponentVersionsContext(root,pgn::wallet::coreRuntimeDirectory(root,testnetMode),testnetMode),footer);connectionRow->addWidget(componentStatus);footerBox->addLayout(connectionRow);
-  *updates=componentStatus;
-  if(auto* statusButton=componentStatus->findChild<QToolButton*>("pgn-component-update-status")){
-   const auto showUpdate=[homeFeed,statusButton]{homeFeed->updateStatus(statusButton->text().section(QStringLiteral(" · "),1));};
-   showUpdate();
-   homeFeed->watch(statusButton,{"state"},[statusButton,homeFeed,showUpdate]{QTimer::singleShot(0,homeFeed,showUpdate);});
-  }
  pgn::ui::bindWalletUpdates(inspectWallet,[guard=QPointer(componentStatus)]{if(guard)guard->openComponents();});
  // Connection internals remain available to diagnostic inspection; the public
  // footer has a single stable row for network and component status.
@@ -4020,14 +4028,19 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  // Only after the assistant of a first start: the same steps, now followed for real (model 47A).
  if(firstRunWindow)new pgn::ui::FirstStartCard(major,useLocalCore,[&window,canvas,inspectWallet,useLocalCore]{return pgn::ui::readFirstStart(&window,canvas,inspectWallet,useLocalCore,QSettings());});
  markStartup(5,"Opening the main window");
- QTimer::singleShot(0,&window,[&startupWindow,&markStartup,&window,&flightRecorder,&startupHistory,auditAnimation,networkWork]{
+ QTimer::singleShot(0,&window,[&startupWindow,&markStartup,&window,&flightRecorder,&startupHistory,auditAnimation,networkWork,home,homeFeed]{
   markStartup(6,"Interface ready");
   flightRecorder.startup(startupHistory);
-  startupWindow.finish();
-  // Keep the optional map and renderer off the interface startup path.
-  QTimer::singleShot(0,&window,[auditAnimation,networkWork]{
-   if(networkWork)networkWork->prepareStartupMap();
-   if(auditAnimation)auditAnimation->prepareForStartup([]{});
+  // Home is the first page: the loading screen leaves once it shows its figures.
+  homeFeed->warming=true;homeFeed->readLedger();
+  home->warm([&startupWindow,&window,homeFeed,auditAnimation,networkWork]{
+   homeFeed->warming=false;
+   startupWindow.finish();
+   // Keep the optional map and renderer off the interface startup path.
+   QTimer::singleShot(0,&window,[auditAnimation,networkWork]{
+    if(networkWork)networkWork->prepareStartupMap();
+    if(auditAnimation)auditAnimation->prepareForStartup([]{});
+   });
   });
  });
  // After a failed update the updater puts the previous version back and starts it

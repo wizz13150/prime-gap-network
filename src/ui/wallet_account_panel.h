@@ -53,6 +53,8 @@ public:
     void selectProvider(WalletAccountRequest request, std::function<bool()> ready, bool light);
     void resetDisplayedWallet();
     void refreshWallet();
+    const QStringList& walletScripts() const { return scripts_; } // of the wallet on screen
+    std::function<bool()> watched; // read while another page shows this wallet
     // Say, beside the PGN Core wallet, that mining rewards are in the other one.
     void setMiningWalletPresent(bool present);
     // Optional: without them their buttons stay hidden.
@@ -71,6 +73,7 @@ public:
 protected:
     void resizeEvent(QResizeEvent*) override;
 private:
+    QStringList scripts_;
     QWidget* balancesPage(NetworkMetricsHub*);
     void createSendPage();
     QWidget* receivePage();

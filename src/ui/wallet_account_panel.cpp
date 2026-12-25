@@ -158,7 +158,7 @@ WalletAccountPanel::WalletAccountPanel(WalletAccountRequest request, std::functi
     updateProviderControls();
     sendPage_->setWallet({request_, walletKey(), walletTitle(), light_, false, false});
     clock_.setInterval(5000);
-    connect(&clock_, &QTimer::timeout, this, [this] { if (isVisible()) refreshWallet(); });
+    connect(&clock_, &QTimer::timeout, this, [this] { if (isVisible() || (watched && watched())) refreshWallet(); });
     clock_.start();
 }
 
@@ -1772,6 +1772,10 @@ void WalletAccountPanel::presentScripts()
     scripts.sort();
     earnings_->setScripts(scripts);
     earnings_->refresh();
+    if (scripts_ != scripts) {
+        scripts_ = scripts;
+        if (onAccountReading) onAccountReading(false);
+    }
 }
 void WalletAccountPanel::refreshWallet()
 {

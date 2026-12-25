@@ -1,0 +1,311 @@
+#pragma once
+// What Home says of the chain, read in the file where the full node keeps every block, report and reward (reward_store.h).
+// The file is there before the node answers: Home opens with its figures, whatever tab was opened before.
+#include "ui/reward_sqlite.h"
+#include "wallet/currency_units.h"
+
+#include <QDateTime>
+#include <QHash>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QSet>
+#include <QStringList>
+#include <QTimeZone>
+#include <QVariantHash>
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <memory>
+#include <optional>
+#include <vector>
+
+namespace pgn::ui {
+
+class HomeLedger {
+public:
+    struct Ask {
+        QString file;
+        QStringList own;    // the scripts this person is paid with
+        QStringList wallet; // those of the wallet on screen: its balance and its payments
+        QVariantHash names; // the public name behind a script
+        qint64 now{};       // Unix seconds
+        friend bool operator==(const Ask&, const Ask&) = default;
+    };
+    static constexpr int Maturity = 100;
+
+    // Amounts are in hundredths of a coin, exact in a page's numbers for the whole life of the chain.
+    static qint64 cents(qint64 atomic) { return atomic / (wallet::AtomicUnitsPerCoin / 100); }
+
+    // The block of a height, for the Explorer.
+    static QString blockHash(const QString& file, int height)
+    {
+        const auto opened = open(file);
+        const rewards::SqlBase base(opened.get());
+        Query q(base);
+        q.prepare("SELECT hash FROM block WHERE height=?");
+        q.addBindValue(height);
+        return q.exec() && q.next() ? q.value(0).toString() : QString{};
+    }
+
+    // Empty when the file cannot be read. One reading at a time.
+    QJsonObject read(const Ask& ask)
+    {
+        const auto opened = open(ask.file);
+        rewards::SqlBase base(opened.get());
+        // One transaction: every figure is of the same block.
+        if (!base.transaction()) return {};
+        auto out = readAll(base, ask);
+        base.rollback();
+        return out;
+    }
+
+private:
+    using Query = rewards::SqlQuery;
+    // Read only: the Explorer writes this file.
+    static std::unique_ptr<sqlite3, int (*)(sqlite3*)> open(const QString& file)
+    {
+        sqlite3* raw{};
+        const bool opened = sqlite3_open_v2(file.toUtf8().constData(), &raw, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nullptr) == SQLITE_OK;
+        std::unique_ptr<sqlite3, int (*)(sqlite3*)> base(raw, sqlite3_close);
+        if (opened) sqlite3_busy_timeout(raw, 1000);
+        else base.reset();
+        return base;
+    }
+    struct Best { quint64 gap{}; QJsonObject row; };
+    struct Span {
+        QHash<QString, qint64> ranges;
+        std::array<qint64, 24> hours{};
+        qint64 issued{}, earned{}, blocks{}, proofs{};
+        Best gap, personal;
+        void add(const Span& other)
+        {
+            for (auto it = other.ranges.cbegin(); it != other.ranges.cend(); ++it) ranges[it.key()] += it.value();
+            for (size_t i = 0; i < hours.size(); ++i) hours[i] += other.hours[i];
+            issued += other.issued; earned += other.earned; blocks += other.blocks; proofs += other.proofs;
+            if (other.gap.gap > gap.gap) gap = other.gap;
+            if (other.personal.gap > personal.gap) personal = other.personal;
+        }
+    };
+
+    static QString tier(int kind)
+    {
+        switch (kind) {
+        case 0: case 1: return QStringLiteral("Gold");
+        case 2: return QStringLiteral("Silver");
+        case 3: return QStringLiteral("Bronze");
+        case 4: return QStringLiteral("Rust");
+        default: return QStringLiteral("Audit");
+        }
+    }
+    static qint64 number(const rewards::SqlBase& base, const char* sql, std::initializer_list<QVariant> values)
+    {
+        Query q(base);
+        q.prepare(QString::fromLatin1(sql));
+        for (const auto& value : values) q.addBindValue(value);
+        return q.exec() && q.next() ? q.value(0).toLongLong() : 0;
+    }
+    QJsonObject person(const Ask& ask, const QString& owner, QJsonObject row = {}) const
+    {
+        row["owner"] = owner;
+        row["name"] = ask.names.value(owner).toString();
+        row["mine"] = ask.own.contains(owner);
+        return row;
+    }
+    // The ticket of a Gold is known by its report, not by its reward.
+    static QString ticketOf(const rewards::SqlBase& base, const QString& number, const QString& request)
+    {
+        if (!number.isEmpty() || request.isEmpty()) return number;
+        Query q(base);
+        q.prepare("SELECT ticket_number FROM report WHERE request=? OR ticket_request=? LIMIT 1");
+        q.addBindValue(request); q.addBindValue(request);
+        return q.exec() && q.next() ? q.value(0).toString() : QString{};
+    }
+    static constexpr auto Facts = "height,time,kind,owner,request,ticket_number,gap,lower,merit,best";
+    QJsonObject fact(const rewards::SqlBase& base, const Ask& ask, const Query& q) const
+    {
+        QJsonObject row{{"block", q.value(0).toInt()}, {"time", q.value(1).toLongLong()}, {"tier", tier(q.value(2).toInt())},
+            {"gap", q.value(6).toLongLong()}, {"lower", q.value(7).toString()}};
+        if (const auto ticket = ticketOf(base, q.value(5).toString(), q.value(4).toString()); !ticket.isEmpty()) row["ticket"] = ticket;
+        if (!q.value(8).isNull()) row["merit"] = q.value(8).toDouble();
+        if (!q.value(9).isNull()) row["best"] = q.value(9).toDouble();
+        return person(ask, q.value(3).toString(), std::move(row));
+    }
+    std::optional<QJsonObject> oneFact(const rewards::SqlBase& base, const Ask& ask, const QString& rest, const QVariantList& values = {}) const
+    {
+        Query q(base);
+        if (!q.prepare(QStringLiteral("SELECT ") + Facts + " FROM award WHERE " + rest + " LIMIT 1")) return {};
+        for (const auto& value : values) q.addBindValue(value);
+        return q.exec() && q.next() ? std::optional(fact(base, ask, q)) : std::nullopt;
+    }
+
+    // The blocks from `from`, included, to `to`, excluded.
+    Span span(const rewards::SqlBase& base, const Ask& ask, int from, int to) const
+    {
+        Span out;
+        if (to <= from) return out;
+        out.blocks = number(base, "SELECT COUNT(*) FROM block WHERE height>=? AND height<?", {from, to});
+        out.issued = number(base, "SELECT SUM(coin) FROM summary WHERE height>=? AND height<?", {from, to});
+        out.proofs = number(base, "SELECT COUNT(*) FROM report r JOIN audited a ON a.request=r.request WHERE r.height>=? AND r.height<?", {from, to});
+        Query q(base);
+        q.prepare("SELECT r.owner,(b.time/3600)%24,COUNT(*) FROM report r JOIN block b ON b.height=r.height WHERE r.height>=? AND r.height<? GROUP BY 1,2");
+        q.addBindValue(from); q.addBindValue(to);
+        if (q.exec()) while (q.next()) {
+            const auto n = q.value(2).toLongLong();
+            out.ranges[q.value(0).toString()] += n;
+            out.hours[size_t(std::clamp(q.value(1).toInt(), 0, 23))] += n;
+        }
+        const auto best = [&](const QString& owner) {
+            Best found;
+            QVariantList values{from, to};
+            if (!owner.isEmpty()) values << owner;
+            if (const auto row = oneFact(base, ask, QStringLiteral("grp<2 AND height>=? AND height<?") + (owner.isEmpty() ? "" : " AND owner=?") + " ORDER BY gap DESC,merit DESC", values)) {
+                found.gap = quint64(row->value("gap").toInteger());
+                found.row = *row;
+            }
+            return found;
+        };
+        out.gap = best({});
+        for (const auto& owner : ask.own) {
+            out.earned += number(base, "SELECT SUM(coin) FROM award WHERE owner=? AND height>=? AND height<?", {owner, from, to});
+            if (auto mine = best(owner); mine.gap > out.personal.gap) out.personal = std::move(mine);
+        }
+        return out;
+    }
+    static QJsonObject json(const Span& span, const Ask& ask)
+    {
+        qint64 ranges = 0, mine = 0;
+        for (auto it = span.ranges.cbegin(); it != span.ranges.cend(); ++it) {
+            ranges += it.value();
+            if (ask.own.contains(it.key())) mine += it.value();
+        }
+        QJsonArray hours;
+        for (const auto value : span.hours) hours.append(value);
+        QJsonObject out{{"ranges", ranges}, {"miners", span.ranges.size()}, {"issued", cents(span.issued)},
+            {"blocks", span.blocks}, {"proofs", span.proofs}, {"hours", hours}};
+        if (!ask.own.isEmpty()) { out["mine"] = mine; out["earned"] = cents(span.earned); }
+        if (span.gap.gap) out["gap"] = span.gap.row;
+        if (span.personal.gap) out["personal"] = span.personal.row;
+        return out;
+    }
+    static int firstSince(const rewards::SqlBase& base, qint64 time, int none)
+    {
+        Query q(base);
+        q.prepare("SELECT MIN(height) FROM block WHERE time>=?");
+        q.addBindValue(time);
+        return q.exec() && q.next() && !q.value(0).isNull() ? q.value(0).toInt() : none;
+    }
+
+    QJsonObject readAll(const rewards::SqlBase& base, const Ask& ask)
+    {
+        Query tip(base);
+        if (!tip.exec("SELECT height,time,target FROM block ORDER BY height DESC LIMIT 1") || !tip.next()) return {};
+        const int height = tip.value(0).toInt(), end = height + 1;
+        QJsonObject out{{"height", height}, {"tipTime", tip.value(1).toLongLong()}, {"difficulty", tip.value(2).toLongLong() / 65536.}};
+        const qint64 today = ask.now / 86400 * 86400;
+        const int dayStart = firstSince(base, today, end), yesterdayStart = std::min(firstSince(base, today - 86400, dayStart), dayStart);
+
+        // The days before yesterday no longer change: they are counted once, and again if another chain replaced them.
+        Query mark(base);
+        mark.prepare("SELECT hash FROM block WHERE height=?");
+        mark.addBindValue(yesterdayStart - 1);
+        const auto seal = mark.exec() && mark.next() ? mark.value(0).toString() : QString{};
+        if (pastFile_ != ask.file || pastOwn_ != ask.own || pastNames_ != ask.names || pastEnd_ != yesterdayStart || pastSeal_ != seal) {
+            past_ = span(base, ask, 0, yesterdayStart);
+            pastFile_ = ask.file; pastOwn_ = ask.own; pastNames_ = ask.names; pastEnd_ = yesterdayStart; pastSeal_ = seal;
+        }
+        for (const auto& owner : ask.own)
+            if (const auto name = ask.names.value(owner).toString(); !name.isEmpty()) { out["name"] = name; break; }
+        const auto now = span(base, ask, dayStart, end), before = span(base, ask, yesterdayStart, dayStart);
+        auto all = past_;
+        all.add(before);
+        all.add(now);
+        out["spans"] = QJsonArray{json(now, ask), json(before, ask), json(all, ask)};
+
+        out["ranks"] = ranks(base, ask, firstSince(base, ask.now - 7 * 86400, end), end);
+        // The chain's own headlines.
+        if (const auto row = oneFact(base, ask, QStringLiteral("grp=0 AND best IS NOT NULL AND merit>best AND merit>=30.0 ORDER BY height DESC"))) out["record"] = *row;
+        if (const auto row = oneFact(base, ask, QStringLiteral("grp=0 AND first=1 ORDER BY height DESC,position"))) out["first"] = *row;
+        QJsonArray golds;
+        Query q(base);
+        q.prepare(QStringLiteral("SELECT ") + Facts + " FROM award WHERE grp=0 ORDER BY height DESC,position LIMIT 60");
+        if (q.exec()) while (q.next()) golds.append(fact(base, ask, q));
+        out["golds"] = golds;
+        if (!golds.isEmpty()) {
+            const auto latest = golds.first().toObject();
+            int streak = 0;
+            for (const auto& row : golds) { if (row.toObject().value("owner") != latest.value("owner")) break; ++streak; }
+            if (streak >= 3) { auto row = latest; row["count"] = streak; out["streak"] = row; }
+        }
+
+        payments(base, ask, height, out);
+        return out;
+    }
+    // The ranges of the last seven days, as the Leaderboard orders them, then the Golds.
+    QJsonArray ranks(const rewards::SqlBase& base, const Ask& ask, int from, int end) const
+    {
+        struct Row { QString owner; qint64 golds{}, ranges{}; };
+        QHash<QString, Row> rows;
+        Query q(base);
+        q.prepare("SELECT owner,COUNT(*) FROM award WHERE grp=0 AND height>=? AND height<? GROUP BY owner");
+        q.addBindValue(from); q.addBindValue(end);
+        if (q.exec()) while (q.next()) rows[q.value(0).toString()].golds = q.value(1).toLongLong();
+        q.prepare("SELECT owner,COUNT(*) FROM report WHERE height>=? AND height<? GROUP BY owner");
+        q.addBindValue(from); q.addBindValue(end);
+        if (q.exec()) while (q.next()) rows[q.value(0).toString()].ranges = q.value(1).toLongLong();
+        QVector<Row> sorted;
+        for (auto it = rows.cbegin(); it != rows.cend(); ++it) { auto row = it.value(); row.owner = it.key(); sorted.append(row); }
+        std::sort(sorted.begin(), sorted.end(), [](const Row& a, const Row& b) {
+            return a.ranges != b.ranges ? a.ranges > b.ranges : a.golds != b.golds ? a.golds > b.golds : a.owner < b.owner;
+        });
+        QJsonArray out;
+        for (int i = 0; i < sorted.size() && i < 100; ++i)
+            out.append(person(ask, sorted[i].owner, {{"rank", i + 1}, {"golds", sorted[i].golds}, {"ranges", sorted[i].ranges}}));
+        return out;
+    }
+    void payments(const rewards::SqlBase& base, const Ask& ask, int height, QJsonObject& out) const
+    {
+        constexpr auto Grouped = "SELECT height,time,kind,ticket_number,request,SUM(coin),COUNT(*),owner FROM (SELECT * FROM award WHERE %1 ORDER BY height DESC,position LIMIT 400)"
+            " GROUP BY height,kind,ticket_number,owner ORDER BY height DESC,kind,ticket_number LIMIT 12";
+        const auto row = [&](const Query& q) {
+            const auto block = q.value(0).toInt();
+            const auto name = tier(q.value(2).toInt());
+            const auto ticket = ticketOf(base, q.value(3).toString(), q.value(2).toInt() == 5 ? QString{} : q.value(4).toString());
+            QJsonObject one{{"key", QStringLiteral("%1-%2-%3").arg(block).arg(name, ticket)}, {"block", block}, {"time", q.value(1).toLongLong()},
+                {"tier", name}, {"amount", cents(q.value(5).toLongLong())}, {"count", q.value(6).toInt()}, {"mature", block + Maturity <= height}};
+            if (!ticket.isEmpty()) one["ticket"] = ticket;
+            return person(ask, q.value(7).toString(), std::move(one));
+        };
+        std::vector<QJsonObject> rows;
+        QHash<qint64, qint64> matured;
+        const int matureFrom = firstSince(base, ask.now - 50 * 3600, height + 1);
+        for (const auto& owner : ask.wallet) {
+            Query q(base);
+            q.prepare(QString::fromLatin1(Grouped).arg("owner=?"));
+            q.addBindValue(owner);
+            if (q.exec()) while (q.next()) rows.push_back(row(q));
+            // A reward joins the balance when its hundredth block above arrives.
+            q.prepare("SELECT b.time,SUM(a.coin) FROM award a JOIN block b ON b.height=a.height+100 WHERE a.owner=? AND a.height>=? AND a.height<=? GROUP BY a.height");
+            q.addBindValue(owner); q.addBindValue(matureFrom - Maturity); q.addBindValue(height - Maturity);
+            if (q.exec()) while (q.next()) matured[q.value(0).toLongLong()] += cents(q.value(1).toLongLong());
+        }
+        std::stable_sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) { return a.value("block").toInt() > b.value("block").toInt(); });
+        QJsonArray paid, moves;
+        for (const auto& one : rows) if (paid.size() < 12) paid.append(one);
+        for (auto it = matured.cbegin(); it != matured.cend(); ++it) moves.append(QJsonArray{it.key(), it.value()});
+        out["payments"] = paid;
+        out["matured"] = moves;
+        // The headline: this person's latest rosette or Gold, else the latest Gold of the chain.
+        for (const auto& one : rows) if (one.value("tier") != "Audit") { out["paid"] = one; return; }
+        Query q(base);
+        q.prepare(QString::fromLatin1(Grouped).arg("grp=0"));
+        if (q.exec() && q.next()) out["paid"] = row(q);
+    }
+
+    Span past_;
+    QString pastFile_, pastSeal_;
+    QStringList pastOwn_;
+    QVariantHash pastNames_;
+    int pastEnd_{-1};
+};
+
+} // namespace pgn::ui
