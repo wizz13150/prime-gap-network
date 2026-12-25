@@ -24,8 +24,9 @@ def slot(number, place=0, beacon="b"):
 class Door:
     """A node that hands out audits as the real one: three at most, the ones this miner holds already offered again."""
 
-    def __init__(self, miner, appear, refuse=()):
+    def __init__(self, miner, appear, refuse=(), lose=None, back=None):
         self.miner, self.appear, self.refuse = miner, appear, set(refuse)
+        self.lose, self.back = lose, back  # (audit, second of the ticket)
         self.looks, self.held, self.done, self.begun = [], [], [], None
         handoff = miner.handoff
         handoff.autonomous = self
@@ -62,12 +63,24 @@ class Door:
         if number in self.refuse:
             self.refuse.discard(number)
             self.appear.pop(number)
+            if self.back and self.back[0] == number:
+                self.appear[number] = self.back[1]  # its other miner left it
             return False
         if number not in self.held:
             self.held.append(number)
         return True
 
+    def holds(self, handoff, task):
+        if self.lose and self.begun and monotonic() - self.begun >= self.lose[1]:
+            self.held.remove(self.lose[0])
+            self.appear.pop(self.lose[0])
+            self.lose = None
+        return task.job.draw.report.identity[0] in self.held
+
     def compute(self, audit, submit=None):
+        if audit.job.draw.report.identity[0] not in self.held:
+            self.miner.note("refused")
+            return False
         self.done.append(audit.job.draw.report.identity[0])
         self.miner.note("audit")
         return True
@@ -102,6 +115,23 @@ class TheCardKeepsLooking(unittest.TestCase):
     def test_a_refused_audit_is_neither_kept_nor_computed(self):
         door, audits, _, _ = self.ticket({1: 0, 2: 1.5, 3: 1.5}, refuse=(2,))
         self.assertEqual((door.done[:2], audits), ([1, 3], 2))
+
+    def test_an_audit_refused_as_the_ticket_starts_leaves_its_place(self):
+        """Astra, report 7: three offered, two refused, and the card counted three: it took nothing more for the whole
+        ticket, reports waiting."""
+        door, audits, idle, _ = self.ticket({1: 0, 2: 0, 3: 0, 4: 1.5, 5: 1.5}, refuse=(2, 3))
+        self.assertEqual((sorted(door.done[:3]), audits), ([1, 4, 5], 3))
+        self.assertNotIn("refused", [what for what, _ in door.miner.events], "asked again for nothing")
+        self.assertLess(idle, 0.5)
+
+    def test_an_audit_lost_during_the_ticket_is_replaced(self):
+        door, audits, _, _ = self.ticket({1: 0, 2: 0, 3: 0, 4: 1.5}, lose=(3, 1.2))
+        self.assertEqual((sorted(door.done[:3]), audits), ([1, 2, 4], 3))
+
+    def test_an_audit_refused_then_free_again_is_computed_once(self):
+        door, _, _, _ = self.ticket({1: 0, 2: 0}, refuse=(2,), back=(2, 1.5))
+        self.assertEqual(door.done[:2], [1, 2])
+        self.assertEqual(len(door.done), len(set(door.done)))
 
     def test_a_full_card_takes_nothing_more_and_still_looks(self):
         door, audits, _, during = self.ticket({1: 0, 2: 0, 3: 0, 4: 0, 5: 0})

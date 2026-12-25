@@ -298,6 +298,11 @@ class AutonomousWorker:
                              name="audit-kept-ahead").start()
         return True
 
+    def holds(self, worker, task):
+        """Does this card still hold the yes of this audit, not begun yet?"""
+        with _ahead_lock:
+            return _ahead_key(worker, task) in _ahead
+
     def _keep_ahead(self, worker, task, claim, decision):
         """The yes is a lease: its miner says that it still wants this audit until its card begins it, as it does while
         it computes (still_first). Without that, an audit taken as a ticket began was lost before its end (bench

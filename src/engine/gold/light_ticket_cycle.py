@@ -1159,6 +1159,8 @@ class LightTicketCycle:
                 if follow_gold_plan:
                     prepared = tuple(audit for audit in prepared
                                      if audit.expires_at is None or audit.expires_at > time())
+                    if extra_looks and hasattr(audit_handoff, "still_wanted"):
+                        prepared = audit_handoff.still_wanted(prepared, AUDIT_SLOTS_PER_TICKET)
                 refused = run_audits(prepared)
                 if not follow_gold_plan and prepared and not stopping() and not self.draining():
                     start_next_lookup()
@@ -1179,8 +1181,10 @@ class LightTicketCycle:
                 try:
                     if prepared_audit is not None:
                         taken, prepared_audit = prepared_audit.result(), None
-                        run_audits(tuple(audit for audit in taken
-                                         if audit.expires_at is None or audit.expires_at > time()))
+                        taken = tuple(audit for audit in taken if audit.expires_at is None or audit.expires_at > time())
+                        if extra_looks and hasattr(audit_handoff, "still_wanted"):
+                            taken = audit_handoff.still_wanted(taken, AUDIT_SLOTS_PER_TICKET)
+                        run_audits(taken)
                     while extra_looks and not stopping():
                         run_extra_audits()
                         if extra_looks:
