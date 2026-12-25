@@ -71,10 +71,14 @@ class DrawChangedWhileTheDoorWaits(jamais.OneSearchPerAudit):
     def test_an_answer_on_the_former_draw_frees_its_place(self):
         """The draw changes as the answer travels: the door keeps it aside and its place is handed out again."""
         a, one, answered = self.started()
-        self.waited = answered
-        with patch.object(a.autonomous, "still_first", return_value=True):
+        tell = a.autonomous.tell_taken
+
+        def told(*args):  # changed as soon as the yes is given: while it is awaited, the yes brings the new draw
+            said = tell(*args)
+            answered()
+            return said
+        with patch.object(a.autonomous, "still_first", return_value=True), patch.object(a.autonomous, "tell_taken", told):
             self.assertTrue(a.compute(one))
-        self.waited = lambda: None
         self.talk(self.left, self.right)
         for node in (self.left, self.right):
             self.assertEqual(node.service.autonomous._holders(ar._report_key(one.job), 1, searching=True), set())

@@ -819,6 +819,7 @@ class AutonomousRounds:
         # answer (the relay keeps no order between kinds) holds nothing (Astra NON-GO 13:50, point 1).
         self.given = set()
         self.touched = set()  # requests a neighbour changed while refresh was reading Core: kept as they are now
+        self.follow_begun = False  # a block was read: the draws of the audits under way are looked at again, once
 
     def _index(self, rules, height):
         """True once every block since the activation was read; the newest ones come first."""
@@ -973,6 +974,7 @@ class AutonomousRounds:
                     self.offers_from = time.monotonic() + LISTEN_SECONDS
                 self.head, self.height, self.incomplete = tip, height, incomplete
                 self.pending, self.jobs, self.draws = pending, jobs, draws
+                self.follow_begun = True
         # A report finished since the last look is offered at once, not at the next block (Alex, 16 Dec 2026).
         with self.lock:
             same, held, pending, incomplete = self.head == tip, dict(self.prior), dict(self.pending), self.incomplete
@@ -999,6 +1001,9 @@ class AutonomousRounds:
                         if request in prior and prior[request][0].draw.beacon != job.draw.beacon:
                             self.held.pop(_report_key(job), None)
                     self.prior = prior
+                    if self.follow_begun:
+                        self.follow_begun = False
+                        self._follow_begun()
                     self._note_arrivals()
                     self._count_idle()
                     self._forget()
@@ -1293,6 +1298,22 @@ class AutonomousRounds:
         self.adopted.add((request, beacon))
         self._give_back_rivals((request, report_id), job, self.answers[key])
 
+    def _follow_begun(self):
+        """A yes can name a block this node had not read when it came: its report kept another draw here, its other
+        audit was handed on that one, and the audit already under way was computed again (bench of Beta 144, 24 Dec
+        2026, twice in 664). Asked again once the block is read, for the few places under way. Caller holds the
+        lock."""
+        begun = {}
+        for (report, slot), grant in self.grants.items():
+            if self._granted(report, slot) is grant:
+                begun.setdefault(report, set()).add(grant["beacon"])
+        if not begun:
+            return
+        drawn = {_report_key(job): job.draw.beacon for job, *_ in (*self.jobs.values(), *self.prior.values())}
+        for report, beacons in begun.items():
+            if report in drawn and beacons != {drawn[report]}:
+                self._choose(*report)
+
     def _give_back(self, job, kept, lost, beacon):
         """Answers this report no longer counts (lost, {slot: answer}: set aside on another draw, or dropped with an
         old draw) while it stays with this job and its answers (kept). An answer is never lost unseen: the take of
@@ -1455,6 +1476,12 @@ class AutonomousRounds:
             for number, report, slot in crossed if view is not None and not accepted else ():
                 if self._granted((number, report), slot) is None:  # its miner leaves without a yes
                     self.held[number, report][slot][signature] = actor, 0, since
+            if accepted and since is not None and len(taken) == 1:
+                # The draw changed while the yes was awaited: its miner starts on the new one, not 3 s later.
+                number, report, beacon, slot = taken[0]
+                redraw = self._redraw((number, report), slot, beacon, actor, since)
+                if redraw is not None:
+                    return dict(request=request, accepted=False, outranked=False, redraw=redraw)
         return dict(request=request, accepted=accepted)
 
     def _redraw(self, report, slot, beacon, actor, since):
@@ -1774,6 +1801,11 @@ class AutonomousRounds:
                 beacon=getattr(self, "drawn_takes", {}).get((report, slot, take), found[1].draw.beacon))
             self._give(report, slot)
             self._choose(*report)
+            # The other audit of the report may already stand on another draw, which this take did not know: the yes
+            # names the draw that stands, so its miner starts on it. Never a draw kept for want of reading this one.
+            grant, now_on = self.grants[report, slot], self._find(*report)[1].draw.beacon
+            if grant["beacon"] != now_on and type(self._anchor_verdict(found[1], grant["beacon"])) is int:
+                grant["beacon"] = now_on
             return True
         return False
 
