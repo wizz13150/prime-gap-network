@@ -11,6 +11,7 @@
 #include <QFontMetricsF>
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QKeyEvent>
 #include <QLocale>
 #include <QMouseEvent>
 #include <QPainter>
@@ -86,6 +87,57 @@ NetworkSeriesChart::NetworkSeriesChart(QWidget* parent) : QWidget(parent)
     };
 }
 
+void NetworkSeriesChart::setAutomaticArrivals(bool value)
+{
+    automaticArrivals_ = value;
+    if (!value) arrival_.finish();
+}
+
+void NetworkSeriesChart::setCompactSeries(std::vector<CompactPoint> points, CompactStyle style, QColor colour, bool zeroBaseline)
+{
+    if (!compact_) {
+        arrival_.finish();
+        resetZoom();
+        setFocusPolicy(Qt::StrongFocus);
+    }
+    if (!compact_ || compact_->style != style) {
+        setMinimumHeight(style == CompactStyle::Bars ? 76 : 64);
+        setAccessibleName(style == CompactStyle::Bars ? QStringLiteral("Series by time interval") : QStringLiteral("Series over time"));
+    }
+    if (!std::is_sorted(points.begin(), points.end(), [](const auto& a, const auto& b) { return a.timeMs < b.timeMs; }))
+        std::stable_sort(points.begin(), points.end(), [](const auto& a, const auto& b) { return a.timeMs < b.timeMs; });
+
+    CompactSeries series{std::move(points), style, colour.isValid() ? colour : rateColor(), {}, {}, {}};
+    double low = std::numeric_limits<double>::infinity(), high = -low;
+    for (std::size_t i = 0; i < series.points.size(); ++i) {
+        auto& value = series.points[i].value;
+        if (value && !std::isfinite(*value)) value.reset();
+        if (!value) continue;
+        low = std::min(low, *value);
+        high = std::max(high, *value);
+        series.latest = i;
+    }
+    if (!series.points.empty()) {
+        const double first = series.points.front().timeMs, last = series.points.back().timeMs;
+        const double spacing = last > first ? (last - first) / (series.points.size() - 1) : 1800000.;
+        const double room = style == CompactStyle::Bars ? spacing / 2. : first == last ? spacing : 0.;
+        series.bounds.minTimeMs = first - room;
+        series.bounds.maxTimeMs = last + room;
+    }
+    if (series.latest) {
+        if (zeroBaseline) {
+            low = std::min(low, 0.);
+            high = std::max(high, 0.);
+        }
+        const double spread = high - low;
+        const double room = spread > 0. ? spread * .08 : std::max(std::abs(low) * .02, 1.);
+        series.bounds.minMerit = zeroBaseline && low == 0. ? 0. : low - room;
+        series.bounds.maxMerit = high + room;
+    }
+    compact_ = std::move(series);
+    update();
+}
+
 NetworkSeriesChart::Shown NetworkSeriesChart::shown() const
 {
     Shown out{visibleView(), fullView().maxTimeMs, -1, 0., hasData() && !view_};
@@ -98,6 +150,7 @@ NetworkSeriesChart::Shown NetworkSeriesChart::shown() const
 
 void NetworkSeriesChart::arrives(const Shown& before)
 {
+    if (!automaticArrivals_ || compact_) return;
     // Another period, another chain or a view the user chose: nothing slides.
     const bool same = before.height < 0 || (std::size_t(before.height) <= blocks_.size()
                                            && std::abs(blocks_[std::size_t(before.height) - 1].timeMs - before.heightMs) < 1.);
@@ -465,22 +518,43 @@ void NetworkSeriesChart::paintBand(QPainter& painter, const QRectF& band, const 
         if (y < band.top() - .1) continue;
         // Both series share the plot: the rate (left axis) draws the grid, the difficulty (right axis) only its ticks.
         painter.setPen(gridColor());
-        if (rateLabels) painter.drawLine(QPointF(band.left(), y), QPointF(band.right(), y));
+        if (rateLabels || compact_) painter.drawLine(QPointF(band.left(), y), QPointF(band.right(), y));
         else painter.drawLine(QPointF(band.right(), y), QPointF(band.right() + 4., y));
         if (lastY - y < 17.9) continue; // labels never touch; grid lines stay
         painter.setPen(colour);
-        const auto label = !rateLabels ? QString::number(value, 'f', precision)
+        const auto label = compact_ ? QLocale(QLocale::English, QLocale::UnitedStates).toString(value, 'f', precision)
+            : !rateLabels ? QString::number(value, 'f', precision)
             : value == 0. ? QString("0") : NetworkRateText(value).remove("pos/s").remove("≈ ").simplified();
-        if (rateLabels) painter.drawText(QRectF(band.left() - 72., y - 9., 66., 18.), Qt::AlignRight | Qt::AlignVCenter, label);
+        if (rateLabels || compact_) painter.drawText(QRectF(band.left() - 72., y - 9., 66., 18.), Qt::AlignRight | Qt::AlignVCenter, label);
         else painter.drawText(QRectF(band.right() + 8., y - 9., 64., 18.), Qt::AlignLeft | Qt::AlignVCenter, label);
         lastY = y;
     }
 
     painter.save();
-    painter.setClipRect(band.adjusted(-3, -3, 3, 3) & QRectF(0, 0, curvesEnd_, height()), Qt::IntersectClip);
-    QPainterPath line, strokes;
+    const double clipRight = compact_ ? width() : curvesEnd_;
+    painter.setClipRect(band.adjusted(-3, -3, 3, 3) & QRectF(0, 0, clipRight, height()), Qt::IntersectClip);
+    if (compact_ && compact_->style == CompactStyle::Bars) {
+        const auto selected = compact_->selected ? compact_->selected : compact_->latest;
+        const double barWidth = std::max(1., band.width() * .68 / std::max<std::size_t>(1, compact_->points.size()));
+        for (const auto& column : columns) {
+            const auto x = columnX(column);
+            const double top = mapY(std::max(column.high, std::clamp(0., axis.low, axis.high)));
+            const double bottom = mapY(std::min(column.low, std::clamp(0., axis.low, axis.high)));
+            const bool hot = selected && column.firstIndex <= *selected && *selected <= column.lastIndex;
+            auto fill = colour;
+            fill.setAlphaF(hot ? .90 : .43);
+            painter.setBrush(fill);
+            fill.setAlphaF(hot ? 1. : .7);
+            painter.setPen(QPen(fill, .8));
+            const auto shape = QRectF(x - barWidth / 2., std::min(top, band.bottom() - 1.), barWidth, std::max(1., bottom - top));
+            painter.drawRoundedRect(shape, std::min(2., barWidth / 3.), 2.);
+        }
+        painter.restore();
+        return;
+    }
+    QPainterPath line, strokes, area;
     bool open = false;
-    double previousY = 0.;
+    double previousX = 0., previousY = 0.;
     int visible = 0, singles = 0;
     for (const auto& column : columns) {
         const double x = columnX(column), firstY = mapY(column.first);
@@ -488,13 +562,23 @@ void NetworkSeriesChart::paintBand(QPainter& painter, const QRectF& band, const 
             if (stepped) line.lineTo(x, previousY);
             line.lineTo(x, firstY);
         } else {
+            if (compact_) {
+                if (open) {
+                    area.lineTo(previousX, band.bottom());
+                    area.closeSubpath();
+                }
+                area.moveTo(x, band.bottom());
+            }
             line.moveTo(x, firstY);
         }
+        if (compact_) area.lineTo(x, firstY);
         if (column.count > 1) {
             strokes.moveTo(x, mapY(column.low));
             strokes.lineTo(x, mapY(column.high));
             line.moveTo(x, mapY(column.last));
+            if (compact_) area.lineTo(x, mapY(column.last));
         }
+        previousX = x;
         previousY = mapY(column.last);
         open = true;
         if (column.column >= 0 && column.column < int(band.width())) {
@@ -504,12 +588,23 @@ void NetworkSeriesChart::paintBand(QPainter& painter, const QRectF& band, const 
     }
     auto faint = colour;
     faint.setAlphaF(.8);
+    if (compact_ && open) {
+        area.lineTo(previousX, band.bottom());
+        area.closeSubpath();
+        QLinearGradient tint(band.topLeft(), band.bottomLeft());
+        auto top = colour, bottom = colour;
+        top.setAlphaF(.30);
+        bottom.setAlphaF(.035);
+        tint.setColorAt(0., top);
+        tint.setColorAt(1., bottom);
+        painter.fillPath(area, tint);
+    }
     painter.setBrush(Qt::NoBrush);
     painter.setPen(QPen(faint, 1.5));
     painter.drawPath(line);
     painter.setPen(QPen(colour, 1.6, Qt::SolidLine, Qt::RoundCap));
     painter.drawPath(strokes);
-    if (singles > 0 && visible <= int(band.width() / 3.)) {
+    if (!compact_ && singles > 0 && visible <= int(band.width() / 3.)) {
         // Room to tell values apart: each one is a dot of its own.
         const double radius = std::clamp(band.width() / std::max(1, visible) * .38, 1.4, 2.8);
         painter.setPen(Qt::NoPen);
@@ -520,10 +615,91 @@ void NetworkSeriesChart::paintBand(QPainter& painter, const QRectF& band, const 
     painter.restore();
 }
 
+QRectF NetworkSeriesChart::compactPlot() const
+{
+    return QRectF(rect()).adjusted(53., 22., -7., -18.);
+}
+
+void NetworkSeriesChart::paintCompact(QPainter& painter)
+{
+    const auto& series = *compact_;
+    const auto plot = compactPlot();
+    const auto font = ChartTextFont(TextPx - 1);
+    painter.setFont(font);
+    if (!series.latest || plot.width() < 3. || plot.height() < 3.) {
+        painter.setPen(textColor());
+        painter.drawText(rect(), Qt::AlignCenter, QStringLiteral("—"));
+        setProperty("pgn_compact_chart_point", QStringLiteral("—"));
+        return;
+    }
+
+    const auto begin = series.bounds.minTimeMs, end = series.bounds.maxTimeMs;
+    const auto xAt = [&series](std::size_t i) { return double(series.points[i].timeMs); };
+    const auto yAt = [&series](std::size_t i) { return series.points[i].value.value_or(Absent); };
+    const auto mapX = [&](double value) { return plot.left() + (value - begin) * plot.width() / (end - begin); };
+    const auto date = [this](double value) { return chartDate(value, utc_); };
+    const QFontMetricsF metrics(font);
+    const auto ticks = fitTimeAxisTicks(begin, end, plot.left(), plot.width(), 2., width() - 2., metrics, date);
+    for (const auto& tick : ticks) {
+        const double x = mapX(tick.stamp);
+        painter.setPen(gridColor());
+        painter.drawLine(QPointF(x, plot.top()), QPointF(x, plot.bottom()));
+        painter.setPen(textColor());
+        painter.drawText(QRectF(tick.left, plot.bottom() + 1., tick.width, 16.), Qt::AlignCenter, tick.label);
+    }
+
+    const auto low = series.bounds.minMerit, high = series.bounds.maxMerit;
+    const double step = FrontierNiceNumericStep((high - low) / std::clamp(int(plot.height() / 20.), 2, 4));
+    const auto columns = SeriesColumns(series.points.size(), xAt, yAt, begin, end, std::max(1, int(plot.width())));
+    paintBand(painter, plot, series.bounds, {low, high, step}, columns, series.colour, false, xAt, false);
+
+    const auto selected = series.selected.value_or(*series.latest);
+    const auto value = series.points[selected].value;
+    if (value && series.style == CompactStyle::Line) {
+        const double x = mapX(xAt(selected));
+        const double y = plot.bottom() - (*value - low) * plot.height() / (high - low);
+        painter.setPen(QPen(series.colour, .8, Qt::DotLine));
+        painter.drawLine(QPointF(x, plot.top()), QPointF(x, plot.bottom()));
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(series.colour);
+        painter.drawEllipse(QPointF(x, y), 3., 3.);
+    }
+    const auto number = value ? QLocale(QLocale::English, QLocale::UnitedStates).toString(*value, 'g', 12) : QStringLiteral("—");
+    const double span = end - begin;
+    const char* timeFormat = span < 60000. ? "HH:mm:ss" : span < 86400000. ? "HH:mm" : "d MMM HH:mm";
+    const QString readout = dateText(utc_, xAt(selected), timeFormat)
+                           + QStringLiteral(" · ") + number;
+    setProperty("pgn_compact_chart_point", readout);
+    painter.setPen(series.colour);
+    painter.setFont(ChartTextFont(TextPx, true));
+    painter.drawText(QRectF(3, 0, width() - 8., 17.), Qt::AlignRight | Qt::AlignVCenter,
+                     QFontMetricsF(painter.font()).elidedText(readout, Qt::ElideLeft, width() - 8.));
+}
+
+void NetworkSeriesChart::inspectCompact(double x)
+{
+    auto& series = *compact_;
+    const auto plot = compactPlot();
+    if (series.points.empty() || plot.width() <= 0.) return;
+    const double t = motion::between(series.bounds.minTimeMs, series.bounds.maxTimeMs,
+                                    std::clamp((x - plot.left()) / plot.width(), 0., 1.));
+    const auto after = std::lower_bound(series.points.begin(), series.points.end(), t,
+                                       [](const auto& point, double time) { return point.timeMs < time; });
+    auto closest = after;
+    if (after != series.points.begin()
+        && (after == series.points.end() || t - (after - 1)->timeMs <= after->timeMs - t)) --closest;
+    const auto i = std::size_t(closest - series.points.begin());
+    if (series.selected != i) {
+        series.selected = i;
+        update();
+    }
+}
+
 void NetworkSeriesChart::paintEvent(QPaintEvent* event)
 {
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing);
+    if (compact_) return paintCompact(painter);
     if (arrival_.moving() && !view_ && !hover_ && hasData() && layout().merit.height() >= 8.) return paintArrival(painter, event->region());
     whole_ = withoutNew_ = asBefore_ = {};
     paintChart(painter, Layer::Whole);
@@ -1138,6 +1314,7 @@ void NetworkSeriesChart::moveOverview(const Layout& area, double x)
 
 void NetworkSeriesChart::mousePressEvent(QMouseEvent* event)
 {
+    if (compact_) return QWidget::mousePressEvent(event);
     const auto area = layout();
     if (event->button() == Qt::LeftButton && view_ && !area.overview.isEmpty() && area.overview.contains(event->position())) {
         drag_ = Drag::Overview;
@@ -1163,6 +1340,7 @@ void NetworkSeriesChart::mousePressEvent(QMouseEvent* event)
 
 void NetworkSeriesChart::mouseMoveEvent(QMouseEvent* event)
 {
+    if (compact_) return inspectCompact(event->position().x());
     const auto area = layout();
     if (drag_ == Drag::Overview) {
         moveOverview(area, event->position().x());
@@ -1190,6 +1368,7 @@ void NetworkSeriesChart::mouseMoveEvent(QMouseEvent* event)
 
 void NetworkSeriesChart::mouseReleaseEvent(QMouseEvent* event)
 {
+    if (compact_) return QWidget::mouseReleaseEvent(event);
     if (drag_ != Drag::None && event->button() == dragButton_) {
         drag_ = Drag::None;
         unsetCursor();
@@ -1201,6 +1380,7 @@ void NetworkSeriesChart::mouseReleaseEvent(QMouseEvent* event)
 
 void NetworkSeriesChart::mouseDoubleClickEvent(QMouseEvent* event)
 {
+    if (compact_) return QWidget::mouseDoubleClickEvent(event);
     if (view_ && layout().bands().contains(event->position())) {
         resetZoom();
         event->accept();
@@ -1209,8 +1389,26 @@ void NetworkSeriesChart::mouseDoubleClickEvent(QMouseEvent* event)
     QWidget::mouseDoubleClickEvent(event);
 }
 
+void NetworkSeriesChart::keyPressEvent(QKeyEvent* event)
+{
+    if (!compact_ || compact_->points.empty()) return QWidget::keyPressEvent(event);
+    auto& series = *compact_;
+    auto index = series.selected.value_or(series.latest.value_or(0));
+    switch (event->key()) {
+    case Qt::Key_Home: index = 0; break;
+    case Qt::Key_End: index = series.points.size() - 1; break;
+    case Qt::Key_Left: if (index > 0) --index; break;
+    case Qt::Key_Right: if (index + 1 < series.points.size()) ++index; break;
+    default: return QWidget::keyPressEvent(event);
+    }
+    series.selected = index;
+    update();
+    event->accept();
+}
+
 void NetworkSeriesChart::wheelEvent(QWheelEvent* event)
 {
+    if (compact_) return event->ignore();
     const auto bands = layout().bands();
     if (meritSize() + samples_.size() < 2 || !bands.contains(event->position())) {
         event->ignore();
@@ -1250,6 +1448,11 @@ void NetworkSeriesChart::wheelEvent(QWheelEvent* event)
 
 void NetworkSeriesChart::leaveEvent(QEvent* event)
 {
+    if (compact_) {
+        compact_->selected.reset();
+        update();
+        return QWidget::leaveEvent(event);
+    }
     clearHover();
     QWidget::leaveEvent(event);
 }

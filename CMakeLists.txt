@@ -2988,6 +2988,12 @@ target_compile_features(pgn-network-chart-motion-test PRIVATE cxx_std_20)
 target_link_libraries(pgn-network-chart-motion-test PRIVATE Qt6::Widgets)
 add_test(NAME network-chart-motion COMMAND pgn-network-chart-motion-test)
 set_tests_properties(network-chart-motion PROPERTIES TIMEOUT 60 ENVIRONMENT "QT_QPA_PLATFORM=offscreen" LABELS "presentation;no-gpu")
+add_executable(pgn-home-view-test tests/home_view_test.cpp src/ui/home_view.cpp src/ui/network_series_chart.cpp)
+target_include_directories(pgn-home-view-test PRIVATE src)
+target_compile_features(pgn-home-view-test PRIVATE cxx_std_20)
+target_link_libraries(pgn-home-view-test PRIVATE Qt6::Widgets Qt6::Network pgn-exact-rpc-money)
+add_test(NAME home-view COMMAND pgn-home-view-test "${CMAKE_CURRENT_BINARY_DIR}/home-view-captures")
+set_tests_properties(home-view PROPERTIES TIMEOUT 60 ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_SCALE_FACTOR=1" LABELS "presentation;no-gpu")
 add_test(NAME network-metrics-snapshot COMMAND pgn-network-metrics-snapshot-test)
 
 # Alex 20 Dec 2026: compilations were far too slow. Test programs check behaviour, not speed: they build without

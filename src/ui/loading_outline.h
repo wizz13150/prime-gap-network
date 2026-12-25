@@ -23,10 +23,12 @@ namespace pgn::ui {
 class LoadingOutline final : public QWidget {
 public:
     using Step = std::function<QString()>;
+    enum class Presentation { Animated, Steady };
     static constexpr int PollMs = 100, FrameMs = 33, ShownAtLeastMs = 450;
     static inline int StalledMs = 120000;  // a test shortens it
 
-    LoadingOutline(QPushButton* button, Step step) : QWidget(button), button_(button), step_(std::move(step))
+    LoadingOutline(QPushButton* button, Step step, Presentation presentation = Presentation::Animated)
+        : QWidget(button), button_(button), step_(std::move(step)), presentation_(presentation)
     {
         setObjectName("pgn-loading-outline");
         setAttribute(Qt::WA_TransparentForMouseEvents);
@@ -41,7 +43,7 @@ public:
         connect(&frame_, &QTimer::timeout, this, [this] { update(); });
         // After the view's own answer to the click, whatever the order of the connections.
         connect(button, &QPushButton::clicked, this, [this] { clicked_ = true; stalled_.clear(); observe(); }, Qt::QueuedConnection);
-        if (button->isVisible()) poll_.start();
+        if (button->isVisible() && presentation_ == Presentation::Animated) poll_.start();
     }
     // Empty when nothing is being read.
     QString current() const { return shown_; }
@@ -96,6 +98,7 @@ public:
         setGeometry(button_->rect());
         raise();
         show();
+        if (button_->isVisible() && presentation_ == Presentation::Steady && !poll_.isActive()) poll_.start();
         turn();
         update();
     }
@@ -104,7 +107,10 @@ protected:
     bool eventFilter(QObject* watched, QEvent* event) override
     {
         if (watched == button_) {
-            if (event->type() == QEvent::Show) { poll_.start(); if (!shown_.isEmpty()) { moved_.start(); turn(); } }  // nobody watched it while hidden
+            if (event->type() == QEvent::Show) {
+                if (presentation_ == Presentation::Animated || !shown_.isEmpty()) poll_.start();
+                if (!shown_.isEmpty()) { moved_.start(); turn(); }
+            }
             else if (event->type() == QEvent::Hide) { poll_.stop(); frame_.stop(); }
             else if (event->type() == QEvent::Resize) setGeometry(button_->rect());
         }
@@ -114,7 +120,7 @@ protected:
     {
         // Same amber, same breath and same moving light as a starting card of tab 01.
         const auto now = QDateTime::currentMSecsSinceEpoch();
-        const bool calm = calmMotion();
+        const bool calm = presentation_ == Presentation::Steady || calmMotion();
         const double pulse = calm ? .8 : .5 + .5 * std::sin(double(now % 1400) / 1400. * 2. * 3.14159265358979323846);
         const auto amber = [](int alpha) { QColor color("#ffbd69"); color.setAlpha(alpha); return color; };
         const QRectF box = QRectF(rect()).adjusted(1.5, 1.5, -1.5, -1.5);
@@ -147,7 +153,7 @@ protected:
     }
 
 private:
-    void turn() { if (!calmMotion()) frame_.start(); }
+    void turn() { if (presentation_ == Presentation::Animated && !calmMotion()) frame_.start(); }
     // The outline takes the place of the button's own frame, whose corners are not as round and would show around it.
     void clearButton()
     {
@@ -161,6 +167,7 @@ private:
     void finish()
     {
         button_->setStyleSheet(sheet_);
+        if (presentation_ == Presentation::Steady) poll_.stop();
         frame_.stop();
         hide();
         shown_.clear();
@@ -203,6 +210,7 @@ private:
     }
     QPushButton* button_;
     Step step_;
+    Presentation presentation_;
     QTimer poll_, frame_;
     QElapsedTimer since_, moved_;
     QString shown_, text_, tip_, sheet_, stalled_, base_, told_, said_, own_;
