@@ -182,6 +182,30 @@ assert.match(info.textContent,/Block 2 .*Settled, 4 h average/);assert.doesNotMa
     assert.equal(frames.length,0,'coming back to the graph moves nothing');
     performance.now=clock;
 }
+// Alex 25 Dec 2026: "le graphe qui clignote", on a fast screen. The chart is never wiped without being drawn at once, and it
+// is drawn as often on a screen of 60 images a second as on one of 240.
+for(const hertz of [60,100,144,240]){
+    let now=5e6,wipes=0;
+    const clock=performance.now,wipe=context.clearRect;
+    performance.now=()=>now;
+    context.clearRect=(...area)=>{wipes++;dots.length=0;return wipe?.apply(context,area);};
+    const blocks=Array.from({length:30},(_,i)=>[1700000000+i*600,2]).reverse(),name='H'+hertz;
+    graph.receive({action:'blocks',tip:name,height:30,extend:false,offset:0,blocks,done:true});
+    graph.receive({action:'period',seconds:0});
+    canvas.onpointerleave();frames.splice(0).forEach(f=>f());
+    graph.receive({action:'blocks',tip:name+'+',height:31,extend:true,offset:0,blocks:[[1700000000+30*600,3]],done:true});
+    wipes=0;let images=0,empty=0;
+    for(;frames.length&&images<2000;images++){
+        const before=wipes;frames.splice(0).forEach(f=>f());
+        if(wipes>before&&!dots.length)empty++;
+        now+=1000/hertz;
+    }
+    assert.ok(images>=1.5*hertz,'the movement lasts the same time on every screen');
+    assert.equal(empty,0,hertz+' Hz: an image of the chart is empty');
+    assert.ok(wipes>20&&wipes<=1.7*34,hertz+' Hz: the chart is drawn '+wipes+' times');
+    console.log(hertz+' Hz:',images,'images of the screen,',wipes,'drawings, none empty');
+    performance.now=clock;context.clearRect=wipe;
+}
 graph.receive({action:'unavailable'});
 paint();
 assert.match(info.textContent,/unavailable/);

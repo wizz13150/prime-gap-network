@@ -223,27 +223,6 @@
     }
     return waiting === 0;
   };
-  // Back to the standard settings of one view; the pinned gap is not a setting and stays.
-  const resetPane = pane => {
-    const saved = kept();
-    for (const c of controls(pane)) {
-      saved?.set("ctl:" + c.id, null);
-      if (c.type === "checkbox") { if (c.checked !== c.defaultChecked) { c.checked = c.defaultChecked; c.dispatchEvent(new Event("change", {bubbles: true})); } }
-      else if (c.matches("select")) { const d = [...c.options].find(o => o.defaultSelected) || c.options[0]; if (d && c.value !== d.value) { c.value = d.value; c.dispatchEvent(new Event("change", {bubbles: true})); } }
-    }
-    for (const id of window.pgnLensChart?.ids() || []) if (pane.querySelector('[data-chart="' + id + '"]')) window.pgnLensChart.reset(id);
-    for (const svg of pane.querySelectorAll("svg[data-lens]")) setWindow(svg, JSON.parse(svg.dataset.lensBox));
-    // The changes above were saved by the page's own listener; forgetting comes last.
-    for (const c of controls(pane)) saved?.set("ctl:" + c.id, null);
-  };
-  const foot = pane => {
-    if (/^native-(start|tools|source-export|data-access|findings-notebook)$/.test(pane.id) || pane.querySelector(":scope > .kit-foot")) return;
-    const p = document.createElement("p");
-    p.className = "kit-foot meta";
-    p.innerHTML = 'Your settings and zoom for this view are kept on this computer, for this chain. <button type="button" data-reset-pane>Back to the standard view</button>';
-    pane.appendChild(p);
-  };
-  document.addEventListener("click", ev => { const b = ev.target.closest?.("[data-reset-pane]"); if (b) resetPane(paneOf(b)); });
 
   // ---- "ln" in the labels of the figures is set in a serif face (a small l and a capital I look the same in the sans-serif of the page). Text of cards and sentences is left alone: a box of its own would cut the line.
   const lnFix = root => {
@@ -262,7 +241,7 @@
   };
   // ---- Follow the panes.
   const touch = queued(pane => {
-    enhance(pane); if (large?.pane === pane) shape(); foot(pane); try { lnFix(pane); } catch (e) { console.warn("lens ln", e); }
+    enhance(pane); if (large?.pane === pane) shape(); try { lnFix(pane); } catch (e) { console.warn("lens ln", e); }
     const id = kept()?.name("x");
     if (pane.hidden || !id || pane.dataset.lensRestored === id) return;
     // Options of some lists arrive with the data: ask again on the next changes, ten times at most.

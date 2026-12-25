@@ -14,6 +14,9 @@
 
 namespace pgn::ui {
 inline constexpr int LightMinerPlacesMost = 64;  // light_frames.py, MAX_LIGHT_PEERS
+// The rings above count every connection of a node: 96 (node_load.py, WORK_INBOUND_PLACES). Alex, 25 Dec 2026: "96 places,
+// alors qu'en bas, tu nous demandes de choisir jusqu'a 64". The row says which part of the ring the choice is about.
+inline constexpr int NodeConnections = 96;
 
 inline QString lightMinerLimitPath(const QString& directory) { return QDir(directory).filePath("light-miners.json"); }
 
@@ -46,13 +49,13 @@ public:
         auto* row = new QHBoxLayout(this);
         row->setContentsMargins(24, 0, 24, 16);
         row->setSpacing(10);
-        auto* label = new QLabel(QStringLiteral("Light Miners your node accepts"), this);
+        auto* label = new QLabel(QStringLiteral("Connections for Light Miners"), this);
         choice_ = new QComboBox(this);
         choice_->setObjectName("pgn-light-miner-limit-choice");
         choice_->setAccessibleName(label->text());
         label->setBuddy(choice_);
-        choice_->addItem(QStringLiteral("Automatic, up to %1").arg(LightMinerPlacesMost), -1);
-        for (const int most : {48, 32, 24, 12, 6}) choice_->addItem(QStringLiteral("At most %1").arg(most), most);
+        choice_->addItem(QStringLiteral("Automatic, up to %1 of %2").arg(LightMinerPlacesMost).arg(NodeConnections), -1);
+        for (const int most : {48, 32, 24, 12, 6}) choice_->addItem(QStringLiteral("At most %1 of %2").arg(most).arg(NodeConnections), most);
         choice_->addItem(QStringLiteral("None"), 0);
         note_ = new QLabel(this);
         note_->setObjectName("pgn-light-miner-limit-note");
@@ -68,7 +71,7 @@ private:
     {
         int index = choice_->findData(most.value_or(-1));
         if (index < 0) {
-            choice_->addItem(QStringLiteral("At most %1").arg(*most), *most);
+            choice_->addItem(QStringLiteral("At most %1 of %2").arg(*most).arg(NodeConnections), *most);
             index = choice_->count() - 1;
         }
         choice_->setCurrentIndex(index);
@@ -77,7 +80,7 @@ private:
     void explain()
     {
         const int most = choice_->currentData().toInt();
-        note_->setText(most < 0 ? QStringLiteral("Your node measures what this computer can hold.")
+        note_->setText(most < 0 ? QStringLiteral("%1 always stay free for full nodes. Your node measures what this computer can hold.").arg(NodeConnections - LightMinerPlacesMost)
                        : most   ? QStringLiteral("Those already connected keep their place.")
                                 : QStringLiteral("New Light Miners go to the other nodes."));
     }

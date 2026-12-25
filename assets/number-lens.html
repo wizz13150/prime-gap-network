@@ -124,7 +124,7 @@ footer{display:flex;justify-content:space-between;gap:15px;flex-wrap:wrap;margin
 #route-status{position:absolute;clip-path:inset(50%);height:1px;width:1px;overflow:hidden;white-space:nowrap}
 @media(max-width:830px){.grid{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:600px){.workspace{grid-template-columns:1fr;margin-bottom:15px}.workspace li:not([aria-current]){display:none}.mast{gap:8px;margin-bottom:12px}.mast small{display:none}.subnav a{font-size:.73rem;padding:5px 3px;overflow-wrap:anywhere}.view-tabs a{padding:6px 8px}.evidence-row{gap:5px}.gap-families{grid-template-columns:minmax(0,1fr)}.axis{font-size:13px}.tools button,.action{padding:6px 8px}.tools{gap:5px}}
-.ctx-refresh{align-self:center;margin-left:auto;padding:4px 14px;border:1px solid #2b8a7c;border-radius:7px;background:#0d3a40;color:#d7fff5;font:600 12px "Segoe UI",system-ui,sans-serif;cursor:pointer;min-height:28px}.ctx-refresh:hover{background:#12525a}.ctx-refresh~.ctx-pin{margin-left:0}.start-wait,.lens-context .figure strong[data-wait]{color:#ffbd69;animation:reading-breath 1.4s ease-in-out 86}.reading-key{position:relative}button.reading-key[aria-busy="true"]{background:#1b2420;border-color:transparent;color:#ffbd69;cursor:progress;white-space:nowrap;animation:reading-breath 1.4s ease-in-out infinite}.reading-key svg{position:absolute;inset:-1px;width:calc(100% + 2px);height:calc(100% + 2px);overflow:visible;pointer-events:none;fill:none}.reading-key rect{x:1px;y:1px;width:calc(100% - 2px);height:calc(100% - 2px);rx:8px}.reading-key .ring{stroke:#ffbd69;stroke-width:1.6;stroke-opacity:.45}.reading-key .light{stroke-width:2.2;stroke-linecap:round;stroke-dasharray:3.4 96.6;animation:reading-turn 1.6s linear infinite}@keyframes reading-turn{to{stroke-dashoffset:calc(var(--at) - 100)}}@keyframes reading-breath{50%{color:#d9a35f}}
+.ctx-refresh{align-self:center;margin-left:auto;padding:4px 14px;border:1px solid #2b8a7c;border-radius:7px;background:#0d3a40;color:#d7fff5;font:600 12px "Segoe UI",system-ui,sans-serif;cursor:pointer;min-height:28px}.ctx-refresh:hover{background:#12525a}.ctx-refresh~.ctx-pin{margin-left:0}.start-wait,.lens-context .figure strong[data-wait]{color:#ffbd69;animation:reading-breath 1.4s ease-in-out 86}.reading-key{position:relative}button.reading-key[aria-busy="true"]{background:#1b2420;border-color:transparent;color:#ffbd69;cursor:progress;white-space:nowrap;animation:reading-breath 1.4s ease-in-out infinite}.reading-key svg{position:absolute;inset:-1px;width:calc(100% + 2px);height:calc(100% + 2px);overflow:visible;pointer-events:none;fill:none}.lens-waiting{color:#ffbd69!important;border-color:transparent!important;animation:reading-breath 1.4s ease-in-out infinite}p.lens-waiting:not(.truth):not(.live){padding:7px 12px;border-radius:7px}.pane:has(>.truth.lens-waiting):not(:has(.plate,.aside,table,canvas))::after{content:"";display:block;height:min(420px,46vh);margin-top:10px;border:1px solid #17434d;border-radius:6px;opacity:.75;background:linear-gradient(90deg,#0000 0 4%,#1b4a54 4% calc(4% + 1px),#0000 calc(4% + 1px)) no-repeat,linear-gradient(0deg,#0000 0 12%,#1b4a54 12% calc(12% + 1px),#0000 calc(12% + 1px)) no-repeat,repeating-linear-gradient(0deg,#0000 0 24%,#0f3038 24% calc(24% + 1px)),#061b22;animation:reading-breath 1.4s ease-in-out infinite,lens-ghost 1.4s ease-in-out infinite}@keyframes lens-ghost{50%{opacity:.4}}.reading-key rect{x:1px;y:1px;width:calc(100% - 2px);height:calc(100% - 2px);rx:8px}.reading-key .ring{stroke:#ffbd69;stroke-width:1.6;stroke-opacity:.45}.reading-key .light{stroke-width:2.2;stroke-linecap:round;stroke-dasharray:3.4 96.6;animation:reading-turn 1.6s linear infinite}@keyframes reading-turn{to{stroke-dashoffset:calc(var(--at) - 100)}}@keyframes reading-breath{50%{color:#d9a35f}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;animation:none!important;transition:none!important}}
 
 .hosted .workspace,.hosted .mast,.hosted footer{display:none}
@@ -314,9 +314,6 @@ svg[data-lens]:focus-visible{outline:2px solid #63dfb3;outline-offset:2px}
 .lens-hot{stroke:#f8f2d6!important;stroke-width:2px!important;paint-order:stroke;vector-effect:non-scaling-stroke}
 #lens-tip{position:fixed;z-index:50;max-width:min(420px,80vw);padding:6px 10px;border:1px solid #27525b;border-radius:6px;background:#0b252c;color:#ffe98a;font:12px/1.4 "Segoe UI",system-ui,sans-serif;pointer-events:none;box-shadow:0 4px 14px #0009;overflow-wrap:anywhere;white-space:pre-line}
 #lens-tip[hidden]{display:none}
-.kit-foot{margin:14px 0 0;font-size:11px;color:#75979b}
-.kit-foot button{margin-left:8px;padding:2px 9px;border:1px solid #27525b;border-radius:4px;background:#0b252c;color:#d8f3ee;font:11px "Segoe UI",system-ui,sans-serif;cursor:pointer}
-.kit-foot button:hover{border-color:#63dfb3}
 /* Lecons guidees. */
 .lesson{margin:0 0 12px;padding:12px 14px;border:1px solid #27525b;border-left:3px solid #63dfb3;border-radius:6px;background:#0b252c;color:#d8f3ee;font-size:13px}
 .lesson[hidden]{display:none}
@@ -1112,6 +1109,18 @@ show(location.hash.slice(1));
   byId("registry-refresh").hidden=!host;
   byId("registry-refresh").addEventListener("click",()=>send("refresh-atlas"));
 
+  // A long packet comes in parts, in order (lensCalls, src/ui/number_lens_bridge.h). A page opened in the middle of one
+  // has not seen its beginning and leaves the rest aside.
+  let parts=[],had=0;
+  window.pgnNumberLensPart=(text,at,size)=>{
+    if (at===0) {parts=[];had=0;}
+    if (at!==had) return false;
+    parts.push(text);had+=text.length;
+    if (had<size) return true;
+    const whole=parts.join("");
+    parts=[];had=0;
+    return window.pgnNumberLensApply(whole);
+  };
   window.pgnNumberLensApply=packet=>{
     if (typeof packet==="string") {try {packet=JSON.parse(packet);} catch {return false;}}
     if (packet && typeof packet.channel==="string") return window.pgnLensChannel(packet);
@@ -6549,6 +6558,34 @@ show(location.hash.slice(1));
     const mix = (a, b) => Math.round(a + (b - a) * i / 7), at = -3 * i;
     return '<rect class="light" pathLength="100" style="--at:' + at + ";stroke-dashoffset:" + at + ";stroke:rgb(" + mix(74, 255) + "," + mix(63, 207) + "," + mix(44, 138) + ')"/>';
   }).join("") + "</svg>";
+  // Every line that tells a wait wears the same outline, wherever it is written and for as long as it says so (Alex,
+  // 25 Dec 2026: "traquer tous les endroits qui avaient des chargements"). The words decide, no view has to ask for it.
+  const Wait = /^(?:Horizon is )?(?:[Rr]eading|[Ss]ieving|[Ww]aiting|[Cc]omparing|[Ll]oading|[Dd]rawing|[Cc]omputing)\b.*\u2026$/s, Lines = "p, div, strong, span, td, li";
+  const tellsWait = line => {
+    if (!line?.matches?.(Lines) || line.closest("button, svg, select, .lens-waiting .lens-waiting")) return;
+    const text = line.children.length > 3 ? "" : line.textContent.trim(), waits = text.length < 220 && Wait.test(text), had = line.classList.contains("lens-waiting");
+    if (waits && !line.querySelector(":scope > svg.wait-ring")) {
+      line.classList.add("lens-waiting", "reading-key");
+      line.insertAdjacentHTML("beforeend", outline.replace("<svg ", '<svg class="wait-ring" '));
+    } else if (!waits && had) {
+      line.classList.remove("lens-waiting", "reading-key");
+      line.querySelector(":scope > svg.wait-ring")?.remove();
+    }
+  };
+  // The innermost line only: a paragraph and the span inside it do not both light up.
+  const search = root => {
+    if (root.nodeType !== 1) return;
+    for (const line of [root, ...root.querySelectorAll(Lines)]) if (![...line.children].some(child => Wait.test(child.textContent.trim()))) tellsWait(line);
+  };
+  new MutationObserver(changes => {
+    const seen = new Set();
+    for (const {target, addedNodes} of changes) {
+      const line = target.nodeType === 1 ? target : target.parentElement;
+      if (line && !seen.has(line)) { seen.add(line); tellsWait(line); }
+      for (const node of addedNodes) if (node.nodeType === 1 && !node.matches("svg.wait-ring") && node.textContent.includes("\u2026")) search(node);
+    }
+  }).observe(document.body, {childList: true, characterData: true, subtree: true});
+  search(document.body);
   const step = key => {
     const what = key.what.find(w => reads[w]);
     if (!what) return "";
@@ -6839,27 +6876,6 @@ show(location.hash.slice(1));
     }
     return waiting === 0;
   };
-  // Back to the standard settings of one view; the pinned gap is not a setting and stays.
-  const resetPane = pane => {
-    const saved = kept();
-    for (const c of controls(pane)) {
-      saved?.set("ctl:" + c.id, null);
-      if (c.type === "checkbox") { if (c.checked !== c.defaultChecked) { c.checked = c.defaultChecked; c.dispatchEvent(new Event("change", {bubbles: true})); } }
-      else if (c.matches("select")) { const d = [...c.options].find(o => o.defaultSelected) || c.options[0]; if (d && c.value !== d.value) { c.value = d.value; c.dispatchEvent(new Event("change", {bubbles: true})); } }
-    }
-    for (const id of window.pgnLensChart?.ids() || []) if (pane.querySelector('[data-chart="' + id + '"]')) window.pgnLensChart.reset(id);
-    for (const svg of pane.querySelectorAll("svg[data-lens]")) setWindow(svg, JSON.parse(svg.dataset.lensBox));
-    // The changes above were saved by the page's own listener; forgetting comes last.
-    for (const c of controls(pane)) saved?.set("ctl:" + c.id, null);
-  };
-  const foot = pane => {
-    if (/^native-(start|tools|source-export|data-access|findings-notebook)$/.test(pane.id) || pane.querySelector(":scope > .kit-foot")) return;
-    const p = document.createElement("p");
-    p.className = "kit-foot meta";
-    p.innerHTML = 'Your settings and zoom for this view are kept on this computer, for this chain. <button type="button" data-reset-pane>Back to the standard view</button>';
-    pane.appendChild(p);
-  };
-  document.addEventListener("click", ev => { const b = ev.target.closest?.("[data-reset-pane]"); if (b) resetPane(paneOf(b)); });
 
   // ---- "ln" in the labels of the figures is set in a serif face (a small l and a capital I look the same in the sans-serif of the page). Text of cards and sentences is left alone: a box of its own would cut the line.
   const lnFix = root => {
@@ -6878,7 +6894,7 @@ show(location.hash.slice(1));
   };
   // ---- Follow the panes.
   const touch = queued(pane => {
-    enhance(pane); if (large?.pane === pane) shape(); foot(pane); try { lnFix(pane); } catch (e) { console.warn("lens ln", e); }
+    enhance(pane); if (large?.pane === pane) shape(); try { lnFix(pane); } catch (e) { console.warn("lens ln", e); }
     const id = kept()?.name("x");
     if (pane.hidden || !id || pane.dataset.lensRestored === id) return;
     // Options of some lists arrive with the data: ask again on the next changes, ten times at most.

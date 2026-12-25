@@ -279,8 +279,8 @@ const stale = /27,?637|2,455|previous test chain|synthetic|simulated coverage|te
     check(await run(`localStorage.getItem(${JSON.stringify(key("ctl:fold-by"))})`) === JSON.stringify(picked), "fold: the choice of the setting is not kept");
     await run(`(() => { const s = document.getElementById("fold-by"), pane = document.getElementById("native-folded-territory"); s.value = [...s.options].find(o => o.defaultSelected)?.value || s.options[0].value; delete pane.dataset.lensRestored; delete pane.dataset.lensTries; pane.hidden = true; pane.hidden = false; })()`);
     check(await until(`document.getElementById("fold-by").value === ${JSON.stringify(picked)}`, 5000), "fold: the kept setting does not come back at the next opening");
-    await run(`document.querySelector('#native-folded-territory [data-reset-pane]').click()`);
-    check(await run(`localStorage.getItem(${JSON.stringify(key("ctl:fold-by"))})`) === null, "fold: “Back to the standard view” does not forget the setting");
+    check(!await run(`!!document.querySelector("[data-reset-pane], .kit-foot")`), "a view still ends with the line of its kept settings");
+    await run(`localStorage.removeItem(${JSON.stringify(key("ctl:fold-by"))})`);
     // A range chosen in the table of records: from the highest merit upwards, one gap is left; emptied, all come back.
     await open("exact-records"); await sleep(500);
     const floorOf = value => run(`(() => { const i = document.getElementById("records-merit"); i.value = ${JSON.stringify(String(value))}; i.dispatchEvent(new Event("change", {bubbles: true})); })()`);

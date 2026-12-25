@@ -19,9 +19,11 @@
 #include <QSaveFile>
 #include <QSet>
 #include <QString>
+#include <QStringList>
 #include <QTimer>
 #include <QUrl>
 
+#include <algorithm>
 #include <atomic>
 #include <exception>
 #include <functional>
@@ -45,6 +47,24 @@ inline QJsonObject pageData(const QByteArray& html)
     QJsonParseError error{};
     const auto document = QJsonDocument::fromJson(html.mid(body, end - body), &error);
     return error.error == QJsonParseError::NoError && document.isObject() ? document.object() : QJsonObject{};
+}
+
+// The calls that hand one packet to the page. A browser takes a call of a limited size: a longer packet leaves in numbered
+// parts, put back together by the page (pgnNumberLensPart). Until 25 Dec 2026 a view past 528 KB was refused, and the page
+// was not told which one: with 5,053 tickets on the chain, "Anatomy of a gap" waited for ever.
+inline QStringList lensCalls(const QJsonObject& packet, qsizetype most = 256 * 1024)
+{
+    const auto text = QString::fromUtf8(QJsonDocument(packet).toJson(QJsonDocument::Compact));
+    if (text.size() <= most) return {QStringLiteral("window.pgnNumberLensApply?.(") + text + QStringLiteral(");")};
+    QStringList calls;
+    for (qsizetype at = 0; at < text.size();) {
+        auto size = std::min(most, text.size() - at);
+        if (at + size < text.size() && size > 1 && text.at(at + size - 1).isHighSurrogate()) --size;  // never half a letter
+        const auto part = QString::fromUtf8(QJsonDocument(QJsonArray{text.mid(at, size)}).toJson(QJsonDocument::Compact));
+        calls.append(QStringLiteral("window.pgnNumberLensPart?.(") + part + QStringLiteral("[0],%1,%2);").arg(at).arg(text.size()));
+        at += size;
+    }
+    return calls;
 }
 
 struct ExportFile {

@@ -145,7 +145,7 @@ static void measurements(const QJsonObject& cases, const QString& captures) {
     QTemporaryDir node;
     dialog.setLightMinerLimit(node.path());
     auto* choice = dialog.findChild<QComboBox*>("pgn-light-miner-limit-choice");
-    check(choice && choice->currentText() == "Automatic, up to 64", "without a choice the node measures its own places");
+    check(choice && choice->currentText() == "Automatic, up to 64 of 96", "without a choice the node measures its own places");
     if (!choice) return;
     const auto choose = [&](int most) {
         choice->setCurrentIndex(choice->findData(most));

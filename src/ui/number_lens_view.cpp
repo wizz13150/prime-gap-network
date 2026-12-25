@@ -1336,8 +1336,7 @@ protected:
         view_->setUrl(lensUrl);
     }
     void present(const QJsonObject& packet) override {
-        const auto json = QString::fromUtf8(QJsonDocument(packet).toJson(QJsonDocument::Compact));
-        page_->runJavaScript(QStringLiteral("window.pgnNumberLensApply?.(%1)").arg(json));
+        for (const auto& call : number_lens::lensCalls(packet)) page_->runJavaScript(call);
     }
     QByteArray pageBytes() const override {
         QFile page(QStringLiteral(":/number-lens.html"));
