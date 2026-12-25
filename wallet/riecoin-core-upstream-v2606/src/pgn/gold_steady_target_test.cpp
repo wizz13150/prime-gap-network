@@ -24,9 +24,9 @@ struct Branch {
     }
     Branch() = default;
     Branch(const Branch&) = delete;
-    unsigned Merit(bool settled = false) const
+    unsigned Merit() const
     {
-        const auto quote = Quote(blocks.back(), 55U * 32768U, 64U * 65536U, [](const Block& b) { return std::optional<uint64_t>{b.tickets}; }, settled);
+        const auto quote = Quote(blocks.back(), 55U * 32768U, 64U * 65536U, [](const Block& b) { return std::optional<uint64_t>{b.tickets}; });
         if (!quote || quote->target_tenths != uint64_t(quote->header_q16) * 100 / 65536 / 10 ||
             uint64_t(quote->header_q16) * quote->proof_denominator != uint64_t(quote->proof_numerator) * 65536) return 0;
         return unsigned(uint64_t(quote->header_q16) * 100 / 65536);
@@ -73,38 +73,6 @@ int main()
     Branch branch; // Blocks point to each other: never copied.
     branch.Add(20, 600, 6, 2812);
     if (Quote(branch.blocks.back(), 55U * 32768U, 64U * 65536U, [](const Block& b) { return b.nHeight == 18 ? std::optional<uint64_t>{} : std::optional<uint64_t>{b.tickets}; })) Need(1, 0, "a missing answer");
-    // Each ticket over the time it was computed in: the same rate as long as nothing waits.
-    Need(Branch{}.Add(200, 600, 6, 2812).Merit(true), 2822, "settled, 6 tickets every ten minutes");
-    Need(Branch{}.Add(200, 600, 120, 3085).Merit(true), 3090, "settled, 120");
-    Need(Branch{}.Add(200, 300, 3, 2812).Merit(true), 2822, "settled, blocks twice as often");
-    Need(Branch{}.Merit(true), 2750, "settled, a chain without a block");
-    Need(Branch{}.Add(1, 600, 6, 2750).Merit(true), 2822, "settled, the first block");
-    Need(Branch{}.Add(200, 600, 0, 3085).Merit(true), 2750, "settled, no ticket for an hour");
-    // Forty minutes without a block. The next one takes the tickets of the ten minutes before; the audits of the others
-    // start on it, and they come with the block after it.
-    Need(Branch{}.Add(200, 600, 6, 2812).Add(1, 2400, 6, 2812).Merit(), 2750, 2790, "a long wait, as today: a fall");
-    Need(Branch{}.Add(200, 600, 6, 2812).Add(1, 2400, 6, 2812).Merit(true), 2822, "settled, a long wait");
-    Need(Branch{}.Add(200, 600, 6, 2812).Add(1, 2400, 6, 2812).Add(1, 5, 0, 2812).Merit(true), 2822, "settled, a block five seconds later");
-    Need(Branch{}.Add(200, 600, 6, 2812).Add(1, 2400, 6, 2812).Add(1, 600, 24, 2812).Merit(true), 2822, "settled, then its tickets");
-    // Power doubles: all of it is seen an hour later, and an hour after it is gone.
-    Need(Branch{}.Add(200, 600, 6, 2812).Add(7, 600, 12, 2822).Merit(true), 2884, "settled, twice the power");
-    Need(Branch{}.Add(200, 600, 6, 2812).Add(36, 600, 3000, 3377).Add(7, 600, 6, 3377).Merit(true), 2822, "settled, 500 times the network left");
-    Need(Branch{}.Add(200, 600, 6, 2812).Add(3, -5, 0, 2812).Merit(true), 2822, "settled, dates that go back");
-    Need(Branch{}.Add(200, 600, 6, 2812).Add(3, 0, 0, 2812).Merit(true), 2822, "settled, equal times");
-    Need(Branch{}.Add(3000, 1, 1, 2812).Merit(true), 3238, "settled, 3000 blocks in 3000 seconds: 3000 tickets in the 2880 before the last mark");
-    // The chain itself, 24 Dec 2026: blocks 988 to 1002, seconds since the block before and audited tickets.
-    Branch real;
-    real.Add(60, 600, 7, 2838);
-    unsigned lowest{9999}, highest{}, fallen{9999};
-    constexpr struct { int seconds; unsigned tickets; } Seen[]{{195, 3}, {174, 2}, {346, 4}, {51, 0}, {1309, 5}, {8, 0}, {261, 15}, {866, 2}, {31, 6}, {348, 6}, {2616, 5}, {677, 30}, {15, 1}, {3302, 7}, {9, 0}};
-    for (const auto& [seconds, tickets] : Seen) {
-        real.Add(1, seconds, tickets, 2838);
-        lowest = std::min(lowest, real.Merit(true)), highest = std::max(highest, real.Merit(true)), fallen = std::min(fallen, real.Merit());
-    }
-    std::printf("blocks 988 to 1002: %u to %u settled, %u at the lowest today\n", lowest, highest, fallen);
-    Need(fallen, 2750, 2780, "the falls of 24 Dec 2026");
-    Need(lowest, 2810, 2850, "settled, no fall");
-    Need(highest, 2820, 2860, "settled, no jump");
     std::puts(failures ? "gold-steady-target: FAILED" : "gold-steady-target: ok");
     return failures != 0;
 }

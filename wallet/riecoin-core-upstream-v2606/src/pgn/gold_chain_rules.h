@@ -149,9 +149,6 @@ struct GoldChainRules {
     //    audited tickets of the last hour, at every block, by 0.01. A Core update sets it: every node must run that
     //    Core before the time, an older one refuses the blocks.
     int64_t steady_target_from{0};
-    // 0: a ticket counts over the time of the block that takes it. > 0: from this median time past of the parent on, over
-    // the time it was computed in (SettledHundredths, 25 Dec 2026): no fall after a long wait.
-    int64_t settled_target_from{0};
     // Where the search goes on (Robert and Alex, 23 Dec 2026: back to 1.48e20 without a new chain, and never into the
     // numbers from 1.51e20 up, searched by somebody else).
     // 0: ranges follow each other from the genesis origin.
@@ -236,11 +233,6 @@ constexpr bool SteadyTargetActive(const GoldChainRules& rules, int64_t parent_me
     return HourlyGoldTargetActive(rules, parent_median_time) && rules.steady_target_from > 0 &&
            parent_median_time >= rules.steady_target_from;
 }
-constexpr bool SettledTargetActive(const GoldChainRules& rules, int64_t parent_median_time)
-{
-    return SteadyTargetActive(rules, parent_median_time) && rules.settled_target_from > 0 &&
-           parent_median_time >= rules.settled_target_from;
-}
 
 // True when a block on top of `parent_median_time` pays a gap once only, as a Gold or as a rosette. The steady target
 // moves by hundredths, during a ticket too: a gap above the target of its ticket can lie below the one of its audit,
@@ -302,9 +294,6 @@ inline constexpr int64_t HourlyTenthsFrom551f12d3{1797624000};
 // The steady target (gold_steady_target.h) from 24 Dec 2026 14:00 UTC (15:00 in Paris), median time of the parent
 // (Alex, 24 Dec 2026: six Golds an hour, Robert's count). Core alone holds it: a node tells its targets to its miners.
 inline constexpr int64_t SteadyTargetFrom551f12d3{1798120800};
-// Each ticket counted over the time it was computed in. 0: not decided by Alex and Robert yet, the chain keeps its rules
-// bit for bit. The delivery sets the time here only.
-inline constexpr int64_t SettledTargetFrom551f12d3{0};
 // Every miner audits every miner (Alex, 20 Dec 2026), from this claim height on 551f12d3. 0: not delivered yet, the
 // chain keeps its rules bit for bit. The delivery sets the height here, ahead of the tip.
 inline constexpr int32_t FreeAuditorsFrom551f12d3{668};
@@ -370,7 +359,6 @@ inline constexpr GoldChainRules ColourGoldRules{[] {
     rules.ticket_rosettes_from = TicketRosettesFrom551f12d3;
     rules.hourly_tenths_from = HourlyTenthsFrom551f12d3;
     rules.steady_target_from = SteadyTargetFrom551f12d3;
-    rules.settled_target_from = SettledTargetFrom551f12d3;
     rules.timed_prior_anchor_from = TimedPriorAnchorFrom551f12d3;
     rules.draw.free_from_height = FreeAuditorsFrom551f12d3;
     rules.ticket_move_from = TicketMoveFrom551f12d3;
