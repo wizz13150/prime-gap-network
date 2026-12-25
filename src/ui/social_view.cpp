@@ -1925,7 +1925,7 @@ void SocialView::renderMiners(){
         for(int metric=0;metric<7;++metric){const int col=metric==6?11:metric;const auto raw=col?counter(m,col).value.value_or(QString::fromUtf8("—")):m.name;auto* item=new QTableWidgetItem(col?social::leaderboardNumber(raw):raw);if(!col){item->setData(Qt::UserRole,m.id);item->setData(AuthorIdRole,m.socialMemberId);item->setData(LeaderboardFaceRole,m.profileScript.isEmpty()?m.id:m.profileScript);}if(col)item->setTextAlignment(Qt::AlignRight|Qt::AlignVCenter);item->setData(LeaderboardOwnRole,own);
             const qint64 rank=row+1+(sortColumn_==1&&sortDescending_?p.leaderboardRankOffset:0);  // the node only orders by positions
             item->setData(LeaderboardRankRole,rank);
-            if(!col){auto profile=social::minerProfile(m,rank,own,profileContext);if(m.id==careerOf_){profile.career=career_;profile.careerSpan=careerSpan_;}if(sheet_){auto line=minerSheetRow(m,profile,services_.publicNameLink&&m.publicIdentity);line.insert("face",profile.faceSubject);sheetPeople_.append(line);}profiles.insert(m.id,std::move(profile));}
+            if(!col){auto profile=social::minerProfile(m,rank,own,profileContext);if(m.id==careerOf_){profile.career=career_;profile.careerSpan=careerSpan_;}{auto line=minerSheetRow(m,profile,services_.publicNameLink&&m.publicIdentity);line.insert("face",profile.faceSubject);sheetPeople_.append(line);}profiles.insert(m.id,std::move(profile));}
             QString info;if(!col)info=QString(own?"You\n":"")+"Miner identity: "+m.id+"\nGenesis: "+(p.leaderboardSaved?leaderboardCacheGenesis_:identity_.genesis);
             else{const auto& source=counter(m,col).provenance;
                 const bool present=bool(counter(m,col).value);
