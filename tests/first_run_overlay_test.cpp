@@ -123,7 +123,7 @@ struct Assistant {
     }
     template <typename Widget> Widget* find(const char* objectName) const
     {
-        auto* widget = card->findChild<Widget*>(objectName);
+        auto* widget = static_cast<Widget*>(card->findChild<QWidget*>(objectName)); // not every class has Q_OBJECT
         must(widget != nullptr, std::string("widget ") + objectName);
         return widget;
     }
