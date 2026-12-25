@@ -1763,7 +1763,7 @@ public:
         readChain(value);if(tipBefore<0||tip_<=tipBefore||!tipNews_||!isVisible())return;
         // A block just came in: each figure it changed rolls, and a pot takes in or pays out.
         for(const auto& was:shown){static_cast<ExplorerLine*>(was.line)->changed(was.text,QColor("#ffd700"));
-            if(was.line!=rosettePot_&&was.line!=auditPot_)continue;const double now=was.line->property("pgn_coins").toDouble();if(now!=was.coins&&was.text!=QStringLiteral("—"))static_cast<ExplorerFact*>(was.line->parentWidget())->pour(now>was.coins,was.line==rosettePot_?QColor("#ffd700"):QColor("#70badb"),now>0?was.coins/now:0);}
+            if(was.line!=rosettePot_&&was.line!=auditPot_)continue;const double now=was.line->property("pgn_coins").toDouble();if(now!=was.coins&&was.text!=QStringLiteral("—")&&was.line->text()!=QStringLiteral("—"))static_cast<ExplorerFact*>(was.line->parentWidget())->pour(now>was.coins,was.line==rosettePot_?QColor("#ffd700"):QColor("#70badb"),now>0?was.coins/now:0);}
     }
     // A pot has no size: its level is told against the most this computer has seen in it on this chain.
     void potLevel(QLabel* line,const char* pot,const QJsonObject& value,const QColor& color){
