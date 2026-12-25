@@ -891,7 +891,7 @@ private:
         if(missedAt_==block)return;
         missedAt_=block;if(++missed_>=2)window_.tickets=-1;
     }
-    QString missedAt_;int missed_{};static constexpr int CountMs=4000;
+    QString missedAt_;int missed_{};quint64 windowTurn_{};static constexpr int CountMs=4000;
     void showBand(ScientificCoveragePresentation coverage){
         if(coverage.available&&coverage.rangeStart==window_.start)coverage.countRange(window_.tickets);
         coverage_->present(coverage);allowFirstMissing();
@@ -908,11 +908,11 @@ private:
         if(!coverage.available){windowAsked_.clear();++aroundTurn_;around_={};} // no late answer brings the figures back
         if(!coverage.available||!windowReader_||known||asked){showBand(coverage);return;}
         if(coverage_->firstMissing().isEmpty())showBand(coverage);
-        const auto ask=block+coverage.rangeStart;windowAsked_=ask;const QPointer<NetworkWorkView> guard(this);
+        const auto ask=block+coverage.rangeStart;windowAsked_=ask;const auto turn=++windowTurn_;const QPointer<NetworkWorkView> guard(this);
         // A count that takes too long holds nothing: the page goes on without it, and the next one asks again.
-        QTimer::singleShot(CountMs,this,[this,ask,coverage,block]{if(windowAsked_!=ask)return;windowAsked_.clear();missedCount(block);showBand(coverage);});
-        windowReader_(coverage.rangeStart,coverage.rangeEnd,1,[guard,ask,coverage,genesis,block,where=page.value("scientific_coverage").toObject()](QJsonObject value,QString error){
-            if(!guard||guard->windowAsked_!=ask)return;
+        QTimer::singleShot(CountMs,this,[this,turn,coverage,block]{if(windowTurn_!=turn||windowAsked_.isEmpty())return;windowAsked_.clear();missedCount(block);showBand(coverage);});
+        windowReader_(coverage.rangeStart,coverage.rangeEnd,1,[guard,turn,coverage,genesis,block,where=page.value("scientific_coverage").toObject()](QJsonObject value,QString error){
+            if(!guard||guard->windowTurn_!=turn||guard->windowAsked_.isEmpty())return;
             guard->windowAsked_.clear();
             if(error.isEmpty())error=pgn::wallet::validateTicketAtlas(value,genesis,coverage.rangeStart,coverage.rangeEnd,1);
             // A count that failed: the other figures go on beside the last one. A count made at a newer block than the page
@@ -922,7 +922,7 @@ private:
             if(kept&&error.isEmpty()&&!std::exchange(guard->windowHeld_,true))return;
             if(exact){guard->windowHeld_=false;guard->missed_=0;}
             else if(kept)guard->missedCount(block);
-            if(error.isEmpty()&&!kept){
+            if(error.isEmpty()&&!kept&&(exact||guard->missed_<2)){
                 const auto tickets=value.value("totals").toObject().value("audits_passed").toObject().value("tickets").toInteger(-1);
                 guard->window_={exact?block:QString("-"),coverage.rangeStart,tickets};
                 if(exact)QSettings().setValue(WindowKey,QStringList{genesis,block,coverage.rangeStart,QString::number(tickets)});

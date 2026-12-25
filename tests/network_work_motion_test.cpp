@@ -98,7 +98,7 @@ void windowOfTickets(const QString& pictures)
     node.tickets.append({47, Searching});
     int asked = 0, counted = 46;
     QMap<int, bool> boxes; // the tickets the node gives one by one, and those confirmed
-    bool holds = false, broken = false;
+    bool holds = false, broken = false, ahead = false;
     std::function<void()> late;
     const auto open = [&] {
         auto view = std::make_unique<NetworkWorkView>([&](int, NetworkWorkView::Result done) { done(node.page(), {}); }, [](const QString&, NetworkWorkView::Result done) { done({}, "none"); }, nullptr,
@@ -107,7 +107,8 @@ void windowOfTickets(const QString& pictures)
                 if (bins != 1) return done({}, "no map here");
                 ++asked;
                 check(start == "150000000000000000000" && end == "151000000000000000000", "the whole window is asked, from 1.50e20 to 1.51e20");
-                const auto value = broken ? QJsonObject{} : windowCount(node, start, end, counted);
+                auto value = broken ? QJsonObject{} : windowCount(node, start, end, counted);
+                if (ahead) value.insert("bestblockhash", QString(64, '9'));
                 if (holds) late = [done, value] { done(value, {}); };
                 else done(value, broken ? QString("Core did not answer") : QString());
             });
@@ -185,7 +186,14 @@ void windowOfTickets(const QString& pictures)
     node.confirmed += 1; node.tip = QString(64, '5');
     read(*view); pass(4600);
     check(drawn(*view) == expected(*view, -1), "two blocks without a count: no figure rather than one that no longer moves");
-    holds = false; node.confirmed -= 4;
+    // A node always one block ahead of the page: its count belongs to another block, the band stays without a figure.
+    holds = false; ahead = true; node.confirmed += 1; node.tip = QString(64, '6'); counted = 59;
+    read(*view); pass(1300);
+    check(drawn(*view) == expected(*view, -1), "a count of a newer block does not come back between two empty ones");
+    ahead = false; node.confirmed += 1; node.tip = QString(64, '7'); counted = 60;
+    read(*view); pass(1300);
+    check(drawn(*view) == expected(*view, 60), "an exact count brings the figure back");
+    node.confirmed -= 6;
     boxes.clear();
     node.tip = QString(64, 'd'); node.confirmed -= 3; counted = 51;
     broken = false; view.reset(); view = open(); pass(100);
