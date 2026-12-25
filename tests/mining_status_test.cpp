@@ -15,14 +15,14 @@ int main(int argc,char** argv){
  if(button.property("miningCardStates").toList()!=states||!button.toolTip().contains("GPU A: MINING")||!button.toolTip().contains("GPU B: INACTIVE")){std::cerr<<"FAIL source order/state/accessibility projection\n";return 2;}
  auto paint=[&]{QImage image(button.size(),QImage::Format_ARGB32);image.fill(Qt::transparent);button.render(&image);return image;};
  const auto first=paint();
- // Two cards at the right end, 24 px each: count the ink of each one.
- const auto ink=[](const QImage& image,int from,const QColor& color){int n=0;for(int x=from;x<from+24;++x)for(int y=8;y<32;++y){const auto c=image.pixelColor(x,y);if(std::abs(c.red()-color.red())+std::abs(c.green()-color.green())+std::abs(c.blue()-color.blue())<40)++n;}return n;};
- const int left=260-6-60,right=left+30;const QColor lit("#69efc5"),rest("#6d929b"),alert("#ef6b72");
- if(ink(first,left,lit)<30||ink(first,left,rest)>8||ink(first,right,rest)<30||ink(first,right,lit)>0||ink(first,right,alert)>0){std::cerr<<"FAIL a card that mines is lit, one at rest is quiet and never red\n";return 3;}
+ // Two small cards at the right end, 15 px each: count the ink of each one.
+ const auto ink=[](const QImage& image,int from,const QColor& color){int n=0;for(int x=from;x<from+15;++x)for(int y=8;y<32;++y){const auto c=image.pixelColor(x,y);if(std::abs(c.red()-color.red())+std::abs(c.green()-color.green())+std::abs(c.blue()-color.blue())<40)++n;}return n;};
+ const int left=260-12-34,right=left+19;const QColor lit("#69efc5"),rest("#6d929b"),alert("#ef6b72");
+ if(ink(first,left,lit)<16||ink(first,left,rest)>8||ink(first,right,rest)<16||ink(first,right,lit)>0||ink(first,right,alert)>0){std::cerr<<"FAIL a card that mines is lit, one at rest is quiet and never red\n";return 3;}
  // Each reading of a card that mines turns its fan by one step; the step ends on the same image, and nothing moves without a reading.
  button.present(states);if(!button.motion().moving())return 14;
  button.motion().hold(400);const auto turning=paint();if(turning==first){std::cerr<<"FAIL the fan does not turn\n";return 4;}
- if(turning.copy(right,0,24,38)!=first.copy(right,0,24,38)){std::cerr<<"FAIL the fan of a card at rest turns\n";return 15;}
+ if(turning.copy(right,0,15,38)!=first.copy(right,0,15,38)){std::cerr<<"FAIL the fan of a card at rest turns\n";return 15;}
  button.motion().finish();if(paint()!=first){std::cerr<<"FAIL the fan does not come back to rest\n";return 16;}
  QEventLoop loop;QTimer::singleShot(650,&loop,&QEventLoop::quit);loop.exec();
  if(button.property("miningCardStates").toList()!=states||paint()!=first){std::cerr<<"FAIL missing event invented OFF/stale transition\n";return 5;}
@@ -38,7 +38,7 @@ int main(int argc,char** argv){
  QVariantList large;
  for(int index=0;index<8;++index)large.append(MiningCardState(QString::number(index),"GPU",true));
  button.present(large);
- if(button.minimumWidth()<=normalWidth||button.minimumWidth()-button.property("miningStatusReserve").toInt()-22<
+ if(button.property("miningStatusReserve").toInt()!=54||button.minimumWidth()<normalWidth||button.minimumWidth()-button.property("miningStatusReserve").toInt()-22<
      button.fontMetrics().horizontalAdvance("PRIME GAP SEARCH"))return 12;
  button.present({});
  if(button.minimumWidth()!=normalWidth)return 13;
