@@ -87,7 +87,7 @@ QString periodName(HomePeriod period)
     switch (period) {
     case HomePeriod::Today: return QStringLiteral("Today");
     case HomePeriod::Yesterday: return QStringLiteral("Yesterday");
-    case HomePeriod::AllTime: return QStringLiteral("All time");
+    case HomePeriod::AllTime: return QStringLiteral("All days");
     }
     return unknown;
 }
@@ -183,7 +183,7 @@ QLabel* decorated(const QString& words, const QIcon& icon, int px, QColor color,
 
 QString title(const HomeFact& fact)
 {
-    if (fact.firstGold == true && fact.actor) return QStringLiteral("New miner · %1").arg(*fact.actor);
+    if (fact.firstGold == true && fact.actor) return QStringLiteral("First Gold · %1").arg(*fact.actor);
     if (fact.meritRecord == true && fact.merit) return QStringLiteral("New merit record · %1").arg(quantity(fact.merit));
     if (fact.kind == HomeKind::Payment && fact.block && fact.tier) {
         return QStringLiteral("Block %1 paid %2%3").arg(count(fact.block),
@@ -571,7 +571,7 @@ HomeView::Display::Display(HomeView* view, Actions callbacks)
         QPushButton:focus { border-color:#ffcd84; }
         QPushButton:disabled { color:#789da0; border-color:#21444d; }
         QPushButton:checked { color:#e8fffb; background:#124742; border-color:#69efc5; }
-        QPushButton[homeMode="true"] { font-size:12px; min-height:24px; padding:0 7px; border-radius:6px; }
+        QPushButton[homeMode="true"] { font-size:12px; min-height:28px; padding:0 7px; border-radius:6px; }
         QPushButton[homePeriod="true"] { font-size:13px; min-height:26px; border-radius:14px; padding:0 11px; }
         QPushButton#homeSend { background:#69efc5; color:#04161b; border-color:#69efc5; padding:0 21px; }
         QPushButton#homeSend:hover { background:#94ffdb; }

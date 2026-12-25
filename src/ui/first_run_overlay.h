@@ -1000,7 +1000,7 @@ private:
         left->addWidget(nameState_);
         left->addSpacing(8);
 
-        // A published name is permanent, and it says so. The box ticks itself as soon as a name is typed
+        // A published name can be changed later, and it says so. The box ticks itself as soon as a name is typed
         // (Alex, 10 Dec: "s'il saisit son pseudo, le pseudo est publié"); unticking it is respected.
         auto* agreement = new QFrame(page);
         agreement->setProperty("frRole", "row");
@@ -1010,7 +1010,7 @@ private:
         publish_ = new QCheckBox(QStringLiteral("Publish this name on the network"), agreement);
         publish_->setObjectName("pgn-first-run-publish");
         publish_->setCursor(Qt::PointingHandCursor);
-        publish_->setAccessibleName(QStringLiteral("Publish this name on the network, permanently"));
+        publish_->setAccessibleName(QStringLiteral("Publish this name on the network"));
         agree->addWidget(publish_);
         publishText_ = first_run::label({}, "rowText", agreement);
         publishText_->setObjectName("pgn-first-run-publish-text");
