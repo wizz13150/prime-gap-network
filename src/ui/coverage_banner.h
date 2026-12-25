@@ -93,7 +93,7 @@ public:
         if(!coverage_.available)return coverage_.tooltip;
         const auto at=places();
         if(x<at.range-Gap/2)return "The whole search, one box per number size, from 68 to 95 bits.\nA box fills up as its numbers are searched in a row, with no hole.";
-        if(!at.counters||x<at.tickets-Gap/2)return "The window being searched now: "+QString::number(coverage_.rangeTotal)+" ranges, one for each ticket.\nEach box fills up with the tickets confirmed in its part of the window. They are drawn at random, so the holes fill up little by little.\nThe amber line stands on the first ticket still missing.";
+        if(!at.counters||x<at.tickets-Gap/2)return "The window being searched now: "+QString::number(coverage_.rangeTotal)+" tickets. Each box fills up as the tickets of its part are confirmed.\nThe amber line stands on the first ticket still missing.";
         if(x<at.tickets+at.counters/2)return "Tickets whose range is searched and audited, written in the chain.";
         return "The lowest ticket not confirmed yet.\nTickets are drawn at random, so later ones may already be confirmed.";
     }
