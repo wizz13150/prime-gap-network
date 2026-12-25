@@ -8,6 +8,8 @@
 <!-- The sheet under a row of the leaderboard: the mockup Alex chose on 25 Dec 2026 (maquettes-accueil/fiche-mineur.html),
      its style, its drawing and its movements as they were written there, fed by pgnAuditApply(). -->
 <style>
+/* Older web engines start the contents of a button at its edge; the others stretch them. */
+button{align-items:normal}
 :root{color-scheme:dark;--base:#03131a;--deep:#020f15;--card:#082c34;--hover:#06202a;--raised:#0b333d;--sel:#10444f;--line:#173a43;--edge:#245e69;--mint:#69efc5;--dim:#7da9aa;--soft:#c9eee7;--text:#e8fffb;--gold:#ffd700;--link:#7fd4ff;--rust:#ff6474;--mono:Consolas,monospace;--cols: minmax(200px,1fr) repeat(5,clamp(41px,3.8vw,52px)) 11.6% 12.5% 7.7% 7.7% 7.1% 9%}
 *{box-sizing:border-box}
 body{margin:0;color:var(--text);background:var(--base);font:13px/1.35 "Segoe UI",sans-serif;font-variant-numeric:tabular-nums}

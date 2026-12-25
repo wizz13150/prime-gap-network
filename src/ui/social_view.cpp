@@ -2,6 +2,7 @@
 #include "ui/social_news_widget.h"
 #include "ui/loading_outline.h"
 #include "ui/refresh_button.h"
+#include "social/social_name_availability.h"
 #include "ui/empty_hint.h"
 #include "social/social_numbers.h"
 #include "social/social_leaderboard_cache.h"
@@ -907,7 +908,14 @@ void SocialView::rebuildChainCards(){
     for(auto it=names.cbegin();it!=names.cend();++it)if(!it.value().second.isEmpty()&&knownSigners_.value(it.key())!=it.value()){knownSigners_.insert(it.key(),it.value());learnt=true;}
     for(auto it=knownSigners_.cbegin();it!=knownSigners_.cend();++it)if(!names.contains(it.key()))names.insert(it.key(),it.value());
     // Written by another thread than the interface's (Alex, 22 Dec 2026: the window never waits for the disk).
-    if(learnt||!property("pgn_miner_names").isValid()){QVariantHash shown;for(auto it=knownSigners_.cbegin();it!=knownSigners_.cend();++it)if(!it.value().second.isEmpty())shown.insert(it.key(),it.value().second);setProperty("pgn_miner_names",shown);}
+    if(learnt||!property("pgn_miner_names").isValid()){
+        // The name alone: Home and the Explorer show the miner behind it on a click.
+        QVariantHash shown;
+        for(auto it=knownSigners_.cbegin();it!=knownSigners_.cend();++it)if(!it.value().second.isEmpty()){
+            social::Miner row;row.id=it.value().first;row.name=it.value().second;const auto bare=social::leaderboardRowLabel(row);
+            shown.insert(it.key(),bare.isEmpty()?row.name:bare);}
+        setProperty("pgn_miner_names",shown);
+    }
     if((learnt||namesUnsaved_)&&!namesFile.isEmpty()&&knownSigners_.size()<=2000){
         if(namesWriting_->exchange(true))namesUnsaved_=true;
         else{namesUnsaved_=false;
