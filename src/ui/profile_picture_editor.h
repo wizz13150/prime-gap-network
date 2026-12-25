@@ -1,4 +1,5 @@
 #pragma once
+#include "ui/slider_style.h"
 #include "social/social_faces.h"
 #include "ui/social_face_cache.h"
 #include "ui/social_presentation.h"
@@ -265,6 +266,7 @@ public:
         auto* zoomLabel=new QLabel("Zoom",page_);
         zoom_=new QSlider(Qt::Horizontal,page_);
         zoom_->setObjectName("pgn-profile-picture-zoom");
+        zoom_->setStyleSheet(sliderStyle());
         zoom_->setAccessibleName("Zoom");
         zoom_->setRange(100,ProfileCropCanvas::MaxZoom);
         zoom_->setSingleStep(5);

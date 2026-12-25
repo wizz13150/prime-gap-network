@@ -1666,8 +1666,9 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  auto* social=new pgn::ui::SocialView(socialRoot+"/drafts.json",std::move(socialServices));
  // The profile picture of the chat, chosen from the profile window (Alex, 23 Dec 2026): shown in this corner, in the
  // conversation and in the members column, on every computer that shares this chat identity.
- pgn::ui::addProfileTool(toolsButton,QString::fromUtf8("Profile picture\u2026"),[weak=QPointer<pgn::ui::SocialView>(social)]{if(weak)weak->chooseFace(false);});
- pgn::ui::addProfileTool(toolsButton,"Remove profile picture",[weak=QPointer<pgn::ui::SocialView>(social)]{if(weak)weak->chooseFace(true);});
+ pgn::ui::addProfilePictureTool(toolsButton,[weak=QPointer<pgn::ui::SocialView>(social)](QByteArray jpeg,bool remove,auto done){
+  if(weak)weak->publishProfilePicture(std::move(jpeg),remove,std::move(done));
+  else done(false,"The chat connection changed.");});
  if(roleSelector)roleSelector->networkNodeName=[weak=QPointer<pgn::ui::SocialView>(social)](const QString& end){
   if(!weak||end.size()<8)return QString{};
   const auto names=weak->property("pgn_miner_names").toHash();

@@ -40,7 +40,6 @@
 #include <QDialogButtonBox>
 #include "ui/social_face_cache.h"
 #include <QStandardPaths>
-#include <QFileDialog>
 #include <QMessageBox>
 #include "ui/social_controls.h"
 #include "ui/social_presentation.h"
@@ -2241,29 +2240,6 @@ void SocialView::publishProfilePicture(QByteArray jpeg, bool remove, std::functi
             }
             done(result.accepted,result.reason);
         });
-}
-void SocialView::chooseFace(bool remove){
-    if(!identity_.valid()||!services_.setFace){auto* box=new QMessageBox(QMessageBox::NoIcon,"Profile picture","The chat is not connected yet. Try again once the Social tab shows the conversation.",QMessageBox::Ok,window());
-        box->setObjectName("pgn-social-face-note");box->setTextFormat(Qt::PlainText);box->setAttribute(Qt::WA_DeleteOnClose);SocialDressQuestion(box);box->open();return;}
-    if(remove){confirm("Profile picture","Remove your profile picture?\n\nEvery computer that shares your chat identity, and every other member, goes back to your initials.","Remove picture",[this]{publishFace({},true);});return;}
-    // The window stays alive while the file is chosen: nothing here waits for the disk.
-    auto* dialog=new QFileDialog(window(),"Choose your profile picture",QStandardPaths::writableLocation(QStandardPaths::PicturesLocation),"Pictures (*.png *.jpg *.jpeg *.gif)");
-    dialog->setObjectName("pgn-social-face-file");dialog->setAttribute(Qt::WA_DeleteOnClose);dialog->setFileMode(QFileDialog::ExistingFile);dialog->setAcceptMode(QFileDialog::AcceptOpen);
-    connect(dialog,&QFileDialog::fileSelected,this,[this](const QString& file){if(!file.isEmpty())publishFace(file,false);});
-    dialog->open();
-}
-void SocialView::publishFace(const QString& file,bool remove){
-    if(!identity_.valid()||!services_.setFace)return;
-    const QPointer<SocialView> weak(this);const auto identity=identity_;
-    const auto doing=remove?QString::fromUtf8("Removing your profile picture\u2026"):QString::fromUtf8("Preparing your profile picture\u2026");
-    pageState(0,"loading",doing);workingOn(doing);const auto turn=workingTurn_;
-    services_.setFace({identity_,QUuid::createUuid().toString(QUuid::WithoutBraces),file,remove},[weak,identity,remove,turn](social::FaceResult result){
-        if(weak)weak->workingDone(turn);
-        if(!weak||weak->identity_!=identity)return;
-        if(!result.accepted){weak->pageState(0,"denied",QString::fromUtf8("Profile picture not changed \u00b7 ")+result.reason.left(160),result.reason);
-            auto* box=new QMessageBox(QMessageBox::NoIcon,"Profile picture","Your profile picture was not changed.\n\n"+result.reason.left(300),QMessageBox::Ok,weak->window());
-            box->setObjectName("pgn-social-face-note");box->setTextFormat(Qt::PlainText);box->setAttribute(Qt::WA_DeleteOnClose);SocialDressQuestion(box);box->open();return;}
-        weak->pageState(0,"ready",remove?"Profile picture removed":"Profile picture published");weak->read(0);});
 }
 // What may be done about a member, in a menu: only what this identity may decide, as in Discord.
 void SocialView::memberActions(QMenu* menu,const QString& member,const QString& name){

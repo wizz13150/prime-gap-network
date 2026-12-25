@@ -191,10 +191,8 @@ private:
     void channelMenu(const QPoint& pos);
 public:
     // The member's own profile picture, from the profile menu: choose a file, or remove the picture.
-    void chooseFace(bool remove=false);
     void publishProfilePicture(QByteArray jpeg, bool remove, std::function<void(bool, QString)> done);
 private:
-    void publishFace(const QString& file,bool remove);
     void editMessage(const QString& id,const QString& text,const QString& channel);
     void endEdit();
     void saveEdit();
