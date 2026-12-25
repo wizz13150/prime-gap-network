@@ -129,14 +129,14 @@ static void career(const QString& captures){
     p.career=careerOf(900,9000);p.careerSpan=0;items=ui::MinerProfilePanel::layout(p,panel,true);int told=0,sum=0;
     for(const auto& item:items)if(item.kind==ui::MinerProfileItem::Day){++told;sum+=QString(item.tip.section(": ",1).section(' ',0,0)).remove(QChar(0x202f)).toInt();}
     int all=0;for(const auto& d:p.career->days)all+=d.second;check(told>40&&told<=panel.width()/9&&sum==all,"The graph of a long time loses days");
-    p.career=careerOf(1,1);items=ui::MinerProfilePanel::layout(p,panel,true);check(columns(items)==7&&has(items,QString::fromUtf8("25 Dec · 4")),"The first day of a miner has no bar");
+    p.career=careerOf(1,1);p.careerSpan=7;items=ui::MinerProfilePanel::layout(p,panel,true);check(columns(items)==7&&has(items,QString::fromUtf8("25 Dec · 4")),"The first day of a miner has no bar");
     // A Gold that has just come: only today's bar grows and only its line is lit.
     auto was=careerOf(9,536);was->days.last().second-=1;was->recent.removeFirst();p.career=careerOf(9,537);p.careerBefore=was;p.careerSpan=7;
     items=ui::MinerProfilePanel::layout(p,panel,true);int grown=0,lit=0;
     for(const auto& item:items){grown+=item.kind==ui::MinerProfileItem::Column&&item.from!=item.rect;lit+=item.lit&&item.kind==ui::MinerProfileItem::Zone&&item.action.startsWith("block:");}
     check(grown==1&&lit==1,"A new Gold does not show itself, or moves something else");
-    // Its counts roll from what they were; what did not change stays still.
-    {QStringList rolled;for(const auto& item:items)if(!item.was.isEmpty())rolled<<item.was;check(rolled==QStringList{"536"},"A figure that did not change moves, or the one that did stays still");}
+    // Its count and its best day, which is today, roll from what they were; what did not change stays still.
+    {QStringList rolled;for(const auto& item:items)if(!item.was.isEmpty())rolled<<item.was;check(rolled==QStringList{"536","55"},"A figure that did not change moves, or the one that did stays still");}
     // A new record says so where the best Gold stands.
     {auto old=std::make_shared<social::MinerCareer>(*was);old->best={700,1797900000,1500,33.2,QString(64,'d'),"900"};p.careerBefore=old;const auto told=ui::MinerProfilePanel::layout(p,panel,true);bool shown=false;
      for(const auto& item:told)shown|=item.text=="Merit 35.86"&&item.was=="Merit 33.20";check(shown,"A new record does not show itself");}

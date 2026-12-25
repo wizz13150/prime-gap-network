@@ -31,9 +31,11 @@ static constexpr int Away = -20000;
 MinerPage::MinerPage(QWidget* parent) : MinerSheet(parent)
 {
     setObjectName("pgn-miner-page");
+#ifdef Q_OS_WIN
     // The window that cuts the page at the edges of the table is the only one of the tab to be native.
     setAttribute(Qt::WA_DontCreateNativeAncestors);
     setAttribute(Qt::WA_NativeWindow);
+#endif
     setAutoFillBackground(true);
     auto ground = palette();
     ground.setColor(QPalette::Window, QColor("#071e27"));
