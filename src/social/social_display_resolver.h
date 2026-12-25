@@ -201,6 +201,11 @@ public:
       (snapshot.governance&&snapshot.governance->owner(person.id)))add(person.id);
   for(const auto& entry:snapshot.entries)add(entry.authorId);
   if(snapshot.participants)for(const auto& member:*snapshot.participants)add(member.id);
+  if(snapshot.faces){
+   auto signers=snapshot.faces->keys();
+   std::sort(signers.begin(),signers.end());
+   for(const auto& signer:signers)add(signer);
+  }
   if(targets.isEmpty()){done(std::move(snapshot),{});return;}
   const QPointer<NativeDisplayResolver> weak(this);
   const auto generation=++issued_;

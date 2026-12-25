@@ -68,7 +68,8 @@ public:
             const auto rect=summary;const auto rank=index.data(LeaderboardRankRole).toLongLong();
             QFont small("Segoe UI");small.setPixelSize(11);p->setFont(small);p->setPen(D::color(D::TextMuted));p->drawText(QRect(rect.left()+8,rect.top(),26,36),Qt::AlignCenter,QString::number(rank));
                         const QRect avatar(rect.left()+42,rect.top()+6,24,24);
-            if(!SocialDrawFace(p,avatar,index.data(LeaderboardFaceRole).toString())){
+            if(!SocialDrawFace(p,avatar,index.data(LeaderboardFaceRole).toString())&&
+               !SocialDrawFace(p,avatar,index.data(Qt::UserRole).toString())){
                 p->setPen(Qt::NoPen);p->setBrush(SocialAvatarColor(id));p->drawEllipse(avatar);
             small.setWeight(QFont::DemiBold);p->setFont(small);p->setPen(D::color(D::Text));p->drawText(avatar,Qt::AlignCenter,SocialAvatarInitials(id,name));}
             const int x=avatar.right()+10,all=rect.right()-x-10;const auto gained=climbed?climbed(id):QPair<int,double>{};

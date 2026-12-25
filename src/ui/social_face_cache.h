@@ -52,6 +52,14 @@ public:
         return signer;
     }
     bool has(const QString& id)const{return !portraitSigner(id).isEmpty();}
+    void replaceFaces(std::shared_ptr<const QHash<QString,social::Face>> faces){
+        set(std::move(faces),rules_,aliases_);
+    }
+    qint64 directPortraitTime(const QString& signer)const{
+        if(!faces_)return 0;
+        const auto face=faces_->constFind(signer);
+        return face==faces_->cend()?0:face->time;
+    }
     QImage image(const QString& id)const{
         const auto signer=portraitSigner(id);
         return signer.isEmpty()?QImage{}:QImage::fromData(faces_->value(signer).jpeg,"jpeg");

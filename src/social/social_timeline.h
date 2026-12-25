@@ -39,13 +39,14 @@ struct TimelineRow {
     QVector<Reaction> reactions;         // under the message: each emoji, how many members chose it, whether the reader did
     quint64 reacted()const{quint64 h=0;for(const auto& r:reactions)h=h*131+qHash(r.id)+qHash(r.count.value_or(QString{}))*7+quint64(r.selected)*3+qHash(r.label)*11;return h*59;}
     ChainCard::Kind cardKind{ChainCard::Kind::Gold};QString cardTitle,cardTimeFallback;
+    Window recordWindow{Window::AllTime};
     qint64 cardMerit{-1},cardBeaten{-1},cardHeight{-1},cardGap{-1};QList<int> cardRosettes;
     int editing{};                       // its author is correcting it in place: the height kept for the field, the text left undrawn
     // Everything a row displays. Two rows with one stamp paint the same pixels.
     quint64 stamp()const{
         return qHash(id)^(qHash(author)*3)^(qHash(body)*5)^(quint64(time.toMSecsSinceEpoch())*7)^(qHash(nameColor)*43)^(quint64(edited)*47)
             ^(quint64(groupStart)|quint64(dayStart)<<1|quint64(firstNew)<<2|quint64(mentionsMe)<<3|quint64(pinned)<<4|quint64(own)<<5
-              |quint64(replyMissing)<<6|quint64(static_cast<int>(delivery))<<8|quint64(static_cast<int>(kind))<<12|quint64(static_cast<int>(cardKind))<<14)
+              |quint64(replyMissing)<<6|quint64(static_cast<int>(delivery))<<8|quint64(static_cast<int>(kind))<<12|quint64(static_cast<int>(cardKind))<<14|quint64(static_cast<int>(recordWindow))<<16)
             ^(qHash(deliveryNote)*11)^(qHash(replyTo+replyAuthor+replyAuthorId+replyExcerpt)*13)^(qHash(cardTitle)*17)^(qHash(cardTimeFallback)*19)
             ^(quint64(editing)*53)^(quint64(cardMerit+1)*23)^(quint64(cardBeaten+1)*29)^(quint64(cardHeight+1)*31)^(quint64(cardGap+1)*41)^(quint64(qHashRange(cardRosettes.begin(),cardRosettes.end(),size_t(37)))<<1)^reacted()^(qHash(preview.id+preview.url+preview.title+preview.description+preview.site)*61)^(quint64(qHash(preview.jpeg))*67);
     }
@@ -58,6 +59,7 @@ struct TimelineInput {
     QStringList selfNames;               // names a mention of the reader may use
     QString firstNewId;                  // first message that arrived while reading history
     QTimeZone zone{QTimeZone::systemTimeZone()};  // Qt 6.4 (Ubuntu 24.04) has no QTimeZone::LocalTime
+    std::optional<Window> meritWindow;   // canonical Gold records in one period, in block order
 };
 constexpr int TimelineGroupSeconds=300;       // silence that ends a group
 constexpr int TimelineGroupSpanSeconds=600;   // a long monologue shows its author and time again
@@ -134,6 +136,7 @@ inline QVector<TimelineRow> timeline(const TimelineInput& in){
     for(const auto& card:in.cards){
         TimelineRow row;row.kind=TimelineRow::Kind::Card;row.id=card.id;row.authorId=card.minerId;row.author=card.minerName;
         row.body=card.text;row.cardTitle=card.title;row.cardKind=card.kind;row.time=card.time;row.bbcode=false;
+        if(card.kind==ChainCard::Kind::MeritRecord)row.recordWindow=in.meritWindow.value_or(Window::AllTime);
         row.cardMerit=card.merit;row.cardBeaten=card.beaten;row.cardHeight=card.lastActivityHeight;row.cardRosettes=card.rosettes;row.cardGap=card.gap;
         if(card.kind==ChainCard::Kind::NewMiner&&!card.time.isValid()){
             row.time=card.observedUtc;
@@ -142,7 +145,10 @@ inline QVector<TimelineRow> timeline(const TimelineInput& in){
         }
         rows.append(row);
     }
-    std::stable_sort(rows.begin(),rows.end(),[](const TimelineRow& a,const TimelineRow& b){return a.time==b.time?a.id<b.id:a.time<b.time;});
+    if(in.meritWindow)
+        std::stable_sort(rows.begin(),rows.end(),[](const TimelineRow& a,const TimelineRow& b){return a.cardHeight<b.cardHeight;});
+    else
+        std::stable_sort(rows.begin(),rows.end(),[](const TimelineRow& a,const TimelineRow& b){return a.time==b.time?a.id<b.id:a.time<b.time;});
     // Messages still on their way always close the conversation, in send order.
     auto waiting=in.pending;
     std::stable_sort(waiting.begin(),waiting.end(),[](const PendingMessage& a,const PendingMessage& b){return a.createdUtc<b.createdUtc;});

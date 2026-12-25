@@ -1,4 +1,5 @@
 #include "ui/social_access_dialog.h"
+#include "ui/social_face_moderation.h"
 #include "ui/social_light_style.h"
 #include "social/social_governance.h"
 #include "ui/social_dark.h"
@@ -535,6 +536,32 @@ QWidget* SocialAccessDialog::membersPage(){
     auto* heading=new QHBoxLayout;
     memberFace_=new SocialFaceBadge(32,card);heading->addWidget(memberFace_);
     memberName_=label({},"title");memberName_->setObjectName("pgn-social-member-name");heading->addWidget(memberName_,1);
+    removePortrait_=key("Remove profile picture","pgn-social-member-remove-face",true);
+    heading->addWidget(removePortrait_);
+    connect(removePortrait_,&QPushButton::clicked,this,[this]{
+        const auto member=member_;
+        const auto removal=socialPortraitRemoval(*rules_,identity_.subject,member,nowMs());
+        if(!removal)return;
+        const auto caption=name(member);
+        ask("Profile picture","Remove the profile picture of "+caption+"?","Remove",[this,member,removal,caption]{
+            if(busy_||socialPortraitRemoval(*rules_,identity_.subject,member,nowMs())!=removal)return;
+            if(!removal->own){
+                decide({gov::ops::removeFace(removal->signer,removal->published)},"Removing the profile picture of "+caption,false);
+                return;
+            }
+            if(!services_.setFace)return;
+            removePortrait_->setEnabled(false);
+            const QPointer<SocialAccessDialog> weak(this);
+            services_.setFace({identity_,QUuid::createUuid().toString(QUuid::WithoutBraces),{},true,{}},
+                [weak](social::FaceResult result){
+                    if(!weak)return;
+                    if(result.accepted&&result.faces)SocialFaces::shared().replaceFaces(result.faces);
+                    weak->say(result.accepted?QStringLiteral("Profile picture removed."):result.reason,!result.accepted);
+                    weak->loadMember();
+                    if(result.accepted&&weak->decided)weak->decided();
+                });
+        },true);
+    });
     box->addLayout(heading);
     auto* identity=new QHBoxLayout;identity->setSpacing(8);memberId_=label({},"note");memberId_->setObjectName("pgn-social-member-id");memberId_->setTextInteractionFlags(Qt::TextSelectableByMouse);memberId_->setWordWrap(false);identity->addWidget(memberId_,1);
     copyMember_=key("Copy identity","pgn-social-member-copy",true);identity->addWidget(copyMember_);box->addLayout(identity);
@@ -582,6 +609,9 @@ void SocialAccessDialog::fillMembers(){
 void SocialAccessDialog::loadMember(){
     const bool known=!member_.isEmpty();const auto now=nowMs();
     memberFace_->setSubject(member_,name(member_));memberName_->setText(known?name(member_):QString("Choose a member"));memberId_->setText(member_);copyMember_->setEnabled(known);
+    const auto removal=socialPortraitRemoval(*rules_,identity_.subject,member_,now);
+    removePortrait_->setVisible(removal&&(removal->own?bool(services_.setFace):bool(services_.govern)));
+    removePortrait_->setEnabled(!busy_);
     QString state;
     if(!known)state.clear();
     else if(rules_->owner(member_))state="Owner: written in Horizon itself, every permission, cannot be sanctioned.";

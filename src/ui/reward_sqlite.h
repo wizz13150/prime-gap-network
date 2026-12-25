@@ -32,7 +32,7 @@ public:
     SqlQuery(const SqlQuery&)=delete;SqlQuery& operator=(const SqlQuery&)=delete;
     void setForwardOnly(bool){}
     bool prepare(const QString& sql){
-        if(stmt_){sqlite3_finalize(stmt_);stmt_=nullptr;}values_.clear();row_=first_=false;
+        if(stmt_){sqlite3_finalize(stmt_);stmt_=nullptr;}values_.clear();row_=first_=complete_=false;
         if(!db_)return false;const auto text=sql.toUtf8();
         return sqlite3_prepare_v2(db_,text.constData(),int(text.size()),&stmt_,nullptr)==SQLITE_OK&&stmt_;
     }
@@ -40,11 +40,11 @@ public:
     void bindValue(int index,const QVariant& value){if(index>=values_.size())values_.resize(index+1);values_[index]=value;}
     // Runs the prepared statement; a row it gives is read by next().
     bool exec(){
-        if(!stmt_)return false;sqlite3_reset(stmt_);sqlite3_clear_bindings(stmt_);row_=first_=false;
+        if(!stmt_)return false;sqlite3_reset(stmt_);sqlite3_clear_bindings(stmt_);row_=first_=complete_=false;
         for(int i=0;i<values_.size();++i)if(!bind(i+1,values_[i]))return false;
         const int rc=sqlite3_step(stmt_);
         if(rc==SQLITE_ROW){row_=first_=true;return true;}
-        if(rc==SQLITE_DONE){sqlite3_reset(stmt_);return true;}
+        if(rc==SQLITE_DONE){complete_=true;sqlite3_reset(stmt_);return true;}
         sqlite3_reset(stmt_);return false;
     }
     bool exec(const QString& sql){return prepare(sql)&&exec();}
@@ -52,9 +52,12 @@ public:
         if(!stmt_)return false;
         if(first_){first_=false;return row_;}
         if(!row_)return false;
-        if(sqlite3_step(stmt_)==SQLITE_ROW)return true;
+        const int rc=sqlite3_step(stmt_);
+        if(rc==SQLITE_ROW)return true;
+        complete_=rc==SQLITE_DONE;
         row_=false;sqlite3_reset(stmt_);return false;
     }
+    bool completed()const{return complete_;}
     // Ends a reading early, so that the statement holds no lock on the file.
     void finish(){if(stmt_)sqlite3_reset(stmt_);row_=first_=false;}
     QVariant value(int column)const{
@@ -78,6 +81,6 @@ private:
         case QMetaType::QByteArray:{const auto bytes=v.toByteArray();return sqlite3_bind_blob(stmt_,index,bytes.constData(),int(bytes.size()),SQLITE_TRANSIENT)==SQLITE_OK;}
         default:{const auto text=v.toString().toUtf8();return sqlite3_bind_text(stmt_,index,text.constData(),int(text.size()),SQLITE_TRANSIENT)==SQLITE_OK;}}
     }
-    sqlite3* db_{};sqlite3_stmt* stmt_{};QVector<QVariant> values_;bool row_{},first_{};
+    sqlite3* db_{};sqlite3_stmt* stmt_{};QVector<QVariant> values_;bool row_{},first_{},complete_{};
 };
 }

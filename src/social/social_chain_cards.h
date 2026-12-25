@@ -144,7 +144,7 @@ inline QVector<ChainCard> chainCardsFromGolds(QVector<ChainGold> golds,const QHa
     QSet<QString> seen;QVector<ChainCard> cards;
     const auto meritText=[](double merit){return QString::number(qRound64(merit*100.0)/100.0,'f',2);};  // nearest hundredth, as Core ranks it
     for(const auto& gold:golds){
-        if(gold.height<=0||gold.owner.isEmpty())continue;
+        if(gold.recordsOnly||gold.height<=0||gold.owner.isEmpty())continue;
         const auto named=names.value(gold.owner);
         ChainCard card;card.minerId=named.first.isEmpty()?gold.owner:named.first;card.minerName=named.second;
         card.time=gold.time>0?QDateTime::fromSecsSinceEpoch(gold.time,QTimeZone::utc()):QDateTime{};card.lastActivityHeight=gold.height;card.rosettes=gold.rosettes;card.gap=gold.gap;

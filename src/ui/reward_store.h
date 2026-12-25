@@ -1,6 +1,7 @@
 #pragma once
 #include "social/social_ranked_range.h"
 #include "social/social_chain_gold.h"
+#include "social/social_data.h"
 #include "social/social_miner_career.h"
 #include "ui/block_rewards.h"
 #include <QCryptographicHash>
@@ -234,18 +235,62 @@ public:
         QList<qint64> out;if(!open_||request.isEmpty())return out;SqlQuery q(base());q.prepare("SELECT height FROM award WHERE request=? AND grp=0 AND request<>'' ORDER BY height");q.addBindValue(request);
         if(q.exec())while(q.next())out.append(q.value(0).toLongLong());return out;
     }
-    // The Golds of the chat's cards, oldest first: the newest ones and the newest merit records, each already judged.
-    QVector<social::ChainGold> cardGolds(int limit)const{
-        QVector<social::ChainGold> out;if(!open_)return out;SqlQuery q(base());q.setForwardOnly(true);
-        const QString fields("SELECT height,block,time,owner,merit,ticket_number,gap,first,best FROM award "),order(" ORDER BY height DESC LIMIT ?");QSet<int> seen;
-        // Named index: left to itself the planner walks every Gold of the chain to find the records.
-        for(const auto& terms:{QString("WHERE grp=0"),"INDEXED BY award_record WHERE grp=0 AND "+record()}){q.prepare(fields+terms+order);q.addBindValue(limit);if(!q.exec())return {};
-            while(q.next()){social::ChainGold g;g.height=q.value(0).toInt();if(seen.contains(g.height))continue;seen.insert(g.height);
-                g.block=q.value(1).toString();g.time=q.value(2).toLongLong();g.owner=q.value(3).toString();g.merit=q.value(4).isNull()?-1:q.value(4).toDouble();g.gap=q.value(6).toLongLong()>0?q.value(6).toLongLong():-1;
-                g.judged=true;g.first=q.value(7).toBool();g.best=q.value(8).isNull()?-1:q.value(8).toDouble();
-                // Until its report settles, the ticket of a Gold is not known: this Gold is all that is sure.
-                const auto number=q.value(5).toString();g.rosettes=number.isEmpty()?QList<int>{1,0,0,0}:ticket(number).counts;out.append(g);}}
-        std::sort(out.begin(),out.end(),[](const auto& a,const auto& b){return a.height<b.height;});return out;
+    // Both feeds and their record windows use the same canonical SQLite snapshot.
+    QVector<social::ChainGold> cardGolds(int limit,bool* read=nullptr,qint64 now=QDateTime::currentSecsSinceEpoch())const{
+        if(read)*read=false;
+        if(!open_)return {};
+        auto connection=base();
+        if(!connection.transaction())return {};
+        struct EndRead { SqlBase& connection; ~EndRead(){connection.rollback();} } endRead{connection};
+        SqlQuery query(connection);
+        QVector<social::ChainGold> out;
+        QSet<int> seen;
+        const QString fields="SELECT a.height,a.block,a.time,a.owner,a.merit,a.ticket_number,a.gap,a.first,a.best ";
+        const QString award="FROM award a ";
+        const QString order=" ORDER BY a.height DESC,a.position LIMIT ?";
+        const auto append=[&](const QString& sql,std::initializer_list<QVariant> values,bool recordsOnly){
+            if(!query.prepare(fields+sql))return false;
+            for(const auto& value:values)query.addBindValue(value);
+            if(!query.exec())return false;
+            while(query.next()){
+                social::ChainGold gold;
+                gold.height=query.value(0).toInt();
+                if(seen.contains(gold.height))continue;
+                seen.insert(gold.height);
+                gold.block=query.value(1).toString();
+                gold.time=query.value(2).toLongLong();
+                gold.owner=query.value(3).toString();
+                gold.merit=query.value(4).isNull()?-1:query.value(4).toDouble();
+                gold.gap=query.value(6).toLongLong()>0?query.value(6).toLongLong():-1;
+                gold.judged=true;
+                gold.first=query.value(7).toBool();
+                gold.best=query.value(8).isNull()?-1:query.value(8).toDouble();
+                gold.recordsOnly=recordsOnly;
+                if(!recordsOnly){
+                    const auto number=query.value(5).toString();
+                    gold.rosettes=number.isEmpty()?QList<int>{1,0,0,0}:ticket(number).counts;
+                }
+                out.append(std::move(gold));
+            }
+            return query.completed();
+        };
+        if(!append(award+"WHERE a.grp=0"+order,{limit},false)||
+           !append(award+"INDEXED BY award_record WHERE a.grp=0 AND "+record()+order,{limit},false))return {};
+        // The global champion may precede the recent rows. Read below-threshold records only up to the
+        // first threshold record, since every later record must improve on it.
+        if(!append(award+"INDEXED BY award_merit WHERE a.grp=0 AND a.merit IS NOT NULL ORDER BY a.merit DESC,a.height LIMIT 1",{},true)||
+           !append(award+"WHERE a.grp=0 AND a.best>=0 AND a.merit>a.best AND a.merit<? "
+                         "AND a.height<COALESCE((SELECT MIN(height) FROM award INDEXED BY award_record WHERE grp=0 AND "+record()+"),a.height+1)"+order,
+                   {social::MeritRecordFloor,limit},true))return {};
+        const auto week=social::leaderboardWindowStart(social::Window::Week,now);
+        const auto previousWeek=social::leaderboardWindowStart(social::Window::Week,week-1);
+        const auto weekEnd=social::leaderboardWindowEnd(social::Window::Week,week);
+        if(weekEnd&&!append("FROM block b INDEXED BY block_time CROSS JOIN award a INDEXED BY award_group "
+                           "WHERE b.time>=? AND b.time<? AND a.height=b.height AND a.grp=0 AND a.merit IS NOT NULL "
+                           "ORDER BY a.height,a.position",{previousWeek,*weekEnd},true))return {};
+        std::sort(out.begin(),out.end(),[](const auto& a,const auto& b){return a.height<b.height;});
+        if(read)*read=true;
+        return out;
     }
     // ---- What the explorer shows of a block, of a ticket and of the miners. Read beside the interface (openToRead). ----
     // The blocks from `from` to `to`, oldest first, each with the power of the network at its time when asked.

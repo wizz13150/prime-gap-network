@@ -8,6 +8,8 @@
 #include "social/social_timeline.h"
 #include "social/social_members.h"
 #include "social/social_chain_cards.h"
+#include "social/social_merit_records.h"
+#include <QSet>
 #include "social/social_leaderboard_names.h"
 #include <QWidget>
 #include <QTimer>
@@ -24,6 +26,7 @@ class QListWidget;class QTextBrowser;class QTableWidget;class QComboBox;class QS
 class QDialog;class QMenu;class QHBoxLayout;
 namespace pgn::ui {
 class SocialFaceBadge;
+class SocialMeritOverview;
 class ForumThread;class RankedRangesTable;
 class SocialView final:public QWidget {
 public:
@@ -31,7 +34,7 @@ public:
     ~SocialView()override;
     void setIdentity(social::Identity identity);
     void setLeaderboardCacheScope(QString directory, QString genesis);
-    // Every Gold of the chain, read from the blocks by a full node: the cards then come from the chain alone.
+    // Recent Golds and the canonical Golds needed for the merit record windows.
     void setChainGolds(QVector<social::ChainGold> golds);
     // Robert's best ranges since a time (0: the whole chain); nothing when this Horizon does not read the blocks itself.
     void setRankedRangeReader(std::function<std::optional<QVector<social::RankedRange>>(qint64)> reader);
@@ -168,6 +171,19 @@ private:
     std::function<void(qint64,RankedRangeAnswer)> rankedRangeAsyncReader_;bool rangesBusy_{},rangesAgain_{},rangesAsked_{},rangesRead_{};
     void presentRankedRanges(const std::optional<QVector<social::RankedRange>>& found);
     std::optional<QVector<social::ChainGold>> chainGolds_;QVector<social::ChainCard> chainCardsFromChain_;
+    SocialMeritOverview* meritOverview_{};
+    QLabel* meritInterval_{};
+    QWidget* chatComposer_{};
+    std::array<social::MeritPeriod,3> meritPeriods_;
+    std::array<QSet<QString>,3> meritUnread_;
+    QHash<QString,QPair<QString,QString>> meritNames_;
+    bool meritExpanded_{true},meritLoaded_{};
+    int meritThread_{-1};
+    void refreshMeritRecords();
+    void showMeritSurface();
+    void updateMeritRail();
+    void expandMerit(bool expanded);
+    void openMeritThread(int thread);
     void rebuildChainCards();
     QWidget* replyBar_{};SocialFaceBadge* replyFace_{};QLabel* replyLabel_{};QString chatReplyId_;
     // The preview of a link. While the message is written nothing is asked of the site: a line above the box only
