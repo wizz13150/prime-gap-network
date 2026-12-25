@@ -118,7 +118,7 @@ private:
             social::NameLinkPacket packet;
             const auto invalid = social::decodeNameLinkPacket(source, weak->identity_.genesis, packet);
             if (!invalid.isEmpty()) { done({}, invalid); return; }
-            weak->whenFree(packet.id, [weak, source, opening = intent.nameOpening, done](QString refusal) {
+            weak->whenFree(packet.id, intent.previousHead, [weak, source, opening = intent.nameOpening, done](QString refusal) {
                 if (!refusal.isEmpty()) { done({}, refusal); return; }
                 weak->resolver_.submit(source, [done](QJsonObject answer, QString error) {
                     if (error.isEmpty()) answer.insert("state", "verified_local");
@@ -144,19 +144,19 @@ private:
         };
     }
 
-    // Calls back without a reason when the network holds no name for this profile,
+    // Calls back without a reason when the network holds no name for this profile, the one that this consent follows,
     // or only this very certificate. A second first certificate would be a conflict
     // that Core never resolves.
-    void whenFree(const QString& certificate, std::function<void(QString)> done, int attempts = 20)
+    void whenFree(const QString& certificate, const QString& previous, std::function<void(QString)> done, int attempts = 20)
     {
         const QPointer<LightPublicName> weak(this);
         rpc_("getsocialdisplaylinks", {QJsonValue(QJsonArray{identity_.subject})},
-             [weak, certificate, done, attempts](QJsonValue value, QString error) {
+             [weak, certificate, previous, done, attempts](QJsonValue value, QString error) {
             if (!weak) return;
             const auto root = value.toObject();
             if (error.isEmpty() && root["state"] == "loading" && attempts > 0) {
-                QTimer::singleShot(250, weak.data(), [weak, certificate, done, attempts] {
-                    if (weak) weak->whenFree(certificate, done, attempts - 1);
+                QTimer::singleShot(250, weak.data(), [weak, certificate, previous, done, attempts] {
+                    if (weak) weak->whenFree(certificate, previous, done, attempts - 1);
                 });
                 return;
             }
@@ -165,7 +165,8 @@ private:
             if (!error.isEmpty() || root["schema"] != "PGN_SOCIAL_CURRENT_DISPLAY_1" || root["genesis"] != weak->identity_.genesis ||
                 rows.size() != 1 || row["social_script"] != weak->identity_.subject || row["complete"] != true)
                 done(QStringLiteral("The Work service could not check this name."));
-            else if (row["state"] != "unlinked" && (certificate.isEmpty() || row["certificate_id"] != certificate))
+            else if (row["state"] != "unlinked" && (certificate.isEmpty() || row["certificate_id"] != certificate) &&
+                     (row["state"] != "linked" || row["certificate_id"] != previous))
                 done(QStringLiteral("This profile already has a name on the network."));
             else done({});
         });
@@ -212,7 +213,7 @@ private:
             }
             // Replace a saved consent only after its block left the active branch.
             if (value.toString() == anchor) { weak->present(intent, source, done); return; }
-            weak->whenFree({}, [weak, intent, done](QString refusal) {
+            weak->whenFree({}, intent.previousHead, [weak, intent, done](QString refusal) {
                 if (refusal.isEmpty()) weak->create(intent, done);
                 else done({}, refusal);
             });

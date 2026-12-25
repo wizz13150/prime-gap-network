@@ -130,8 +130,9 @@ class AutomaticPublicName final:public QObject {
    const auto row=rows[0].toObject();
    if(row["social_script"]!=weak->identity_.subject||row["complete"]!=true){weak->finish("unavailable","The current name association is incomplete.");return;}
    const auto shownName=row["display_name"].toString(),certificate=row["certificate_id"].toString();
-   const bool renames=row["state"]=="linked"&&!weak->publicProfileName_.isEmpty()&&!shownName.isEmpty()&&shownName!=weak->publicProfileName_&&
-      row["operator_script"].toString()==weak->native_&&hexField(certificate,64);
+   // The name belongs to this profile, whose key signs again. The payment address that signed the name shown may be an older
+   // one of the same miner: today's address signs the new name (WIZZ, 25 Dec 2026: named on 17 Dec with an older wallet).
+   const bool renames=row["state"]=="linked"&&!weak->publicProfileName_.isEmpty()&&!shownName.isEmpty()&&shownName!=weak->publicProfileName_&&hexField(certificate,64);
    weak->head_=renames?certificate:weak->none_;weak->checked_=false;
    if(!renames&&(row["state"]=="linked"||row["state"]=="withdrawn")){
     weak->settle(row["state"]=="linked"?QString("existing"):QString("withdrawn"),row["display_name"].toString());return;

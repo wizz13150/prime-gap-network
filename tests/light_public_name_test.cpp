@@ -126,7 +126,9 @@ int main(int argc, char** argv) {
     {
         Gateway g; g.state = "linked"; g.certificate = QString(64, 'c');
         auto name = g.publisher(root.path() + "/known.json"); name->ensure("Roberta"); spin(50);
-        need(g.submits == 0 && g.walletSignatures == 0, "a name the network already shows is not followed by another one");
+        social::NameLinkPacket packet;
+        need(g.submits == 1 && social::decodeNameLinkPacket(g.submitted, g.genesis, packet).isEmpty() &&
+             packet.previous == QString(64, 'c'), "another confirmed name follows the one the network shows");
     }
     {
         // Another computer of the same person publishes meanwhile.
