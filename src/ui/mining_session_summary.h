@@ -37,9 +37,9 @@ class MiningSessionSummary final:public QWidget {
     QJsonObject networkGoldState_;
     // The miners of the grey rows of tab 02 and those rows; -1: not read yet. Older than two minutes (tab 02 left on
     // another page), they are not shown any more.
-    qint64 searchingMiners_{-1},searchingTickets_{};QElapsedTimer searchingRead_;
+    qint64 activeMiners_{},activeWorkers_{};QElapsedTimer activeRead_;
     // What the cards at work compute, and the miners who handed in a report since the first ticket; -1: not known yet.
-    std::optional<double> networkPower_;qint64 minersSoFar_{-1};QRectF powerRect_,minersRect_,activeRect_;
+    std::optional<double> networkPower_;QRectF powerRect_,workersRect_,minersRect_;
     QElapsedTimer coreReceived_;
     // Historical display only. Neither cached rows nor their date imply live audit availability.
     QJsonArray verifiedRows_;
@@ -51,7 +51,7 @@ class MiningSessionSummary final:public QWidget {
     struct Line {QString key,label,value;QRectF rect;QColor color;QFont font;};
     QVector<Line> moving_;QRectF rowsArea_;
     static bool counted(const QString& label){
-        static const QSet<QString> all{"Ranges computed","Local ranges","Gold","Silver","Bronze","Rust","Largest gap","Gold blocks","Network tickets","Confirmed tickets","Active miners","All-time miners"};
+        static const QSet<QString> all{"Ranges computed","Local ranges","Gold","Silver","Bronze","Rust","Largest gap","Gold blocks","Network tickets","Confirmed tickets","Active miners","Active workers"};
         return all.contains(label);
     }
     void paintLine(QPainter& p,const Line& line)const{
@@ -76,7 +76,7 @@ class MiningSessionSummary final:public QWidget {
     void setNetworkGenesis(const QString& genesis){
         if(genesis.isEmpty()||genesis==coreGenesis_)return;
         clearNetworkMetrics();coreGenesis_=genesis;counts_.forget();
-        networkGoldState_={};searchingMiners_=-1;networkPower_.reset();minersSoFar_=-1;
+        networkGoldState_={};activeMiners_=activeWorkers_=0;networkPower_.reset();
         networkTipHash_.clear();networkTipHeight_=-1;
         networkTipKnown_=false;
     }
@@ -110,7 +110,7 @@ public:
     // Wide enough for its longest lines, so that neither a label nor the three buttons are cut while the panel has room.
     QSize sizeHint()const override{
         QFont font("Consolas");font.setPixelSize(13);const QFontMetrics line(font);int wide=0;
-        for(const auto& [label,value]:{std::pair{"All-time miners","8888"},std::pair{"Network power","≈ 888.8 Tpos/s"},std::pair{"Avg search/range","88h 88m"}})
+        for(const auto& [label,value]:{std::pair{"Active workers","8888"},std::pair{"Network power","≈ 888.8 Tpos/s"},std::pair{"Avg search/range","88h 88m"}})
             wide=std::max(wide,line.horizontalAdvance(QString::fromUtf8(label))+line.horizontalAdvance(QString::fromUtf8(value)));
         return {wide+10+16+12,0};  // gap and margin of a row, side margins, scroll bar
     }
@@ -164,24 +164,24 @@ public:
         confirmedTickets_=confirmed;
         update();
     }
-    void presentNetworkPower(std::optional<double> power,qint64 minersSoFar){
-        if(power==networkPower_&&minersSoFar==minersSoFar_)return;
-        networkPower_=power;minersSoFar_=minersSoFar;
+    void presentNetworkPower(std::optional<double> power){
+        if(power==networkPower_)return;
+        networkPower_=power;
         update();
     }
     void presentNetworkGoldState(const QJsonObject& state){
         const auto height=state.value("height").toInteger(-1);
         const auto gold=state.value("gold_blocks").toInteger(-1);
         if(height<0||gold<0||gold>height||state.value("genesis")!=coreGenesis_)return;
-        if(state.contains("searching_miners")){searchingMiners_=state.value("searching_miners").toInteger(-1);searchingTickets_=state.value("searching_tickets").toInteger();searchingRead_.start();}
+        if(state.contains("active_workers")){activeMiners_=state.value("active_miners").toInteger();activeWorkers_=state.value("active_workers").toInteger();activeRead_.start();}
         networkGoldState_=state;
         update();
     }
 protected:
     bool event(QEvent* event)override{if(event->type()==QEvent::ToolTip){auto* help=static_cast<QHelpEvent*>(event);if(trackedRect_.contains(help->pos())){QToolTip::showText(help->globalPos(),"Distinct ranges computed, still running or paused on this client, within the selected period.",this,trackedRect_.toRect());}else if(timingRect_.contains(help->pos())){QToolTip::showText(help->globalPos(),QString("Average compute time of %1 complete ranges measured from the start. Audits and waiting are excluded. Partial or interrupted clock measurements are excluded.").arg(scope().value("completed_timed_tickets").toVariant().toLongLong()),this,timingRect_.toRect());}else if(rosettesRect_.contains(help->pos())){QToolTip::showText(help->globalPos(),"Rosettes found in each range, against its ticket's original unrounded target. These counts do not mean audited, accepted or paid. A dash means older statistics did not retain that complete count.",this,rosettesRect_.toRect());}
         else if(powerRect_.contains(help->pos()))QToolTip::showText(help->globalPos(),"What the graphics cards at work compute: the ranges each miner started in an hour, divided by that time. It does not wait for a block. Audits are not counted.",this,powerRect_.toRect());
-        else if(minersRect_.contains(help->pos()))QToolTip::showText(help->globalPos(),"Different miners who handed in at least one report since the first ticket of this chain.",this,minersRect_.toRect());
-        else if(activeRect_.contains(help->pos()))QToolTip::showText(help->globalPos(),"Miners who hold a ticket now. The next ticket of a card is reserved while the present one is computed, so there may be more tickets than miners.",this,activeRect_.toRect());
+        else if(workersRect_.contains(help->pos()))QToolTip::showText(help->globalPos(),"Graphics cards at work on the network now: each holds a ticket.",this,workersRect_.toRect());
+        else if(minersRect_.contains(help->pos()))QToolTip::showText(help->globalPos(),"Mining identities at work now. One miner may run several graphics cards.",this,minersRect_.toRect());
         else QToolTip::hideText();event->accept();return true;}return QWidget::event(event);}
     void contextMenuEvent(QContextMenuEvent* event)override{
         QMenu menu(this);auto* detail=menu.addMenu("Ranges/h details");
@@ -281,28 +281,22 @@ protected:
         p.setFont(font);p.setPen(QColor(networkDelayed?"#edc17c":"#69efc5"));
         const auto seconds=network.value("window_seconds").toInteger();
         // The miners at work are counted now; the minutes only concern the reports.
-        const bool searchingNow=searchingMiners_>=0&&searchingRead_.isValid()&&searchingRead_.elapsed()<120000&&rows.size()>1&&rows[1].toObject().value("label")=="Reporting miners";
+        const bool atWorkNow=activeWorkers_>0&&activeRead_.isValid()&&activeRead_.elapsed()<120000;
         const QString networkTitle=networkDelayed?QString("Network · last verified"):
-            !networkAvailable?QString("Network · unavailable"):searchingNow?QString("Network · now"):seconds<3600?QString("Network · last %1 min").arg(std::max<qint64>(1,(seconds+30)/60)):QString("Network · last %1 h %2 min").arg(seconds/3600).arg(seconds%3600/60);
+            !networkAvailable?QString("Network · unavailable"):atWorkNow?QString("Network · now"):seconds<3600?QString("Network · last %1 min").arg(std::max<qint64>(1,(seconds+30)/60)):QString("Network · last %1 h %2 min").arg(seconds/3600).arg(seconds%3600/60);
         p.drawText(QRectF(left,y,usable,line),Qt::AlignVCenter,p.fontMetrics().elidedText(networkTitle,Qt::ElideRight,int(usable)));region("Network",networkTitle,QRectF(left,y,usable,line),font.pixelSize());y+=line;
         if(networkDelayed)row("UTC",verifiedUtc_,line,QColor("#edc17c"));
-        QJsonArray networkRegions;powerRect_=minersRect_=activeRect_={};
-        if(rows.isEmpty())for(const auto* label:{"All-time miners","Reporting miners","Network power","Gold merit","Reports pending","Audits available"})rows.append(QJsonObject{{"label",label},{"value","—"}});
-        qint64 active=rows.size()>1?rows[1].toObject().value("value").toString().toLongLong():0;
-        // The gateway only counts the miners who handed a ticket back in its last minutes, and starts again from nothing
-        // with it: a miner who holds a ticket is active too.
-        if(searchingNow){
-            const auto miners=active=std::max(searchingMiners_,active);
-            // More grey rows than miners: said here, so the two tabs never seem to disagree (Alex, 22 Dec 2026).
-            rows[1]=QJsonObject{{"label","Active miners"},{"value",searchingTickets_>miners?QString("%1 · %2 tickets").arg(miners).arg(searchingTickets_):QString::number(miners)}};}
+        QJsonArray networkRegions;powerRect_=workersRect_=minersRect_={};
+        if(rows.isEmpty())for(const auto* label:{"Active workers","Active miners","Network power","Gold merit","Reports pending","Audits available"})rows.append(QJsonObject{{"label",label},{"value","—"}});
         // The list of tickets has its own clock: these two hold while the Core's figures wait for a block.
         for(auto&& item:rows){auto entry=item.toObject();const auto label=entry.value("label").toString();
             if(label=="Network power")entry.insert("value",networkPowerText(networkPower_));
-            // Never fewer miners since the beginning than now.
             // A block's metrics carry the difficulty that block had to reach. A range that starts now gets the next one.
             else if(label=="Gold merit"&&hasGoldReading&&!coreDelayed_&&networkTipKnown_&&networkGoldState_.value("bestblockhash")==networkTipHash_
                     &&networkGoldState_.value("merit_target_q16").toInteger(-1)>0)entry.insert("value",meritTargetText(networkGoldState_.value("merit_target_q16").toInteger()));
-            else if(label=="All-time miners"&&minersSoFar_>=0)entry.insert("value",QString::number(std::max({minersSoFar_,active,qint64(0)})));
+            // Cards and miners are counted in the same list of tickets, so one never contradicts the other.
+            else if(label=="Active workers"&&atWorkNow)entry.insert("value",QString::number(activeWorkers_));
+            else if(label=="Active miners"&&atWorkNow)entry.insert("value",QString::number(activeMiners_));
             else continue;
             item=entry;}
         if(networkTickets_>=0){
@@ -316,7 +310,7 @@ protected:
                 QString::number(networkGoldState_.value("gold_blocks").toInteger()):QString("—")}});
         }
         for(const auto& item:rows){const auto object=item.toObject();const QString label=object.value("label").toString(),text=object.value("value").toString();const double at=y;row(label,text,line);
-            for(auto [name,rect]:{std::pair{"Network power",&powerRect_},std::pair{"All-time miners",&minersRect_},std::pair{"Active miners",&activeRect_}})if(label==name)*rect=QRectF(left,at,usable,line).translated(0,-offset).intersected(viewport);
+            for(auto [name,rect]:{std::pair{"Network power",&powerRect_},std::pair{"Active workers",&workersRect_},std::pair{"Active miners",&minersRect_}})if(label==name)*rect=QRectF(left,at,usable,line).translated(0,-offset).intersected(viewport);
             networkRegions.append(QJsonObject{{"label",label},{"value",text},{"y",at-offset},{"height",line},{"font_px",font.pixelSize()}});}
         QJsonArray coverageRegions;
         if(hasCoverage){

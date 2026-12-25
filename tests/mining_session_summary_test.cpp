@@ -85,13 +85,12 @@ int main(int argc,char** argv){
     require(valueOf("Avg search/range")=="200.0 s");verifyReadableLayout();
     view.presentNetworkTicketCounts(38,32);render();
     require(valueOf("Network tickets")=="38"&&valueOf("Confirmed tickets")=="32"&&valueOf("Ranges computed")=="9");
-    {const auto reporting=valueOf("Reporting miners");require(!reporting.isEmpty()&&valueOf("Active miners").isEmpty());
-     // Every miner who holds a ticket is active, even before this gateway has seen a report from them.
-     const QJsonObject gold{{"height",10},{"gold_blocks",3},{"genesis",""}};auto searching=gold;searching.insert("searching_miners",4321);
-     view.presentNetworkGoldState(searching);render();require(valueOf("Active miners")=="4321"&&valueOf("Reporting miners").isEmpty());
-     view.presentNetworkGoldState(gold);render();require(valueOf("Active miners")=="4321");
-     searching.insert("searching_tickets",4400);view.presentNetworkGoldState(searching);render();require(valueOf("Active miners")=="4321 · 4400 tickets");
-     searching.insert("searching_tickets",0);searching.insert("searching_miners",0);view.presentNetworkGoldState(searching);render();require(valueOf("Active miners")==reporting);}
+    {const auto reporting=valueOf("Active miners");require(!reporting.isEmpty()&&valueOf("Active workers")=="—");
+     // Alex, 25 Dec 2026: "On parle de workers ici, de GPU". The cards at work, then who they belong to; never a count of tickets.
+     const QJsonObject gold{{"height",10},{"gold_blocks",3},{"genesis",""}};auto searching=gold;searching.insert("active_miners",4321);searching.insert("active_workers",4400);
+     view.presentNetworkGoldState(searching);render();require(valueOf("Active workers")=="4400"&&valueOf("Active miners")=="4321");
+     view.presentNetworkGoldState(gold);render();require(valueOf("Active workers")=="4400"&&valueOf("Active miners")=="4321");
+     searching.insert("active_miners",0);searching.insert("active_workers",0);view.presentNetworkGoldState(searching);render();require(valueOf("Active workers")=="—"&&valueOf("Active miners")==reporting);}
     // Robert, 24 Dec 2026: "Registered operators" read 0 while the miners worked. No line of this chain may do it again.
     {auto packet=networkPacket;auto admission=packet.value("network_admission").toObject();auto joined=admission.value("status").toObject();auto summary=observedNetwork;
      // What the Core counts on a chain without registration, between two blocks.
@@ -103,15 +102,12 @@ int main(int argc,char** argv){
      const auto zero=[&]{for(const auto& item:view.property("pgn_network_summary_regions").toJsonArray()){const auto row=item.toObject();const auto text=row.value("value").toString();
          if(row.value("label")!="Audits available"&&(text=="0"||text.startsWith("0 ")))return row.value("label").toString();}return QString{};};
      view.present(measuredScope,scope,packet);render();
-     require(valueOf("Registered operators").isEmpty()&&valueOf("All-time miners")=="—"&&valueOf("Network power")=="no reading"&&valueOf("Reporting miners")=="—"&&zero().isEmpty());
-     QJsonObject working{{"height",10},{"gold_blocks",3},{"genesis",""},{"searching_miners",4},{"searching_tickets",8}};
-     view.presentNetworkGoldState(working);view.presentNetworkPower(2.195e12,-1);render();
-     require(valueOf("Active miners")=="4 \u00b7 8 tickets"&&valueOf("Network power")=="≈ 2.2 Tpos/s"&&valueOf("All-time miners")=="—"&&valueOf("Network")=="Network \u00b7 now"&&zero().isEmpty());
-     // Never fewer miners since the beginning than now.
-     view.presentNetworkPower(2.195e12,3);render();require(valueOf("All-time miners")=="4"&&zero().isEmpty());
-     view.presentNetworkPower(2.195e12,7);render();require(valueOf("All-time miners")=="7"&&zero().isEmpty());
-     view.presentNetworkPower({},7);render();require(valueOf("Network power")=="no reading"&&zero().isEmpty());
-     if(argc>1){view.presentNetworkPower(2.195e12,7);require(render().save(QDir(QString::fromLocal8Bit(argv[1])).filePath("network-power-and-miners.png")));}
+     require(valueOf("Registered operators").isEmpty()&&valueOf("Active workers")=="—"&&valueOf("Network power")=="no reading"&&valueOf("Active miners")=="—"&&zero().isEmpty());
+     QJsonObject working{{"height",10},{"gold_blocks",3},{"genesis",""},{"active_miners",3},{"active_workers",4}};
+     view.presentNetworkGoldState(working);view.presentNetworkPower(2.195e12);render();
+     require(valueOf("Active miners")=="3"&&valueOf("Network power")=="≈ 2.2 Tpos/s"&&valueOf("Active workers")=="4"&&valueOf("All-time miners").isEmpty()&&valueOf("Network")=="Network \u00b7 now"&&zero().isEmpty());
+     view.presentNetworkPower({});render();require(valueOf("Network power")=="no reading"&&zero().isEmpty());
+     if(argc>1){view.presentNetworkPower(2.195e12);require(render().save(QDir(QString::fromLocal8Bit(argv[1])).filePath("network-power-and-miners.png")));}
     }
     view.presentNetworkTicketCounts(-1,-1);render();
     if(argc>1)require(render().save(QDir(QString::fromLocal8Bit(argv[1])).filePath("rosettes-and-measured-search.png")));

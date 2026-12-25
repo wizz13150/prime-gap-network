@@ -1075,7 +1075,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  QWidget* community=nullptr;QTableWidget* testnetTickets=nullptr;
  pgn::ui::NetworkWorkView* networkWork=nullptr;pgn::ui::AuditAnimationView* auditAnimation=nullptr;
  // The one power of the network, for tab 01, the graph and the Explorer (Alex, 24 Dec 2026).
- pgn::ui::NetworkPowerFeed* networkPower=nullptr;const auto rankedMiners=std::make_shared<qint64>(-1);
+ pgn::ui::NetworkPowerFeed* networkPower=nullptr;
  if(testnetMode){
   const auto seenWorkPage=std::make_shared<bool>(false);
   // Until this node's service answers, the Core's page is completed by the last one the service gave (Alex, 22 Dec 2026).
@@ -1085,8 +1085,8 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    networkPower->readPage=[gatewayStatus](int offset,pgn::ui::NetworkPowerFeed::Reply done){
     if(!gatewayStatus->ready())return false;
     gatewayStatus->readWorkView("tickets",offset,pgn::ui::NetworkPowerFeed::PageRows,{},std::move(done));return true;};
-   networkPower->changed=[networkPower,rankedMiners,view=QPointer<QWidget>(miningResults)]{
-    if(view)pgn::ui::presentMiningNetworkPower(view,networkPower->now(),std::max(networkPower->minersSoFar(),*rankedMiners));};
+   networkPower->changed=[networkPower,view=QPointer<QWidget>(miningResults)]{
+    if(view)pgn::ui::presentMiningNetworkPower(view,networkPower->now());};
    networkPower->start();
   }
   // A page of the Core of this computer, completed by the last one its service gave. Nobody else is asked.
@@ -1677,7 +1677,6 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  // Something new for this user in the Chat: a dot in the corner of SOCIAL, gone once read (Alex, 10 Dec 2026).
  social->unreadTotalChanged=[socialButton,socialNotification](int count){
    pgn::ui::showNotification(socialButton,socialNotification,count,"Chat and miner ranking. Alt+S opens Social.",count==1?"message":"messages");};
- if(networkPower)social->onMinersSoFar=[networkPower,rankedMiners](qint64 total){*rankedMiners=total;if(networkPower->changed)networkPower->changed();};
  *ownMiningAddress=[weak=QPointer<pgn::ui::SocialView>(social)](QString address){if(weak)weak->setOwnMiningAddress(address);};
  if(toolsButton->property("pgn_public_mining_genesis").toString()==installedGenesis)
   (*ownMiningAddress)(toolsButton->property("pgn_public_audit_address").toString());

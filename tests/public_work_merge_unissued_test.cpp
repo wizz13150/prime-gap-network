@@ -39,6 +39,28 @@ int main(int argc, char** argv)
     require(merged({source(QJsonArray{"9"}), source(issuer)}) == QJsonValue(QJsonArray{"9"}));
     require(merged({source(), source()}).isUndefined());
     {
+        // The card that holds an open ticket is told by any node that names it, in whatever order they answer.
+        const auto open = [&](bool named) {
+            auto view = page();
+            auto state = view.value("state").toObject();
+            QJsonObject lease{{"request", QString(64, 'a')}, {"source", "gateway_pending"}, {"state", "assigned"}, {"miner_script", "m"}};
+            if (named) lease.insert("worker", 33);
+            state["active_lease_count"] = 1;
+            state["leases"] = QJsonArray{lease};
+            view["state"] = state;
+            pgn::wallet::PublicWorkSource one;
+            one.append(view);
+            return one;
+        };
+        const auto card = [&](const QList<pgn::wallet::PublicWorkSource>& sources) {
+            const auto leases = pgn::wallet::PublicWorkMerge(sources).page(0, 100, {}).value("state").toObject().value("leases").toArray();
+            require(leases.size() == 1);
+            return leases[0].toObject().value("worker");
+        };
+        require(card({open(false), open(true)}) == 33 && card({open(true), open(false)}) == 33);
+        require(card({open(false), open(false)}).isUndefined());
+    }
+    {
         const QString genesis(64,'c');
         const auto peer = [&](char key, int ordinary, int added) {
             auto view = page();

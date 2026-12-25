@@ -165,7 +165,7 @@ QJsonObject connection() {
     const auto installedGenesis=genesis;
     /* SUBSCRIBE */
     observeMiningNetworkTip(miningResults,genesis,hashA,42);
-    presentMiningNetworkPower(miningResults,2e12,3);
+    presentMiningNetworkPower(miningResults,2e12);
     QJsonObject result;
     result.insert("startUtc",QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
     for(bool address:{false,true}){

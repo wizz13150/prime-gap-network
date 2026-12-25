@@ -108,13 +108,14 @@ public:
     std::function<void(const QString&)> onOpenBlock;
     std::function<void(qint64,qint64)> onNetworkTicketCounts;
     std::function<void(const QJsonObject&)> onNetworkGoldState;
-    // The miners who hold a ticket they have not handed back: one each, whatever their number of grey rows.
-    // rows: the grey rows themselves, a miner with several cards has as many.
-    static int searchingMiners(const QJsonArray& leases,int* rows=nullptr){
-        QSet<QString> miners;int found=0;for(const auto& value:leases){const auto lease=value.toObject();const auto miner=lease.value("miner_script").toString();
+    // Who is at work: the miners who hold a ticket they have not handed back, and their workers, one per graphics card.
+    // A card and the next ticket it reserved count once (heldBy).
+    struct AtWork{int miners{},workers{};};
+    static AtWork atWork(const QJsonArray& leases){
+        QSet<QString> miners,workers;for(const auto& value:leases){const auto lease=value.toObject();const auto miner=lease.value("miner_script").toString();
             if(lease.contains("report_root")||lease.value("audited").toBool()||miner.isEmpty())continue;
-            miners.insert(miner);++found;}
-        if(rows)*rows=found;return int(miners.size());
+            miners.insert(miner);workers.insert(heldBy(lease));}
+        return {int(miners.size()),int(workers.size())};
     }
     std::function<void()> onOpenAudits;
     // Check both sides of the asynchronous first read. A Core catching up
@@ -1011,7 +1012,7 @@ private:
         if(onNetworkTicketCounts&&total>=0)onNetworkTicketCounts(total,coverage.confirmedTickets);
         if(onNetworkGoldState&&total>=0){
             // Tab 01 counts the miners of the grey rows of this same page (Alex, 22 Dec 2026: 1 miner there, 2 grey rows here).
-            auto shown=state;if(page==0){int rows=0;shown.insert("searching_miners",searchingMiners(state.value("leases").toArray(),&rows));shown.insert("searching_tickets",rows);}
+            auto shown=state;if(page==0){const auto now=atWork(state.value("leases").toArray());shown.insert("active_miners",now.miners);shown.insert("active_workers",now.workers);}
             onNetworkGoldState(shown);}
         if(onChainTip)onChainTip(int(state.value("height").toInteger(-1)));
     }

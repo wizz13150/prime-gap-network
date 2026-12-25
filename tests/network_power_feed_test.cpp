@@ -98,7 +98,7 @@ void reading()
     const double both = Range / 187 + Range / 289;
     node.advance(Day + 86400);
     auto feed = feedOf(node);
-    require(!feed->now() && feed->minersSoFar() == -1, "Something was said before any reading");
+    require(!feed->now(), "Something was said before any reading");
     node.ready = false;
     feed->step();
     require(!feed->now(), "A node that is not there gave a reading");
@@ -114,7 +114,6 @@ void reading()
     int steps = 0;
     while (feed->since() > 0 && steps < 40) node.advance(node.now + 5), feed->step(), ++steps;
     require(feed->since() == 0 && steps <= 14, "The whole list must come within a page every step: " + std::to_string(steps));
-    require(feed->minersSoFar() == 2, "Both miners handed in reports");
     std::vector<qint64> times;
     for (qint64 at = Day + 7200; at <= node.now; at += 300) times.push_back(at);
     for (const auto& value : feed->at(times)) near(value, both, .01, "The past must be as steady as the cards");
@@ -149,7 +148,7 @@ void reading()
     node.advance(node.now + 20 * 3600);
     auto again = feedOf(node);
     again->restore(QJsonDocument::fromJson(QJsonDocument(kept).toJson()).object());
-    require(again->known() && !again->now() && again->minersSoFar() == 2, "What was kept is known, but it is not the power now");
+    require(again->known() && !again->now(), "What was kept is known, but it is not the power now");
     node.asked = 0;
     for (int i = 0; i < 14; ++i) again->step();
     near(again->now(), both, .01, "Opened again");

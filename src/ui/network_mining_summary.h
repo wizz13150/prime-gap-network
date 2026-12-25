@@ -24,10 +24,10 @@ inline QJsonObject networkSummaryRows(const QJsonObject& value){
     QJsonArray rows;
     const auto add=[&](QString label,QString text){rows.append(QJsonObject{{"label",label},{"value",text}});};
     // Nobody registers on a chain without an issuer, and the reports of a window come with its blocks: neither count says
-    // who works nor at what speed. The panel fills these rows from the list of tickets (NetworkPowerFeed).
-    add("All-time miners","—");
+    // who works nor at what speed. The panel fills these rows from the list of tickets (NetworkPowerFeed, atWork).
+    add("Active workers","—");
     const auto reporting=value.value("reporting_operators_in_window").toInteger();
-    add("Reporting miners",reporting>0?QString::number(reporting):QString("—"));
+    add("Active miners",reporting>0?QString::number(reporting):QString("—"));
     add("Network power","no reading");
     add("Gold merit",meritTargetText(target));
     add("Audits available",integer(value.value("available_audits"))?QString::number(value.value("available_audits").toInteger()):QString("—"));
@@ -94,7 +94,7 @@ inline QJsonObject networkMiningCoreSummary(const QJsonObject& metrics,const QSt
             summary.insert("scope","Reporting miners from the connected gateway");
         }else{
             auto rows=summary.value("rows").toArray();
-            rows[1]=QJsonObject{{"label","Reporting miners"},{"value","—"}};
+            rows[1]=QJsonObject{{"label","Active miners"},{"value","—"}};
             summary.insert("rows",rows);
             summary.insert("scope","Waiting for the gateway miner count");
         }

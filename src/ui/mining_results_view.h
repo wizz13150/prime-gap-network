@@ -15,6 +15,6 @@ void presentMiningProductivity(QWidget*,const QJsonArray&,const QString& ticketW
 void presentMiningNetworkMetrics(QWidget*,const QJsonObject&,const QString& expectedGenesis);
 void presentMiningNetworkTicketCounts(QWidget*,qint64 total,qint64 confirmed);
 void presentMiningNetworkGoldState(QWidget*,const QJsonObject& state);
-void presentMiningNetworkPower(QWidget*,std::optional<double> power,qint64 minersSoFar);
+void presentMiningNetworkPower(QWidget*,std::optional<double> power);
 void observeMiningNetworkTip(QWidget*,const QString& genesis,const QString& hash,qint64 height);
 }

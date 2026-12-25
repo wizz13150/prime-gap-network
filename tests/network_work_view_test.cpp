@@ -553,11 +553,12 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
  NetworkWorkView covered([&](int,NetworkWorkView::Result done){done(covFrame,{});},[](const QString&,NetworkWorkView::Result done){done({},"No additional details");});
  qint64 reportedTickets=-1,confirmedTickets=-1;
  covered.onNetworkTicketCounts=[&](qint64 total,qint64 confirmed){reportedTickets=total;confirmedTickets=confirmed;};
- {const auto lease=[](const char* miner,const char* root){QJsonObject row{{"miner_script",miner}};if(*root)row.insert("report_root",root);return row;};int rows=0;
-  need(NetworkWorkView::searchingMiners(QJsonArray{lease("a",""),lease("a",""),lease("b",""),lease("c","ab"),lease("","")},&rows)==2&&rows==3,"the miners of the grey rows are counted once each, and their rows");}
- qint64 searching=-1;covered.onNetworkGoldState=[&](const QJsonObject& state){searching=state.value("searching_miners").toInteger(-1);};
+ {const auto lease=[](const char* miner,const char* root,int worker=-1){QJsonObject row{{"miner_script",miner}};if(*root)row.insert("report_root",root);if(worker>=0)row.insert("worker",worker);return row;};
+  const auto now=NetworkWorkView::atWork(QJsonArray{lease("a","",33),lease("a","",32),lease("a","",0),lease("a","",1),lease("b","",0),lease("b","",32),lease("c","ab",0),lease("","")});
+  need(now.miners==2&&now.workers==3,"a card and its next ticket are one worker, two cards of a miner are two");}
+ qint64 searching=-1;covered.onNetworkGoldState=[&](const QJsonObject& state){searching=state.value("active_miners").toInteger(-1);};
  covered.resize(1366,900);covered.show();app.processEvents();
- need(searching==NetworkWorkView::searchingMiners(covFrame.value("leases").toArray()),"tab 01 does not get the miners of the grey rows");
+ need(searching==NetworkWorkView::atWork(covFrame.value("leases").toArray()).miners,"tab 01 does not get the miners of the grey rows");
  auto* covLabel=covered.findChild<QLabel*>("pgn-scientific-coverage");need(covLabel&&covLabel->accessibleDescription().contains("First unconfirmed ticket: 3"),"actual widget shows first scientific hole, not random ticket ID");
  {const auto* band=static_cast<pgn::ui::CoverageBanner*>(covLabel);QSet<QString> said;static const QRegularExpression raw("[0-9a-f]{12}");
   for(int x=0;x<band->width();x+=10)said.insert(band->explain(x));bool plain=true;for(const auto& t:said)plain&=!raw.match(t).hasMatch()&&t.count('\n')<2;
@@ -595,7 +596,7 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
   QList<std::pair<int,NetworkWorkView::Result>> asked;
   NetworkWorkView own([&](int offset,NetworkWorkView::Result done){asked.append({offset,std::move(done)});},[](const QString&,NetworkWorkView::Result done){done({},"no detail");});
   qint64 total=-1,confirmed=-1;int miners=-1;own.onNetworkTicketCounts=[&](qint64 all,qint64 done){total=all;confirmed=done;};
-  own.onNetworkGoldState=[&](const QJsonObject& state){miners=state.value("searching_miners").toInt(-1);};
+  own.onNetworkGoldState=[&](const QJsonObject& state){miners=state.value("active_miners").toInt(-1);};
   own.setMiningIdentity(genesis,address);own.findChild<QPushButton*>("pgn-work-scope-mine")->click();own.resize(1280,800);own.show();app.processEvents();
   const auto answer=[&](const QJsonObject& page){need(!asked.isEmpty(),"the node is asked");auto next=asked.takeFirst();next.second(page,{});app.processEvents();return next.first;};
   while(!asked.isEmpty()&&total<0)answer(first);

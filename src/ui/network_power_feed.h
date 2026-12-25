@@ -102,8 +102,6 @@ public:
     std::optional<double> now() const { return at({clock()}).front(); }
     quint64 revision() const { return revision_; }
 
-    // Different miners who handed in a report since the first ticket; -1 while the list was not read to its end.
-    qint64 minersSoFar() const { return whole_ ? miners_.size() : -1; }
     qint64 since() const { return since_; }
     bool known() const { return known_; }
     qsizetype size() const { return starts_.size(); }
@@ -114,8 +112,7 @@ public:
         for (auto it = starts_.cbegin(); it != starts_.cend(); ++it)
             starts.append(QJsonArray{it.key(), it->miner, it->issued, it->positions, it->finished});
         return {{"schema", "PGN_NETWORK_POWER_V1"}, {"genesis", genesis_}, {"height", height_}, {"since", since_},
-                {"read", readAt_}, {"whole", whole_}, {"miners", QJsonArray::fromStringList(QStringList(miners_.cbegin(), miners_.cend()))},
-                {"starts", starts}};
+                {"read", readAt_}, {"starts", starts}};
     }
     void restore(const QJsonObject& kept)
     {
@@ -125,8 +122,6 @@ public:
             if (row.size() == 5 && !row[0].toString().isEmpty())
                 starts_.insert(row[0].toString(), {row[1].toString(), row[2].toInteger(), row[3].toDouble(), row[4].toBool()});
         }
-        for (const auto& miner : kept.value("miners").toArray()) miners_.insert(miner.toString());
-        whole_ = kept.value("whole").toBool();
         height_ = kept.value("height").toInteger();
         since_ = kept.value("since").toInteger();
         readAt_ = kept.value("read").toInteger();
@@ -183,7 +178,6 @@ private:
             RangeStart start{lease.value("miner_script").toString(), lease.value("issued_time").toInteger(), length(lease, page),
                              settled || !lease.value("report_root").toString().isEmpty()};
             sweep_.seen.insert(key);
-            if (start.finished && !start.miner.isEmpty()) miners_.insert(start.miner);
             if (settled) {
                 const auto height = lease.value("settlement_height").toInteger();
                 if (height > 0) {
@@ -231,13 +225,11 @@ private:
         const bool first = !known_;
         if (read.last) {
             since_ = 0;
-            whole_ = true;
         } else if (read.lowest > 0 && first) {
             since_ = read.newest;
         } else if (read.lowest > 0 && sweep_.pages >= MostPages && read.lowest > height_) {
             // Closed for longer than the list may be walked: what was known before no longer joins up.
             since_ = read.newest;
-            whole_ = false;
             starts_.removeIf([this](const auto& item) { return !sweep_.seen.contains(item.key()); });
         } else if (!(read.lowest > 0 && read.lowest <= height_)) {
             if (sweep_.pages >= MostPages) sweep_ = {};  // nothing but tickets under way: started again later
@@ -278,7 +270,6 @@ private:
         sweep_ = {};
         if (read.last) {
             since_ = 0;
-            whole_ = true;
         } else if (read.newest > 0) {
             since_ = std::min(since_, read.newest);
         }
@@ -306,7 +297,6 @@ private:
     const QString genesis_, file_;
     QTimer timer_;
     QHash<QString, RangeStart> starts_;  // by request
-    QSet<QString> miners_;
     Sweep sweep_;
     qint64 height_{}, since_{}, readAt_{}, asked_{}, saved_{}, deeper_{};
     quint64 turn_{}, revision_{1}, toldRevision_{};
@@ -315,7 +305,7 @@ private:
     mutable std::array<Told, 6> told_;
     mutable std::size_t toldNext_{};
     int olderPages_{};
-    bool known_{}, whole_{};
+    bool known_{};
     std::shared_ptr<std::atomic_bool> writing_ = std::make_shared<std::atomic_bool>(false);
 };
 

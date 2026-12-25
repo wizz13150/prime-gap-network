@@ -226,6 +226,7 @@ public:
                     m_pending.append(row);
                 } else {
                     auto& best = m_pending[*previous];
+                    const auto card = best.lease.contains("worker") ? best.lease.value("worker") : row.lease.value("worker");
                     if (progress(row) > progress(best)) {
                         auto next = row;
                         PublicWorkSource::keepMemberHour(next, best);
@@ -233,6 +234,8 @@ public:
                     } else {
                         PublicWorkSource::keepMemberHour(best, row);
                     }
+                    // An older node does not name the card of an open ticket: the one that does tells it.
+                    if (card.isDouble()) best.lease.insert("worker", card);
                 }
             }
         }

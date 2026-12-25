@@ -130,6 +130,10 @@ inline bool openTicket(const QJsonObject& lease){
 // leases: every open ticket the node knows (wholeOpenList); on a part of them an older one could be missing. The same range
 // may be held by two miners: a ticket is named by its request and its miner.
 inline QString heldTicket(const QJsonObject& lease){return lease.value("request").toString()+'|'+lease.value("miner_script").toString();}
+// The card that holds a ticket: its miner, and the card's number when the node names it.
+inline QString heldBy(const QJsonObject& lease){
+    return lease.value("miner_script").toString()+(lease.value("worker").isDouble()?":"+QString::number(lease.value("worker").toInt()%32):QString{});
+}
 inline QSet<QString> computingTickets(const QJsonArray& leases){
     struct Card{qint64 issued{};QString ticket;int open{};bool tie{},unknown{};};
     QHash<QString,Card> cards;
@@ -137,7 +141,7 @@ inline QSet<QString> computingTickets(const QJsonArray& leases){
         const auto lease=entry.toObject();
         if(!openTicket(lease)||lease.value("request").toString().isEmpty())continue;
         const auto issued=lease.value("issued_time").toInteger();
-        auto& card=cards[lease.value("miner_script").toString()+(lease.value("worker").isDouble()?":"+QString::number(lease.value("worker").toInt()%32):QString{})];
+        auto& card=cards[heldBy(lease)];
         ++card.open;card.unknown|=issued<=0;
         if(card.open==1||issued<card.issued){card.issued=issued;card.ticket=heldTicket(lease);card.tie=false;}
         else if(issued==card.issued)card.tie=true;
