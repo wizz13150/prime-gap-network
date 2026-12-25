@@ -79,7 +79,7 @@ const stale = /27,?637|2,455|previous test chain|synthetic|simulated coverage|te
         const disorder = tiles.some(t => t.nextElementSibling?.matches("p.live, p.truth")) ? "tiles before the verdict" :
           !tiles.some(t => !t.closest(".plate")) && plates[0]?.querySelector(".viz-scroll") && plates[0].querySelector(":scope > h3 + .tokens") && !plates.some((b, i) => i && b.querySelector(".tokens")) ? "tiles inside the figure" :
           new Set(tiles.map(t => t.closest(".plate")?.querySelector("h3")?.innerText + "|" + t.innerText)).size < tiles.length ? "a block of tiles twice" : "";
-        return {disorder, frames: pane.querySelectorAll("iframe").length, images: pane.querySelectorAll("img").length, text: pane.innerText, title: h?.innerText, left: [box(h), box(lead)], font: s && s.fontSize + " " + s.fontWeight, first: h?.nextElementSibling === lead,
+        return {disorder, frames: pane.querySelectorAll("iframe").length, images: pane.querySelectorAll("img").length, text: pane.innerText, title: h?.innerText, left: [box(pane.querySelector(".line-thread"))], font: s && s.fontSize + " " + s.fontWeight, first: h?.nextElementSibling === lead,
           lead: lead?.innerText || "", inside, tools: [...pane.querySelectorAll(":scope > .tools button, :scope > .tools select")].filter(e => e.offsetParent).map(e => Math.round(e.getBoundingClientRect().height))};
       })()`);
       if (!seen) { check(false, `${key}: no view`); continue; }
@@ -202,7 +202,7 @@ const stale = /27,?637|2,455|previous test chain|synthetic|simulated coverage|te
     const railWidth = () => run(`Math.round(document.getElementById("lens-rail").getBoundingClientRect().width)`), railOpen = await railWidth();
     await run(`document.querySelector("#lens-rail [data-rail-fold]").click()`);
     const railFolded = await railWidth();
-    check(railFolded < 50 && railOpen > 150 && await run(`[...document.querySelectorAll("#lens-rail-list button")].every(b => b.offsetHeight >= 30)`), `the menu does not fold (${railOpen} then ${railFolded} px)`);
+    check(railFolded < 50 && railOpen > 150 && await run(`[...document.querySelectorAll("#lens-rail-list [data-key]")].every(b => b.offsetHeight >= 30)`), `the menu does not fold (${railOpen} then ${railFolded} px)`);
     await run(`document.querySelector("#lens-rail [data-rail-fold]").click()`);
     check(await railWidth() === railOpen, "the menu does not open again");
     await run(`document.querySelector('#lens-rail-list [data-key="lessons"]').click()`);

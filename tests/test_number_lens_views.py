@@ -30,7 +30,7 @@ RENAMED = {
     "disclosure-span-v2": (["Disclosure span · Volume II"], "Disclosure over time"),
     "gap-section": (["Anatomy of a gap"], "Exact proof of a gap"),
     "exact-records-live": (["Records on the current chain"], "Best gap of each range"),
-    "gap-scale": (["Gap sizes by prime scale"], "Gap sizes to 10³⁰"),
+    "gap-scale": (["Gap sizes by prime scale", "Gap sizes to 10³⁰"], "Gap sizes to 1e30"),
     "spot-real": (["Can you find the real primes?"], "Spot the real data"),
     "surprise-board": (["Which surprises survive all the looks?"], "Surprise board"),
     "findings-notebook": (["Your findings, ready to check"], "Findings notebook"),
@@ -132,7 +132,7 @@ class NumberLensViews(unittest.TestCase):
         for tab in sorted({was["tab"] for was in release.values()}):
             with self.subTest(tab=tab):
                 self.assertIn(f'id="tab-{tab}"', self.markup, "this sub-tab disappeared")
-        self.assertIn('data-key="lessons"', self.markup, "the Lessons shortcut disappeared")
+        self.assertIn('row("lessons"', self.markup, "the Lessons shortcut disappeared")
 
     def test_every_view_has_a_family_and_a_sentence(self):
         # Study of 9 Dec 2026, step 2: one registry; the "All tools" catalogue lists every view from it.
@@ -154,7 +154,12 @@ class NumberLensViews(unittest.TestCase):
 
     def test_every_question_is_a_path_through_existing_views(self):
         questions = self.catalogue["questions"]
-        self.assertEqual(len(questions), 8)
+        inquiries = self.catalogue["inquiries"]
+        self.assertEqual([len(questions)] * 2, [len(inquiries), len(self.catalogue["questionIcons"])])
+        for (text, keys), (why, plain, odd, still_open) in zip(questions, inquiries):
+            with self.subTest(answer=text):
+                self.assertEqual(len(why), len(keys), "every step says why one looks there")
+                self.assertTrue(all(t.endswith((".", "?")) for t in (*why, plain, odd, still_open)))
         for text, keys in questions:
             with self.subTest(question=text):
                 self.assertTrue(text.endswith("?"))
@@ -184,7 +189,7 @@ class NumberLensViews(unittest.TestCase):
         compared = {key for key, entry in self.catalogue["views"].items() if len(entry) > 2 and entry[2]}
         self.assertEqual(compared, {"disclosure-span", "extremes-live", "gap-lengths", "jumping-champions", "residue-maps", "merit-series", "your-gaps", "fourier-spectrum", "autocorrelation", "recurrence-plot", "gap-after-gap", "three-gaps", "gap-spacing", "ulam-spirals", "ticket-map", "persistence-diagram", "spot-real", "surprise-board", "fingerprint-live", "two-orders", "delays", "matrix-live",
                                     # 17 Dec 2026: the views of the two volumes, redrawn from the gaps of the chain.
-                                    "merit-tail", "cap-v2", "fold", "gap-heatmap", "pattern-lab", "residue-ring", "field-test"})
+                                    "merit-tail", "cap-v2", "close-pairs", "fold", "gap-heatmap", "pattern-lab", "residue-ring", "field-test"})
 
     def test_both_versions_of_a_view_are_kept(self):
         for key in ("disclosure-span", "two-orders", "cap", "delays"):

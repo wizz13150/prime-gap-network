@@ -19,7 +19,7 @@ const document = {readyState: "complete", body: element("body"), createElement: 
   querySelector: sel => { const m = /data-chart="([^"]+)"/.exec(sel); return m ? (svgs[m[1]] ??= Object.assign(element("svg"), {dataset: {chart: m[1]}, closest: () => plateOf(m[1])})) : null; }};
 const win = {addEventListener() {}, innerWidth: 1200, innerHeight: 800, location: {hash: ""}, pgnLensChannel: () => true,
   pgnLive: {status: "ready", meta: {genesis: "ab".repeat(32), range_origin: "1000000000000", ticket_width: "1000000000", range_limit: "9999999999999999", height: 200}, rows: []}};
-const context = {current: {view: ["range-atlas"]}, window: win, document, console, performance, setTimeout, clearTimeout, setInterval: () => 0, requestAnimationFrame: f => setTimeout(f, 0), location: win.location, history: {}, navigator: {},
+const context = {addEventListener() {}, current: {view: ["range-atlas"]}, window: win, document, console, performance, setTimeout, clearTimeout, setInterval: () => 0, requestAnimationFrame: f => setTimeout(f, 0), location: win.location, history: {}, navigator: {},
   localStorage: {getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: k => store.delete(k)}, MutationObserver: class { observe() {} }, CustomEvent: class {}, Event: class {}, BigInt, Intl,
   fmt: new Intl.NumberFormat("en-US"), esc: s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c])), lensChannels: {}, lensHost: undefined, lensSend() {}, getComputedStyle: () => ({}), innerWidth: 1200, innerHeight: 800,
   data: {firstPairs: [{p: 3, q: 5, d: 2}, {p: 7, q: 11, d: 4}, {p: 23, q: 29, d: 6}]},
