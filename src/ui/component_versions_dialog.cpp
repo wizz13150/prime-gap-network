@@ -52,7 +52,7 @@ constexpr int ItemPresentation = Qt::UserRole + 1;
 QString megabytes(qint64 bytes)
 {
  return bytes < 10000 && bytes > 0 ? QStringLiteral("<0.01 MB")
-    : QLocale().toString(double(bytes) / 1000000.0, 'f', 2) + QStringLiteral(" MB");
+    : QLocale::c().toString(double(bytes) / 1000000.0, 'f', 2) + QStringLiteral(" MB");
 }
 QString notesKey(const QString& version, qint64 sequence)
 {
@@ -774,7 +774,7 @@ void ComponentVersionsDialog::renderNotes()
   const QRegularExpression versionInTitle(QStringLiteral("(?<![\\d.])%1(?![\\d.])").arg(QRegularExpression::escape(version)));
   const auto headingText=versionInTitle.match(title).hasMatch()?title:QStringLiteral("%1 · %2").arg(version,title);
   const auto date=QDate::fromString(note.value("date").toString(),Qt::ISODate);
-  const auto publishedDate=QLocale(QLocale::English).toString(date,QLocale::LongFormat);
+  const auto publishedDate=QLocale::c().toString(date,"d MMMM yyyy");
   QString searchable=version+' '+title+' '+note.value("date").toString()+' '+publishedDate;
   QString section=QStringLiteral("<h2 style='color:%1'>%2</h2><p style='color:%3'>%4</p>")
    .arg(panelColor::Accent,headingText.toHtmlEscaped(),panelColor::Secondary,publishedDate.toHtmlEscaped());
