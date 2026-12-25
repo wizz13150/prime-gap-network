@@ -574,11 +574,17 @@ static void stopVerifiedWalletCore(WalletCoreView* view,std::function<void(QStri
   QTimer::singleShot(0,core.data(),[core,previous,done]{if(core)core->onStopped=previous;if(previous)previous();done({});});
  };
  QElapsedTimer waited;waited.start();
- QObject::connect(timer,&QTimer::timeout,core.data(),[core,timer,settled,previous,done,timeoutMessage,patience,waited]{
+ // A later stop takes back the start promised by an earlier one: closing Horizon must not leave a new node behind.
+ const int round=core->property("pgn_stop_round").toInt()+1;core->setProperty("pgn_stop_round",round);
+ QObject::connect(timer,&QTimer::timeout,core.data(),[core,timer,settled,previous,done,timeoutMessage,patience,waited,round]{
   if(*settled||waited.elapsed()<(core->stopAccepted()?patience.accepted:patience.unanswered))return;
   *settled=true;timer->stop();timer->deleteLater();core->withdrawStop();core->onStopped=previous;
-  if(patience.startAgain&&core->stopAccepted())core->onStopped=[core,previous]{
-   QTimer::singleShot(0,core.data(),[core,previous]{core->onStopped=previous;if(previous)previous();if(!core->startPending())core->launch();});
+  if(patience.startAgain)core->onStopped=[core,previous,round]{
+   QTimer::singleShot(0,core.data(),[core,previous,round]{
+    if(previous)previous();
+    if(core->property("pgn_stop_round").toInt()!=round)return;
+    core->onStopped=previous;if(!core->startPending())core->launch();
+   });
   };
   done(timeoutMessage);
  });

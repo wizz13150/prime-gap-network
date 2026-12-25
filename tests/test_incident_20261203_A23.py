@@ -50,7 +50,7 @@ class CloseOwned(unittest.TestCase):
                                 check=True, timeout=15, capture_output=True)
         data = json.loads(result.stdout)
         self.assertTrue(data["external_preserved"], data)
-        if mode == "update":
+        if mode.startswith("update"):
             return data
         self.assertTrue(data["closed"], data)
         self.assertEqual((data["error"], data["launches"]), ("", 0), data)
@@ -84,6 +84,11 @@ class CloseOwned(unittest.TestCase):
         self.assertFalse(data["closed"], data)
         self.assertIn("did not confirm", data["error"])
         self.assertEqual((data["stops"], data["launches"]), (1, 1))
+
+    def test_closing_after_a_failed_update_leaves_no_node_behind(self):
+        data = self.exercise("update-close")
+        self.assertTrue(data["closed"], data)
+        self.assertEqual((data["launches"], data["early"]), (0, False), data)
 
     def test_a_node_that_reads_its_chain_is_waited_for(self):
         data = self.exercise("reading")

@@ -79,7 +79,7 @@ int main(int argc,char** argv){
  QApplication app(argc,argv);
  const auto mode=app.arguments().at(1);
  const bool useLocalCore=mode!="remote", goldOnlyTestnet=true;
- const bool owns=mode=="owned"||mode=="launch"||mode=="busy"||mode=="slow"||mode=="reading"||mode=="update";
+ const bool owns=mode=="owned"||mode=="launch"||mode=="busy"||mode=="slow"||mode=="reading"||mode.startsWith("update");
  QWidget window;
  pgn::ui::WalletCoreView view;
  QWidget* inspectWallet=&view;
@@ -109,7 +109,7 @@ int main(int argc,char** argv){
   if(event.isAccepted()){closed=true;early|=core.live;}
  };
  //@guard
- if(mode=="update")window.setProperty("pgn_update_shutdown",true);
+ if(mode.startsWith("update"))window.setProperty("pgn_update_shutdown",true);
  closeOwned();
  if(!closed)closeOwned();  // A repeated close must not issue another stop.
  QCoreApplication::processEvents();
@@ -126,6 +126,7 @@ int main(int argc,char** argv){
  QCoreApplication::processEvents();
  if(core.stopCalls){
   if(mode=="slow"||mode=="update")pass(4500);  // the stop is accepted, the chain is still being written
+  if(mode=="update-close"){pass(2000);window.setProperty("pgn_update_shutdown",false);closeOwned();pass(500);}  // then the user closes
   early|=closed||next.tryLock();
   core.gone=true;pass(1500);  // whoever asks first notices the end; the node's own clock asks every second
   core.processAlive();pass(50);
