@@ -9,9 +9,9 @@
 // Everything comes from Core's getpeerinfo and getpgnworkpeers; nothing is guessed. A peer announces its Core
 // build, not its Horizon version: the detail says so instead of inventing one.
 //
-// Movement (Alex, 24 Dec 2026, models 5A, 6A and 7A). Every five seconds two readings are compared:
+// Movement (Alex, 24 Dec 2026, models 5A, 6A and 7A). Every two seconds two readings are compared:
 //  - the bytes that were exchanged leave as packets, one per kind and direction, from the side that sent them. Their
-//    order inside the five seconds is not known, so they leave together, and the line at the bottom gives the true total;
+//    order inside the two seconds is not known, so they leave together, and the line at the bottom gives the true total;
 //  - a peer that is new connects from the edge, on the side that opened the connection; one that is gone lets go;
 //  - a new block: each peer gets its check when a reading shows that it has the block too. Its road is not known. A block
 //    is seen coming in only from a peer whose last_block says that it handed one over, and going out only to a peer that
@@ -326,7 +326,7 @@ public:
     std::function<void(qint64)> onFocusChanged;
     std::function<void(qint64)> onSelected;
 
-    // `reading`: these facts were just read from Core, five seconds after the ones before. Without it (another clock,
+    // `reading`: these facts were just read from Core, two seconds after the ones before. Without it (another clock,
     // the Work list alone) the same reading is drawn again.
     void setPeers(std::vector<PeerFacts> peers, qint64 now, bool reading = false)
     {

@@ -129,7 +129,7 @@ public:
   connect(table_,&QTableWidget::currentCellChanged,this,[this](int row){if(filling_||row<0||!table_->item(row,0))return;map_->setSelectedPeer(table_->item(row,0)->data(Qt::DisplayRole).toLongLong());});
   connect(mapMode_,&QPushButton::clicked,this,[this]{showMap();});connect(tableMode_,&QPushButton::clicked,this,[this]{showTable();});
   showMap();presentLegend();presentDetail(-1);
-  connect(refresh_,&QPushButton::clicked,this,[this]{asked_=true;refresh();});new LoadingOutline(refresh_,[this]{if(!busy_)asked_=false;return busy_&&(asked_||!haveSnapshot_)?QString("Reading peers\u2026"):QString{};});timer_.setInterval(5000);connect(&timer_,&QTimer::timeout,this,[this]{if(isVisible())refresh();});timer_.start();
+  connect(refresh_,&QPushButton::clicked,this,[this]{asked_=true;refresh();});new LoadingOutline(refresh_,[this]{if(!busy_)asked_=false;return busy_&&(asked_||!haveSnapshot_)?QString("Reading peers\u2026"):QString{};});timer_.setInterval(2000);connect(&timer_,&QTimer::timeout,this,[this]{if(isVisible())refresh();});timer_.start();
  }
  void showMap(){pages_->setCurrentIndex(0);presentLegend();mapMode_->setChecked(true);setProperty("pgn_peers_mode","map");}
  void showTable(){pages_->setCurrentIndex(1);tableMode_->setChecked(true);setProperty("pgn_peers_mode","table");}
