@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict';
 import {BlockSeries, rates, tickSize, windowFor, workAt, workPoints, mountTicketGraph} from '../assets/audit3d/ticket_rate_graph.mjs';
 
-// Approved v3.2 formulas, deliberately recomputed from scratch for each block.
+// The formulas, deliberately recomputed from scratch for each block.
 function reference(rows) {
     const points=rows.map(([time,count],i)=>({time,count,height:i+1})).sort((a,b)=>a.time-b.time);
     points.forEach((p,i)=>{
         const earlier=points.slice(0,i+1);
         p.rate=earlier.filter(b=>p.time-b.time<3600).reduce((n,b)=>n+b.count,0);
-        const window=earlier.filter(b=>p.time-b.time<7200);
-        p.average=window.reduce((n,b)=>n+b.rate,0)/window.length;
+        // From the last block at least two hours older, or the first of the chain.
+        const from=Math.max(0,earlier.findLastIndex(b=>p.time-b.time>=7200));
+        p.average=earlier.slice(from+1).reduce((n,b)=>n+b.count,0)*3600/Math.max(3600,p.time-earlier[from].time);
     });
     return points;
 }
@@ -16,7 +17,10 @@ const sample=[[1,4],[3601,0],[3600,2],[3601,5],[7201,0],[10801,1200]];
 for(const rows of [[],[[1,0]],sample,Array.from({length:400},(_,i)=>[1000+i*13+(i%3)*51,i%7])])
     assert.deepEqual(rates(rows), reference(rows));
 assert.equal(rates(sample)[2].rate,2);
-assert.equal(rates(sample)[4].average,3.75);
+assert.equal(rates(sample)[4].average,3.5);
+// Steady work gives a steady line, however the blocks come: twenty tickets an hour, blocks one after the other or far apart.
+{let time=0;const steady=Array.from({length:300},(_,i)=>{const wait=180*(1+i%7);time+=wait;return [time,wait/180];});
+ for(const p of rates(steady).slice(60))assert(Math.abs(p.average-20)<1e-9);}
 assert.equal(tickSize(1200,3),500);
 assert.equal(tickSize(0,4),1);
 assert.deepEqual(windowFor(-800,100,10,1100),[10,110]);

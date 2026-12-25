@@ -306,6 +306,7 @@ private:
     bool wasNews_{}, opens_{};
     QHash<QString, qint64> issued_;
     QSet<QString> fresh_, read_;
+    QHash<QString, QVariant> waited_;
     QHash<QString, QHash<int, Look>> old_;
     QVector<Cell> cells_;
 };

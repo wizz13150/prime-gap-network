@@ -5,15 +5,17 @@ const Window = {rate: 3600, average: 7200};
 export function rates(blocks) {
     const points = blocks.map(([time, count], i) => ({time, count, height: i + 1}));
     points.sort((a,b) => a.time - b.time || a.height - b.height);
+    // The average is taken over time, from one block to another: the tickets settled between them, divided by the time between
+    // them. An average of the points gave more weight to the moments when blocks follow each other (Alex, 25 Dec 2026).
     let hour = 0, twoHours = 0, total = 0, sum = 0;
     for (let i = 0; i < points.length; i++) {
         const p = points[i];
         total += p.count;
         while (p.time - points[hour].time >= Window.rate) total -= points[hour++].count;
         p.rate = total;
-        sum += total;
-        while (p.time - points[twoHours].time >= Window.average) sum -= points[twoHours++].rate;
-        p.average = sum / (i + 1 - twoHours);
+        sum += i ? p.count : 0;
+        while (twoHours < i && p.time - points[twoHours + 1].time >= Window.average) sum -= points[++twoHours].count;
+        p.average = sum * 3600 / Math.max(3600, p.time - points[twoHours].time);
     }
     return points;
 }
