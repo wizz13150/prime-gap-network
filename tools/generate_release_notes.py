@@ -52,8 +52,8 @@ RELEASES = {
     ),
     '148': (
         '2026-12-25',
-        'Change your public name without losing history or payments, and compare computed work with tickets settled over four hours.',
-        'See clearer reports of late responses and peer activity while keeping the Beta 146 Core and network rules.',
+        'Change your public name without losing history or payments, see your cards in the PGN tab and compare computed work with settled tickets.',
+        'Watch the exchanges of your node as they happen, with one clear number for the Light Miners you accept.',
         'Keep using a Beta 146 or 147 node and the same mining engine, with the new name and clearer screen feedback.',
     ),
 }
@@ -72,7 +72,8 @@ ADDED = {
     '147': ('The block being built shows three columns', 'A payment that waits',
             'A ticket number that nobody has yet', 'One click on FIRST MISSING TICKET',
             'Ctrl+1 to Ctrl+7'),
-    '148': ('CURRENT WINDOW shows its 4,000 tickets', 'A miner can change its public name'),
+    '148': ('CURRENT WINDOW shows its 4,000 tickets', 'A miner can change its public name',
+            'The Changelog button', 'The PGN tab shows one small graphics card'),
 }
 
 FIXED = {
@@ -88,7 +89,8 @@ FIXED = {
     '147': ('A Gold is no longer drawn', 'From the PGN Core wallet',
             'Receive never proposes an address'),
     '148': ('Several movements of Beta 147 were incomplete', 'A late answer of the node',
-            'A Gold proof that could not be built'),
+            'A Gold proof that could not be built', 'The graph no longer flickers',
+            'The number of Light Miners you accept', 'A long read no longer leaves'),
 }
 
 # Keep sentences together when the second would lose its subject or the

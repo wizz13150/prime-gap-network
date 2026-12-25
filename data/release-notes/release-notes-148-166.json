@@ -5,21 +5,33 @@
     "date": "2026-12-25",
     "added": [
       "Network Work (tab 02) · CURRENT WINDOW shows its 4,000 tickets as boxes, with a line on the first missing ticket.",
+      "Top bar and icon · The PGN tab shows one small graphics card for each card at work, up to four.",
+      "Windows and updates · The Changelog button of the update window shows what each version brings, before you install it.",
       "Name · A miner can change its public name in PROFILE and keep its history, its Golds and its payments."
     ],
     "improved": [
       "Movements completed · Each rosette pot keeps its level visible, filling when coins come in and emptying when they are paid.",
       "Movements completed · The Gold merit scale, the record of a gap, the checks of a payment and the changes of a peer now follow the whole path of what happened.",
-      "Network Work (tab 02) · The green curve shows work computed by the cards, and the white line shows settled tickets averaged over four hours."
+      "Network Work (tab 02) · The green curve shows work computed by the cards, and the white line shows settled tickets averaged over four hours.",
+      "Network window · The Network window follows your node while it is open: each dot is an exchange that your node has just counted on that connection.",
+      "Network window · The peer map of the wallet reads your node every two seconds, no longer every five.",
+      "Number Lens (tab 03) · Number Lens now starts from the question you want to answer and leads you to its conclusion, one step at a time.",
+      "Top bar and icon · The card beside the clock comes after half a second on the icon and fades in and out.",
+      "Mining (tab 01) · The Session panel fits without a scroll bar, and its count of miners is named All-time miners.",
+      "Windows and updates · Every window wears the same dark frame, and every question has the same look.",
+      "Windows and updates · Dates and hours are written the same way everywhere: your local time, or UTC when it is named."
     ],
     "fixed": [
       "Movements completed · Several movements of Beta 147 were incomplete and now play to the end, with the result visible after they stop.",
+      "Network Work (tab 02) · The graph no longer flickers when the tab opens again.",
+      "Network window · The number of Light Miners you accept is the number shown everywhere in the window, and the places kept for full nodes are counted apart.",
+      "Number Lens (tab 03) · A long read no longer leaves the page waiting without an end.",
       "Messages · A late answer of the node is said in plain words, no longer shown as a refusal.",
       "Messages · A Gold proof that could not be built is no longer blamed on the gateway."
     ],
     "impact": {
-      "miner": "Change your public name without losing history or payments, and compare computed work with tickets settled over four hours.",
-      "node": "See clearer reports of late responses and peer activity while keeping the Beta 146 Core and network rules.",
+      "miner": "Change your public name without losing history or payments, see your cards in the PGN tab and compare computed work with settled tickets.",
+      "node": "Watch the exchanges of your node as they happen, with one clear number for the Light Miners you accept.",
       "light_miner": "Keep using a Beta 146 or 147 node and the same mining engine, with the new name and clearer screen feedback."
     }
   },
