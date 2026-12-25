@@ -1355,7 +1355,8 @@ class LightTicketCycle:
                     reserve_next(staged, at_start=True)
                 if (follow_gold_plan and prepared_audit is not None and not self.draining()
                         and getattr(audit_handoff, "autonomous", None) is not None):
-                    audit_handoff.card_searching, audit_handoff.ticket_ending = True, False
+                    if hasattr(audit_handoff, "search_begins"):
+                        audit_handoff.search_begins()
                     early_lookup = audit_handoff.request_lookup()
 
                     def look_on(first=prepared_audit, searched=searched):

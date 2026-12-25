@@ -1435,7 +1435,7 @@ class CompactAuditHandoff:
                 self._take_audits = take if self._lookup_asked_at is None or asked or self.card_searching else 0
                 self._left_audits = self._taking = False
             try:
-                found = self._for_now(self.open_audit_round(self.cycle._ready_head())[:limit])
+                found = self.open_audit_round(self.cycle._ready_head())[:limit]
                 reached = self._round_reached  # the round turns an unreachable node into "nothing": read it now
                 prepared.extend(self.taken_ahead(found))
                 passed = {(audit.job.draw.report.identity, audit.job.draw.beacon, audit.slot)
@@ -1513,7 +1513,6 @@ class CompactAuditHandoff:
         from autonomous_rounds import Slot
         kept, idle, warned = [], 1.0, False
         places = {audit_place(audit) for audit in first if isinstance(audit, Slot)}
-        self._given_back.clear()
         try:
             while not cancelled():
                 self._sleep_until_requested(idle * uniform(0.85, 1.15), cancelled)
@@ -1532,7 +1531,7 @@ class CompactAuditHandoff:
                     # ended late, still to compute.
                     self._take_audits = max(0, limit - len(held) - len(self._extra_in_hand))
                 try:
-                    for audit in self._for_now(self.open_audit_round(self.cycle._ready_head())):
+                    for audit in self.open_audit_round(self.cycle._ready_head()):
                         if not isinstance(audit, Slot):
                             continue
                         place = audit_place(audit)
@@ -1567,14 +1566,21 @@ class CompactAuditHandoff:
         self.card_searching = False
         self._lookup_wake.set()
 
+    def search_begins(self):
+        self.card_searching, self.ticket_ending = True, False
+        self._given_back.clear()
+
     def look_again(self):
         """The ticket ends within seconds: one more look, for a card that is free soon."""
         self._lookup_wake.set()
 
     def _for_now(self, audits):
-        """In the middle of a ticket a card leaves the late audits to the cards free before it (LATE_SECONDS)."""
+        """In the middle of a ticket a card leaves the late audits to the cards free before it (LATE_SECONDS), and those it
+        gave back. Before it signs for what it keeps: a take closes an audit to everybody for TAKE_HOLD_SECONDS."""
         from autonomous_rounds import _mid_ticket
-        return tuple(audit for audit in audits if not getattr(audit, "late", False)) if _mid_ticket(self) else audits
+        if not _mid_ticket(self):
+            return audits
+        return tuple(audit for audit in audits if not audit.late and audit_place(audit) not in self._given_back)
 
     def gave_back(self, audit):
         """Its door called this audit late (_keep_ahead): not asked for again as the ticket ends, a look may take it."""
@@ -2252,7 +2258,7 @@ class CompactAuditHandoff:
                     if self._in_hand or self._extra_in_hand:
                         taken = tuple(task for task in taken if audit_place(task) not in self._in_hand
                                       and audit_place(task) not in self._extra_in_hand)
-                    taken = taken[:max(0, self._take_audits - len(jobs))]
+                    taken = self._for_now(taken)[:max(0, self._take_audits - len(jobs))]
                     if taken and not self._begin_take():
                         taken, self._left_audits = (), True  # the ticket began while these were being checked
                     jobs.extend(taken)

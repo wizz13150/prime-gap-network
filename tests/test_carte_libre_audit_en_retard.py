@@ -1,6 +1,7 @@
 """An audit reserved by a card in the middle of a long ticket goes to a card that comes free (bench of Beta 144, 24 Dec
 2026: up to 33 minutes reserved, free cards passing). The card gives it back itself, before it began it, so it is never
 computed twice; it reserves others as before, and an audit is called late only when next to nothing else is left."""
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -34,7 +35,7 @@ class ALateAudit(doors.ADrawAtTheBlock):
     def reserve(self, card, node):
         """What this card holds as its ticket starts, everything its node has."""
         self.waited = lambda: self.talk(self.left, self.right)
-        found = card.taken_ahead(card._for_now(self.takes(card, node)))
+        found = card.taken_ahead(self.takes(card, node))
         self.assertTrue(all(card.autonomous.holds(card, task) for task in found))
         return found
 
@@ -107,18 +108,57 @@ class ALateAudit(doors.ADrawAtTheBlock):
         self.assertTrue(all(card.autonomous.holds(card, task) for card, task in held))
 
     def test_a_card_in_the_middle_of_a_ticket_does_not_reserve_it(self):
+        other = self.card(self.right, m.B, searching=False)
+        self.wait_late([(other, task) for task in self.reserve(other, self.right)])  # three are left, for long
+        a, rounds = self.card(self.left, m.A), self.left.service.autonomous
+        offers = rounds.offers(m.A, self.left.head()["head_hash"], 3)
+        self.assertEqual([offer.get("late") for offer in offers], [True] * len(offers))
+        self.assertTrue(offers)
+        self.assertEqual(len(self.takes(a, self.left)), 0)
+        self.assertFalse(any(who == m.A for slots in rounds.held.values() for takes in slots.values()
+                             for who, _, _ in takes.values()), "signed as taken, so closed to free cards")
+        a.ticket_ending = True
+        found = self.takes(a, self.left)
+        self.assertTrue(found and all(task.late for task in found))
+
+    def test_a_late_audit_never_hides_another_one(self):
+        """Read by a card with one place left, or in a reply that holds one: the oldest comes first."""
+        a, rounds = self.card(self.left, m.A), self.left.service.autonomous
+        a._take_audits = 1
         self.now += ar.LATE_SECONDS
+        with rounds.lock:
+            rounds._note_arrivals()
+            known = rounds.offerable
+            old = min(known)
+            for place in known:
+                known[place] = self.now - (ar.LATE_SECONDS if place[:2] == old[:2] else 0)
+        head = self.left.head()["head_hash"]
+        with patch.object(ar, "AUDIT_SLOTS_PER_TICKET", 6):
+            self.assertEqual([offer.get("late") for offer in rounds.offers(m.A, head, 1)], [None], "others wait behind")
+        with patch.object(
+                a.autonomous, "assignments", lambda *args, real=a.autonomous.assignments: tuple(
+                    replace(task, late=ar._report_key(task.job) == old[:2]) for task in real(*args))):
+            task, = self.takes(a, self.left)
+        self.assertFalse(task.late)
+
+    def test_a_card_never_takes_again_what_it_gave_back(self):
         a = self.card(self.left, m.A)
-        with patch.object(ar, "AUDIT_SLOTS_PER_TICKET", 2 * once.shown.TICKETS):  # these six are few
-            offers = self.left.service.autonomous.offers(m.A, self.left.head()["head_hash"], 3)
-            self.assertTrue(offers and all(offer["late"] is True for offer in offers))
-            found = self.takes(a, self.left)
-            self.assertTrue(found and all(task.late for task in found))
-            self.assertEqual(a._for_now(found), ())
-            a.ticket_ending = True
-            self.assertEqual(a._for_now(found), found)
-            a.card_searching = a.ticket_ending = False
-            self.assertEqual(a._for_now(found), found)
+        task = self.reserve(a, self.left)[0]
+        a.autonomous.still_first = lambda *args: "late"
+        self.assertFalse(self.keep(a, task))
+        self.assertNotIn(once.key(task), map(once.key, self.takes(a, self.left)), "in the same ticket")
+        a.search_begins()
+        self.assertIn(once.key(task), map(once.key, self.takes(a, self.left)))
+
+    def test_given_back_is_known_before_the_audit_is_let_go(self):
+        """The ticket may end between the two: its card never asks for it again."""
+        a = self.card(self.left, m.A)
+        task, seen = self.reserve(a, self.left)[0], []
+        a.autonomous.still_first = lambda *args: "late"
+        gave = a.gave_back
+        a.gave_back = lambda audit: (seen.append(ar._ahead_key(a, audit) in ar._ahead), gave(audit))
+        self.assertFalse(self.keep(a, task))
+        self.assertEqual(seen, [True])
 
     def test_a_miner_of_beta_146_reads_the_reply_as_before(self):
         """Its two readings of a reply: accepted, then outranked or redraw. The new word changes neither."""

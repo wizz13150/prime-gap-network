@@ -337,9 +337,10 @@ class AutonomousWorker:
                         decision = "taken", decision[1], held if type(held) is dict else None
                     _ahead[key] = claim, decision, time.monotonic()
                     continue
+                if late:  # said first: the ticket may end at once
+                    worker.gave_back(task)
                 _ahead.pop(key)
             if late:  # never begun here, and its yes lapses: no other card can compute it at the same time
-                worker.gave_back(task)
                 _leave_to_any_card(worker, task)
             if claim is not None:
                 _release_claim(claim)
@@ -1985,7 +1986,7 @@ class AutonomousRounds:
                                      and cards.get((self._place(job, i), actor), card) != card]
                 remaining[subject] = [i for i in slots if i not in siblings[subject]]
             offers = []
-            few = view is not None and sum(map(len, remaining.values())) <= AUDIT_SLOTS_PER_TICKET
+            few = view is not None and sum(map(len, remaining.values())) <= limit
             for subject, slots in select_slots(remaining, limit) or select_slots(siblings, limit):
                 job, draw = (self.jobs[subject] if subject in self.jobs else
                              self.prior[subject[len(PRIOR):]][:2])
