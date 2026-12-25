@@ -191,19 +191,22 @@ export function mountTicketGraph(requestWinner, choosePeriod, tell) {
         frame=0;
         const w=canvas.clientWidth, h=canvas.clientHeight, ratio=window.devicePixelRatio || 1;
         if(!w||!h||host.hidden)return;
-        if(canvas.width!==Math.round(w*ratio))canvas.width=Math.round(w*ratio);
-        if(canvas.height!==Math.round(h*ratio))canvas.height=Math.round(h*ratio);
-        ctx.setTransform(ratio,0,0,ratio,0,0);
-        ctx.clearRect(0,0,w,h);
-        if(message||w<left+right+25||h<50){say(message||hint);return;}
+        const wide=Math.round(w*ratio), tall=Math.round(h*ratio), sized=canvas.width!==wide||canvas.height!==tall;
         const age=arrival?performance.now()-arrival.since:Infinity;
+        const idle=message||w<left+right+25||h<50;
         if(age>=Rings[1])arrival=null;
-        else {
-            // Thirty images a second are enough.
+        else if(!idle){
+            // Thirty images a second are enough. An image that is not drawn again keeps the one before it: wiped first,
+            // the chart was empty one image out of two and flickered (Alex, 25 Dec 2026).
             frame=requestAnimationFrame(draw);
-            if(age-arrival.painted<30)return;
+            if(!sized&&age-arrival.painted<30)return;
             arrival.painted=age;
         }
+        if(canvas.width!==wide)canvas.width=wide;
+        if(canvas.height!==tall)canvas.height=tall;
+        ctx.setTransform(ratio,0,0,ratio,0,0);
+        ctx.clearRect(0,0,w,h);
+        if(idle){say(message||hint);return;}
         const slid=soft(part(age,[0,Slide])), pts=series.points;
         const [from,to]=arrival?arrival.before.map((t,i)=>t+(view()[i]-t)*slid):view();
         const start=lower(pts,from), end=lower(pts,Math.floor(view()[1])+1);
