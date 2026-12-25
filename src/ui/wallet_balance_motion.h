@@ -26,7 +26,7 @@ inline QList<WalletColumn> walletColumns(const QLabel* label)
     const auto words = text.firstBlock().text();
     for (int i = 0; i < words.size(); ++i) {
         const qreal x = line.cursorToX(i);
-        all.append({words.mid(i, 1), label->contentsRect().left() + x, line.cursorToX(i + 1) - x});
+        all.append({words.mid(i, 1), label->contentsRect().left() + x, line.cursorToX(i + 1) - x, line.height()});
     }
     return all;
 }
@@ -34,26 +34,29 @@ class WalletRoll final : public QObject {
 public:
     explicit WalletRoll(QLabel* on) : QObject(on), label_(on)
     {
-        gesture_ = new WalletGesture(on, [this](QPainter& p, const QPixmap& before, const QPixmap& after, qreal at) { drawRoll(p, before, after, from_, to_, at, label_->rect()); });
+        gesture_ = new WalletGesture(on, [this](QPainter& p, const QPixmap& before, const QPixmap& after, qreal at) { drawRoll(p, before, after, from_, to_, at, label_->rect(), line_); });
     }
     template <class Apply> void change(Apply&& apply, int ms = 620)
     {
         from_ = walletColumns(label_);
         gesture_->change(apply, ms);
         to_ = walletColumns(label_);
+        line_ = 0;
+        for (const auto& one : to_) line_ = std::max(line_, one.height);
     }
     motion::Motion& movement() { return gesture_->movement(); }
 private:
     QLabel* label_;
     WalletGesture* gesture_{};
     QList<WalletColumn> from_, to_;
+    qreal line_{};
 };
 
 // Why the balance is another one. The reason is given only when the entries read with it add up to the change exactly;
 // otherwise the change stands alone.
 class WalletBalanceCause final : public QWidget {
 public:
-    static constexpr int StayMs = 6000;
+    static constexpr int StayMs = 6000, Line = 20;
     explicit WalletBalanceCause(QLabel* balance) : QWidget(balance->parentWidget()), balance_(balance), motion_(this)
     {
         setObjectName("pgn-wallet-balance-cause");
@@ -100,6 +103,7 @@ public:
     void forget() { available_.reset(); ledger_.reset(); moves_.clear(); delta_ = told_ = 0; end(); }
     void cover() { end(); }
     const QString& words() const { return words_; }
+    std::function<int()> floor; // where what stands under the figures begins
     motion::Motion& movement() { return motion_; }
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override
@@ -115,6 +119,19 @@ protected:
         p.setOpacity(leaving_ ? 1 - motion_.at() : motion_.at());
         const auto color = told_ > 0 ? ink::Mint : ink::Leaving;
         const qreal middle = height() / 2.;
+        if (flat_) {
+            // It comes down from the figures it explains.
+            p.translate(0, -5 * (leaving_ ? 0 : 1 - motion_.at()));
+            p.setPen(QPen(color, 1.1));
+            for (int i = 0; i < 3; ++i) { p.setBrush(motion::faded(color, .16 + .1 * i)); p.drawEllipse(QPointF(9, middle + 3.5 - i * 3.5), 7.5, 3); }
+            p.setFont(sum());
+            p.setPen(color);
+            p.drawText(QRectF(FlatLeft, 0, width(), height()), Qt::AlignLeft | Qt::AlignVCenter, change());
+            p.setFont(reason());
+            p.setPen(ink::Second);
+            p.drawText(QRectF(reasonAt(), 1, width(), height()), Qt::AlignLeft | Qt::AlignVCenter, words_);
+            return;
+        }
         // Coins: the kind of a reward is not in the wallet, so no rosette is claimed for it.
         p.setPen(QPen(color, 1.3));
         for (int i = 0; i < 3; ++i) { p.setBrush(motion::faded(color, .16 + .1 * i)); p.drawEllipse(QPointF(12, middle + 5 - i * 5), 10, 4); }
@@ -161,19 +178,29 @@ private:
         if (!there) motion_.play(300, motion::enter());
         update();
     }
-    // Beside the figures, when there is the room for it.
+    // Under the figures it explains, else beside them; not at all when neither has the room.
     bool place()
     {
         const auto columns = walletColumns(balance_);
         if (columns.isEmpty()) return false;
         const int left = balance_->x() + int(columns.last().x + columns.last().width) + 22;
         const int wide = 36 + int(std::ceil(std::max(QFontMetricsF(sum()).horizontalAdvance(change()), QFontMetricsF(reason()).horizontalAdvance(words_))));
+        const int under = balance_->y() + balance_->height(), room = floor ? floor() - under : 0;
+        const int line = int(std::ceil(reasonAt() + QFontMetricsF(reason()).horizontalAdvance(words_))) + 2;
+        flat_ = room >= Line && line <= balance_->width();
+        if (flat_) {
+            setGeometry(balance_->x(), under + std::min(4, (room - Line) / 2), line, Line);
+            return true;
+        }
         if (left + wide > balance_->x() + balance_->width()) return false;
         setGeometry(left, balance_->y(), wide, balance_->height());
         return true;
     }
     void end() { stay_.stop(); leaving_ = false; hide(); }
+    static constexpr int FlatLeft = 25;
+    qreal reasonAt() const { return FlatLeft + QFontMetricsF(sum()).horizontalAdvance(change()) + 12; }
     QLabel* balance_;
+    bool flat_{}; // on the line under the figures
     motion::Motion motion_;
     QTimer stay_; // how long it is read, not how it moves
     std::optional<qint64> available_;

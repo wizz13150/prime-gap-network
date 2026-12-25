@@ -261,7 +261,7 @@ protected:
     void paintEvent(QPaintEvent* e)override{QFrame::paintEvent(e);if(!moving())return;QPainter p(this);p.setRenderHint(QPainter::Antialiasing);
         if(pour_.moving()){const double u=pour_.at(),rise=motion::eased(motion::standard(),in_?u/.55:u),level=in_?rise:1-rise,strong=in_?1-motion::part(u,.55,1):1;const QRectF in=QRectF(rect()).adjusted(1,1,-1,-1);
             // The surface moves with what comes in or goes out, and is still again when the level is.
-            material::liquid(p,in,8,color_,level,strong,2.4*std::sin(M_PI*std::min(1.,in_?u/.8:u)),u*13);if(in_)material::gleam(p,in,8,motion::warm(color_),motion::part(u,.45,.95),.28);}
+            material::liquid(p,in,8,color_,level,strong,2.4*std::sin(M_PI*std::min(1.,in_?u/.8:u)),u*13,.45);if(in_)material::gleam(p,in,8,motion::warm(color_),motion::part(u,.45,.95),.28);}
         if(light_.moving()){const double u=light_.at(),rest=1-motion::soft(motion::part(u,.25,1));const QRectF in=QRectF(rect()).adjusted(1,1,-1,-1);const QColor gold("#ffd700"),warm=motion::warm(gold);
             QLinearGradient wash(in.topLeft(),in.bottomLeft());wash.setColorAt(0,motion::faded(warm,.2*rest));wash.setColorAt(1,motion::faded(warm,.05*rest));p.setPen(Qt::NoPen);p.setBrush(wash);p.drawRoundedRect(in,8,8);
             motion::drawEdge(p,in,8,0,motion::soft(motion::part(u,0,.2)),motion::faded(gold,rest),2);material::gleam(p,in,8,QColor("#fff3c4"),motion::part(u,.06,.4),.34);}}

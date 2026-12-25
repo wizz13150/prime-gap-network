@@ -403,17 +403,16 @@ void WalletFlowView::drawHeart(QPainter& p, qint64 now)
     p.setOpacity(.5 + .5 * pulse);
     p.drawImage(QRectF(at.x() - glow, at.y() - glow, glow * 2, glow * 2), light(Living));
     p.setOpacity(1);
-    if (animated()) for (const double late : {0., 220.}) {
-        if (age < 2000) material::ripple(p, at, 26, 54, Living, (age - late) / 1100, 2.2);
-        if (leftFor < 2000) material::ripple(p, at, 26, 46, Leaving, (leftFor - 200 - late) / 900, 1.8);
-    }
+    // The glass and its light swell with it; the amount stands above their edge, whatever they do.
+    const double rim = 25 + pulse * 3;
+    const auto above = [&](double rise) { return QRectF(at.x() - 110, at.y() - rim - 20 - 6 * rise, 220, 20); };
     QRadialGradient glass(at - QPointF(7, 13), 44);
     glass.setColorAt(0, motion::between(QColor("#12473f"), Living, .25 * pulse));
     glass.setColorAt(.55, QColor("#07261f"));
     glass.setColorAt(1, QColor("#04161b"));
     p.setPen(QPen(Living, 1.6 + pulse));
     p.setBrush(glass);
-    p.drawEllipse(at, 25 + pulse * 3, 25 + pulse * 3);
+    p.drawEllipse(at, rim, rim);
     // The coins of the balance: three discs, the sign used by the whole wallet.
     p.setPen(QPen(Living, 1.3));
     for (int i = 0; i < 3; ++i) {
@@ -430,7 +429,7 @@ void WalletFlowView::drawHeart(QPainter& p, qint64 now)
         small.setPixelSize(14);
         p.setFont(small);
         p.setPen(faded(Leaving, 1.4 * motion::bump(leftFor, 200, LeftMs)));
-        p.drawText(QRectF(at.x() - 110, at.y() - 34 - 14 * ease(leftFor / 900), 220, 20), Qt::AlignHCenter | Qt::AlignVCenter, QString(QChar(0x2212)) + money(gone->amount));
+        p.drawText(above(ease(leftFor / 900)), Qt::AlignHCenter | Qt::AlignVCenter, QString(QChar(0x2212)) + money(gone->amount));
     }
     if (arrival && age >= 0 && age < WalletFlowModel::ArrivalMs) {
         small.setWeight(QFont::DemiBold);
@@ -438,7 +437,7 @@ void WalletFlowView::drawHeart(QPainter& p, qint64 now)
         p.setFont(small);
         const double rise = animated() ? ease(age / 900) : 1;
         p.setPen(faded(Living, animated() ? std::min(1., (WalletFlowModel::ArrivalMs - age) / 1200) : 1));
-        p.drawText(QRectF(at.x() - 110, at.y() - 34 - 14 * rise, 220, 20), Qt::AlignHCenter | Qt::AlignVCenter, "+" + money(arrival->amount));
+        p.drawText(above(rise), Qt::AlignHCenter | Qt::AlignVCenter, "+" + money(arrival->amount));
     }
 }
 void WalletFlowView::drawPayments(QPainter& p, qint64 now, double seconds, bool live)

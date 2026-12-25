@@ -36,14 +36,16 @@ public:
     {
         const Head next{height.section('/',0,0).trimmed().toLongLong(),height.section('/',1).trimmed().toLongLong(),state};
         setText(height.isEmpty()?QString("GOLD TESTNET · %1").arg(state):QString("GOLD TESTNET · CHAIN HEIGHT %1 · %2").arg(height,state));
-        if(tipTime!=tipTime_){tipTime_=tipTime;turn();update();}
+        // A block dated later than this computer's clock counts from the moment it was seen.
+        if(tipTime!=tipTime_){tipTime_=tipTime;since_=qMin(tipTime,QDateTime::currentSecsSinceEpoch());turn();update();}
         if(next==now_)return;
         const bool first=!now_.verified;
-        before_=std::exchange(now_,next);drawnBefore_=drawn_;
+        before_=std::exchange(now_,next);drawnBefore_=drawn_;turn();
         if(onHead)onHead(now_.verified,now_.announced,now_.state==QStringLiteral("UP TO DATE"));
         if(first||!now_.verified){move_.finish();turn();update();return;}
-        // The announced block is the verified one now, or a block came whole between two readings: the chain moves on.
-        if(now_.verified>before_.verified&&now_.verified>=before_.announced)change_=Change::Advance;
+        // The next block is verified: the chain moves on by one link. After several, the numbers roll: a ring holds two
+        // blocks that follow each other, nothing else.
+        if(now_.verified==before_.verified+1&&now_.verified>=before_.announced)change_=Change::Advance;
         else if(now_.verified!=before_.verified)change_=Change::Roll;
         else change_=Change::State;
         move_.play(length(),QEasingCurve::Linear);
@@ -92,11 +94,13 @@ private:
     // How one link looks. solid: 0 only announced, 1 verified. top: 1 for the last block this node verified.
     struct Link{QString from,to;qreal roll=1,solid=1,top=0,hot=0,edge=1,seen=1,sweep=-1;};
 
+    // Without an answer from the node the height is only the last one it gave: the links stay, their light does not.
+    static bool answers(const Head& head){return head.state!=QStringLiteral("CONNECTION UNAVAILABLE")&&head.state!=QStringLiteral("CONNECTING");}
     int length()const{return change_==Change::Advance?AdvanceMs:change_==Change::Roll?480:360;}
     void turn()
     {
         if(busy_&&isVisible()&&!calmMotion())clock_.start();else clock_.stop();
-        if(tipTime_&&now_.verified&&isVisible()){if(!age_.isActive())age_.start();}else age_.stop();
+        if(tipTime_&&now_.verified&&answers(now_)&&isVisible()){if(!age_.isActive())age_.start();}else age_.stop();
     }
     static QString prefix(){return QStringLiteral("GOLD TESTNET · CHAIN HEIGHT ");}
     qreal block()const{return qMax(50.,QFontMetricsF(font()).horizontalAdvance(QString::number(qMax(now_.verified,now_.announced)))+20);}
@@ -142,7 +146,7 @@ private:
     {
         using namespace motion;
         static const QColor mint("#69efc5"),blue("#8dccff"),gold("#ffd700"),older("#2c6f78"),quiet("#8fb9bb"),white("#f2fffb");
-        if(one.seen<=0)return;
+        if(one.seen<=0||(one.from.isEmpty()&&one.to.isEmpty()))return; // no block before block 0
         const auto box=place(slot);const QPointF middle=box.center();
         p.save();
         // The footer's own ground first: a link that goes into the dark still hides the ring behind it.
@@ -200,16 +204,17 @@ private:
         p.restore();
     }
     // The next block takes shape: the time since the last one, and its share of ten minutes on the outline.
-    void drawNext(QPainter& p,qreal slot,qreal seen)const
+    void drawNext(QPainter& p,qreal slot,qreal seen,qreal awake=1)const
     {
         using namespace motion;
         if(seen<=0)return;
         const auto box=place(slot);const QColor mint("#69efc5");
-        const auto since=tipTime_?qMax<qint64>(0,QDateTime::currentSecsSinceEpoch()-tipTime_):-1;
+        const auto since=tipTime_?qMax<qint64>(0,QDateTime::currentSecsSinceEpoch()-since_):-1;
         p.save();p.setOpacity(p.opacity()*seen);
         QLinearGradient hollow(box.topLeft(),box.bottomLeft());hollow.setColorAt(0,QColor(3,14,19,170));hollow.setColorAt(1,QColor(12,42,49,120));
         p.setPen(QPen(QColor(44,111,120,120),1));p.setBrush(hollow);p.drawRoundedRect(box,Corner,Corner);
-        if(since>=0){
+        if(since>=0&&awake>0){
+            p.setOpacity(p.opacity()*awake);
             const qreal part=qMin(1.,since/Spacing);
             drawTurn(p,box,part,faded(mint,.62),1.3);
             QFont small=font();small.setPixelSize(qMax(9,QFontInfo(font()).pixelSize()-1));
@@ -245,7 +250,7 @@ private:
             const auto lit=[&](qreal slot){return .9*bump(ms,1240+(count-slot)*130.,1240+(count-slot)*130.+330);};
             for(int i=0;i<count;++i){
                 const qreal slot=i-s,edge=i?1.:1-s;
-                if(i)drawRing(p,slot,1,lit(slot),none,far(slot)*std::clamp(slot*1.6,0.,1.));
+                if(i&&top-count+i>0)drawRing(p,slot,1,lit(slot),none,far(slot)*std::clamp(slot*1.6,0.,1.));
                 // One block: the same numbers move by one place. Several: they roll to the new ones on their way.
                 drawLink(p,slot,{name(last-count+1+i),name(top-count+i),part(ms,860,1420),1,i==count-1?1-soft(part(ms,700,1300)):0,0,1,far(slot)*edge});
             }
@@ -260,16 +265,17 @@ private:
             if(ahead)drawLink(p,count+1-s,{{},name(now_.announced),1,0,0,0,0,comes});else drawNext(p,count+1-s,comes);
         }else{
             const qreal roll=moving&&change_==Change::Roll?at:1.;
+            const qreal is=answers(now_),was=answers(before_),awake=moving?between(was,is,at):is;
             for(int i=0;i<count;++i){
                 const int back=count-1-i;
-                if(i)drawRing(p,i,1,0,none,far(i));
-                drawLink(p,i,{name(before_.verified-back),name(now_.verified-back),roll,1,qreal(back==0),0,1,far(i)});
+                if(i&&now_.verified>back)drawRing(p,i,1,0,none,far(i));
+                drawLink(p,i,{name(before_.verified-back),name(now_.verified-back),roll,1,back?0.:awake,0,1,far(i)});
             }
             if(ahead){
                 const qreal seen=moving&&!wasAhead?eased(enter(),part(ms,120,360)):1.;
-                drawNext(p,count,moving&&!wasAhead?1-part(ms,0,140):0.);
+                drawNext(p,count,moving&&!wasAhead?1-part(ms,0,140):0.,awake);
                 drawLink(p,count,{name(wasAhead?before_.announced:now_.announced),name(now_.announced),moving?at:1.,0,0,0,0,seen});
-            }else drawNext(p,count,moving&&wasAhead?at:1.);
+            }else drawNext(p,count,moving&&wasAhead?at:1.,awake);
         }
         p.restore();p.setFont(font());
         const QFontMetricsF metrics(p.font());
@@ -279,7 +285,7 @@ private:
         return drawn_=color;
     }
 
-    QTimer clock_,age_;bool busy_{};qint64 tipTime_{};
+    QTimer clock_,age_;bool busy_{};qint64 tipTime_{},since_{};
     Head now_,before_;QColor drawn_,drawnBefore_;Change change_{Change::State};
     motion::Motion move_{this,[this]{return movingArea();}};
 };

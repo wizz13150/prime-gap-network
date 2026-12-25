@@ -25,7 +25,26 @@ inline QColor warm(const QColor& color)
     return hue < 44 || hue > 60 ? color : QColor::fromHsv(39, int(color.hsvSaturation() * .86), color.value(), color.alpha());
 }
 
-// Only the digits that differ roll, the last one first. Both numbers are real readings: nothing in between is shown.
+// A word gives its place to the next one: the old one goes first, then the new one comes in, at once strong enough to be
+// read. Never both: two words on one another are no word.
+inline void swapText(QPainter& p, const QRectF& box, int flags, const QString& from, const QString& to, qreal u, const QColor& before, const QColor& now)
+{
+    if (u >= 1 || from == to) { p.setPen(now); p.drawText(box, flags, to); return; }
+    constexpr qreal gone = .2;
+    const qreal high = QFontMetricsF(p.font()).height(), room = std::clamp((box.height() - high) / 2, 2., high * .4);
+    p.save();
+    p.setClipRect(box, Qt::IntersectClip);
+    if (u < gone) { p.setPen(faded(before.isValid() ? before : now, 1 - .7 * u / gone)); p.drawText(box.translated(0, -room * .5 * u / gone), flags, from); }
+    else {
+        const qreal come = soft((u - gone) / .5);
+        p.setPen(faded(now, .4 + .6 * come));
+        p.drawText(box.translated(0, room * (1 - come)), flags, to);
+    }
+    p.restore();
+}
+
+// Only the digits that differ roll, the last one first. Both numbers are real readings: nothing in between is shown. A
+// number that gains or loses digits turns as a whole: half of it would be another amount.
 inline void rollText(QPainter& p, const QRectF& box, const QString& from, const QString& to, qreal u, const QColor& color, bool right = false)
 {
     const QFontMetricsF metrics(p.font());
@@ -33,13 +52,18 @@ inline void rollText(QPainter& p, const QRectF& box, const QString& from, const 
     const qreal width = metrics.horizontalAdvance(to), x = right ? box.right() - width : box.left();
     p.setPen(color);
     if (u >= 1 || from == to) return p.drawText(QRectF(x, box.top(), width, box.height()), flags, to);
+    if (from.size() != to.size()) {
+        const qreal wide = std::max(width, metrics.horizontalAdvance(from));
+        return swapText(p, QRectF(right ? box.right() - wide : box.left(), box.top(), wide, box.height()), Qt::AlignVCenter | (right ? Qt::AlignRight : Qt::AlignLeft), from, to, u, color, color);
+    }
     const qreal rise = metrics.height();
+    int turning = 0, turn = 0;
+    for (int i = 0; i < to.size(); ++i) turning += from[i] != to[i];
     for (int i = 0; i < to.size(); ++i) {
-        const auto j = i - (to.size() - from.size());  // the same place counted from the right
-        const QChar old = j >= 0 && j < from.size() ? from[j] : QChar(' ');
+        const QChar old = from[i];
         const QRectF cell(x + metrics.horizontalAdvance(to.left(i)), box.top(), metrics.horizontalAdvance(to[i]), box.height());
         if (old == to[i]) { p.setPen(color); p.drawText(cell, flags, QString(to[i])); continue; }
-        const qreal v = soft(u * 1.25 - (to.size() - 1 - i) * .09);
+        const qreal late = turning > 1 ? .3 * (turning - 1 - turn++) / (turning - 1) : 0, v = soft((u - late) / .7);
         p.save();
         p.setClipRect(QRectF(cell.left() - 1, box.center().y() - rise / 2, cell.width() + 2, rise), Qt::IntersectClip);
         p.setPen(faded(color, 1 - v));
@@ -48,18 +72,6 @@ inline void rollText(QPainter& p, const QRectF& box, const QString& from, const 
         p.drawText(cell.translated(0, rise * (1 - v)), flags, QString(to[i]));
         p.restore();
     }
-}
-
-// A word leaves upwards while the next one takes its place.
-inline void swapText(QPainter& p, const QRectF& box, int flags, const QString& from, const QString& to, qreal u, const QColor& before, const QColor& now)
-{
-    if (u >= 1 || from == to) { p.setPen(now); p.drawText(box, flags, to); return; }
-    const qreal rise = QFontMetricsF(p.font()).height() * .6;
-    p.save();
-    p.setClipRect(box, Qt::IntersectClip);
-    if (u < .625) { p.setPen(faded(before.isValid() ? before : now, 1 - u * 1.6)); p.drawText(box.translated(0, -rise * u), flags, from); }
-    if (u > .375) { p.setPen(faded(now, u * 1.6 - .6)); p.drawText(box.translated(0, rise * (1 - u)), flags, to); }
-    p.restore();
 }
 
 // A check mark, drawn by a hand: short stroke, long stroke.

@@ -7,6 +7,7 @@
 #include <QTemporaryDir>
 #include <boost/multiprecision/cpp_int.hpp>
 #include <QLineEdit>
+#include <QMap>
 #include <QPushButton>
 #include <QScrollBar>
 #include <QTableWidget>
@@ -59,8 +60,36 @@ QJsonObject windowCount(const Node& node, const QString& start, const QString& e
             {"visible_assignments", tickets}, {"details_truncated", tickets > 100}, {"details", details}, {"totals", stages},
             {"bins", QJsonArray{QJsonObject{{"start", start}, {"end", end}, {"stages", stages}}}}};
 }
+// The tickets of a stretch one by one; `boxes` says which numbers are confirmed. The first number is the window's own.
+QJsonObject ticketBoxes(const Node& node, const QString& start, const QString& end, const QMap<int, bool>& boxes)
+{
+    using Int = boost::multiprecision::cpp_int;
+    auto value = windowCount(node, start, end, 0);
+    const Int from(start.toStdString()), width("100000000000000"), origin("150000000000000000000");
+    const auto text = [](const Int& number) { return QString::fromStdString(number.str()); };
+    QJsonArray bins, details;
+    int done = 0;
+    const auto stagesOf = [&](int n) {
+        QJsonObject stages;
+        for (const auto* name : pgn::wallet::AtlasStates) { const int k = QString(name) == "audits_passed" ? n : 0; stages.insert(name, QJsonObject{{"tickets", k}, {"positions", text(width * k)}}); }
+        return stages;
+    };
+    for (int i = 0; i < 26; ++i) {
+        const Int a = from + width * i;
+        const int number = Int((a - origin) / width).convert_to<int>() + 1;
+        const bool passed = boxes.value(number);
+        bins.append(QJsonObject{{"start", text(a)}, {"end", text(a + width)}, {"stages", stagesOf(passed)}});
+        if (!passed) continue;
+        ++done;
+        details.append(QJsonObject{{"request", QString::number(number, 16).rightJustified(64, '0')}, {"start", text(a)}, {"end", text(a + width)},
+                                   {"ticket_number", QString::number(number)}, {"stage", "audits_passed"}, {"miner_script", "0014" + QString(40, '7')}});
+    }
+    value["range_origin"] = text(origin); value["bins"] = bins; value["details"] = details; value["totals"] = stagesOf(done);
+    value["tracked_assignments"] = done; value["visible_assignments"] = done; value["details_truncated"] = false;
+    return value;
+}
 // Alex, 25 Dec 2026: the window counts every confirmed ticket in it, not only those in a row.
-void windowOfTickets()
+void windowOfTickets(const QString& pictures)
 {
     QTemporaryDir home;
     QSettings::setDefaultFormat(QSettings::IniFormat);
@@ -68,11 +97,13 @@ void windowOfTickets()
     Node node;
     node.tickets.append({47, Searching});
     int asked = 0, counted = 46;
+    QMap<int, bool> boxes; // the tickets the node gives one by one, and those confirmed
     bool holds = false, broken = false;
     std::function<void()> late;
     const auto open = [&] {
         auto view = std::make_unique<NetworkWorkView>([&](int, NetworkWorkView::Result done) { done(node.page(), {}); }, [](const QString&, NetworkWorkView::Result done) { done({}, "none"); }, nullptr,
             [&](const QString& start, const QString& end, int bins, auto done) {
+                if (bins == 26 && !boxes.isEmpty()) return done(ticketBoxes(node, start, end, boxes), {});
                 if (bins != 1) return done({}, "no map here");
                 ++asked;
                 check(start == "150000000000000000000" && end == "151000000000000000000", "the whole window is asked, from 1.50e20 to 1.51e20");
@@ -123,6 +154,25 @@ void windowOfTickets()
     broken = false;
     read(*view); pass(1300);
     check(drawn(*view) == expected(*view, 51), "and the next page brings the count");
+    // The missing piece: the node gives the tickets around the first missing one; the day it is confirmed they are shown.
+    auto* banner = static_cast<CoverageBanner*>(band(*view));
+    const int missing = banner->firstMissing().toInt();
+    for (int number = missing - 9; number < missing + 17; ++number) boxes.insert(number, number < missing || number == missing + 1);
+    node.confirmed += 0; node.tip = QString(64, 'f');
+    read(*view); pass(200);
+    check(!banner->telling(), "the first missing ticket still misses: no piece falls in");
+    boxes[missing] = true; for (int number = missing + 17; number < missing + 40; ++number) boxes.insert(number, false);
+    node.confirmed += 3; node.tip = QString(64, '1'); counted = 54;
+    read(*view); pass(300);
+    check(banner->telling(), "the first missing ticket is confirmed: its piece falls in");
+    pass(700); const auto falling = drawn(*view);
+    if (!pictures.isEmpty()) falling.save(pictures + "/24A-piece-1.png");
+    pass(1000); if (!pictures.isEmpty()) drawn(*view).save(pictures + "/24A-piece-2.png");
+    pass(2000);
+    check(!banner->telling() && drawn(*view) == expected(*view, 54), "then the band is the plain one again");
+    boxes.clear();
+    node.tip = QString(64, 'd'); node.confirmed -= 3; counted = 51;
+    broken = false; view.reset(); view = open(); pass(100);
     view.reset();
     // Horizon opened again before its node answers.
     broken = true;
@@ -265,7 +315,7 @@ int main(int argc, char** argv)
         if (hidden) { tab.view.show(); pass(100); }
         Quiet::on = false;
     }
-    windowOfTickets();
+    windowOfTickets(argc > 1 ? QString(argv[1]) : QString());
     std::cout << (failed ? "FAILED" : "PASS network work motion") << std::endl;
     return failed ? 1 : 0;
 }

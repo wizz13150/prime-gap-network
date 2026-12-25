@@ -40,7 +40,6 @@ QString sceneNote(int number)
     switch (number) {
     case 25: return QStringLiteral("Ce mouvement est joué sur le graphe réseau du Wallet.");
     case 31: return QStringLiteral("Partielle · Le solde et sa cause sont affichés. Le type de récompense manque pour la rosette.");
-    case 37: return QStringLiteral("Partielle · Le cadenas et la fin de la sauvegarde sont animés. La relecture n’a pas d’étape distincte.");
     case 41: return QStringLiteral("Les versements et les compteurs bougent. Le niveau maximal d’un pot est inconnu.");
     default: return {};
     }
@@ -279,8 +278,8 @@ private:
 
         scene->setPalette(stage_->palette());
         scene->setAutoFillBackground(true);
-        if (QList{30, 36, 39, 40, 48}.contains(number)) // these wear the style of the window that holds them
-            scene->setStyleSheet(pgn::ui::dataPanelStyle() + HorizonWorkspaceControlStyle());
+        // The style of Horizon's own window (main.cpp), under the one that a view brings itself.
+        scene->setStyleSheet("QWidget{background:#010b10;color:#c9eee7;}" + HorizonWorkspaceControlStyle() + scene->styleSheet());
         stage_->setWidget(scene);
         if (scene->layout()) scene->layout()->activate();
         scene->resize(scene->sizeHint().expandedTo(scene->minimumSizeHint()).expandedTo(scene->minimumSize()));

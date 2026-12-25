@@ -192,8 +192,9 @@ inline void bead(QPainter& p, QPointF at, qreal radius, const QColor& color, con
     p.drawEllipse(at, radius, radius);
 }
 
+// `thin`: the thread of light, less of it where words are written over the liquid.
 // Something liquid that fills `level` of a box: deeper at its surface, which moves by `swell` and carries a thread of light.
-inline void liquid(QPainter& p, const QRectF& r, qreal corner, const QColor& plain, qreal level, qreal strength, qreal swell, qreal phase)
+inline void liquid(QPainter& p, const QRectF& r, qreal corner, const QColor& plain, qreal level, qreal strength, qreal swell, qreal phase, qreal thin = 1)
 {
     if (level <= .005 || strength <= 0) return;
     const QColor color = motion::warm(plain);
@@ -223,7 +224,7 @@ inline void liquid(QPainter& p, const QRectF& r, qreal corner, const QColor& pla
     const QColor bright = motion::between(color, QColor("#ffffff"), .45);
     QLinearGradient thread(r.topLeft(), r.topRight());
     thread.setColorAt(0, faded(bright, .15 * strength));
-    thread.setColorAt(.5, faded(bright, .95 * strength));
+    thread.setColorAt(.5, faded(bright, .95 * strength * thin));
     thread.setColorAt(1, faded(bright, .15 * strength));
     p.setPen(QPen(QBrush(thread), 1.6));
     p.setBrush(Qt::NoBrush);

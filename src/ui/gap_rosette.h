@@ -1,5 +1,6 @@
 #pragma once
 #include "ui/merit_palette.h"
+#include <QApplication>
 #include <QHash>
 #include <QIcon>
 #include <QPainter>
@@ -10,6 +11,7 @@
 #include <QStyle>
 #include <QWidget>
 #include <algorithm>
+#include <utility>
 
 namespace pgn::ui {
 // A merit drawn right before the rosette, when the item carries one (Alex 20 Dec 2026, tab 02 Gold merit).
@@ -53,9 +55,10 @@ public:
     static constexpr int Slot=GapRosetteSlot;
     void paint(QPainter* p,const QStyleOptionViewItem& option,const QModelIndex& index)const override{
         const auto countsData=index.data(gapRosetteCountsRole);
+        const auto edge=index.data(ticketEdgeRole).value<QColor>();
         if(!countsData.isValid()){
-            QStyledItemDelegate::paint(p,option,index);
-            if(const auto edge=index.data(ticketEdgeRole).value<QColor>();edge.isValid())p->fillRect(QRect(option.rect.left(),option.rect.top()+3,3,option.rect.height()-6),edge);
+            if(edge.isValid()){QStyleOptionViewItem opt(option);initStyleOption(&opt,index);paintEdged(p,opt,edge);}
+            else QStyledItemDelegate::paint(p,option,index);
             const auto merit=index.data(gapRosetteMeritRole).toString();if(merit.isEmpty())return;
             const int icon=option.decorationSize.width()>0?option.decorationSize.width():18;
             p->save();p->setPen(QColor("#ffd700"));
@@ -65,8 +68,8 @@ public:
         QStyleOptionViewItem opt(option);initStyleOption(&opt,index);
         const QIcon goldIcon=opt.icon;opt.icon=QIcon();opt.features&=~QStyleOptionViewItem::HasDecoration;
         const QStyle* style=opt.widget?opt.widget->style():nullptr;
-        if(style)style->drawControl(QStyle::CE_ItemViewItem,&opt,p,opt.widget);else QStyledItemDelegate::paint(p,opt,index);
-        if(const auto edge=index.data(ticketEdgeRole).value<QColor>();edge.isValid())p->fillRect(QRect(option.rect.left(),option.rect.top()+3,3,option.rect.height()-6),edge);
+        if(edge.isValid())paintEdged(p,opt,edge);
+        else if(style)style->drawControl(QStyle::CE_ItemViewItem,&opt,p,opt.widget);else QStyledItemDelegate::paint(p,opt,index);
         const auto counts=countsData.toList();
         const QSize icon=option.decorationSize.isValid()&&!option.decorationSize.isEmpty()?option.decorationSize:QSize(17,20);
         const auto slotLeft=[&](int k){return option.rect.right()-6-(4-k)*Slot+1;};
@@ -92,6 +95,19 @@ public:
             return size;
         }
         if(!merit.isEmpty())size.rwidth()+=QFontMetrics(option.font).horizontalAdvance(merit)+14;return size;
+    }
+private:
+    // The coloured edge of the row, and the words clear of it. Windows' style leaves the six pixels of the table's
+    // padding before them; Ubuntu's does not, and the edge bit into the first letter.
+    static void paintEdged(QPainter* p,QStyleOptionViewItem opt,const QColor& edge){
+        const auto* style=opt.widget?opt.widget->style():QApplication::style();const auto whole=opt.rect;
+        const int clear=std::max(0,6-(style->subElementRect(QStyle::SE_ItemViewItemText,&opt,opt.widget).left()-whole.left()));
+        const QString words=std::exchange(opt.text,QString());
+        style->drawControl(QStyle::CE_ItemViewItem,&opt,p,opt.widget);
+        opt.text=words;opt.rect.adjust(0,0,-clear,0);
+        p->save();p->setClipRect(whole.adjusted(clear,0,0,0),Qt::IntersectClip);p->translate(clear,0);
+        style->drawControl(QStyle::CE_ItemViewItem,&opt,p,opt.widget);p->restore();
+        p->fillRect(QRect(whole.left(),whole.top()+3,3,whole.height()-6),edge);
     }
 protected:
     void initStyleOption(QStyleOptionViewItem* option,const QModelIndex& index)const override{

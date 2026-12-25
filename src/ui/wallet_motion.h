@@ -258,9 +258,12 @@ private:
     motion::Motion motion_;
 };
 // Columns of a line of figures: where each character stands, so that only those that change roll.
-struct WalletColumn { QString character; qreal x{}, width{}; };
-inline void drawRoll(QPainter& p, const QPixmap& before, const QPixmap& after, const QList<WalletColumn>& from, const QList<WalletColumn>& to, qreal at, const QRectF& area)
+struct WalletColumn { QString character; qreal x{}, width{}, height{}; };
+// `line`: how high the figures are. A digit goes by that much and no more: the next one is always against it, so the
+// amount never has a hole in its middle.
+inline void drawRoll(QPainter& p, const QPixmap& before, const QPixmap& after, const QList<WalletColumn>& from, const QList<WalletColumn>& to, qreal at, const QRectF& area, qreal line = 0)
 {
+    const qreal high = line > 0 ? std::min(line, area.height()) : area.height();
     const auto piece = [&](const QPixmap& image, qreal x, qreal width, qreal dy, qreal opacity) {
         const qreal scale = image.devicePixelRatio();
         const QRectF slot(x, area.top(), width, area.height());
@@ -272,22 +275,22 @@ inline void drawRoll(QPainter& p, const QPixmap& before, const QPixmap& after, c
     bool same = from.size() == to.size() && !from.isEmpty();
     for (qsizetype i = 0; same && i < to.size(); ++i) same = std::abs(from[i].x - to[i].x) < 1;
     p.save();
-    p.setClipRect(area);
+    p.setClipRect(QRectF(area.left(), area.center().y() - high / 2, area.width(), high));
     if (!same) {
         const qreal u = motion::soft(at);
-        piece(before, 0, wide, -area.height() * u, 1 - u);
-        piece(after, 0, wide, area.height() * (1 - u), u);
+        piece(before, 0, wide, -high * u, 1 - .7 * u);
+        piece(after, 0, wide, high * (1 - u), .3 + .7 * u);
         p.restore();
         return;
     }
     piece(after, 0, to.first().x, 0, 1);
     for (qsizetype i = 0; i < to.size(); ++i) {
         // The last figure first, as a counter does.
-        const qreal late = to.size() > 1 ? .35 * qreal(to.size() - 1 - i) / qreal(to.size() - 1) : 0;
-        const qreal u = from[i].character == to[i].character ? 1 : motion::soft((at - late) / .65);
+        const qreal late = to.size() > 1 ? .25 * qreal(to.size() - 1 - i) / qreal(to.size() - 1) : 0;
+        const qreal u = from[i].character == to[i].character ? 1 : motion::soft((at - late) / .75);
         const qreal width = i + 1 < to.size() ? to[i + 1].x - to[i].x : wide - to[i].x;
-        if (u < 1) piece(before, to[i].x, width, -area.height() * u, 1 - u);
-        piece(after, to[i].x, width, area.height() * (1 - u), u);
+        if (u < 1) piece(before, to[i].x, width, -high * u, 1 - .7 * u);
+        piece(after, to[i].x, width, high * (1 - u), .3 + .7 * u);
     }
     p.restore();
 }

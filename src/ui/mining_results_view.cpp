@@ -241,7 +241,7 @@ class MiningResultsView final:public QWidget {
         // Measure at the preferred font independently of available row height,
         // so scrollbar appearance cannot oscillate as the viewport shrinks.
         QFont preferred("Consolas");preferred.setPixelSize(13);QFont endpointFont(preferred);endpointFont.setPixelSize(11);
-        int minimum[3]{};for(int c=0;c<3;++c){const QFontMetrics metrics(c==2?endpointFont:preferred);minimum[c]=metrics.horizontalAdvance(table->horizontalHeaderItem(c)->text())+18;for(int i=0;i<fittedRows_;++i)if(auto* item=table->item(i,c))minimum[c]=std::max(minimum[c],metrics.horizontalAdvance(item->text())+18+(!item->icon().isNull()?table->iconSize().width()+6:0));}
+        int minimum[3]{};for(int c=0;c<3;++c){const QFontMetrics metrics(c==2?endpointFont:preferred);minimum[c]=metrics.horizontalAdvance(table->horizontalHeaderItem(c)->text())+18;for(int i=0;i<fittedRows_;++i)if(auto* item=table->item(i,c))minimum[c]=std::max(minimum[c],metrics.horizontalAdvance(item->text())+18+(!c||!item->icon().isNull()?table->iconSize().width()+6:0));}
         table->horizontalHeader()->setStretchLastSection(false);table->horizontalHeader()->setSectionResizeMode(QHeaderView::Fixed);
         table->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);table->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
         const int width=table->viewport()->width(),extra=std::max(0,width-minimum[0]-minimum[1]-minimum[2]);
