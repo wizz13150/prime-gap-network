@@ -184,7 +184,9 @@ struct NetworkIndexPicture {
     }
     QString minersDetail() const {
         if (lightUsed < 0) return QStringLiteral("Not measured");
-        return QStringLiteral("%1 connections still open to them").arg(lightPlaces - lightUsed);
+        // Each one holds two connections, at two nodes: the counts under the rings add up to these, not to the miners.
+        return lightUsed ? QStringLiteral("%1 connections, 2 each \u00b7 %2 open").arg(lightUsed).arg(lightPlaces - lightUsed)
+                         : QStringLiteral("%1 connections open to them").arg(lightPlaces);
     }
     QString spoken() const {
         QStringList lines{sentence};

@@ -48,7 +48,7 @@ static void words(const QJsonObject& cases) {
     check(fluid.used == 19 && fluid.places == 72 && fluid.room() == "74 %" && fluid.roomDetail() == "53 of 72 are free, all nodes together",
           "room left counts every connection once: Light Miners are part of them");
     check(fluid.nodes.first().used == 6 && fluid.nodes.first().light == 3, "a node's ring shows its Light Miners inside its connections");
-    check(fluid.miners() == "≈ 5" && fluid.minersDetail() == "26 connections still open to them", "Light Miners are an estimate");
+    check(fluid.miners() == "≈ 5" && fluid.minersDetail() == "10 connections, 2 each · 26 open", "Light Miners are an estimate, and the line says why it is half of the rings");
     check(fluid.health.at(0).level == 0 && fluid.health.at(0).title == "Nobody is turned away", "temporary refusals are not congestion");
     check(fluid.health.at(2).title == "3 of 4 nodes are counted", "the unproven node is not counted");
     const auto saturated = networkIndexPicture(cases.value("saturated").toObject());
@@ -271,6 +271,9 @@ static void measurements(const QJsonObject& cases, const QString& captures) {
     auto places96 = real.value("nodes").toArray();
     for (qsizetype n = 0; n < places96.size(); ++n) { auto node = places96.at(n).toObject(); auto held = node.value("places").toObject(); held.insert("work", QJsonArray{held.value("work").toArray().at(0), 96}); held.insert("light", QJsonArray{n == 0 ? 1 : 0, 64}); node.insert("places", held); node.insert("served_last_minute", asked[n] * 3 / 2); places96.replace(n, node); }
     real.insert("nodes", places96);
+    // One connection held on this node: the figure on the right may not say that nobody is there.
+    auto held96 = real.value("capacity").toObject(); held96.insert("light_places", 256); held96.insert("light_used", 1); held96.insert("light_miners_estimate", 1); held96.insert("work_places", 384); real.insert("capacity", held96);
+    check(networkIndexPicture(real).miners() != "0", "a Light Miner drawn on a ring is counted on the right");
     dialog.present(real, 5000);
     view->changeMotion().finish();
     for (int i = 0; i < 25; ++i) view->flow().step(100);
