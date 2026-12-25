@@ -669,7 +669,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
 #endif
                                        );
    if(!QFileInfo(host).isFile()){done({});return;}
-   pgn::engine::localRuntimeQuery(owner,host,{"--hardware"},{},[done](QJsonObject value,QString){
+   pgn::engine::localRuntimeReading(owner,host,{"--hardware"},[done](QJsonObject value,QString){
     pgn::ui::FirstRunHardware hardware;
     if(const auto sample=pgn::engine::localHardwareSnapshot(value))for(const auto& gpu:sample->devices){
      bool counted=false;const auto bytes=gpu.memoryTotalBytes.toULongLong(&counted);
@@ -3009,7 +3009,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
      return;
     }
     *scanInProgress=true;
-    pgn::engine::localRuntimeQuery(lightWorker,hardware.program,hardware.arguments,{},
+    pgn::engine::localRuntimeReading(lightWorker,hardware.program,hardware.arguments,
      [closingForRestart,paired,remotelyConfigured,scanInProgress,lightWorker,lightMining,root,state,installedGenesis,device,canvas,pgn,benchmark,ticketProgressRail,pendingUpdateResume,requestLightMining,resumeWindow,resumeAfterInterruption,firstRunMining,firstRunWallet,switchTo,switchFrom,switchStarted,switchRun,status,recordMiningRequested,cardWorkers,cardWorkersLive](QJsonObject value,QString error){
       *scanInProgress=false;
       // A late sample belongs to the closing instance. Leave every saved GPU for the next one.
@@ -3678,7 +3678,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    auto* hardwareTimer=new QTimer(&window);hardwareTimer->setInterval(5000);auto readingHardware=std::make_shared<bool>(false);
    const auto readHardware=[host,readingHardware,canvas,pgn,benchmark,hardwareNotice,&window]{
     if(*readingHardware||!QFileInfo::exists(host))return;*readingHardware=true;
-    pgn::engine::localRuntimeQuery(&window,host,{"--hardware"},{},[readingHardware,canvas,pgn,benchmark,hardwareNotice](QJsonObject value,QString error){
+    pgn::engine::localRuntimeReading(&window,host,{"--hardware"},[readingHardware,canvas,pgn,benchmark,hardwareNotice](QJsonObject value,QString error){
      *readingHardware=false;const auto sample=pgn::engine::localHardwareSnapshot(value);
      if(sample){pgn::ui::presentResources(canvas,*sample);pgn::ui::presentBenchmarkResources(benchmark,*sample);pgn->present(pgn::ui::miningCardStates(canvas));}
      hardwareNotice->setText(sample?"LOCAL · GPU TELEMETRY CONNECTED":"LOCAL · GPU TELEMETRY UNAVAILABLE");hardwareNotice->setToolTip(error.isEmpty()?value.value("reason").toString():error);
