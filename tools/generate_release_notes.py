@@ -52,9 +52,15 @@ RELEASES = {
     ),
     '148': (
         '2026-12-25',
-        'Change your public name without losing history or payments, see your cards in the PGN tab and compare computed work with settled tickets.',
-        'Watch the exchanges of your node as they happen, with one clear number for the Light Miners you accept.',
-        'Keep using a Beta 146 or 147 node and the same mining engine, with the new name and clearer screen feedback.',
+        'A restarted card resumes its audit, several cards can mine on one computer, and each card at work has its own Searching row.',
+        'The node stops cleanly with Windows, a full reindex works again, and its height is compared with the other nodes.',
+        'Another node takes over at once when yours goes down, and a lost submission or a refused audit no longer holds your card.',
+    ),
+    '149': (
+        '2026-12-26',
+        'See your day on Home, your cards in tab 01, and change your public name without losing history or payments.',
+        'Watch the exchanges of your node as they happen, with the places it really offers to Light Miners; the Beta 148 Core stays in use.',
+        'Keep using a node of Beta 146 or later and the Beta 148 engine, with new Home, wallet, chat and Number Lens screens.',
     ),
 }
 
@@ -72,8 +78,12 @@ ADDED = {
     '147': ('The block being built shows three columns', 'A payment that waits',
             'A ticket number that nobody has yet', 'One click on FIRST MISSING TICKET',
             'Ctrl+1 to Ctrl+7'),
-    '148': ('CURRENT WINDOW shows its 4,000 tickets', 'A miner can change its public name',
-            'The Changelog button', 'The PGN tab shows one small graphics card'),
+    '148': ('A new journal records', 'Several cards can mine together', 'If the window ever freezes'),
+    '149': ('Horizon opens on a Home page', 'Owners, admins and moderators can publish',
+            'The card beside the clock', 'CURRENT WINDOW shows its 4,000 tickets',
+            'The PGN tab shows one small graphics card', 'Merit records are split',
+            'A click on a miner', 'A miner can change its public name',
+            'An owner, an admin or a moderator', 'The Changelog button'),
 }
 
 FIXED = {
@@ -88,9 +98,13 @@ FIXED = {
     '146': ('It is computed to the nearest',),
     '147': ('A Gold is no longer drawn', 'From the PGN Core wallet',
             'Receive never proposes an address'),
-    '148': ('Several movements of Beta 147 were incomplete', 'A late answer of the node',
-            'A Gold proof that could not be built', 'The graph no longer flickers',
-            'The number of Light Miners you accept', 'A long read no longer leaves'),
+    '148': ('Two computers sharing one identity', 'A reserved audit is no longer lost',
+            'An audit started right after', 'A lost submission', 'A refused or lost audit',
+            'A slow GPU launch', 'The node shuts down cleanly', '"UP TO DATE" no longer',
+            'A block refused without', 'A full reindex', 'The graph of tab 02 no longer flickers'),
+    '149': ('Several movements of Beta 147 were incomplete', 'A late answer of the node',
+            'A Gold proof that could not be built', 'A long read no longer leaves',
+            'Members are listed once'),
 }
 
 # Keep sentences together when the second would lose its subject or the
@@ -140,6 +154,10 @@ CONDENSE = {
         'A payment that waits can be replaced with a higher-fee transaction while the amounts sent to its recipients stay the same.',
     'Several movements of Beta 147 were incomplete':
         'Several movements of Beta 147 were incomplete and now play to the end, with the result visible after they stop.',
+    'Rosette proofs leave with the report':
+        'Rosette proofs leave with the report or right after it, without waiting for the miner to come back online.',
+    'Profile pictures appear everywhere':
+        'Profile pictures appear in the chat, the members and the leaderboard, chosen and cropped on one page.',
     'Each rosette pot keeps its level':
         'Each rosette pot keeps its level visible, filling when coins come in and emptying when they are paid.',
     'The green curve is what the cards compute':
@@ -148,7 +166,7 @@ CONDENSE = {
 
 # Paragraphs containing historical warnings and known issues are distinct from
 # change entries. The role summaries above retain upgrade-relevant warnings.
-KNOWN = {'Known in this release', 'Known issues'}
+KNOWN = {'Known in this release', 'Known issues', 'Known limitation'}
 TITLE = re.compile(r'^\*\*(PGN Horizon Beta ([0-9.]+) · Gold Testnet)\*\*')
 HEADING = re.compile(r'^\*\*([^*]+)\*\*$')
 SENTENCES = re.compile(r'(?<=[.!?])\s+(?=["“]?[A-Z])')

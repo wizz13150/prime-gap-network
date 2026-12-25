@@ -161,10 +161,10 @@ class ReleaseNotesTests(unittest.TestCase):
         self.assertFalse(result['publisher_authenticated'])
 
     def test_real_history_is_valid_and_newest_first(self):
-        history = ROOT/'data/release-notes/release-notes-148-166.json'
-        notes = update.parse_release_notes(history.read_bytes(), '148')
+        history = ROOT/'data/release-notes/release-notes-149-167.json'
+        notes = update.parse_release_notes(history.read_bytes(), '149')
         self.assertEqual([row['version'] for row in notes if int(row['version'].split('.')[0]) > 144],
-                         ['148', '147', '146', '145'])
+                         ['149', '148', '147', '146', '145'])
 
 
 @unittest.skipUnless(os.environ.get('PGN_SIGNED_RELEASE_FIXTURES'), 'Local signed fixture directory not set')

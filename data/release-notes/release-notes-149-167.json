@@ -1,38 +1,89 @@
 [
   {
+    "version": "149",
+    "title": "PGN Horizon Beta 149 · Gold Testnet",
+    "date": "2026-12-26",
+    "added": [
+      "Home · Horizon opens on a Home page: your day, your mining or your full node, your wallet and the headlines of the chain.",
+      "Home · Owners, admins and moderators can publish announcements from Social, shown at the top of Home for the time they choose.",
+      "Home · The card beside the clock has a Dashboard tab with the same readings, comes after half a second on the icon and fades in and out.",
+      "Mining (tab 01) · The PGN tab shows one small graphics card for each card at work, up to four.",
+      "Network Work (tab 02) · CURRENT WINDOW shows its 4,000 tickets as boxes, with a line on the first missing ticket.",
+      "Social · An owner, an admin or a moderator can remove the picture of a member of a lower rank.",
+      "Social · Merit records are split into three threads: all time, this week and today.",
+      "Social · A click on a miner of the leaderboard opens its sheet: its Golds day by day over 7 days, 30 days or all time, its last Golds and its best one.",
+      "Social · A miner can change its public name in PROFILE and keep its history, its Golds and its payments.",
+      "Windows and updates · The Changelog button of the update window shows what each version brings, before you install it."
+    ],
+    "improved": [
+      "Home · The loading screen follows each real step of the launch and stays alive while the window is being built.",
+      "Mining (tab 01) · The Session panel counts the graphics cards at work and their miners, never all the miners since the beginning.",
+      "Mining (tab 01) · The Session panel fits without a scroll bar.",
+      "Network Work (tab 02) · The green curve shows work computed by the cards, and the white line shows settled tickets averaged over four hours.",
+      "Network window · The Network window follows your node while it is open: each dot is an exchange that your node has just counted on that connection.",
+      "Network window · The window shows the places a node really offers to Light Miners, and the places kept for full nodes are counted apart.",
+      "Network window · The peer map of the wallet reads your node every two seconds, no longer every five.",
+      "Number Lens (tab 03) · Number Lens now starts from the question you want to answer and leads you to its conclusion, one step at a time.",
+      "Social · Profile pictures appear in the chat, the members and the leaderboard, chosen and cropped on one page.",
+      "Wallet · Wallet Management is built again: every open wallet and its total, one clear sheet for each wallet and a star for the main one.",
+      "Wallet · A closed wallet offers to open first and keeps its last known balance with its date.",
+      "Wallet · A missing or old backup is shown in amber.",
+      "Explorer · Each rosette pot keeps its level visible, filling when coins come in and emptying when they are paid.",
+      "Explorer · The Gold merit scale, the record of a gap, the checks of a payment and the changes of a peer now follow the whole path of what happened.",
+      "Windows and updates · The update window closes at once, even while a check is running.",
+      "Windows and updates · Every window wears the same dark frame, every question has the same look and every Refresh button is the same.",
+      "Windows and updates · Every part that opens under a line has its own background, so it stands apart from the list.",
+      "Windows and updates · Dates and hours are written the same way everywhere: your local time, or UTC when it is named."
+    ],
+    "fixed": [
+      "Number Lens (tab 03) · A long read no longer leaves the page waiting without an end.",
+      "Social · Members are listed once, under their highest role.",
+      "Wallet · A late answer of the node is said in plain words, no longer shown as a refusal.",
+      "Explorer · Several movements of Beta 147 were incomplete and now play to the end, with the result visible after they stop.",
+      "Windows and updates · A Gold proof that could not be built is no longer blamed on the gateway."
+    ],
+    "impact": {
+      "miner": "See your day on Home, your cards in tab 01, and change your public name without losing history or payments.",
+      "node": "Watch the exchanges of your node as they happen, with the places it really offers to Light Miners; the Beta 148 Core stays in use.",
+      "light_miner": "Keep using a node of Beta 146 or later and the Beta 148 engine, with new Home, wallet, chat and Number Lens screens."
+    }
+  },
+  {
     "version": "148",
     "title": "PGN Horizon Beta 148 · Gold Testnet",
     "date": "2026-12-25",
     "added": [
-      "Network Work (tab 02) · CURRENT WINDOW shows its 4,000 tickets as boxes, with a line on the first missing ticket.",
-      "Top bar and icon · The PGN tab shows one small graphics card for each card at work, up to four.",
-      "Windows and updates · The Changelog button of the update window shows what each version brings, before you install it.",
-      "Name · A miner can change its public name in PROFILE and keep its history, its Golds and its payments."
+      "Payments · A new journal records what happened to each Gold: found, sent, accepted or refused, and why.",
+      "Graphics cards · Several cards can mine together on one computer: every card gets its node address before it starts.",
+      "Speed and closing · If the window ever freezes, the log says on which page and why."
     ],
     "improved": [
-      "Movements completed · Each rosette pot keeps its level visible, filling when coins come in and emptying when they are paid.",
-      "Movements completed · The Gold merit scale, the record of a gap, the checks of a payment and the changes of a peer now follow the whole path of what happened.",
-      "Network Work (tab 02) · The green curve shows work computed by the cards, and the white line shows settled tickets averaged over four hours.",
-      "Network window · The Network window follows your node while it is open: each dot is an exchange that your node has just counted on that connection.",
-      "Network window · The peer map of the wallet reads your node every two seconds, no longer every five.",
-      "Number Lens (tab 03) · Number Lens now starts from the question you want to answer and leads you to its conclusion, one step at a time.",
-      "Top bar and icon · The card beside the clock comes after half a second on the icon and fades in and out.",
-      "Mining (tab 01) · The Session panel fits without a scroll bar, and its count of miners is named All-time miners.",
-      "Windows and updates · Every window wears the same dark frame, and every question has the same look.",
-      "Windows and updates · Dates and hours are written the same way everywhere: your local time, or UTC when it is named."
+      "Audits · A card that restarts resumes the audit it had started before taking a new ticket.",
+      "Audits · A card busy with a long ticket gives back a waiting audit, so a free card can take it.",
+      "Payments · Rosette proofs leave with the report or right after it, without waiting for the miner to come back online.",
+      "Light Miners · If your node goes down, another one takes over right away.",
+      "Graphics cards · In Network Work (tab 02), every card at work has its own Searching row, even when one miner runs several cards.",
+      "Speed and closing · CPU and GPU readings, and the start of the updater, no longer block the window.",
+      "Speed and closing · Horizon closes faster and waits until the node has really stopped.",
+      "Speed and closing · Repeated database reads are lighter."
     ],
     "fixed": [
-      "Movements completed · Several movements of Beta 147 were incomplete and now play to the end, with the result visible after they stop.",
-      "Network Work (tab 02) · The graph no longer flickers when the tab opens again.",
-      "Network window · The number of Light Miners you accept is the number shown everywhere in the window, and the places kept for full nodes are counted apart.",
-      "Number Lens (tab 03) · A long read no longer leaves the page waiting without an end.",
-      "Messages · A late answer of the node is said in plain words, no longer shown as a refusal.",
-      "Messages · A Gold proof that could not be built is no longer blamed on the gateway."
+      "Audits · Two computers sharing one identity no longer compute the same audit.",
+      "Audits · A reserved audit is no longer lost when the draw changes during a long ticket.",
+      "Audits · An audit started right after a new block is no longer computed twice on two different draws.",
+      "Light Miners · A lost submission no longer holds your card for up to two hours.",
+      "Light Miners · A refused or lost audit no longer blocks a slot until the end of the ticket.",
+      "Graphics cards · A slow GPU launch no longer keeps the card locked.",
+      "Node · The node shuts down cleanly when Windows shuts down.",
+      "Node · \"UP TO DATE\" no longer appears while other nodes are ahead, and the heights of the other nodes stay current.",
+      "Node · A block refused without a final verdict no longer loops forever.",
+      "Node · A full reindex of the chain works properly again.",
+      "Speed and closing · The graph of tab 02 no longer flickers when a block arrives."
     ],
     "impact": {
-      "miner": "Change your public name without losing history or payments, see your cards in the PGN tab and compare computed work with settled tickets.",
-      "node": "Watch the exchanges of your node as they happen, with one clear number for the Light Miners you accept.",
-      "light_miner": "Keep using a Beta 146 or 147 node and the same mining engine, with the new name and clearer screen feedback."
+      "miner": "A restarted card resumes its audit, several cards can mine on one computer, and each card at work has its own Searching row.",
+      "node": "The node stops cleanly with Windows, a full reindex works again, and its height is compared with the other nodes.",
+      "light_miner": "Another node takes over at once when yours goes down, and a lost submission or a refused audit no longer holds your card."
     }
   },
   {
