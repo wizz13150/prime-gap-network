@@ -3026,7 +3026,7 @@ add_executable(pgn-home-feed-test tests/home_feed_test.cpp)
 target_include_directories(pgn-home-feed-test PRIVATE src "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_definitions(pgn-home-feed-test PRIVATE PGN_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_features(pgn-home-feed-test PRIVATE cxx_std_20)
-target_link_libraries(pgn-home-feed-test PRIVATE Qt6::Concurrent pgn-exact-rpc-money SQLite3::SQLite3)
+target_link_libraries(pgn-home-feed-test PRIVATE Qt6::Gui Qt6::Concurrent pgn-exact-rpc-money SQLite3::SQLite3)
 add_test(NAME home-feed COMMAND pgn-home-feed-test)
 add_test(NAME network-metrics-snapshot COMMAND pgn-network-metrics-snapshot-test)
 
