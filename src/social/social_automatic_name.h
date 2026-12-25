@@ -5,10 +5,13 @@
 
 namespace pgn::social {
 // Reuse the configured public mining name and the existing two-key proof.
-// The label grants no role, and neither another link nor a withdrawal is replaced.
+// The label grants no role, and no withdrawal is replaced. A miner who confirms another name in PROFILE renames the same
+// identity: the new consent, signed by the same two keys, follows the one the network shows (Alex, 25 Dec 2026).
 class AutomaticPublicName final:public QObject {
  PublicDisplayRpc rpc_;Identity identity_;NameLinkFlow flow_;NameLinkPacketStore store_;
  QElapsedTimer clock_;QString address_,native_,settled_,publicProfileName_;QByteArray saved_;
+ // The consent the next one follows: none for a first name, the one shown for a new name. One change for each name confirmed.
+ const QString none_=QString(64,'0');QString head_=none_,renamedTo_;
  bool busy_{},queued_{},nameRequired_{};qint64 nextAttempt_{},settledUntil_{};quint64 attempt_{};int failures_{};
  void finish(QString state,QString detail={}){
   busy_=false;
@@ -41,11 +44,12 @@ class AutomaticPublicName final:public QObject {
     const auto root=value.toObject();const auto rows=root["results"].toArray();
     const auto row=rows.isEmpty()?QJsonObject{}:rows[0].toObject();
     if(!error.isEmpty()||root["schema"]!="PGN_SOCIAL_CURRENT_DISPLAY_1"||root["genesis"]!=weak->identity_.genesis||rows.size()!=1||
-       row["social_script"]!=weak->identity_.subject||row["complete"]!=true||row["state"]!="unlinked"){
+       row["social_script"]!=weak->identity_.subject||row["complete"]!=true||
+       (weak->head_==weak->none_?row["state"]!="unlinked":row["state"]!="linked"||row["certificate_id"].toString()!=weak->head_)){
      weak->finish("unavailable","The saved name consent belongs to a replaced chain; the network state is not settled yet.");return;
     }
     weak->saved_.clear();
-    weak->flow_.setIntent({weak->identity_,weak->identity_.subject,weak->native_,"bind",QString(64,'0'),
+    weak->flow_.setIntent({weak->identity_,weak->identity_.subject,weak->native_,"bind",weak->head_,
                            weak->publicProfileName_.isEmpty()?QJsonObject{}:newNameOpening(weak->publicProfileName_)});
     weak->flow_.prepare();
    });
@@ -59,7 +63,7 @@ class AutomaticPublicName final:public QObject {
    }
    if(current!=anchor){replace();return;}
    weak->saved_=saved;
-   weak->flow_.setIntent({weak->identity_,weak->identity_.subject,weak->native_,"bind",QString(64,'0'),opening});
+   weak->flow_.setIntent({weak->identity_,weak->identity_.subject,weak->native_,"bind",weak->head_,opening});
    weak->flow_.importPacket(saved);
   });
  }
@@ -107,20 +111,29 @@ class AutomaticPublicName final:public QObject {
    if(!error.isEmpty()||root["schema"]!="PGN_SOCIAL_CURRENT_DISPLAY_1"||root["genesis"]!=weak->identity_.genesis||rows.size()!=1||!root["current_display_only"].toBool()||root["permissions_granted"]!=false){weak->finish("unavailable",error);return;}
    const auto row=rows[0].toObject();
    if(row["social_script"]!=weak->identity_.subject||row["complete"]!=true){weak->finish("unavailable","The current name association is incomplete.");return;}
-   if(row["state"]=="linked"||row["state"]=="withdrawn"){
+   const auto shownName=row["display_name"].toString(),certificate=row["certificate_id"].toString();
+   const bool renames=row["state"]=="linked"&&!weak->publicProfileName_.isEmpty()&&!shownName.isEmpty()&&shownName!=weak->publicProfileName_&&
+      row["operator_script"].toString()==weak->native_&&hexField(certificate,64)&&(weak->renamedTo_!=weak->publicProfileName_||weak->head_==certificate);
+   weak->head_=renames?certificate:weak->none_;
+   if(!renames&&(row["state"]=="linked"||row["state"]=="withdrawn")){
     weak->settle(row["state"]=="linked"?QString("existing"):QString("withdrawn"),row["display_name"].toString());return;
    }
-   if(row["state"]!="unlinked"){weak->finish("unavailable","The existing association is preserved.");return;}
-   if(weak->shown)weak->shown({});
+   if(!renames&&row["state"]!="unlinked"){weak->finish("unavailable","The existing association is preserved.");return;}
+   if(renames)weak->renamedTo_=weak->publicProfileName_;
+   else if(weak->shown)weak->shown({});
    if(weak->nameRequired_&&weak->publicProfileName_.isEmpty()){
     weak->finish("unnamed");weak->nextAttempt_=weak->clock_.elapsed()+600000;return;
    }
    QByteArray saved;QJsonObject opening;
    const auto invalid=weak->store_.load(saved,&opening);
    if(!invalid.isEmpty()){weak->finish("unavailable",invalid);return;}
+   if(!saved.isEmpty()&&renames){
+    // The consent kept here is the one the network took: the new name needs its own.
+    NameLinkPacket kept;if(decodeNameLinkPacket(saved,weak->identity_.genesis,kept).isEmpty()&&kept.previous!=weak->head_){saved.clear();opening={};}
+   }
    if(!saved.isEmpty()){
     NameLinkPacket packet;const auto error=decodeNameLinkPacket(saved,weak->identity_.genesis,packet);
-    if(!error.isEmpty()||packet.action!="bind"||packet.socialScript!=weak->identity_.subject||packet.nativeScript!=weak->native_||packet.previous!=QString(64,'0')){weak->finish("unavailable","A different saved name association is preserved.");return;}
+    if(!error.isEmpty()||packet.action!="bind"||packet.socialScript!=weak->identity_.subject||packet.nativeScript!=weak->native_||packet.previous!=weak->head_){weak->finish("unavailable","A different saved name association is preserved.");return;}
     const auto name=opening.isEmpty()?QString{}:nameOpeningLabel(packet.statement,opening);
     if(name!=weak->publicProfileName_){
      if(weak->publicProfileName_.isEmpty()){weak->finish("unavailable","The saved association belongs to another public profile.");return;}
@@ -137,7 +150,7 @@ class AutomaticPublicName final:public QObject {
    }
    if(!saved.isEmpty()){weak->reuseOrReplace(attempt,saved,opening,root["height"].toInteger(-1));return;}
    weak->saved_=saved;
-   weak->flow_.setIntent({weak->identity_,weak->identity_.subject,weak->native_,"bind",QString(64,'0'),std::move(opening)});
+   weak->flow_.setIntent({weak->identity_,weak->identity_.subject,weak->native_,"bind",weak->head_,std::move(opening)});
    if(saved.isEmpty())weak->flow_.prepare();else weak->flow_.importPacket(saved);
   });
  }
@@ -165,7 +178,8 @@ public:
  void setPublicProfileName(QString name){
   if(publicProfileName_==name)return;
   publicProfileName_=std::move(name);
-  ++attempt_;busy_=false;nextAttempt_=0;failures_=0;
+  // The name just confirmed is sent now, not when the last reading grows old.
+  ++attempt_;busy_=false;nextAttempt_=0;failures_=0;settled_.clear();
   flow_.setIntent({});
  }
  void ensure(const QString& configuredAddress){

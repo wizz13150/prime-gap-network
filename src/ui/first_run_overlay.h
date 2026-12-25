@@ -1340,11 +1340,11 @@ private:
             publish_->setChecked(false);
         }
         publishText_->setText(name.isEmpty()
-                ? QStringLiteral("Type a name first. Publishing is your choice, and it is permanent.")
+                ? QStringLiteral("Type a name first. Publishing is your choice.")
                 : publish_->isChecked()
                     ? QStringLiteral("Agreed: Horizon will sign and send \"%1\" by itself when the network is ready, after checking that no "
-                                     "other miner shows this name. A published name stays on the network for good.").arg(name)
-                    : QStringLiteral("Permanent: a published name stays on the network for good. Leave the box empty to keep \"%1\" "
+                                     "other miner shows this name. You can change it later in PROFILE.").arg(name)
+                    : QStringLiteral("Everyone will see it, and you can change it later in PROFILE. Leave the box empty to keep \"%1\" "
                                      "on this computer only; you can publish it later from PROFILE.").arg(name));
         publish_->setAccessibleDescription(publishText_->text());
         preview_->setName(name);

@@ -9,17 +9,19 @@ static void need(bool ok,const char* what){if(!ok){std::cerr<<"FAIL "<<what<<'\n
 static void settle(AutomaticPublicName& name){QElapsedTimer t;t.start();while(name.busy()&&t.elapsed()<3000)QCoreApplication::processEvents(QEventLoop::AllEvents,10);need(!name.busy(),"bounded completion");}
 struct Fixture {
  Identity identity{QString(64,'a'),"0014"+QString(40,'b')};QString native="0014"+QString(40,'c'),state="unlinked";
+ QString head,shownName;
  int reads{},signs{},submits{},prepares{};bool uncertain{};QByteArray submitted;QString packetId;
  PublicDisplayRpc rpc(){return [this](QString method,QJsonArray,auto done){++reads;
   if(method=="validateaddress")done(QJsonObject{{"isvalid",true},{"scriptPubKey",native}},{});
   else if(method=="getblockhash")done(QString(64,'e'),{});
-  else done(QJsonObject{{"schema","PGN_SOCIAL_CURRENT_DISPLAY_1"},{"genesis",identity.genesis},{"current_display_only",true},{"permissions_granted",false},{"results",QJsonArray{QJsonObject{{"social_script",identity.subject},{"complete",true},{"state",state},{"operator_script",native}}}}},{});
+  else done(QJsonObject{{"schema","PGN_SOCIAL_CURRENT_DISPLAY_1"},{"genesis",identity.genesis},{"current_display_only",true},{"permissions_granted",false},{"results",QJsonArray{QJsonObject{{"social_script",identity.subject},{"complete",true},{"state",state},{"operator_script",native},{"certificate_id",head},{"display_name",shownName}}}}},{});
  };}
  NameLinkServices services(){NameLinkServices services;services.currentDisplayOnly=true;
   services.prepare=[this](NameLinkIntent intent,QByteArray source,auto done){++prepares;
    if(source.isEmpty())source=canonical(QJsonObject{{"statement",QJsonObject{{"v",2},{"genesis",identity.genesis},{"origin","pgn-social://"+identity.genesis},{"scope","display_link_for_script_history"},{"action","bind"},{"social_script",identity.subject},{"operator_script",native},{"operator_id",QString(64,'d')},{"anchor_hash",QString(64,'e')},{"anchor_height",9},{"previous_link",intent.previousHead},{"nonce",QString(64,'f')}}},{"social_proof",""},{"operator_proof",""},{"authorizer_script",""},{"authorization_proof",""}});
+   if(!intent.nameOpening.isEmpty()){auto root=QJsonDocument::fromJson(source).object();auto statement=root["statement"].toObject();statement["nonce"]=nameOpeningNonce(statement,intent.nameOpening);root["statement"]=statement;source=canonical(root);}
    NameLinkPacket packet;need(decodeNameLinkPacket(source,identity.genesis,packet).isEmpty(),"valid protocol fixture");packetId=packet.id;
-   done(NameLinkPrepared{packet,"Verified public alias",QString(64,'e'),9,!packet.certificate["social_proof"].toString().isEmpty(),!packet.certificate["operator_proof"].toString().isEmpty(),false,false,false},{});
+   done(NameLinkPrepared{packet,intent.nameOpening.isEmpty()?QString("Verified public alias"):nameOpeningLabel(packet.statement,intent.nameOpening),QString(64,'e'),9,!packet.certificate["social_proof"].toString().isEmpty(),!packet.certificate["operator_proof"].toString().isEmpty(),false,false,false},{});
   };
   services.sign=[this](NameLinkIntent intent,NameLinkSide side,QString script,QByteArray,auto done){++signs;need(intent.session==identity&&script==(side==NameLinkSide::Native?native:identity.subject),"exact configured identity and side");done("cHJvb2Y=",{});};
   services.submit=[this](NameLinkIntent,QByteArray source,auto done){++submits;submitted=source;if(uncertain){done({},"reply lost");return;}done(QJsonObject{{"schema","PGN_SOCIAL_DISPLAY_SUBMIT_2"},{"genesis",identity.genesis},{"event_id",packetId},{"permissions_granted",false},{"state","verified_local"}},{});};return services;
@@ -32,6 +34,19 @@ int main(int argc,char** argv){QCoreApplication app(argc,argv);QTemporaryDir roo
  {Fixture f;f.uncertain=true;const auto path=root.path()+"/retry.json";QByteArray first;
   {AutomaticPublicName name(f.rpc(),f.services(),f.identity,path);name.ensure("configured-address");settle(name);first=f.submitted;need(f.signs==2&&f.submits==1&&!first.isEmpty(),"uncertain complete packet saved");}
   f.uncertain=false;{AutomaticPublicName name(f.rpc(),f.services(),f.identity,path);name.ensure("configured-address");settle(name);need(f.signs==2&&f.submits==2&&f.submitted==first,"restart reuses byte-identical signed packet without signing again");}
+ }
+ {// Another name confirmed in PROFILE renames the same identity: the new consent follows the one shown, once.
+  Fixture f;f.state="linked";f.head=QString(64,'9');f.shownName="wizz-rtx";const auto path=root.path()+"/rename.json";
+  {AutomaticPublicName name(f.rpc(),f.services(),f.identity,path);QString status;name.changed=[&](QString s,QString){status=s;};
+   name.setPublicProfileName("wizz-rtx");name.ensure("configured-address");settle(name);need(status=="existing"&&f.submits==0,"the name already shown is left alone");
+   name.setPublicProfileName("Wizz");name.ensure("configured-address");settle(name);need(status=="active"&&f.signs==2&&f.submits==1,"another confirmed name is signed by both keys and sent");
+   NameLinkPacket packet;need(decodeNameLinkPacket(f.submitted,f.identity.genesis,packet).isEmpty()&&packet.previous==f.head&&packet.nativeScript==f.native&&packet.socialScript==f.identity.subject,"the new name follows the one shown, same miner and same profile");
+   f.head=f.packetId;f.shownName="Wizz";}
+  {AutomaticPublicName name(f.rpc(),f.services(),f.identity,path);QString shown;name.shown=[&](QString s){shown=s;};name.setPublicProfileName("Wizz");name.ensure("configured-address");settle(name);need(f.submits==1&&shown=="Wizz","the new name, once shown, is never sent again");
+   name.setPublicProfileName("Wizz 2");name.ensure("configured-address");settle(name);need(f.submits==2,"a second change works too, past the consent kept from the first");}
+  Fixture other;other.state="linked";other.head=QString(64,'9');other.shownName="first";const auto miner=other.native;auto rpc=other.rpc();
+  auto foreign=[&](QString method,QJsonArray args,auto done){rpc(method,args,[&,method,done](QJsonValue value,QString error){if(method!="validateaddress"&&method!="getblockhash"){auto root=value.toObject();auto rows=root["results"].toArray();auto row=rows[0].toObject();row["operator_script"]="0014"+QString(40,'8');rows[0]=row;root["results"]=rows;value=root;}done(value,error);});};
+  AutomaticPublicName name(foreign,other.services(),other.identity,root.path()+"/foreign.json");name.setPublicProfileName("second");name.ensure("configured-address");settle(name);need(other.submits==0,"a name that belongs to another miner's key is never replaced");
  }
  {Fixture f;const auto path=root.path()+"/unwritable";QDir().mkpath(path);AutomaticPublicName name(f.rpc(),f.services(),f.identity,path);name.ensure("configured-address");settle(name);need(f.signs==0&&f.submits==0,"failed durable save prevents signatures and publication");}
  {Fixture f;auto rpc=[](QString,QJsonArray,auto done){done(QJsonObject{{"isvalid",false}},{});};AutomaticPublicName name(rpc,f.services(),f.identity,root.path()+"/invalid.json");name.ensure("invalid-address");settle(name);need(f.signs==0&&f.submits==0,"invalid mining identity remains unchanged");}
