@@ -207,7 +207,6 @@ public:
   auto callback=new Callback<ICoreWebView2ExecuteScriptCompletedHandler,HRESULT,LPCWSTR>([done](HRESULT hr,LPCWSTR json){done(SUCCEEDED(hr)&&json?QString::fromWCharArray(json):QString{});return S_OK;});
   const auto text=script.toStdWString();if(FAILED(web_->ExecuteScript(text.c_str(),callback)))done({});callback->Release();
  }
- void probePaths(){if(web_)web_->ExecuteScript(L"window.pgnAuditTrajectoryProbe?.()",nullptr);}
  void project(const QJsonObject& value){if(loaded_&&web_){const auto script=(QString("window.pgnAuditProject?.(")+QString::fromUtf8(QJsonDocument(value).toJson(QJsonDocument::Compact))+QStringLiteral(");")).toStdWString();web_->ExecuteScript(script.c_str(),nullptr);}}
  void capture(const QString& path,std::function<void(bool)> done){
   if(!web_){done(false);return;}IStream* stream{};if(FAILED(CreateStreamOnHGlobal(nullptr,TRUE,&stream))){done(false);return;}

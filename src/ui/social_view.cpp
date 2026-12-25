@@ -82,9 +82,7 @@
 #include <QTextBrowser>
 #include <QTextCursor>
 #include <QTextDocumentFragment>
-#include <QCryptographicHash>
 #include <QDesktopServices>
-#include <QMessageBox>
 #include <QSettings>
 #include <QSplitter>
 #include <algorithm>

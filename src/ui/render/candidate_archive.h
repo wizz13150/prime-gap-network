@@ -14,9 +14,7 @@
 #include <utility>
 #include <vector>
 
-// The archive is deliberately lossless.  Rendering is bounded separately by
-// FrontierCandidateProjection(), so old probable events never have to be
-// destroyed merely to keep paint cost finite.
+// The archive retains all source events. Graph projection bounds rendering work.
 template <typename Candidate>
 class FrontierLosslessCandidateArchive {
 public:
@@ -64,41 +62,6 @@ struct FrontierCandidateProjectionRecord {
     bool exact{false};
     bool rejectedOrStale{false};
 };
-
-// Select every exact receipt plus a deterministic, chronology-wide sample of
-// probable events.  The returned indices remain in archive order.  The
-// probable budget bounds paint/hover work, while the archive above keeps the
-// complete raw history available for counts, exports and future zoom levels.
-inline std::vector<std::size_t> FrontierCandidateProjection(
-    const std::vector<FrontierCandidateProjectionRecord>& eligible,
-    std::size_t maximumProbable)
-{
-    std::vector<std::size_t> exact;
-    std::vector<std::size_t> probable;
-    exact.reserve(eligible.size());
-    probable.reserve(eligible.size());
-    for (const FrontierCandidateProjectionRecord& record : eligible) {
-        (record.exact ? exact : probable).push_back(record.archiveIndex);
-    }
-
-    std::vector<std::size_t> selected = exact;
-    if (probable.size() <= maximumProbable) {
-        selected.insert(selected.end(), probable.begin(), probable.end());
-    } else if (maximumProbable == 1) {
-        selected.push_back(probable.back());
-    } else if (maximumProbable > 1) {
-        // Integer arithmetic selects both endpoints and evenly covers the
-        // intervening chronology without floating-point rounding duplicates.
-        for (std::size_t slot = 0; slot < maximumProbable; ++slot) {
-            const std::size_t position =
-                slot * (probable.size() - 1) / (maximumProbable - 1);
-            selected.push_back(probable[position]);
-        }
-    }
-    std::sort(selected.begin(), selected.end());
-    selected.erase(std::unique(selected.begin(), selected.end()), selected.end());
-    return selected;
-}
 
 // A graph projection is a rendering decision, not a data-retention decision.
 // Keep the source archive lossless, then select deterministic representatives

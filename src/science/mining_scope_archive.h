@@ -92,7 +92,6 @@ public:
     }
     ~MiningScopeArchive(){flush();}
     const QString& error()const{return error_;}
-    void resumeFrom(const MiningScopeArchive& other){if(!other.error_.isEmpty())return;stream_=other.stream_;ticket_=other.ticket_;sequence_=other.sequence_;prefix_=other.prefix_;base_=other.base_;current_=other.current_;retiredStreams_=other.retiredStreams_;activeNs_=other.activeNs_;clockNs_=other.clockNs_;clockEpoch_=other.clockEpoch_;observedGolds_=other.observedGolds_;previousGolds_=other.previousGolds_;goldBaseline_=other.goldBaseline_;}
     static QJsonObject merge(const QJsonObject& older,const QJsonObject& newer){
         if(older.isEmpty())return newer;if(newer.isEmpty())return older;
         auto a=older.value("statistics").toObject(),b=newer.value("statistics").toObject();

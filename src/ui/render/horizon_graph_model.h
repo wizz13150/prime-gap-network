@@ -8,7 +8,6 @@
 #include <QVector>
 
 #include "graph_view.h"
-#include "horizon_graph_ranges.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -17,8 +16,6 @@
 // The observatory has two deliberately independent graph coordinates.  Time
 // is useful for operational/trading-style windows; length is the scientific
 // coordinate and never falls back to an ordinal or an arrival timestamp.
-QString FrontierGraphRangeLabel(FrontierGraphRange range);
-std::optional<qint64> FrontierGraphRangeDurationMs(FrontierGraphRange range);
 
 enum class FrontierGraphStatus { Accepted, Rejected, Stale, Pending };
 

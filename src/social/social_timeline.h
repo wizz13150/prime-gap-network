@@ -2,7 +2,6 @@
 #include "social/social_data.h"
 #include <QHash>
 #include <QRegularExpression>
-#include <QHash>
 #include <QTimeZone>
 #include <algorithm>
 namespace pgn::social {

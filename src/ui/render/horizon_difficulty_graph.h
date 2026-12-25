@@ -50,11 +50,6 @@ public:
         m_provenance = std::move(provenance); m_historyState = std::move(historyState);
         ++m_revision; requestFrame(); update();
     }
-    void setHistoryState(QString reason)
-    {
-        // Preserve earlier genuine observations through disconnects.
-        m_historyState = std::move(reason); update();
-    }
     bool appendBatch(HorizonDifficulty::Coin coin, const QString& generation,
                      std::vector<HorizonDifficulty::Sample> samples,
                      std::function<void()> consumed = {})

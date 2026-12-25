@@ -134,7 +134,6 @@ public:
     static constexpr int ReactionMs=700;
     void setMoved(QVector<ReactionMove> moved){moved_=std::move(moved);movedMs_=0;}
     void setMovedAt(double ms){movedMs_=ms;if(ms>=ReactionMs)moved_.clear();}
-    bool movedNow()const{return !moved_.isEmpty();}
     void setGlow(double strength){glow_=strength;}
     // The words being searched for; false when they did not change.
     bool setHighlight(const QString& words){if(words==highlight_)return false;highlight_=words;return true;}
