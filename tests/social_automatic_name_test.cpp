@@ -47,6 +47,11 @@ int main(int argc,char** argv){QCoreApplication app(argc,argv);QTemporaryDir roo
   Fixture other;other.state="linked";other.head=QString(64,'9');other.shownName="first";const auto miner=other.native;auto rpc=other.rpc();
   auto foreign=[&](QString method,QJsonArray args,auto done){rpc(method,args,[&,method,done](QJsonValue value,QString error){if(method!="validateaddress"&&method!="getblockhash"){auto root=value.toObject();auto rows=root["results"].toArray();auto row=rows[0].toObject();row["operator_script"]="0014"+QString(40,'8');rows[0]=row;root["results"]=rows;value=root;}done(value,error);});};
   AutomaticPublicName name(foreign,other.services(),other.identity,root.path()+"/foreign.json");name.setPublicProfileName("second");name.ensure("configured-address");settle(name);need(other.submits==0,"a name that belongs to another miner's key is never replaced");
+  // The consent kept here is an old one, for another payment address: it does not keep the name of today's address from changing.
+  Fixture old;const auto today=old.native,kept=root.path()+"/old.json";old.native="0014"+QString(40,'8');
+  {AutomaticPublicName a(old.rpc(),old.services(),old.identity,kept);a.setPublicProfileName("second");a.ensure("configured-address");settle(a);need(old.submits==1,"named with the old address");}
+  old.native=today;old.state="linked";old.head=QString(64,'9');old.shownName="first";
+  {AutomaticPublicName a(old.rpc(),old.services(),old.identity,kept);a.setPublicProfileName("second");a.ensure("configured-address");settle(a);NameLinkPacket sent;need(old.submits==2&&decodeNameLinkPacket(old.submitted,old.identity.genesis,sent).isEmpty()&&sent.previous==old.head&&sent.nativeScript==today,"the name of today's address changes");}
   // Two computers of one miner, two names: each confirmed name goes out once, whatever the restarts.
   Fixture two;two.state="linked";two.head=QString(64,'9');two.shownName="first";const auto pc=root.path()+"/two.json";
   {AutomaticPublicName a(two.rpc(),two.services(),two.identity,pc);a.setPublicProfileName("X");a.ensure("configured-address");settle(a);need(two.submits==1,"the first computer sends its name");}

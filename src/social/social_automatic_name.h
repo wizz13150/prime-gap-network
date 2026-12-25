@@ -145,8 +145,8 @@ class AutomaticPublicName final:public QObject {
    const auto invalid=weak->store_.load(saved,&opening);
    if(!invalid.isEmpty()){weak->finish("unavailable",invalid);return;}
    NameLinkPacket kept;
-   if(!saved.isEmpty()&&decodeNameLinkPacket(saved,weak->identity_.genesis,kept).isEmpty()&&kept.previous!=weak->head_&&
-      kept.action=="bind"&&kept.socialScript==weak->identity_.subject&&kept.nativeScript==weak->native_){
+   if(!saved.isEmpty()&&decodeNameLinkPacket(saved,weak->identity_.genesis,kept).isEmpty()&&kept.action=="bind"&&
+      kept.socialScript==weak->identity_.subject&&(kept.nativeScript==weak->native_?kept.previous!=weak->head_:renames)){
     if(!renames){
      // This consent follows a name the registry does not show any more. On a rebuilt chain a first consent is signed again;
      // on the same chain the names are still arriving from the network: a second first name would be a lasting conflict.
@@ -154,8 +154,8 @@ class AutomaticPublicName final:public QObject {
     }
     // This very name already went out from here and another one follows it: another computer of this miner chose it. Each
     // confirmed name is sent once, or two computers would rename each other at every start.
-    if(signedByBoth(kept)&&!opening.isEmpty()&&nameOpeningLabel(kept.statement,opening)==weak->publicProfileName_){weak->settle("existing",shownName);return;}
-    // The consent kept here is the one the network took: the new name needs its own.
+    if(kept.nativeScript==weak->native_&&signedByBoth(kept)&&!opening.isEmpty()&&nameOpeningLabel(kept.statement,opening)==weak->publicProfileName_){weak->settle("existing",shownName);return;}
+    // The consent kept here is the one the network took, or an old one for another payment address: the new name needs its own.
     saved.clear();opening={};
    }
    if(!saved.isEmpty()){
