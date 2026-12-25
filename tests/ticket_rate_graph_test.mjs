@@ -126,14 +126,18 @@ assert.match(info.textContent,/Block 2 .*Settled, 2 h average/);assert.doesNotMa
     graph.receive({action:'period',seconds:0});
     const green=()=>{lines.length=0;context.moveTo=(x,y)=>lines.push(['M',context.strokeStyle,x,y]);context.lineTo=(x,y)=>lines.push(['L',context.strokeStyle,x,y]);
         canvas.onpointerleave();paint();context.lineTo=own;context.moveTo=started;return lines.filter(l=>l[1]==='#5fd3a8');};
+    // Each piece begins with a line of no length: its round cap draws a reading left alone between two holes.
+    const drawn=l=>l.filter((one,i)=>!(one[0]==='L'&&l[i-1]?.[0]==='M'&&one[2]===l[i-1][2]&&one[3]===l[i-1][3]));
     assert.equal(green().length,0,'no reading, no green curve');
     const rows=Array.from({length:25},(_,i)=>[from+i*300,40]);
     graph.receive({action:'work',points:rows});
-    const level=green();
+    const level=drawn(green());
     assert.equal(level.length,25);assert.equal(new Set(level.map(l=>l[3])).size,1,'steady cards draw a level line');
     assert.match(info.textContent,/^Block 5 .* · Computed 40\.0 tickets\/h · Settled, 2 h average /);
     rows[10]=[rows[10][0],null];graph.receive({action:'work',points:rows});
     assert.equal(green().filter(l=>l[0]==='M').length,2,'a hole in the readings is not bridged');
+    rows[12]=[rows[12][0],null];graph.receive({action:'work',points:rows});
+    const alone=green().filter(l=>l[0]==='M').length;assert.equal(alone,3);assert.equal(green().filter(l=>l[0]==='L').length,23,'a reading alone is drawn as a dot');
     graph.receive({action:'work',points:[]});
     assert.equal(green().length,0);
 }

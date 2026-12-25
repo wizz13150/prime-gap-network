@@ -279,10 +279,13 @@ export function mountTicketGraph(requestWinner, choosePeriod, tell) {
         };
         ctx.save();ctx.beginPath();ctx.rect(left,0,width,h);ctx.clip();
         ctx.beginPath();ctx.lineWidth=1.8;ctx.strokeStyle='#5fd3a8';ctx.lineJoin='round';
+        ctx.lineCap='round';
         let joined=false;
         for(const p of seen){
             if(p.rate===null){joined=false;continue;}
-            if(joined)ctx.lineTo(x(p.time),y(p.rate));else ctx.moveTo(x(p.time),y(p.rate));
+            // A reading alone between two holes is a dot: a round cap on a line of no length.
+            if(!joined)ctx.moveTo(x(p.time),y(p.rate));
+            ctx.lineTo(x(p.time),y(p.rate));
             joined=true;
         }
         ctx.stroke();ctx.restore();

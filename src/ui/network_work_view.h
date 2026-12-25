@@ -893,18 +893,21 @@ private:
     }
     // The share of the tickets confirmed in each box of the window.
     static QVector<double> boxShares(const QJsonObject& value){
-        QVector<double> shares;const auto width=pgn::wallet::atlasInteger(value.value("ticket_width"));
+        // By positions: a ticket that lies over two boxes counts in each one only for what it covers there.
+        QVector<double> shares;
         for(const auto& one:value.value("bins").toArray()){
             const auto box=one.toObject();const auto span=pgn::wallet::atlasInteger(box.value("end"))-pgn::wallet::atlasInteger(box.value("start"));
-            const double all=width>0?pgn::wallet::AtlasInteger((span+width-1)/width).convert_to<double>():0;
-            shares.append(all>0?std::clamp(box.value("stages").toObject().value("audits_passed").toObject().value("tickets").toInteger()/all,0.,1.):0);
+            const auto done=pgn::wallet::atlasInteger(box.value("stages").toObject().value("audits_passed").toObject().value("positions"));
+            // Never a full box while a position is missing, whatever the rounding.
+            shares.append(span<=0||done<=0?0:done>=span?1.:std::min(done.convert_to<double>()/span.convert_to<double>(),.999));
         }
         // Another cut than the one asked, near the end of the domain: the bar stays plain.
         return shares.size()==ScientificCoveragePresentation::RangeBoxes?shares:QVector<double>{};
     }
     QString missedAt_;int missed_{};quint64 windowTurn_{};static constexpr int CountMs=4000;
-    void showBand(ScientificCoveragePresentation coverage){
-        if(coverage.available&&coverage.rangeStart==window_.start){coverage.countRange(window_.tickets);if(coverage.rangeTickets>=0)coverage.rangeBoxes=window_.boxes;}
+    // block: the block this page describes. Boxes counted at another block could stand beside a front that has moved.
+    void showBand(ScientificCoveragePresentation coverage,const QString& block={}){
+        if(coverage.available&&coverage.rangeStart==window_.start){coverage.countRange(window_.tickets);if(coverage.rangeTickets>=0&&(block.isEmpty()||block==window_.block))coverage.rangeBoxes=window_.boxes;}
         coverage_->present(coverage);allowFirstMissing();
     }
     void presentBand(const ScientificCoveragePresentation& coverage,const QJsonObject& page){
@@ -918,11 +921,11 @@ private:
         // The count of this very block is on its way: the band keeps its last numbers until it is there.
         if(asked&&coverage.available&&!coverage_->firstMissing().isEmpty())return;
         if(!coverage.available){windowAsked_.clear();++aroundTurn_;around_={};} // no late answer brings the figures back
-        if(!coverage.available||!windowReader_||known||asked){showBand(coverage);return;}
-        if(coverage_->firstMissing().isEmpty())showBand(coverage);
+        if(!coverage.available||!windowReader_||known||asked){showBand(coverage,block);return;}
+        if(coverage_->firstMissing().isEmpty())showBand(coverage,block);
         const auto ask=block+coverage.rangeStart;windowAsked_=ask;const auto turn=++windowTurn_;const QPointer<NetworkWorkView> guard(this);
         // A count that takes too long holds nothing: the page goes on without it, and the next one asks again.
-        QTimer::singleShot(CountMs,this,[this,turn,coverage,block]{if(windowTurn_!=turn||windowAsked_.isEmpty())return;windowAsked_.clear();missedCount(block);showBand(coverage);});
+        QTimer::singleShot(CountMs,this,[this,turn,coverage,block]{if(windowTurn_!=turn||windowAsked_.isEmpty())return;windowAsked_.clear();missedCount(block);showBand(coverage,block);});
         windowReader_(coverage.rangeStart,coverage.rangeEnd,ScientificCoveragePresentation::RangeBoxes,[guard,turn,coverage,genesis,block,where=page.value("scientific_coverage").toObject()](QJsonObject value,QString error){
             if(!guard||guard->windowTurn_!=turn||guard->windowAsked_.isEmpty())return;
             guard->windowAsked_.clear();
