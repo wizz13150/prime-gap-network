@@ -90,7 +90,9 @@ QToolButton[pgnSwatch="true"]{border:2px solid #061b22;border-radius:13px;min-wi
 QToolButton[pgnSwatch="true"]:checked{border-color:#e8fffb;}
 QToolButton[pgnSwatch="true"]:disabled{border-color:#061b22;}
 QCheckBox,QToolButton{font:13px 'Segoe UI';}
-QTabWidget::pane{border:0;}
+QTabWidget::pane{border:0;background:transparent;}
+QTabBar::tab{min-width:0;min-height:20px;padding:5px 16px;}
+QStackedWidget,QDialog QTabWidget,QDialog QTabBar{background:transparent;}
 QListWidget::indicator{width:14px;height:14px;border:1px solid #3e6973;border-radius:4px;background:#041418;}
 QListWidget::indicator:checked{background:#69efc5;border-color:#9ef5dc;}
 QListWidget::indicator:disabled{border-color:#1d4b52;}

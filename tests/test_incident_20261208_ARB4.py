@@ -56,7 +56,7 @@ int main(int argc, char** argv) {
     auto* empty = panel->findChild<QLabel*>("pgn-wallet-history-empty");
     QPushButton* refresh = nullptr;
     for (auto* button : panel->findChildren<QPushButton*>())
-        if (button->text() == "Refresh wallet") refresh = button;
+        if (button->objectName() == "pgn-wallet-refresh") refresh = button;
     if (!balance || !table || !status || !empty || !refresh) return 3;
     const auto balanceText = [&] {
         return QTextDocumentFragment::fromHtml(balance->text()).toPlainText();

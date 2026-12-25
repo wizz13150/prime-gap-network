@@ -110,7 +110,7 @@ public:
   painter->save();
   painter->setClipRect(option.rect);
   auto font=option.font;
-  font.setPixelSize(12);
+  font.setPixelSize(badge?12:13);
   font.setWeight(badge?QFont::DemiBold:QFont::Normal);
   painter->setFont(font);
   const QFontMetrics metrics(font);
@@ -342,9 +342,9 @@ ComponentVersionsDialog::ComponentVersionsDialog(ComponentVersionsContext contex
  components_->horizontalHeader()->setStretchLastSection(true);
  components_->verticalHeader()->hide();
  components_->verticalHeader()->setDefaultSectionSize(38);
- components_->setColumnWidth(0,206);
- components_->setColumnWidth(1,124);
- components_->setColumnWidth(2,132);
+ components_->setColumnWidth(0,200);
+ components_->setColumnWidth(1,250);
+ components_->setColumnWidth(2,136);
  components_->setShowGrid(false);
  components_->setEditTriggers(QAbstractItemView::NoEditTriggers);
  components_->setSelectionBehavior(QAbstractItemView::SelectRows);
@@ -824,11 +824,13 @@ void ComponentVersionsDialog::renderNotes()
 }
 void ComponentVersionsDialog::resizeEvent(QResizeEvent* event){
  QDialog::resizeEvent(event);
+ // While files come in, the fifth column shows how far they are: the versions give it their room.
+ const auto compactRows=[this]{return components_->columnCount()==5;};
  if(components_&&event->oldSize().width()!=event->size().width()){
   const bool compact=width()<740;
-  components_->setColumnWidth(0,compact?166:206);
-  components_->setColumnWidth(1,compact?102:124);
-  components_->setColumnWidth(2,compact?104:132);
+  components_->setColumnWidth(0,compact?166:200);
+  components_->setColumnWidth(1,compact?102:compactRows()?124:250);
+  components_->setColumnWidth(2,compact?104:136);
   if(components_->columnCount()==5){
    components_->setColumnHidden(2,compact);
    components_->setColumnWidth(3,180);
@@ -963,7 +965,7 @@ void ComponentVersionsDialog::presentProgress(const QJsonObject& value){
    :QString("%1 / %2%3").arg(done).arg(total).arg(stage=="prepare"?" files":"");
   bar->setFormat(bar==progress_?labels.value(stage)+" · %p% · "+amount:amount);bar->setToolTip(labels.value(stage)+" · "+amount);}else{bar->setRange(0,0);bar->setFormat(labels.value(stage));}};
  if(component.isEmpty()){set(progress_);setStatus(labels.value(stage));}
- else{const int row=ids.indexOf(component);if(row>=0){components_->setColumnCount(5);components_->setColumnWidth(3,180);components_->setColumnHidden(2,width()<740);components_->setHorizontalHeaderItem(4,new QTableWidgetItem("Progress"));auto* cell=components_->cellWidget(row,4);auto* bar=cell?cell->findChild<QProgressBar*>():nullptr;if(!bar){auto* frame=new QWidget;
+ else{const int row=ids.indexOf(component);if(row>=0){components_->setColumnCount(5);components_->setColumnWidth(1,width()<740?102:124);components_->setColumnWidth(3,180);components_->setColumnHidden(2,width()<740);components_->setHorizontalHeaderItem(4,new QTableWidgetItem("Progress"));auto* cell=components_->cellWidget(row,4);auto* bar=cell?cell->findChild<QProgressBar*>():nullptr;if(!bar){auto* frame=new QWidget;
    auto* inside=new QHBoxLayout(frame);inside->setContentsMargins(8,5,8,5);
    bar=new QProgressBar(frame);bar->setObjectName("pgn-component-row-progress");bar->setMinimumWidth(95);
    bar->setAlignment(Qt::AlignCenter);
@@ -1088,7 +1090,7 @@ void ComponentVersionsDialog::updateRows(){
   components_->setItem(index,0,name);
   components_->setItem(index,1,installedItem);
   components_->setItem(index,2,offeredItem);
-  auto* state=new QTableWidgetItem(!known?"Local version unverified":!publishedFresh_&&!available.isEmpty()?"Last check outdated":!comparison?"Not checked":*comparison<0?"Update available":repair?"Repair required":*comparison==0?"Up to date":"Newer local build");
+  auto* state=new QTableWidgetItem(!known?"Unverified":!publishedFresh_&&!available.isEmpty()?"Last check outdated":!comparison?"Not checked":*comparison<0?"Update available":repair?"Repair required":*comparison==0?"Up to date":"Newer local build");
   state->setForeground(repair?QColor(panelColor::Danger):update?QColor(panelColor::Focus):
      comparison&&*comparison==0?QColor(panelColor::Accent):QColor(panelColor::Secondary));
   state->setToolTip(local.value("reason").toString()+"\nLast successful check: "+published_.value("checked_at_utc").toString("not available"));
@@ -1183,7 +1185,7 @@ void ComponentVersionsDialog::presentPublished(const QJsonObject& value,const QS
  QString summary=status;
  if(summary.isEmpty()){
   bool newer=false,unknown=false;
-  for(int row=0;row<components_->rowCount();++row){const auto text=components_->item(row,3)->text();newer|=text=="Newer local build";unknown|=text=="Local version unverified"||text=="Not checked"||text=="Last check outdated";}
+  for(int row=0;row<components_->rowCount();++row){const auto text=components_->item(row,3)->text();newer|=text=="Newer local build";unknown|=text=="Unverified"||text=="Not checked"||text=="Last check outdated";}
   summary=!selected().isEmpty()?QString("Updates are available. Select components, download, then choose Restart and install.")
    :newer?QString("No newer update is available for this installation.")
    :unknown?QString("No updates found for verified components. Some local versions could not be verified.")

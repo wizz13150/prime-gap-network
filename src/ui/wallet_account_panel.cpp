@@ -1,6 +1,7 @@
 #include "ui/wallet_account_panel.h"
 #include "ui/loading_outline.h"
 #include "ui/network_metrics_view.h"
+#include "ui/refresh_button.h"
 #include "ui/render/chart_chip.h"
 #include "ui/wallet_history_tools.h"
 #include "ui/wallet_message_dialog.h"
@@ -96,7 +97,10 @@ WalletAccountPanel::WalletAccountPanel(WalletAccountRequest request, std::functi
     backup_ = new QPushButton("Back up wallet…");
     backup_->setObjectName("pgn-wallet-back-up");
     backup_->setToolTip("Save a copy of this PGN Core wallet to a file.");
-    refresh_ = new QPushButton("Refresh wallet");
+    refresh_ = new QPushButton("Refresh");
+    refresh_->setObjectName("pgn-wallet-refresh");
+    refresh_->setToolTip("Read this wallet again.");
+    dressRefreshButton(refresh_);
     for (auto* button : {unlock_, lock_, backup_, refresh_}) identity->addWidget(button, 0, Qt::AlignVCenter);
     box->addLayout(identity);
 

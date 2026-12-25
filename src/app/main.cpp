@@ -2023,7 +2023,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   // Diagnostic study of 9 Dec 2026, step 3: the checks first ("Health"); the recording, export, storage and
   // reset stay whole in "Advanced tools".
   auto* diagnosticsPage=new QWidget;diagnosticsPage->setObjectName("pgn-diagnostics-page");
-  auto* diagnosticsSections=new QTabWidget(diagnosticsPage);diagnosticsSections->setObjectName("pgn-diagnostics-sections");
+  auto* diagnosticsSections=new QTabWidget(diagnosticsPage);diagnosticsSections->setObjectName("pgn-diagnostics-sections");diagnosticsSections->tabBar()->setStyleSheet(pgn::ui::WalletTabStyle());  // the sub-tabs of the Wallet
   auto* doctor=pgn::ui::createDiagnosticDoctorView();auto* timelinePage=pgn::ui::createDiagnosticTimelineView();diagnosticsSections->addTab(doctor,"Health");diagnosticsSections->addTab(timelinePage,"Timeline");diagnosticsSections->addTab(diagnostics,"Advanced tools");
   {auto* box=new QVBoxLayout(diagnosticsPage);box->setContentsMargins(0,0,0,0);box->addWidget(diagnosticsSections);}
   // Step 6: only safe actions, each an existing path of Horizon; a button shows only on a measured problem.
@@ -4023,7 +4023,10 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  QTimer::singleShot(0,&window,[&startupWindow,&markStartup,&window,&flightRecorder,&startupHistory,auditAnimation,networkWork]{
   markStartup(6,"Interface ready");
   flightRecorder.startup(startupHistory);
-  startupWindow.finish();
+  // The waterline of the launch becomes the edge under the navigation (mockup C).
+  const auto* navigation=window.findChild<QWidget*>("horizonCoinNavigation");
+  startupWindow.finish(navigation&&navigation->isVisible()&&!window.isMinimized()?
+   QRect(navigation->mapToGlobal(QPoint(0,navigation->height()-1)),QSize(navigation->width(),1)):QRect{});
   // Keep the optional map and renderer off the interface startup path.
   QTimer::singleShot(0,&window,[auditAnimation,networkWork]{
    if(networkWork)networkWork->prepareStartupMap();
