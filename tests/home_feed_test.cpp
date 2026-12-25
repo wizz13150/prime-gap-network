@@ -120,7 +120,10 @@ try {
     packet = feed.packet(at);
     check(packet.value("height") == 4 && packet.value("node").toObject().value("peers") == 8
         && packet.value("node").toObject().value("sync") == "Up to date", "a newer head than the ledger");
-    check(feed.summary(at).blockAge == 30, "age of the block");
+    const auto card = feed.summary(at);
+    check(card.blockAge == 30, "age of the block");
+    check(card.tickets == 5 && card.blocks == 2 && card.hours.size() == 24 && card.hours[0] == 2 && card.hours[1] == 3
+        && card.gold.contains("merit 31.00") && card.gold.endsWith("Wizz") && !card.light, "the day in the tray card");
 
     feed.mining({{{"phase", "Searching"}, {"ticket_id", "a"}, {"ticket_number", 5253}},
         {{"devices", QJsonArray{QJsonObject{{"name", "NVIDIA GeForce RTX 3090"}}}}},

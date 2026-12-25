@@ -168,6 +168,7 @@
 #include "ui/range_calendar.h"
 #include "ui/horizon_tray.h"
 #include "app/home_feed.h"
+#include "ui/home_summary.h"
 #include "ui/home_view.h"
 #include "ui/local_page.h"
 #include "ui/wallet_account_panel.h"

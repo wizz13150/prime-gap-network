@@ -11,14 +11,6 @@ class QLabel;
 
 namespace pgn::ui {
 
-class HomeSummary final : public QWidget {
-public:
-    explicit HomeSummary(QWidget* parent = nullptr);
-    void present(const HomeState& state, HomeMode mode);
-private:
-    QLabel *mode_{}, *work_{}, *chain_{}, *age_{};
-};
-
 // Home is one local page (assets/audit3d/home.html). It draws and moves; every figure it shows comes from present().
 class HomeView final : public QWidget {
 public:
