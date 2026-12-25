@@ -281,6 +281,8 @@ public:
     std::function<QString(const QString&)> networkNodeName;
     // The folder of this computer's full node, empty for a Light Miner.
     QString lightMinerLimitDirectory;
+    // The neighbours of this computer's own Core, for the live links; not set on a Light Miner.
+    std::function<void(std::function<void(QJsonArray)>)> readCorePeers;
 
 private:
     void refreshIfDue() {
@@ -315,6 +317,7 @@ private:
             details_->setNodeName(networkNodeName);
             details_->onRefresh = [this] { askNetworkIndex(); };
             details_->reading = [this] { return asking_; };
+            details_->readPeers = readCorePeers;
             details_->setLightMinerLimit(lightMinerLimitDirectory);
         }
         details_->present(index_, received_.isValid() ? received_.elapsed() : -1);

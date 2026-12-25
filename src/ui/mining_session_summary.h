@@ -51,7 +51,7 @@ class MiningSessionSummary final:public QWidget {
     struct Line {QString key,label,value;QRectF rect;QColor color;QFont font;};
     QVector<Line> moving_;QRectF rowsArea_;
     static bool counted(const QString& label){
-        static const QSet<QString> all{"Ranges computed","Local ranges","Gold","Silver","Bronze","Rust","Largest gap","Gold blocks","Network tickets","Confirmed tickets","Active miners","Miners so far"};
+        static const QSet<QString> all{"Ranges computed","Local ranges","Gold","Silver","Bronze","Rust","Largest gap","Gold blocks","Network tickets","Confirmed tickets","Active miners","All-time miners"};
         return all.contains(label);
     }
     void paintLine(QPainter& p,const Line& line)const{
@@ -110,7 +110,7 @@ public:
     // Wide enough for its longest lines, so that neither a label nor the three buttons are cut while the panel has room.
     QSize sizeHint()const override{
         QFont font("Consolas");font.setPixelSize(13);const QFontMetrics line(font);int wide=0;
-        for(const auto& [label,value]:{std::pair{"Miners so far","8888"},std::pair{"Network power","≈ 888.8 Tpos/s"},std::pair{"Avg search/range","88h 88m"}})
+        for(const auto& [label,value]:{std::pair{"All-time miners","8888"},std::pair{"Network power","≈ 888.8 Tpos/s"},std::pair{"Avg search/range","88h 88m"}})
             wide=std::max(wide,line.horizontalAdvance(QString::fromUtf8(label))+line.horizontalAdvance(QString::fromUtf8(value)));
         return {wide+10+16+12,0};  // gap and margin of a row, side margins, scroll bar
     }
@@ -227,12 +227,13 @@ protected:
         setProperty("pgn_network_summary",network);
         constexpr double top=32.,domainHeight=22.,rateHeight=22.;
         const bool hasGoldReading=!networkGoldState_.isEmpty();
-        const double networkHeight=26.+18.*((rows.isEmpty()?6:int(rows.size()))+(networkDelayed?1:0)+
-            (networkTickets_>=0?2:0)+(hasGoldReading?1:0));
-        const double coverageHeight=hasCoverage?64.:0.;
+        const int networkLines=(rows.isEmpty()?6:int(rows.size()))+(networkDelayed?1:0)+(networkTickets_>=0?2:0)+(hasGoldReading?1:0);
         const bool footer=height()>=560;
-        const double unit=std::clamp((height()-top-domainHeight-rateHeight-networkHeight-coverageHeight-(footer?34.:0.))/11.,17.,25.);
-        const double contentHeight=top+11*unit+domainHeight+rateHeight+networkHeight+coverageHeight+(footer?34.:0.);
+        // The rows close up by a pixel or two before a scroll bar appears for a few pixels (Alex, 25 Dec 2026).
+        const auto below=[&](double line){return top+domainHeight+rateHeight+8.+line*(1+networkLines)+(hasCoverage?10.+3.*line:0.)+(footer?34.:0.);};
+        const double line=std::clamp(std::floor((height()-below(0)-11*17.)/(1+networkLines+(hasCoverage?3:0))),16.,18.);
+        const double unit=std::clamp((height()-below(line))/11.,16.,25.);
+        const double contentHeight=below(line)+11*unit;
         const bool needsScroll=contentHeight>height();
         {QSignalBlocker blocked(scroll_);scroll_->setRange(0,std::max(0,int(std::ceil(contentHeight-height()))));scroll_->setPageStep(std::max(1,height()-int(top)));}
         scroll_->setVisible(needsScroll);
@@ -246,17 +247,17 @@ protected:
         QJsonArray regions;double y=top;
         auto region=[&](const QString& label,const QString& text,const QRectF& rect,int pixels){const auto visible=rect.translated(0,-offset).intersected(viewport);regions.append(QJsonObject{{"label",label},{"text",text},{"x",rect.x()},{"y",rect.y()-offset},{"width",rect.width()},{"height",rect.height()},{"font_px",pixels},{"visible",!visible.isEmpty()}});};
         auto row=[&](const QString& label,const QString& value,double height,const QColor& valueColor=QColor("#e7fff7")){
-            Line line{{},label,value,{left,y,usable,height},valueColor,font};
+            Line text{{},label,value,{left,y,usable,height},valueColor,font};
             bool number=false;const auto amount=value.section(' ',0,0).toLongLong(&number);
             if(number&&counted(label)){
                 // A smaller count of this computer is another ticket, not an event.
-                line.key=label;counts_.read(line.key,value,double(amount),amount>counts_.bar(line.key)||label.contains("iners"));
-                if(counts_.gesture(line.key)){
-                    auto still=line;still.rect.translate(0,-offset);moving_.append(still);
-                    counts_.place(line.key,still.rect.adjusted(-5,0,5,0).toAlignedRect()&viewport.toAlignedRect());
+                text.key=label;counts_.read(text.key,value,double(amount),amount>counts_.bar(text.key)||label.contains("iners"));
+                if(counts_.gesture(text.key)){
+                    auto still=text;still.rect.translate(0,-offset);moving_.append(still);
+                    counts_.place(text.key,still.rect.adjusted(-5,0,5,0).toAlignedRect()&viewport.toAlignedRect());
                 }
             }
-            const QRectF rect=line.rect;paintLine(p,line);
+            const QRectF rect=text.rect;paintLine(p,text);
             region(label,value,rect,font.pixelSize());y+=height;
         };
         for(int i=0;i<labels.size();++i){
@@ -283,10 +284,10 @@ protected:
         const bool searchingNow=searchingMiners_>=0&&searchingRead_.isValid()&&searchingRead_.elapsed()<120000&&rows.size()>1&&rows[1].toObject().value("label")=="Reporting miners";
         const QString networkTitle=networkDelayed?QString("Network · last verified"):
             !networkAvailable?QString("Network · unavailable"):searchingNow?QString("Network · now"):seconds<3600?QString("Network · last %1 min").arg(std::max<qint64>(1,(seconds+30)/60)):QString("Network · last %1 h %2 min").arg(seconds/3600).arg(seconds%3600/60);
-        p.drawText(QRectF(left,y,usable,18),Qt::AlignVCenter,p.fontMetrics().elidedText(networkTitle,Qt::ElideRight,int(usable)));region("Network",networkTitle,QRectF(left,y,usable,18),font.pixelSize());y+=18;
-        if(networkDelayed)row("UTC",verifiedUtc_,18,QColor("#edc17c"));
+        p.drawText(QRectF(left,y,usable,line),Qt::AlignVCenter,p.fontMetrics().elidedText(networkTitle,Qt::ElideRight,int(usable)));region("Network",networkTitle,QRectF(left,y,usable,line),font.pixelSize());y+=line;
+        if(networkDelayed)row("UTC",verifiedUtc_,line,QColor("#edc17c"));
         QJsonArray networkRegions;powerRect_=minersRect_=activeRect_={};
-        if(rows.isEmpty())for(const auto* label:{"Miners so far","Reporting miners","Network power","Gold merit","Reports pending","Audits available"})rows.append(QJsonObject{{"label",label},{"value","—"}});
+        if(rows.isEmpty())for(const auto* label:{"All-time miners","Reporting miners","Network power","Gold merit","Reports pending","Audits available"})rows.append(QJsonObject{{"label",label},{"value","—"}});
         qint64 active=rows.size()>1?rows[1].toObject().value("value").toString().toLongLong():0;
         // The gateway only counts the miners who handed a ticket back in its last minutes, and starts again from nothing
         // with it: a miner who holds a ticket is active too.
@@ -301,7 +302,7 @@ protected:
             // A block's metrics carry the difficulty that block had to reach. A range that starts now gets the next one.
             else if(label=="Gold merit"&&hasGoldReading&&!coreDelayed_&&networkTipKnown_&&networkGoldState_.value("bestblockhash")==networkTipHash_
                     &&networkGoldState_.value("merit_target_q16").toInteger(-1)>0)entry.insert("value",meritTargetText(networkGoldState_.value("merit_target_q16").toInteger()));
-            else if(label=="Miners so far"&&minersSoFar_>=0)entry.insert("value",QString::number(std::max({minersSoFar_,active,qint64(0)})));
+            else if(label=="All-time miners"&&minersSoFar_>=0)entry.insert("value",QString::number(std::max({minersSoFar_,active,qint64(0)})));
             else continue;
             item=entry;}
         if(networkTickets_>=0){
@@ -314,17 +315,17 @@ protected:
             rows.prepend(QJsonObject{{"label","Gold blocks"},{"value",current?
                 QString::number(networkGoldState_.value("gold_blocks").toInteger()):QString("—")}});
         }
-        for(const auto& item:rows){const auto object=item.toObject();const QString label=object.value("label").toString(),text=object.value("value").toString();const double at=y;row(label,text,18);
-            for(auto [name,rect]:{std::pair{"Network power",&powerRect_},std::pair{"Miners so far",&minersRect_},std::pair{"Active miners",&activeRect_}})if(label==name)*rect=QRectF(left,at,usable,18).translated(0,-offset).intersected(viewport);
-            networkRegions.append(QJsonObject{{"label",label},{"value",text},{"y",at-offset},{"height",18},{"font_px",font.pixelSize()}});}
+        for(const auto& item:rows){const auto object=item.toObject();const QString label=object.value("label").toString(),text=object.value("value").toString();const double at=y;row(label,text,line);
+            for(auto [name,rect]:{std::pair{"Network power",&powerRect_},std::pair{"All-time miners",&minersRect_},std::pair{"Active miners",&activeRect_}})if(label==name)*rect=QRectF(left,at,usable,line).translated(0,-offset).intersected(viewport);
+            networkRegions.append(QJsonObject{{"label",label},{"value",text},{"y",at-offset},{"height",line},{"font_px",font.pixelSize()}});}
         QJsonArray coverageRegions;
         if(hasCoverage){
             y+=6;
             for(const auto& item:QList<QPair<QString,QString>>{{QString("Reported · %1b").arg(coverage.value("bits").toInt()),"reported_ppb"},{"Audited","audited_ppb"},{"Before search start","excluded_ppb"}}){
                 const auto quantity=item.second=="excluded_ppb"?"excluded_prefix":item.second=="audited_ppb"?"audited_positions":"reported_positions";
                 const double at=y;const auto text=coveragePercent(coverage.value(item.second).toInteger(),coverage.value(quantity).toString()!="0");
-                row(item.first,text,18,item.second=="excluded_ppb"?QColor("#91b9b5"):QColor("#69efc5"));
-                coverageRegions.append(QJsonObject{{"label",item.first},{"value",text},{"y",at-offset},{"height",18},{"font_px",font.pixelSize()}});
+                row(item.first,text,line,item.second=="excluded_ppb"?QColor("#91b9b5"):QColor("#69efc5"));
+                coverageRegions.append(QJsonObject{{"label",item.first},{"value",text},{"y",at-offset},{"height",line},{"font_px",font.pixelSize()}});
             }
             y+=4;
         }

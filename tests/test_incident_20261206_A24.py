@@ -12,7 +12,7 @@ class Disconnection(unittest.TestCase):
         self.assertTrue(lost['delayed'])
         self.assertIn('last verified', lost['Network'])
         self.assertEqual(net['stillLost'], lost)
-        for label in ('Miners so far', 'Reporting miners', 'Network power', 'Gold merit',
+        for label in ('All-time miners', 'Reporting miners', 'Network power', 'Gold merit',
                       'Reports pending', 'Audits available'):
             with self.subTest(label=label):
                 self.assertNotEqual(live[label], '—')

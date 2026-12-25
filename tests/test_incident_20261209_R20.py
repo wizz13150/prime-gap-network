@@ -21,7 +21,7 @@ class NetworkWhileIdle(unittest.TestCase):
                 self.assertTrue(rows['available'])
                 self.assertFalse(rows['delayed'])
                 self.assertNotIn('Registered operators', rows)  # nobody registers on this chain: always 0
-                self.assertEqual(rows['Miners so far'], '3')
+                self.assertEqual(rows['All-time miners'], '3')
                 self.assertEqual(rows['Reporting miners'], '2')
                 self.assertEqual(rows['Network power'], '2 Tpos/s')
                 self.assertEqual(rows['Reports pending'], '4')

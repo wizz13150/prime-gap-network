@@ -45,7 +45,7 @@ static void words(const QJsonObject& cases) {
     const auto fluid = networkIndexPicture(cases.value("fluid").toObject());
     check(fluid.counted == 3 && fluid.known == 4 && fluid.nodes.size() == 4, "the 3 proven nodes are counted, all 4 are drawn");
     check(fluid.nodes.first().own && !fluid.nodes.last().counted, "the reader's own node comes first, the unproven one is marked");
-    check(fluid.used == 19 && fluid.places == 72 && fluid.room() == "74 %" && fluid.roomDetail() == "53 of 72 connections are free",
+    check(fluid.used == 19 && fluid.places == 72 && fluid.room() == "74 %" && fluid.roomDetail() == "53 of 72 are free, all nodes together",
           "room left counts every connection once: Light Miners are part of them");
     check(fluid.nodes.first().used == 6 && fluid.nodes.first().light == 3, "a node's ring shows its Light Miners inside its connections");
     check(fluid.miners() == "≈ 5" && fluid.minersDetail() == "26 connections still open to them", "Light Miners are an estimate");
@@ -92,8 +92,49 @@ static void measurements(const QJsonObject& cases, const QString& captures) {
         dialog.present(fluid, 15000);
         check(!view->moving(), "the same reading shown again, older, moves nothing");
         dialog.present(fluid, 0);
-        check(view->requestsMotion().moving() && !view->changeMotion().moving(), "a new reading sends its requests along the links, once");
-        view->requestsMotion().finish();
+        check(!view->changeMotion().moving(), "the same figures again move no bar");
+        // The links live while the window is open (Alex, 25 Dec 2026): each node at the pace it announced.
+        auto& flow = view->flow();
+        check(flow.running(), "an open window shows the requests");
+        qint64 asked = 0;
+        for (const auto& node : view->picture().nodes) asked += node.requests;
+        check(asked > 0, "the case announces requests");
+        const auto crossed = [&](int seconds) { flow.reset(); dialog.present(fluid, 0); std::size_t most = 0; for (int ms = 0; ms < seconds * 1000; ms += 40) { flow.step(40); most = std::max(most, flow.dots()); } return most; };
+        check(crossed(20) > 0, "the announced requests keep crossing");
+        // This computer's Core: the first reading compares with nothing, then each exchange is a dot, out or in.
+        const auto peers = [](qint64 out, qint64 in) { return QJsonArray{QJsonObject{{"id", 3}, {"bytessent", out}, {"bytesrecv", in}}, QJsonObject{{"id", 4}, {"bytessent", 50}, {"bytesrecv", 70}}}; };
+        const auto own = [&] { int out = 0, in = 0; flow.each([&](const LiveFlow::Dot& dot, double) { if (view->picture().nodes.at(dot.link).own && !dot.news) ++(dot.back ? in : out); }); return std::pair{out, in}; };
+        view->exchanged(peers(1000, 1000));
+        flow.reset();
+        dialog.present(fluid, 0);
+        flow.step(200);
+        flow.step(200);
+        check(view->hearsItsCore() && own() == std::pair{0, 0}, "a first reading of Core is no exchange");
+        view->exchanged(peers(2900, 1000));
+        flow.step(200);
+        check(own() == std::pair{1, 0}, "bytes sent to one neighbour are one dot that leaves");
+        view->exchanged(peers(2900, 4000));
+        flow.step(200);
+        check(own() == std::pair{1, 1}, "bytes received come in");
+        view->exchanged(peers(2900, 4000));
+        flow.step(200);
+        check(own() == std::pair{1, 1}, "nothing exchanged, nothing shown");
+        // A node that announced itself again since the last reading: its news cross once.
+        auto older = fluid;
+        auto aged = older.value("nodes").toArray();
+        for (qsizetype n = 0; n < aged.size(); ++n) { auto node = aged.at(n).toObject(); node.insert("age_seconds", 50); aged.replace(n, node); }
+        older.insert("nodes", aged);
+        dialog.present(older, 0);
+        flow.reset();
+        dialog.present(fluid, 0);
+        int news = 0;
+        flow.step(250); flow.step(250);
+        flow.each([&](const LiveFlow::Dot& dot, double) { news += dot.news; });
+        check(news > 0, "a new announcement is seen");
+        // The choice below and the picture say the same number.
+        view->setOwnLimit(6);
+        if (!captures.isEmpty()) dialog.grab().save(QDir(captures).filePath("direct-limite-6.png"));
+        view->setOwnLimit(-1);
         auto fuller = fluid;
         auto capacity = fuller.value("capacity").toObject();
         capacity.insert("work_used", 40);
@@ -112,7 +153,6 @@ static void measurements(const QJsonObject& cases, const QString& captures) {
         dialog.present(fuller, 0);
         check(view->changeMotion().moving(), "new figures move");
         view->changeMotion().hold(230);
-        view->requestsMotion().hold(1300);
         if (!captures.isEmpty()) dialog.grab().save(QDir(captures).filePath("mouvement-dialogue.png"));
         const auto cost = [&](const char* what) {
             QImage image(view->size(), QImage::Format_ARGB32_Premultiplied);
@@ -123,31 +163,50 @@ static void measurements(const QJsonObject& cases, const QString& captures) {
         };
         cost("everything changes");
         view->changeMotion().finish();
+        for (int i = 0; i < 300 && flow.flowing() < 3; ++i) flow.step(200);
+        check(flow.dots() > 0, "dots cross while the cost is measured");
         cost("map while requests cross");
+        {
+            QImage image(view->size(), QImage::Format_ARGB32_Premultiplied);
+            QElapsedTimer spent;
+            spent.start();
+            for (int i = 0; i < 100; ++i) { const auto dots = view->flowRegion(); view->render(&image, {}, dots); }
+            std::cout << "network window, one live frame: " << spent.nsecsElapsed() / 100 / 1000 << " us" << std::endl;
+        }
         if (!captures.isEmpty()) dialog.grab().save(QDir(captures).filePath("mouvement-requetes.png"));
-        view->requestsMotion().finish();
+        // Without its dots the picture is the one of a first reading, and a hidden window stops them.
+        const auto quiet = [](QJsonObject index) { auto nodes = index.value("nodes").toArray(); for (qsizetype n = 0; n < nodes.size(); ++n) { auto node = nodes.at(n).toObject(); node.insert("served_last_minute", 0); nodes.replace(n, node); } index.insert("nodes", nodes); return index; };
+        fuller = quiet(fuller);
+        dialog.present(fuller, 0);
+        view->changeMotion().finish();
+        flow.reset();
         const auto rest = dialog.grab().toImage();
-        check(PaintsAtRest::during(view, 1000) == 0, "the network window is painted at rest");
+        check(!flow.running() && PaintsAtRest::during(view, 1000) == 0, "without any request the network window is painted at rest");
         NetworkIndexDialog fresh(nullptr);
         fresh.resize(dialog.size());
         fresh.present(fuller, 0);
         fresh.show();
         QApplication::processEvents();
+        view->exchanged(peers(2900, 4000));
+        dynamic_cast<NetworkIndexView*>(fresh.findChild<QWidget*>("pgn-network-index-picture"))->exchanged(peers(2900, 4000));
         check(!view->moving() && fresh.grab().toImage() == rest, "at rest the picture is the one of a first reading");
         dialog.present(fluid, 0);
         view->changeMotion().hold(150);
         if (!captures.isEmpty()) dialog.grab().save(QDir(captures).filePath("mouvement-dialogue-2.png"));
         view->changeMotion().finish();
-        view->requestsMotion().finish();
+        dialog.hide();
+        check(!flow.running() && !flow.dots(), "a hidden window sends nothing");
+        dialog.show();
+        QApplication::processEvents();
     }
-    check(dialog.accessibleDescription().contains("53 of 72 connections are free"), "the picture is also said in words");
+    check(dialog.accessibleDescription().contains("53 of 72 are free, all nodes together"), "the picture is also said in words");
     if (!view) return;
     // A full node's owner chooses how many Light Miners it accepts; the engine reads the same file (light_frames.py).
     check(!dialog.findChild<QWidget*>("pgn-light-miner-limit"), "a Light Miner has no such choice");
     QTemporaryDir node;
     dialog.setLightMinerLimit(node.path());
     auto* choice = dialog.findChild<QComboBox*>("pgn-light-miner-limit-choice");
-    check(choice && choice->currentText() == "Automatic, up to 64 of 96", "without a choice the node measures its own places");
+    check(choice && choice->currentText() == "Automatic, up to 64", "without a choice the node measures its own places");
     if (!choice) return;
     const auto choose = [&](int most) {
         choice->setCurrentIndex(choice->findData(most));
@@ -155,6 +214,8 @@ static void measurements(const QJsonObject& cases, const QString& captures) {
         return readLightMinerLimit(node.path());
     };
     check(choose(24) == 24 && choose(0) == 0, "the choice is kept for the engine");
+    choose(6);
+    if (!captures.isEmpty()) dialog.grab().save(QDir(captures).filePath("choix-6.png"));
     check(!choose(-1) && !QFile::exists(lightMinerLimitPath(node.path())), "automatic leaves no file");
     choose(12);
     NetworkIndexDialog again(nullptr);
@@ -204,7 +265,22 @@ static void measurements(const QJsonObject& cases, const QString& captures) {
     four.insert("capacity", QJsonObject{{"light_places", 48}, {"light_used", 0}, {"light_miners_estimate", 0}, {"work_places", 96}, {"work_used", 7},
                                         {"served_last_minute", 287}, {"served_per_minute_last_hour", 552}, {"peak_minute_24h", 3577}});
     present(four, 5000, "quatre");
-    check(view->picture().room() == "93 %" && view->picture().roomDetail() == "89 of 96 connections are free", "four nodes and seven connections");
+    view->changeMotion().finish();
+    // His network of 25 Dec 2026, 96 connections a node, and the picture some seconds later.
+    auto real = four;
+    auto places96 = real.value("nodes").toArray();
+    for (qsizetype n = 0; n < places96.size(); ++n) { auto node = places96.at(n).toObject(); auto held = node.value("places").toObject(); held.insert("work", QJsonArray{held.value("work").toArray().at(0), 96}); held.insert("light", QJsonArray{n == 0 ? 1 : 0, 64}); node.insert("places", held); node.insert("served_last_minute", asked[n] * 3 / 2); places96.replace(n, node); }
+    real.insert("nodes", places96);
+    dialog.present(real, 5000);
+    view->changeMotion().finish();
+    for (int i = 0; i < 25; ++i) view->flow().step(100);
+    if (!captures.isEmpty()) dialog.grab().save(QDir(captures).filePath("reel-limite-12.png"));
+    choose(6);
+    if (!captures.isEmpty()) dialog.grab().save(QDir(captures).filePath("reel-limite-6.png"));
+    choose(12);
+    dialog.present(four, 5000);
+    view->changeMotion().finish();
+    check(view->picture().room() == "93 %" && view->picture().roomDetail() == "89 of 96 are free, all nodes together", "four nodes and seven connections");
     auto crowd = four;
     for (int n = 4; n < 15; ++n) { auto o = nodes.at(n % 4).toObject(); o.insert("own", false); o.insert("saturated", n == 6);
         o.insert("places", QJsonObject{{"light", QJsonArray{n % 12, 12}}, {"work", QJsonArray{n == 6 ? 24 : n + 6, 24}}}); nodes.append(o); }

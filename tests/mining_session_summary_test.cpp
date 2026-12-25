@@ -103,13 +103,13 @@ int main(int argc,char** argv){
      const auto zero=[&]{for(const auto& item:view.property("pgn_network_summary_regions").toJsonArray()){const auto row=item.toObject();const auto text=row.value("value").toString();
          if(row.value("label")!="Audits available"&&(text=="0"||text.startsWith("0 ")))return row.value("label").toString();}return QString{};};
      view.present(measuredScope,scope,packet);render();
-     require(valueOf("Registered operators").isEmpty()&&valueOf("Miners so far")=="—"&&valueOf("Network power")=="no reading"&&valueOf("Reporting miners")=="—"&&zero().isEmpty());
+     require(valueOf("Registered operators").isEmpty()&&valueOf("All-time miners")=="—"&&valueOf("Network power")=="no reading"&&valueOf("Reporting miners")=="—"&&zero().isEmpty());
      QJsonObject working{{"height",10},{"gold_blocks",3},{"genesis",""},{"searching_miners",4},{"searching_tickets",8}};
      view.presentNetworkGoldState(working);view.presentNetworkPower(2.195e12,-1);render();
-     require(valueOf("Active miners")=="4 \u00b7 8 tickets"&&valueOf("Network power")=="≈ 2.2 Tpos/s"&&valueOf("Miners so far")=="—"&&valueOf("Network")=="Network \u00b7 now"&&zero().isEmpty());
+     require(valueOf("Active miners")=="4 \u00b7 8 tickets"&&valueOf("Network power")=="≈ 2.2 Tpos/s"&&valueOf("All-time miners")=="—"&&valueOf("Network")=="Network \u00b7 now"&&zero().isEmpty());
      // Never fewer miners since the beginning than now.
-     view.presentNetworkPower(2.195e12,3);render();require(valueOf("Miners so far")=="4"&&zero().isEmpty());
-     view.presentNetworkPower(2.195e12,7);render();require(valueOf("Miners so far")=="7"&&zero().isEmpty());
+     view.presentNetworkPower(2.195e12,3);render();require(valueOf("All-time miners")=="4"&&zero().isEmpty());
+     view.presentNetworkPower(2.195e12,7);render();require(valueOf("All-time miners")=="7"&&zero().isEmpty());
      view.presentNetworkPower({},7);render();require(valueOf("Network power")=="no reading"&&zero().isEmpty());
      if(argc>1){view.presentNetworkPower(2.195e12,7);require(render().save(QDir(QString::fromLocal8Bit(argv[1])).filePath("network-power-and-miners.png")));}
     }
@@ -174,7 +174,7 @@ int main(int argc,char** argv){
     const auto previous=view.property("pgn_network_summary").toJsonObject().value("rows");
     require(!view.property("pgn_network_summary_delayed").toBool());
     // Alex, 24 Dec 2026: the difficulty that counts is the one read when a range starts, so the next one, never the last block's.
-    {const auto merit=[&]{for(const auto& item:view.property("pgn_network_summary_regions").toJsonArray()){const auto row=item.toObject();if(row.value("label")=="Gold merit")return row.value("text").toString();}return QString{};};
+    {const auto merit=[&]{for(const auto& item:view.property("pgn_network_summary_regions").toJsonArray()){const auto row=item.toObject();if(row.value("label")=="Gold merit")return row.value("value").toString();}return QString{};};
      require(merit()=="29.0");
      QJsonObject next{{"height",1},{"gold_blocks",1},{"genesis",genesis},{"bestblockhash",hashA},{"merit_target_q16",1856635}};
      view.presentNetworkGoldState(next);render();require(merit()=="28.33");

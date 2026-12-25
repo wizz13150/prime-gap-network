@@ -25,7 +25,7 @@ inline QJsonObject networkSummaryRows(const QJsonObject& value){
     const auto add=[&](QString label,QString text){rows.append(QJsonObject{{"label",label},{"value",text}});};
     // Nobody registers on a chain without an issuer, and the reports of a window come with its blocks: neither count says
     // who works nor at what speed. The panel fills these rows from the list of tickets (NetworkPowerFeed).
-    add("Miners so far","—");
+    add("All-time miners","—");
     const auto reporting=value.value("reporting_operators_in_window").toInteger();
     add("Reporting miners",reporting>0?QString::number(reporting):QString("—"));
     add("Network power","no reading");

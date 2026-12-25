@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ui/light_miner_limit.h"
+#include "ui/live_flow.h"
 #include "ui/loading_outline.h"
 #include "ui/motion_paint.h"
 #include "ui/refresh_button.h"
@@ -12,6 +13,7 @@
 // request rate; only full nodes proven in the chain over 24 hours are added up.
 
 #include <QDialog>
+#include <QElapsedTimer>
 #include <QFontMetricsF>
 #include <QHash>
 #include <QJsonArray>
@@ -19,15 +21,20 @@
 #include <QPaintEvent>
 #include <QPainter>
 #include <QPixmap>
+#include <QPointer>
+#include <QRegion>
 #include <QPushButton>
 #include <QRegion>
 #include <QResizeEvent>
 #include <QStringList>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <QtGlobal>
 #include <cmath>
 #include <numbers>
 #include <functional>
+#include <utility>
+#include <vector>
 
 namespace pgn::ui {
 
@@ -166,7 +173,7 @@ struct NetworkIndexPicture {
         return used < 0 ? QStringLiteral("—") : QStringLiteral("%1 %").arg(std::lround(100.0 * double(places - used) / double(places)));
     }
     QString roomDetail() const {
-        return used < 0 ? QStringLiteral("Not measured") : QStringLiteral("%1 of %2 connections are free").arg(places - used).arg(places);
+        return used < 0 ? QStringLiteral("Not measured") : QStringLiteral("%1 of %2 are free, all nodes together").arg(places - used).arg(places);
     }
     QString requestsDetail() const {
         return usual < 0 ? QStringLiteral("Usual rate not measured") : QStringLiteral("Usually %L1 a minute").arg(usual);
@@ -262,8 +269,10 @@ inline NetworkIndexPicture networkIndexPicture(const QJsonObject& index)
 // One picture instead of four cards of labels (Alex, 23 Dec 2026): the nodes and their connections on the left, three
 // large figures on the right, three lamps below. Teal is a node's connection, amber a Light Miner's.
 // A Light Miner holds one of the connections of its node (light_frames.py, MAX_LIGHT_PEERS): it is drawn among them.
-// A new reading moves it once (24 Dec 2026): the bars, the lamps and the connections go from the last figures to the new
-// ones, a node comes or leaves, and the requests the reading counted cross their links. Then the window is still.
+// A new reading moves the bars, the lamps and the connections once, from the last figures to the new ones; a node comes or
+// leaves. The links are live while the window is open (25 Dec 2026): on this computer's link a dot is an exchange its Core
+// just counted with one neighbour, out or in; on the others, the requests each node announced, at the pace it announced
+// them; a larger dot is the announcement itself, when a node's news arrive.
 class NetworkIndexView final : public QWidget {
 public:
     std::function<QString(const QString&)> nodeName;
@@ -273,7 +282,8 @@ public:
     {
         setObjectName("pgn-network-index-picture");
         setMinimumSize(900, 600);
-        requests_.onDone = [this] { still_ = {}; };
+        // Only where a dot was and where it is now: a live window must stay light.
+        flow_.onStep = [this] { const auto now = flowRegion(); update(crossed_ + now); crossed_ = now; };
         change_.onStep = [this] { update(changedParts()); };
         change_.onDone = [this] { left_.clear(); cameFrom_.clear(); update(); };
     }
@@ -281,8 +291,8 @@ public:
     void setUnanswered(bool on) { if (std::exchange(unanswered_, on) != on) update(); }
     void present(NetworkIndexPicture picture, qint64 ageMs)
     {
-        // The same reading is shown again every 15 seconds, only older; a younger one is a new reading.
-        const bool reading = seen_ && ageMs >= 0 && ageMs <= age_, changed = seen_ && !same(picture_, picture);
+        const bool changed = seen_ && !same(picture_, picture);
+        const auto known = names(picture_), heard = names(picture);
         if (changed) {
             QHash<QString, QPointF> was, now;
             const auto before = names(picture_), after = names(picture);
@@ -303,15 +313,52 @@ public:
         update();
         if (changed && picture_.live) change_.play(500, QEasingCurve::Linear);
         else if (changed) change_.finish();
-        bool asked = false;
-        for (const auto& node : picture_.nodes) asked |= node.requests > 0;
-        if (reading && picture_.live && asked) requests_.play(RequestsMs, QEasingCurve::Linear);
-        else if (!picture_.live) requests_.finish();
+        if (known != heard || !picture_.live) flow_.reset();
+        if (!picture_.live) return;
+        // A node's age that went back: it announced itself again since the last reading.
+        if (known == heard)
+            for (qsizetype i = 0; i < qMin<qsizetype>(picture_.nodes.size(), Most); ++i)
+                if (picture_.nodes[i].age < before_.nodes.value(i).age) flow_.send(int(i), false, 0, int(120 * i), true);
+        pace();
     }
-    motion::Motion& requestsMotion() { return requests_; }
+    // This computer's Core, read every second while the window is open: what it exchanged with each neighbour since the last
+    // reading. The first one, or another run of Core, compares with nothing.
+    void exchanged(const QJsonArray& peers)
+    {
+        QHash<qint64, std::pair<qint64, qint64>> now;
+        for (const auto& value : peers) {
+            const auto peer = value.toObject();
+            const auto id = peer.value("id").toInteger(-1), out = peer.value("bytessent").toInteger(-1), in = peer.value("bytesrecv").toInteger(-1);
+            if (id >= 0 && out >= 0 && in >= 0) now.insert(id, {out, in});
+        }
+        const int own = ownLink();
+        const bool first = !heard_.isValid() || heard_.elapsed() > QuietMs;
+        if (!first && own >= 0) {
+            int step = 0;
+            for (auto it = now.cbegin(); it != now.cend(); ++it) {
+                const auto was = counted_.constFind(it.key());
+                if (was == counted_.cend()) continue;
+                if (it->first > was->first) flow_.send(own, false, it->first - was->first, 110 * step++ % 1000);
+                if (it->second > was->second) flow_.send(own, true, it->second - was->second, 110 * step++ % 1000);
+            }
+        }
+        counted_ = std::move(now);
+        heard_.start();
+        if (first) { pace(); update(QRect(0, 0, width(), int(Header))); }
+    }
+    // The most Light Miners the owner of this computer accepts, as chosen below the picture; -1 on a Light Miner.
+    void setOwnLimit(int most) { if (std::exchange(ownLimit_, most) != most) { still_ = {}; update(); } }
+    LiveFlow& flow() { return flow_; }
+    QRegion flowRegion() const
+    {
+        QRegion out;
+        eachDot([&](const LiveFlow::Dot&, double, QPointF at, double size) { out += QRectF(at.x() - size - 2, at.y() - size - 2, 2 * size + 4, 2 * size + 4).toAlignedRect(); });
+        return out;
+    }
+    bool hearsItsCore() const { return heard_.isValid() && heard_.elapsed() <= QuietMs; }
     motion::Motion& changeMotion() { return change_; }
     const NetworkIndexPicture& picture() const { return picture_; }
-    bool moving() const { return requests_.moving() || change_.moving(); }
+    bool moving() const { return change_.moving(); }
 
 protected:
     void paintEvent(QPaintEvent* event) override
@@ -321,8 +368,8 @@ protected:
         p.fillRect(rect(), QColor("#020f15"));
         const auto& asked = event->region();
         if (asked.intersects(map().toAlignedRect())) {
-            // While the requests cross, nothing else of the map changes: it is drawn once for all of them.
-            if (requests_.moving() && !change_.moving()) {
+            // While the dots cross, nothing else of the map changes: it is drawn once for all of them.
+            if (flow_.dots() && !change_.moving()) {
                 if (still_.isNull() || still_.deviceIndependentSize().toSize() != size()) {
                     still_ = QPixmap(size() * devicePixelRatioF());
                     still_.setDevicePixelRatio(devicePixelRatioF());
@@ -331,9 +378,12 @@ protected:
                     once.setRenderHints(p.renderHints());
                     drawMap(once);
                 }
-                p.drawPixmap(map(), still_, QRectF(map().topLeft() * still_.devicePixelRatio(), map().size() * still_.devicePixelRatio()));
+                p.setClipRegion(asked & map().toAlignedRect());
+                const double scale = still_.devicePixelRatio();
+                for (const QRect& part : asked) p.drawPixmap(QRectF(part), still_, QRectF(QPointF(part.topLeft()) * scale, QSizeF(part.size()) * scale));
             } else drawMap(p);
-            drawRequests(p);
+            drawFlow(p);
+            p.setClipping(false);
         }
         if (asked.intersects(QRect(0, 0, width(), int(Header)))) drawHeader(p);
         if (asked.intersects(figures())) drawFigures(p);
@@ -347,9 +397,9 @@ private:
     static QColor ink() { return QColor("#e8fffb"); }
     static QColor soft() { return QColor("#a9c6ca"); }
     static QColor track() { return QColor("#1b4650"); }
+    static QColor open() { return QColor("#6b5a34"); }
 
-    static constexpr int RequestsMs = 3700;
-    static constexpr int Most = 12;
+    static constexpr int Most = 12, QuietMs = 5000;
     struct Left { NetworkIndexNode node; QPointF at; };
     struct Places { QList<QPointF> at; double radius{}, nameWidth{}; QPointF centre; };
 
@@ -369,6 +419,19 @@ private:
         QHash<QString, int> count;
         for (const auto& node : picture.nodes) out.append(node.owner + u'#' + QString::number(count[node.owner]++));
         return out;
+    }
+    int ownLink() const
+    {
+        for (qsizetype i = 0; i < qMin<qsizetype>(picture_.nodes.size(), Most); ++i) if (picture_.nodes[i].own) return int(i);
+        return -1;
+    }
+    // The other nodes at the pace they announced; this computer's own link shows its real exchanges instead, when it can.
+    void pace()
+    {
+        std::vector<double> rates;
+        const int own = hearsItsCore() ? ownLink() : -1;
+        for (qsizetype i = 0; i < qMin<qsizetype>(picture_.nodes.size(), Most); ++i) rates.push_back(int(i) == own || !picture_.live ? 0 : double(picture_.nodes[i].requests));
+        flow_.setRates(rates);
     }
     QRect figures() const { return QRectF(width() - Margin - Side, Header, Side, map().height()).toAlignedRect(); }
     QRect lamps() const { return QRectF(0, height() - Margin - Lamps, width(), Lamps + 2).toAlignedRect(); }
@@ -439,7 +502,7 @@ private:
         text(p, {Margin + 48, 54, width() - 2 * Margin - 48, 22}, picture_.sentence, 14, ink());
         if (age_ >= 0 && picture_.known >= 0)
             text(p, {width() - Margin - RefreshWidth - 12 - 300, 14, 300, 30},
-                 (unanswered_ ? QStringLiteral("No answer \u00b7 updated %1 ago") : QStringLiteral("Updated %1 ago")).arg(networkIndexAge(age_ / 1000)), 12,
+                 (unanswered_ ? QStringLiteral("No answer \u00b7 updated %1 ago") : hearsItsCore() ? QStringLiteral("Live \u00b7 nodes heard %1 ago") : QStringLiteral("Updated %1 ago")).arg(networkIndexAge(age_ / 1000)), 12,
                  unanswered_ || age_ > 120000 ? QColor("#e8bf72") : soft(), Qt::AlignRight | Qt::AlignVCenter);
     }
 
@@ -454,11 +517,11 @@ private:
         auto& at = out.at;
         const QRectF inside(area.left(), area.top() + 36, area.width(), area.height() - 36 - 34);
         const QPointF centre = inside.center();
-        const double rx = area.width() / 2 - radius - 62, ry = qMax(40.0, inside.height() / 2 - radius - 44);
+        const double rx = area.width() / 2 - radius - 66, ry = qMax(40.0, inside.height() / 2 - radius - 52);
         const qsizetype top = (count + 1) / 2;
         const double column = area.width() / double(top);
         out.radius = radius;
-        out.nameWidth = rows ? column - 6 : 164;
+        out.nameWidth = rows ? column - 6 : 200;
         out.centre = centre;
         for (qsizetype i = 0; i < count; ++i) {
             if (rows) {
@@ -478,7 +541,7 @@ private:
         const auto area = map();
         panel(p, area);
         text(p, {area.left() + 16, area.top() + 10, area.width() - 32, 20}, QStringLiteral("Full nodes and their connections"), 13, ink(), Qt::AlignLeft | Qt::AlignVCenter, QFont::DemiBold);
-        text(p, {area.left() + 246, area.top() + 10, area.width() - 262, 20}, QStringLiteral("Each segment is one connection"), 12, soft(), Qt::AlignRight | Qt::AlignVCenter);
+        text(p, {area.left() + 246, area.top() + 10, area.width() - 262, 20}, QStringLiteral("Each segment is a connection, each dot a request"), 12, soft(), Qt::AlignRight | Qt::AlignVCenter);
         const auto count = qMin<qsizetype>(picture_.nodes.size(), Most);
         if (!count) {
             text(p, area.adjusted(30, 40, -30, -40), picture_.live ? QStringLiteral("This full node does not list the others.") : QStringLiteral("No reading yet"), 14, soft(), Qt::AlignCenter | Qt::TextWordWrap);
@@ -528,6 +591,7 @@ private:
         };
         key(teal(), QStringLiteral("used by a node"));
         key(amber(), QStringLiteral("used by a Light Miner"));
+        if (ownLimit_ >= 0) key(open(), QStringLiteral("open to them"));
         key(track(), QStringLiteral("free"));
         p.setPen(Qt::NoPen);
         p.setBrush(teal());
@@ -537,29 +601,41 @@ private:
             text(p, {area.right() - 116, y - 1, 100, 18}, QStringLiteral("+ %1 more").arg(picture_.nodes.size() - count), 12, soft(), Qt::AlignRight | Qt::AlignVCenter);
     }
 
-    // More dots on a link: more requests answered by that node in the last minute. They cross once per reading, and are
-    // seen between the two circles only.
-    void drawRequests(QPainter& p) const
+    // Where each dot is, between the two circles only. What comes in and what goes out keep to their own side of the link.
+    template <class Draw> void eachDot(Draw&& draw) const
     {
-        if (!requests_.moving() || !picture_.live) return;
-        const double ms = requests_.at() * RequestsMs;
+        if (!picture_.live || !flow_.dots()) return;
         const auto to = places(picture_);
-        p.setPen(Qt::NoPen);
-        for (qsizetype i = 0; i < to.at.size(); ++i) {
-            const auto& node = picture_.nodes.at(i);
-            if (node.requests <= 0) continue;
-            const int dots = qBound(1, int(std::ceil(std::log2(double(node.requests) + 1) / 1.5)), 7);
-            const auto way = to.centre - to.at.at(i);
+        flow_.each([&](const LiveFlow::Dot& dot, double t) {
+            if (dot.link >= to.at.size()) return;
+            if (dot.back) t = 1 - t;
+            const auto from = to.at.at(dot.link), way = to.centre - from;
             const double length = std::hypot(way.x(), way.y());
-            for (int d = 0; d < dots; ++d) {
-                const double t = (ms - 240. * d - 40. * double(i)) / 1600;
-                if (t * length < to.radius + 7 || (1 - t) * length < 36) continue;
-                QColor dot = teal();
-                dot.setAlphaF(.25 + .75 * std::sin(t * std::numbers::pi));
-                p.setBrush(dot);
-                p.drawEllipse(to.at.at(i) + way * t, 2.6, 2.6);
-            }
-        }
+            if (length <= 0 || t * length < to.radius + 7 || (1 - t) * length < 36) return;
+            const QPointF side = picture_.nodes.at(dot.link).own ? QPointF(-way.y(), way.x()) / length * (dot.back ? 3.5 : -3.5) : QPointF{};
+            draw(dot, t, from + way * t + side, dot.news ? 4.6 : dot.size);
+        });
+    }
+    void drawFlow(QPainter& p) const
+    {
+        p.setPen(Qt::NoPen);
+        eachDot([&](const LiveFlow::Dot& dot, double t, QPointF at, double size) {
+            QColor color = dot.news ? QColor("#d9fff2") : teal();
+            color.setAlphaF(float(.35 + .65 * std::sin(t * std::numbers::pi)));
+            p.setBrush(color);
+            p.drawEllipse(at, size, size);
+        });
+    }
+
+    // The places of a node in the words of the choice below: this computer's own limit is the one its owner chose.
+    QString placesText(const NetworkIndexNode& node, bool compact) const
+    {
+        if (node.used < 0) return {};
+        const int nodes = node.used - node.light;
+        if (compact) return QStringLiteral("Light %1 \u00b7 nodes %2").arg(node.light).arg(nodes);
+        const auto light = !node.own || ownLimit_ < 0 ? QString::number(node.light)
+            : node.light > ownLimit_ ? QStringLiteral("%1, limit %2").arg(node.light).arg(ownLimit_) : QStringLiteral("%1 of %2").arg(node.light).arg(ownLimit_);
+        return QStringLiteral("Light Miners %1 \u00b7 nodes %2").arg(light).arg(nodes);
     }
 
     // One segment of the ring is one connection the node can hold.
@@ -572,8 +648,10 @@ private:
         const int places = qBound(1, node.places, 128);
         const double step = 360.0 / places, gap = places > 1 ? qMin(4.0, step * .3) : 0;
         const QRectF ring(at.x() - radius, at.y() - radius, 2 * radius, 2 * radius);
-        const auto segment = [faded](const NetworkIndexNode& of, int i) {
-            if (i >= of.used) return track();
+        // What the owner chose below is seen in the ring: the free connections that Light Miners may still take.
+        const int limit = node.own && !faded ? ownLimit_ : -1;
+        const auto segment = [faded, limit](const NetworkIndexNode& of, int i) {
+            if (i >= of.used) return i - of.used < limit - of.light ? open() : track();
             return faded ? QColor("#5f8790") : of.full ? QColor("#ff9d77") : i < of.light ? amber() : teal();
         };
         for (int i = 0; i < places; ++i) {
@@ -585,13 +663,14 @@ private:
         }
         text(p, {at.x() - radius, at.y() - radius * .58, 2 * radius, radius * .72}, node.used < 0 ? QStringLiteral("—") : QString::number(node.used),
              radius > 30 ? 21 : 15, faded ? soft() : ink(), Qt::AlignCenter, QFont::DemiBold);
-        if (node.places > 0)
-            text(p, {at.x() - radius, at.y() + radius * .1, 2 * radius, radius * .45}, QStringLiteral("of %1").arg(node.places), radius > 30 ? 11 : 9, soft(), Qt::AlignCenter);
+        if (node.used >= 0)
+            text(p, {at.x() - radius, at.y() + radius * .1, 2 * radius, radius * .45}, QStringLiteral("connected"), radius >= 39 ? 11 : radius > 30 ? 10 : 8, soft(), Qt::AlignCenter);
         const auto known = nodeName ? nodeName(node.owner) : QString{};
         const auto name = node.own ? QStringLiteral("Your node") : known.isEmpty() ? QStringLiteral("Node …%1").arg(node.owner.right(6)) : known;
-        const double under = above ? at.y() - radius - 41 : at.y() + radius + 8;
+        const double under = above ? at.y() - radius - 56 : at.y() + radius + 8;
         text(p, {at.x() - nameWidth / 2, under, nameWidth, 17}, name, 13, node.own ? QColor("#fff1b8") : ink(), Qt::AlignCenter, QFont::DemiBold);
-        text(p, {at.x() - nameWidth / 2, under + 16, nameWidth, 15},
+        text(p, {at.x() - nameWidth / 2, under + 16, nameWidth, 15}, placesText(node, nameWidth < 150), 11, node.own ? ink() : soft(), Qt::AlignCenter);
+        text(p, {at.x() - nameWidth / 2, under + 31, nameWidth, 15},
              !node.counted ? QStringLiteral("not counted yet") : node.requests < 0 ? QString{} : QStringLiteral("%L1 requests / min").arg(node.requests), 11, soft(), Qt::AlignCenter);
     }
 
@@ -656,7 +735,11 @@ private:
     qint64 age_{-1};
     bool seen_{}, unanswered_{};
     QPixmap still_; // the map without its dots, while they cross
-    motion::Motion requests_{this, [this] { return map().toAlignedRect(); }};
+    LiveFlow flow_{this};
+    QHash<qint64, std::pair<qint64, qint64>> counted_;  // Core's peer id: bytes sent, bytes received
+    QElapsedTimer heard_;
+    int ownLimit_{-1};
+    QRegion crossed_;  // where the dots were drawn last
     motion::Motion change_{this};
 };
 
@@ -678,16 +761,24 @@ public:
         connect(refresh_, &QPushButton::clicked, this, [this] { if (onRefresh) onRefresh(); });
         new LoadingOutline(refresh_, [this] { return reading && reading() ? QStringLiteral("Asking the nodes\u2026") : QString{}; });
         resize(960, 620);
+        // The window lives while it is open: this computer's Core every second, the news of the other nodes as they come.
+        live_.setInterval(1000);
+        connect(&live_, &QTimer::timeout, this, [this] { live(); });
     }
     // Asks for a new index, and says whether one is on its way.
     std::function<void()> onRefresh;
     std::function<bool()> reading;
+    // Core's getpeerinfo, on a full node only. Always answers, with an empty list when Core said nothing.
+    std::function<void(std::function<void(QJsonArray)>)> readPeers;
     void setUnanswered(bool on) { view_->setUnanswered(on); }
     // On a full node only: the folder its engine reads the owner's choice from.
     void setLightMinerLimit(const QString& directory)
     {
         if (directory.isEmpty() || findChild<QWidget*>("pgn-light-miner-limit")) return;
-        layout()->addWidget(new LightMinerLimitRow(directory, this));
+        auto* row = new LightMinerLimitRow(directory, this);
+        row->onChosen = [this](int most) { view_->setOwnLimit(most); };
+        view_->setOwnLimit(row->most());
+        layout()->addWidget(row);
         resize(width(), height() + 48);
     }
     void setNodeName(std::function<QString(const QString&)> name) { view_->nodeName = std::move(name); }
@@ -700,6 +791,8 @@ public:
     }
 
 protected:
+    void showEvent(QShowEvent* event) override { QDialog::showEvent(event); turn_ = 0; live_.start(); live(); }
+    void hideEvent(QHideEvent* event) override { live_.stop(); QDialog::hideEvent(event); }
     void resizeEvent(QResizeEvent* event) override
     {
         QDialog::resizeEvent(event);
@@ -708,8 +801,25 @@ protected:
     }
 
 private:
+    // The engine adds the announcements up every 15 seconds: its answer is asked every 10 on this computer, every 30 at
+    // the full node of a Light Miner.
+    void live()
+    {
+        if (isMinimized()) return;
+        if (turn_ && turn_ % (readPeers ? 10 : 30) == 0 && onRefresh && !(reading && reading())) onRefresh();
+        ++turn_;
+        if (!readPeers || std::exchange(asked_, true)) return;
+        readPeers([self = QPointer<NetworkIndexDialog>(this)](const QJsonArray& peers) {
+            if (!self) return;
+            self->asked_ = false;
+            if (!peers.isEmpty()) self->view_->exchanged(peers);
+        });
+    }
     NetworkIndexView* view_{};
     QPushButton* refresh_{};
+    QTimer live_;
+    int turn_{};
+    bool asked_{};
 };
 
 } // namespace pgn::ui
