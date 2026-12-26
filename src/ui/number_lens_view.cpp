@@ -502,10 +502,11 @@ protected:
             shapes->deleteLater();
             finished();
         });
-        shapes->setFuture(QtConcurrent::run([source, tickets = input.tickets, lnX = input.lnX, width = input.width, counts = input.counts,
-                                             error = input.error] {
+        shapes->setFuture(QtConcurrent::run([source, tickets = input.tickets, topLowers = input.topLowers, lnX = input.lnX, width = input.width,
+                                             counts = input.counts, error = input.error] {
             science::ExtremeInput only;
             only.tickets = tickets;
+            only.topLowers = topLowers;  // what names each range of the map by its number on the chain
             only.lnX = lnX;
             only.width = width;
             only.counts = counts;
