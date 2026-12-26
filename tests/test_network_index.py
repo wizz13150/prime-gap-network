@@ -72,6 +72,26 @@ class Counters(unittest.TestCase):
         self.assertEqual(snapshot["refused"][SATURATION], 0)
         self.assertIsNone(snapshot["saturated_for"])
 
+    def test_a_request_without_room_leaves_what_held_the_places_in_the_log_once_in_ten_minutes(self):
+        clock = Clock()
+        load = ServiceLoad(clock=clock)
+        load.running = loopback_http.running_operations
+
+        def work_view():
+            with self.assertLogs("service_load", "WARNING") as said:
+                load.refused("gateway_pool_full")
+            return said.output
+        status, (line,) = loopback_http.work_operation_result(work_view)
+        self.assertEqual(status, 200)
+        self.assertIn("gateway_pool_full; running now: work_view 1", line)
+        self.assertEqual(loopback_http.running_operations(), {})
+        with self.assertNoLogs("service_load", "WARNING"):
+            load.refused("gateway_pool_full")
+            clock.now += 700
+            load.refused("core_observation_unavailable")   # not a lack of room
+        with self.assertLogs("service_load", "WARNING"):
+            load.refused("light_places_full")
+
     def test_the_causes_sent_by_the_code_are_all_in_the_table(self):
         # A refusal point that names a new cause must class it here first (risk R3 of the design).
         text = "".join((SOURCE / "src/engine/gold" / name).read_text(encoding="utf-8")

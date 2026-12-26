@@ -1081,6 +1081,7 @@ class GoldGatewayServer(_PooledTlsServer):
         load, key = ServiceLoad(), getattr(gateway, "node_key", None)
         self.load = load
         loopback_http.refusal_counter, loopback_http.served_counter = load.refused, load.served
+        load.running = loopback_http.running_operations
         lights = self._light_peers()
         if lights is not None:
             lights.load = load

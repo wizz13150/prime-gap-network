@@ -18,8 +18,9 @@ minute served without a saturation refusal over 24 hours. Memory is fixed (1440 
 """
 
 from collections import OrderedDict
+import logging
 from threading import Lock
-from time import monotonic
+from time import gmtime, monotonic, strftime
 
 SATURATION, TEMPORARY, QUOTA = "saturation", "temporary", "quota"
 CAUSES = {
@@ -36,6 +37,7 @@ CAUSES = {
 CLASSES = (SATURATION, TEMPORARY, QUOTA, "unclassified")
 SATURATED_MINUTES = 3   # minutes with a saturation refusal, among the last 10, that make the node "saturated"
 _DAY = 1440
+SAID_SECONDS = 600.0     # one line at most in the gateway log for the requests that found no room
 
 
 def cause_class(cause):
@@ -58,6 +60,8 @@ class ServiceLoad:
         self._minutes = OrderedDict()   # minute number -> _Minute, oldest first, 24 h at most
         self._causes = {}               # cause -> [minute, count] of the last 10 minutes, for the details
         self._readers = {}              # kind -> () -> (used, maximum)
+        self.running = dict             # () -> {operation: how many run now} (loopback_http.running_operations)
+        self._said = float("-inf")
 
     # ------------------------------------------------------------ feeding
     def _minute(self):
@@ -78,6 +82,22 @@ class ServiceLoad:
             seen[now] = seen.get(now, 0) + 1
             while seen and next(iter(seen)) <= now - 10:
                 seen.popitem(last=False)
+            clock = self.clock()
+            say = cause_class(cause) == SATURATION and clock - self._said >= SAID_SECONDS
+            if say:
+                self._said = clock
+        if say:
+            self._say(cause)
+
+    def _say(self, cause):
+        """What held the places when a request found none: 49 refusals after a restart (26 December 2026) had left
+        a number on the screen and no trace of their cause."""
+        try:
+            busy = ", ".join("%s %d" % row for row in sorted(self.running().items(), key=lambda row: (-row[1], row[0])))
+            logging.getLogger(__name__).warning("No room for a request at %s: %s; running now: %s",
+                                                strftime("%Y-%m-%d %H:%M:%SZ", gmtime()), cause, busy or "nothing")
+        except Exception:
+            pass  # a diagnostic never changes an answer
 
     def served(self, count=1):
         """One exchange answered (a Light Miner's question, a Work peer's offer, an HTTP request)."""

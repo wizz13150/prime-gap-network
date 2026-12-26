@@ -1,5 +1,7 @@
 """Private HTTP harness for exercising the light-miner gateway routes."""
 
+from collections import Counter
+from contextlib import contextmanager
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from gzip import compress
@@ -220,9 +222,32 @@ def _count_served():
             pass  # counting never changes an answer
 
 
+_running = Counter()
+_running_lock = threading.Lock()
+
+
+def running_operations():
+    """{operation: how many are being answered now}, for the gateway log (service_load)."""
+    with _running_lock:
+        return dict(+_running)
+
+
+@contextmanager
+def _counted(operation):
+    name = getattr(operation, "__name__", type(operation).__name__)
+    with _running_lock:
+        _running[name] += 1
+    try:
+        yield
+    finally:
+        with _running_lock:
+            _running[name] -= 1
+
+
 def work_operation_result(operation, *args):
     try:
-        result = operation(*args)
+        with _counted(operation):
+            result = operation(*args)
     except InvalidScope as refused:
         _log_refusal(operation, refused)
         status, error = HTTPStatus.BAD_REQUEST, "invalid_scope"
