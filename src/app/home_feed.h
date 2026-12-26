@@ -11,6 +11,7 @@
 #include <QElapsedTimer>
 #include <QEvent>
 #include <QFutureWatcher>
+#include <QHash>
 #include <QObject>
 #include <QTimer>
 #include <QVariant>
@@ -160,43 +161,46 @@ public:
         schedule();
     }
 
-    struct Work {
-        QJsonObject frame, hardware, best;
-        bool on{};
-        QVariant progress, eta;
-        QJsonArray audits; // in words, in their order
+    // A graphics card this person manages, on this computer or on a linked one.
+    struct Card {
+        QString id, name;
+        bool on{}, ending{}, late{}; // late: its computer no longer says how it stands
+        QJsonObject frame;           // of the ticket it works on
+        std::optional<double> progress, eta;
+        QJsonArray audits;           // in words, in their order
     };
-    void mining(const Work& work)
+    static constexpr int MostCards = 4; // what one person may mine with
+    // `chosen`: the card selected in tab 01, told alone where there is room for one. `asked`: mining is switched on here.
+    void mining(const QVector<Card>& cards, const QString& chosen, bool asked)
     {
-        QStringList cards;
-        for (const auto& item : work.hardware.value("devices").toArray())
-            if (auto name = item.toObject().value("name").toString(); !name.isEmpty())
-                cards << name.remove(QStringLiteral("NVIDIA ")).remove(QStringLiteral("GeForce ")).remove(QStringLiteral("AMD ")).trimmed();
-        const auto number = work.frame.value("ticket_number");
-        state_.mining = work.on;
-        state_.ticket = number.isString() ? number.toString() : number.toInteger(-1) >= 0 ? QString::number(number.toInteger()) : QString{};
-        bool ok = false;
-        const auto fraction = work.progress.toDouble(&ok);
-        state_.progress = ok && fraction >= 0 && fraction <= 1 ? std::optional(fraction) : std::nullopt;
-        const auto stage = work.frame.value("phase").toString();
-        mining_ = {{"running", work.on}, {"device", cards.join(QStringLiteral(" + "))}, {"ticket", state_.ticket},
-            {"stage", work.frame.value("source_stale") == true ? QStringLiteral("Waiting for the miner") : stage}, {"audits", work.audits}};
-        if (state_.progress) mining_["progress"] = *state_.progress;
-        if (const auto seconds = work.eta.toLongLong(&ok); ok && seconds >= 0) mining_["eta"] = seconds;
-        if (work.frame.value("ticket_id").toString().isEmpty() || work.best.value("ticket_id") != work.frame.value("ticket_id")) return;
-        const auto wanted = work.best.value("target_merit");
-        const auto target = wanted.isDouble() ? std::optional(wanted.toDouble()) : std::nullopt;
-        qint64 best = 0;
-        auto tier = ui::MeritTier::Ordinary;
-        for (const auto& item : work.best.value("rows").toArray()) {
-            const auto row = item.toObject();
-            best = std::max(best, row.value("gap").toInteger());
-            const auto merit = row.value("merit");
-            tier = std::max(tier, ui::meritTier(merit.isString() ? merit.toString().toDouble() : merit.toDouble(), target));
+        QJsonArray rows;
+        const Card* told = nullptr;
+        QHash<QString, Best> best;
+        for (const auto& card : cards.mid(0, MostCards)) {
+            const auto number = card.frame.value("ticket_number");
+            const auto ticket = number.isString() ? number.toString() : number.toInteger(-1) >= 0 ? QString::number(number.toInteger()) : QString{};
+            QJsonObject row{{"id", card.id}, {"device", card.name}, {"running", card.on && !card.late}, {"ticket", ticket}, {"audits", card.audits},
+                {"stage", card.ending ? QStringLiteral("Last ticket") : card.frame.value("phase").toString()}};
+            if (card.late) row["late"] = true;
+            if (card.progress && *card.progress >= 0 && *card.progress <= 1) row["progress"] = *card.progress;
+            if (card.eta && *card.eta >= 0 && !card.late && card.frame.value("source_stale") != true) row["eta"] = qint64(*card.eta);
+            auto found = best_.value(card.id);
+            if (found.ticket != ticket) found = {ticket};
+            if (card.frame.value("work_role") != "audit") found = bestOf(card.frame, ticket);
+            if (found.gap > 0) row["best"] = found.gap;
+            static const char* const names[]{"", "Rust", "Bronze", "Silver", "Gold"};
+            if (found.tier != ui::MeritTier::Ordinary) row["tier"] = names[int(found.tier)];
+            best.insert(card.id, found);
+            rows.append(row);
+            if (!told || card.id.compare(chosen, Qt::CaseInsensitive) == 0) told = &card;
         }
-        if (best > 0) mining_["best"] = best;
-        const char* const names[]{"", "Rust", "Bronze", "Silver", "Gold"};
-        if (tier != ui::MeritTier::Ordinary) mining_["tier"] = names[int(tier)];
+        best_ = std::move(best);
+        const bool on = asked || std::any_of(cards.cbegin(), cards.cend(), [](const auto& card) { return card.on && !card.late; });
+        mining_ = {{"running", on}, {"cards", rows}};
+        state_.mining = on;
+        const auto shown = told ? rows.at(int(told - cards.constData())).toObject() : QJsonObject{};
+        state_.ticket = shown.value("ticket").toString();
+        state_.progress = shown.contains("progress") ? std::optional(shown.value("progress").toDouble()) : std::nullopt;
     }
 
     // The gaps the local check found worth submitting to the list of first occurrences.
@@ -352,6 +356,21 @@ public:
     }
 
 private:
+    struct Best { QString ticket; qint64 gap{}; ui::MeritTier tier{ui::MeritTier::Ordinary}; };
+    Best bestOf(const QJsonObject& frame, const QString& ticket) const
+    {
+        Best out{ticket};
+        const auto wanted = frame.value("target_merit").toDouble(difficulty_);
+        const auto target = wanted > 0 ? std::optional(wanted) : std::nullopt;
+        for (const auto& item : frame.value("scopes").toObject().value("ticket").toObject().value("best").toArray()) {
+            const auto row = item.toObject();
+            out.gap = std::max(out.gap, row.value("gap").toInteger());
+            const auto merit = row.value("merit");
+            out.tier = std::max(out.tier, ui::meritTier(merit.isString() ? merit.toString().toDouble() : merit.toDouble(), target));
+        }
+        return out;
+    }
+    QHash<QString, Best> best_; // kept while the card computes the audits of the same ticket
     static constexpr qint64 Recent = 50 * 3600; // what the balance curve needs
 
     static QJsonArray joined(const QJsonArray& rewards, const QJsonArray& transfers)

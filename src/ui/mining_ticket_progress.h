@@ -11,6 +11,7 @@
 #include <QWidget>
 #include <QMouseEvent>
 #include <functional>
+#include <optional>
 
 class QPainter;
 namespace pgn::ui {
@@ -24,6 +25,9 @@ public:
  bool selectWorkSource(const QString&);
  QJsonObject workFrame(const QString& source)const{return workViews_.value(source).frame;}
  QStringList workSources()const{return workViews_.keys();}
+ // Where each graphics card stands in its cycle, the chosen one and the others alike.
+ struct CardWork {QJsonObject frame;std::optional<double> progress,eta;QJsonArray audits;};
+ QVector<CardWork> cardWorks()const;
  void setOwnCard(bool);  // a computer without a card of its own keeps no line for it beside those of the other computers
  void forgetWorkSource(const QString&);  // a card that is not here any more
  std::function<void(const QJsonObject&)> onWorkSelected;
@@ -52,6 +56,7 @@ private:
  void applyFrame(const QJsonObject&);
  void updateWorkHeight();
  QStringList worksBeside()const;
+ QJsonObject cycleFrame()const;
  bool ownCard_{true};
  void paintConcurrentWork(QPainter&);
  ResourceFlowActivity resourceActivity_;

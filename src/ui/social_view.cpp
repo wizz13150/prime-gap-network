@@ -1257,10 +1257,7 @@ void SocialView::fetchLeaderboard(const social::ReadRequest& request,social::Ser
             cache->access.reset();
             weak->saveLeaderboard(*cache);
             weak->rebuildChainCards();  // names of new miners, from this reading
-            if(index==static_cast<int>(social::Window::Day)&&weak->ownMinersListener_){
-                QVector<social::Miner> own;for(const auto& m:snapshot.miners)if(weak->ownLeaderboardRow(m))own.append(m);
-                weak->ownMinersListener_(own);
-            }
+            if(index==static_cast<int>(social::Window::Day))weak->tellOwnMiners();
             if(weak->pages_[3].filter->currentIndex()==index){
                 if(!snapshot.leaderboardWindows.isEmpty())weak->leaderboardWindows_=snapshot.leaderboardWindows;
                 else if(weak->leaderboardWindows_.isEmpty())
@@ -1571,12 +1568,16 @@ static bool matchesLeaderboardOwner(const social::Miner& miner,const QString& op
 bool SocialView::ownLeaderboardRow(const social::Miner& m)const{
     // Your row: the Social profile linked to it, or the identity this Horizon mines with.
     // The chain links a miner to its Social profile (profileScript): a PC that uses the same profile owns that row
-    // too, even if it never mined (Alex, 20 Dec 2026: ALEX and WIZZ under one identity).
-    return (!identity_.subject.isEmpty()&&(m.socialMemberId==identity_.subject||m.profileScript==identity_.subject))||(!ownMiningScript_.isEmpty()&&matchesLeaderboardOwner(m,ownMiningScript_));
+    // too, even if it never mined (Alex, 20 Dec 2026: ALEX and WIZZ under one identity), and so does each linked computer.
+    return persons_.same(m.socialMemberId,identity_.subject)||persons_.same(m.profileScript,identity_.subject)||(!ownMiningScript_.isEmpty()&&matchesLeaderboardOwner(m,ownMiningScript_));
 }
 
 void SocialView::setOwnMinersListener(std::function<void(QVector<social::Miner>)> listener){
     ownMinersListener_=std::move(listener);
+    tellOwnMiners();
+}
+
+void SocialView::tellOwnMiners(){
     const auto& today=leaderboardCache_.at(static_cast<size_t>(social::Window::Day));
     if(ownMinersListener_&&today){QVector<social::Miner> own;for(const auto& m:today->miners)if(ownLeaderboardRow(m))own.append(m);ownMinersListener_(own);}
 }
@@ -1814,7 +1815,7 @@ void SocialView::read(int i,bool more){
 }
 void SocialView::present(int i,const social::Snapshot& received,bool append,qint64 rankOffset){
     std::optional<social::Snapshot> named;if(i!=3){named=received;
-        if(i==0&&!append){auto people=social::People::from(*named,identity_.subject,ownCodes_);if(!(people==persons_)){persons_=std::move(people);loadKnownSigners();shareNames();}}
+        if(i==0&&!append){auto people=social::People::from(*named,identity_.subject,ownCodes_);if(!(people==persons_)){persons_=std::move(people);loadKnownSigners();shareNames();tellOwnMiners();}}
         nameFromChain(*named);}
     const auto& data=named?*named:received;
     if(data.access){const auto error=social::validateAccess(*data.access,identity_);

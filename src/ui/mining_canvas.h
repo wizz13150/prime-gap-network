@@ -72,6 +72,9 @@ void bindMiningDrain(QWidget*, std::function<bool(const QString&)>);  // true: t
 void resolveDeviceControl(QWidget*, const QString& deviceId, const QString& requestId,
                           bool applied, const QString& detail);
 QVariantList miningCardStates(QWidget*);
+// The graphics cards this person manages, in the order of tab 01: those of this computer, then those of the linked ones.
+struct ManagedCard {QString id,name;bool on{},ending{},late{};};
+QVector<ManagedCard> managedCards(QWidget*);
 QJsonArray miningDeviceRates(QWidget*);
 QStringList miningTooltips(QWidget*);
 void beginHistoryBatch(QWidget*);

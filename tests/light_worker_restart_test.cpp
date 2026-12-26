@@ -346,6 +346,12 @@ int main(int argc, char** argv)
         ready = true;
         check(wait([&] { return computing == 1; }), "a second card did not mine once the gateway was ready");
         check(events.contains("launched"), "the launch of a second card left no trace");
+        const auto state = [&] { return cards.worker(card)->cardState({{"ticket_id", "t"}, {"work_role", "search"}}, "e", true, true); };
+        check(state().value("pgn_device_enabled") == true && state().value("pgn_device_drain_available") == true,
+              "a second card does not say it can stop after its ticket");
+        check(cards.drain(card), "a second card refused to stop after its ticket");
+        check(state().value("pgn_device_draining") == true,
+              "a second card does not say it ends with this ticket");
         cards.stop(card);
         check(wait([&] { return stopped == 1; }) && !cards.running(card), "a second card did not stop");
     }

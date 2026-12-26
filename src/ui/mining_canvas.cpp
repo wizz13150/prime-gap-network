@@ -858,7 +858,7 @@ public:
 
     // Voie B (lot 144, Alex 19 Dec 2026): with several cards mining, one is selected (its cloud output and tables);
     // the others are drawn slightly greyed. Empty = no selection (one card mining): every card as before.
-    void setSelectedMiningCard(const QString& id){if(m_selectedCard.compare(id,Qt::CaseInsensitive)){m_selectedCard=id;update();}}
+    void setSelectedMiningCard(const QString& id){if(m_selectedCard.compare(id,Qt::CaseInsensitive)){m_selectedCard=id;setProperty("pgn_selected_mining_card",id);update();}}
     void setCardSelectHandler(std::function<void(const QString&)> handler){m_cardSelectHandler=std::move(handler);}
 
     void setDeviceControlHandler(std::function<void(const FrontierDeviceControlCommand&)> handler)
@@ -1472,6 +1472,17 @@ public:
             result.append(row);
         }
         return result;
+    }
+    QVector<pgn::ui::ManagedCard> managedCards() const {
+        QVector<pgn::ui::ManagedCard> out;
+        for (const auto& card : personLaneCards()) {
+            if (card.kind != "GPU") continue;
+            const auto& raw = card.snapshot.raw;
+            const bool on = raw.value("pgn_device_enabled").toBool();
+            out.append({card.stableId, QString(card.snapshot.gpuName.isEmpty() ? card.label : card.snapshot.gpuName).remove("NVIDIA ").remove("GeForce ").trimmed(),
+                        on, on && raw.value("pgn_device_draining").toBool(), remoteCard(card.stableId) && card.snapshot.stale});
+        }
+        return out;
     }
     QVariantList miningCardStates() const {
         QVariantList result;
@@ -3594,14 +3605,15 @@ private:
                            const QString& stableDeviceId)
     {
         // This is an observational badge, not a control-sidecar state.  It
-        // remains live when control is absent or disabled and fails closed to
-        // UNKNOWN when the resource relay has no authoritative reason set.
+        // remains live when control is absent or disabled. Where the driver gives no
+        // reason, the clocks stand alone: an unread limit is no alert.
         const FrontierResourceDevice* resource = resourceDevice(stableDeviceId);
         const bool fresh = resourceFresh(stableDeviceId) && resource != nullptr;
         const QString throttleClass = fresh && resource->throttleTelemetryAuthoritative
             ? resource->throttleClass : QStringLiteral("UNKNOWN");
 
-        QColor color(QStringLiteral("#ffad4a"));
+        const bool known = throttleClass != QLatin1String("UNKNOWN");
+        QColor color(known ? QStringLiteral("#ffad4a") : QStringLiteral("#8eb5b8"));
         if (throttleClass == QLatin1String("NONE")) color = QColor(QStringLiteral("#69efc5"));
         else if (throttleClass == QLatin1String("THERMAL")) color = QColor(QStringLiteral("#ff5d67"));
         else if (throttleClass == QLatin1String("POWER/CURRENT")) color = QColor(QStringLiteral("#ffd166"));
@@ -3612,8 +3624,9 @@ private:
         painter.setFont(Font(7, QFont::DemiBold, true));
         if (fresh) { // the clocks are said whole or not at all: their details are always under the mouse
             const auto clockText=[](const std::optional<double>& value){return value?QString::number(*value,'f',0):QString::fromUtf8("—");};
-            const auto clocks = QStringLiteral(" · CORE %1 · MEM %2 MHz").arg(clockText(resource->smClockMhz),clockText(resource->memoryClockMhz));
-            if (QFontMetrics(painter.font()).horizontalAdvance(label + clocks) <= area.width()) label += clocks;
+            const auto clocks = QStringLiteral("CORE %1 · MEM %2 MHz").arg(clockText(resource->smClockMhz),clockText(resource->memoryClockMhz));
+            const auto whole = label.isEmpty() ? clocks : label + QStringLiteral(" · ") + clocks;
+            if ((resource->smClockMhz || resource->memoryClockMhz) && QFontMetrics(painter.font()).horizontalAdvance(whole) <= area.width()) label = whole;
         }
         painter.setPen(Alpha(color, 215));
         painter.drawText(area, Qt::AlignLeft | Qt::AlignVCenter,
@@ -3622,7 +3635,7 @@ private:
         painter.restore();
 
         QStringList details;
-        details.append(QStringLiteral("THROTTLE %1").arg(throttleClass));
+        details.append(known ? QStringLiteral("THROTTLE %1").arg(throttleClass) : QStringLiteral("THE DRIVER GIVES NO LIMIT FOR THIS CARD HERE"));
         details.append(QStringLiteral("MONITORING INDEPENDENT OF CONTROL"));
         if (resource != nullptr) {
             details.append(resource->smClockMhz
@@ -4688,10 +4701,24 @@ private:
         }
         painter.setFont(Font(7,QFont::Normal,true));painter.setPen(accent);
         if(expanded){std::optional<double> watts,temp;double gpuRate=0;bool hasRate=false;if(resourceSampleFresh())for(const auto& device:m_resourceTelemetry.devices)if(device.kind=="GPU"){if(device.powerWatts)watts=watts.value_or(0)+*device.powerWatts;if(device.temperatureC)temp=std::max(temp.value_or(0),*device.temperatureC);}for(const auto& remote:m_remoteCards)if(remote.fresh()){if(remote.device.powerWatts)watts=watts.value_or(0)+*remote.device.powerWatts;if(remote.device.temperatureC)temp=std::max(temp.value_or(0),*remote.device.temperatureC);}for(const auto& card:cards)if(card.kind=="GPU"&&minerLaneLive(card.snapshot)&&card.snapshot.e2ePositionsPerSecond){gpuRate+=*card.snapshot.e2ePositionsPerSecond;hasRate=true;}const auto efficiency=watts&&*watts>0&&hasRate?std::optional<double>(gpuRate/ *watts/1e9):std::nullopt;painter.drawText(QRectF(pod.left()+12,pod.top()+126,pod.width()-24,12),Qt::AlignLeft,QString("GPU power %1 W · Max %2 °C").arg(watts?QString::number(*watts,'f',0):QString("—"),temp?QString::number(*temp,'f',0):QString("—")));painter.drawText(QRectF(pod.left()+12,pod.top()+140,pod.width()-24,12),Qt::AlignLeft,QString("GPU efficiency %1 Gpos/J").arg(efficiency?QString::number(*efficiency,'f',2):QString("—")));setProperty("pgn_total_gpu_watts",watts?QVariant(*watts):QVariant{});setProperty("pgn_total_gpu_efficiency",efficiency?QVariant(*efficiency):QVariant{});}
-        if(!expanded)painter.drawText(QPointF(pod.left() + 12, pod.bottom() - 16), property("pgn_network_ticket_frame").isValid()?QString("Range · ")+pgn::ui::cardMetricText(pgn::ui::positionFormats(property("pgn_network_ticket_frame").toJsonObject().value("positions").toString()).human)+" · "+pgn::ui::cardMetricText(pgn::ui::positionFormats(property("pgn_network_ticket_frame").toJsonObject().value("positions").toString()).decimal):compactCard?QStringLiteral("Current device calculation rates"):"KNOWN POSITIONS · " + pgn::ui::cardMetricText(pgnKnownPositions(sum)));
-        const auto count = m_nativeAllCatalog && m_nativeAllCatalog->ready()
-            ? QString::number(m_nativeAllCatalog->lengthBounds().points) : QString("—");
-        if(!expanded)painter.drawText(QPointF(pod.left() + 12, pod.bottom() - 4), property("pgn_network_ticket_frame").isValid()?(expanded?QString("Network audits separate"):pgn::ui::cardMetricText(pgn::ui::positionFormats(property("pgn_network_ticket_frame").toJsonObject().value("positions").toString()).binary)+" positions"):compactCard?QStringLiteral("Range results below"):"ARCHIVED SOURCE GAPS · " + count);
+        if(!expanded){
+            // The positions done on the ticket of the chosen card, here or on a linked computer.
+            QString lines[2];
+            if(const auto* remote=remoteCard(m_selectedCard);remote||property("pgn_network_ticket_frame").isValid()){
+                const auto done=remote?remote->lane.rowsCompleted:property("pgn_network_ticket_frame").toJsonObject().value("positions").toString();
+                if(!done.isEmpty()){
+                    const auto text=pgn::ui::positionFormats(done);
+                    lines[0]="Range · "+pgn::ui::cardMetricText(text.human)+" · "+pgn::ui::cardMetricText(text.decimal);
+                    lines[1]=pgn::ui::cardMetricText(text.binary)+" positions";
+                }
+            }else if(compactCard){
+                lines[0]="Current device calculation rates";lines[1]="Range results below";
+            }else{
+                lines[0]="KNOWN POSITIONS · "+pgn::ui::cardMetricText(pgnKnownPositions(sum));
+                lines[1]="ARCHIVED SOURCE GAPS · "+(m_nativeAllCatalog&&m_nativeAllCatalog->ready()?QString::number(m_nativeAllCatalog->lengthBounds().points):QString("—"));
+            }
+            for(int i=0;i<2;++i)painter.drawText(QPointF(pod.left()+12,pod.bottom()-20+12*i),lines[i]);
+        }
         m_uiTooltipHits.append({pod,sum.displayRateEstimate?QString("Total positions/s sums fresh search and CPU audit device rates, estimated over their own measurement windows. Search tests/s and gaps/s describe search output only; CPU audits do not report these counters. Missing/stale readings remain unavailable; no absent CPU counter is treated as zero. Exact source-clock totals and original device observations are preserved."):QString("TOTAL integrates cumulative position, test and gap deltas over the displayed source-clock window, up to 60 seconds. Device observations, exact counts and source age are unchanged. Missing data never becomes zero.")});
         setProperty("pgn_total_card_first", true);
         setProperty("pgn_display_rate_caption",sum.rateCaption);
@@ -6588,6 +6615,7 @@ static_cast<ObservatoryCanvas*>(widget)->setDeviceControlHandler(
 void resolveDeviceControl(QWidget* widget, const QString& deviceId, const QString& requestId,
                           bool applied, const QString& detail) {
 static_cast<ObservatoryCanvas*>(widget)->resolveDeviceControl(deviceId, requestId, applied, detail); }
+QVector<pgn::ui::ManagedCard> managedCards(QWidget* widget) { return static_cast<ObservatoryCanvas*>(widget)->managedCards(); }
 QVariantList miningCardStates(QWidget* widget) {
 return static_cast<ObservatoryCanvas*>(widget)->miningCardStates(); }
 QJsonArray miningDeviceRates(QWidget* widget){return static_cast<ObservatoryCanvas*>(widget)->miningDeviceRates();}

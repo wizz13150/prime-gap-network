@@ -196,6 +196,16 @@ public:
     // Off menu, "Stop after the current ticket" (19 Dec 2026): the worker finishes and publishes the ticket in
     // hand, computes the audits it already took, takes nothing new, then ends by itself. "Stop now" stays available.
     bool canDrain() const { return !m_reconnecting && running() && !m_stopping; }
+    // What the card of this miner says of itself in tab 01: the same answer for every card of this computer.
+    QJsonObject cardState(const QJsonObject& observed, const QString& epoch, bool followed, bool computing) const
+    {
+        return {{"pgn_work_role", observed.value("work_role") == "audit" ? "audit" : "search"},
+                {"pgn_device_enabled", m_reconnecting || ((computing || m_stopping || m_draining) && followed)},
+                {"pgn_device_draining", m_draining}, {"pgn_device_drain_available", canDrain()},
+                {"pgn_process_running", computing}, {"pgn_cumulative_tests", observed.value("tests")},
+                {"pgn_source_time_ns", observed.value("compute_time_ns")}, {"pgn_compute_epoch", epoch},
+                {"pgn_clock_namespace", observed.value("ticket_id")}};
+    }
     bool requestDrain()
     {
         if (!canDrain()) return false;

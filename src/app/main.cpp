@@ -2298,17 +2298,19 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   if(social)question.names=social->property("pgn_miner_names").toHash();
   return question;
  };
- const auto readMining=[homeFeed,canvas,ticketProgressRail,miningResults]{
-  const auto cycle=ticketProgressRail->property("pgn_ticket_cycle_fraction");
-  homeFeed->mining({canvas->property("pgn_network_ticket_frame").toJsonObject(),canvas->property("pgn_diagnostic_hardware").toJsonObject(),
-      miningResults->property("pgn_visible_best").toJsonObject(),canvas->property("pgn_network_desired_on").toBool(),
-      cycle.isValid()?cycle:ticketProgressRail->property("pgn_ticket_progress_fraction"),
-      ticketProgressRail->property("pgn_ticket_cycle_eta_seconds"),ticketProgressRail->property("pgn_ticket_audit_words").toJsonArray()});
+ const auto readMining=[homeFeed,canvas,ticketProgressRail]{
+  QHash<QString,pgn::ui::MiningTicketProgress::CardWork> works;
+  for(const auto& work:ticketProgressRail->cardWorks())works.insert(work.frame.value("source_device").toString().toLower(),work);
+  QVector<pgn::app::HomeFeed::Card> cards;
+  for(const auto& card:pgn::ui::managedCards(canvas)){
+   const auto work=works.value(card.id.toLower());
+   cards.append({card.id,card.name,card.on,card.ending,card.late,work.frame,work.progress,work.eta,work.audits});
+  }
+  homeFeed->mining(cards,canvas->property("pgn_selected_mining_card").toString(),canvas->property("pgn_network_desired_on").toBool());
  };
  const auto scheduleHome=[homeFeed]{homeFeed->schedule();};
- homeFeed->watch(canvas,{"pgn_network_ticket_frame","pgn_diagnostic_hardware","pgn_network_desired_on"},scheduleHome);
- homeFeed->watch(miningResults,{"pgn_visible_best"},scheduleHome);
- homeFeed->watch(ticketProgressRail,{"pgn_ticket_cycle_fraction","pgn_ticket_progress_fraction","pgn_ticket_cycle_eta_seconds","pgn_ticket_audit_words"},scheduleHome);
+ homeFeed->watch(canvas,{"pgn_network_ticket_frame","pgn_diagnostic_hardware","pgn_network_desired_on","pgn_selected_mining_card"},scheduleHome);
+ homeFeed->watch(ticketProgressRail,{"pgn_ticket_cycle_fraction","pgn_ticket_progress_fraction","pgn_ticket_cycle_eta_seconds"},scheduleHome);
  const auto readChain=[homeFeed]{homeFeed->readLedger();};
  homeFeed->watch(social,{"pgn_miner_names"},readChain);
  homeFeed->watch(toolsButton,{"pgn_public_audit_address"},readChain);
@@ -2676,7 +2678,6 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     const auto phase=observed.value("phase").toString();
     const auto message=testnetSummary->text();
     canvas->setProperty("pgn_network_desired_on",lightWorker->requested());
-    const bool audit=observed.value("work_role")=="audit";
     const bool retained=phase=="computed"||phase=="staged";
     const bool active=lightMining->active()&&phase=="computing"&&!observed.value("sample_stale").toBool();
     const auto reportRoot=observed.value("report_root").toString();
@@ -2712,10 +2713,8 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
      if(active&&observed.value("speed_rate").isDouble())lane.e2ePositionsPerSecond=observed.value("speed_rate").toDouble();
      if(active&&observed.value("average_rate").isDouble())lane.e2eWindowPositionsPerSecond=observed.value("average_rate").toDouble();
      if(active&&observed.value("compute_tests_rate").isDouble())lane.powmPerSecond=observed.value("compute_tests_rate").toDouble();
-     lane.raw={{"pgn_work_role",audit?"audit":"search"},{"pgn_device_enabled",lightWorker->reconnecting()||((active||lightWorker->stopping()||lightWorker->draining())&&lightMining->active())},{"pgn_device_draining",lightWorker->draining()},{"pgn_device_drain_available",lightWorker->canDrain()},
-               {"pgn_process_running",active},{"pgn_cumulative_tests",observed.value("tests")},
-               {"pgn_source_time_ns",observed.value("compute_time_ns")},{"pgn_compute_epoch",lightMining->epoch()},
-               {"pgn_clock_namespace",observed.value("ticket_id")},{"pgn_native_min_gap",packet.value("minimum_gap")}};
+     lane.raw=lightWorker->cardState(observed,lightMining->epoch(),lightMining->active(),active);
+     lane.raw.insert("pgn_native_min_gap",packet.value("minimum_gap"));
      observeMiningGaps(lane,gapRates,active,statistics);
      pgn::ui::presentDevice(canvas,lane);
      if(active&&!lightWorker->stopping()&&!pendingControl->isEmpty()){
@@ -2804,7 +2803,6 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
      packet.insert("pgn_card_name",canvas->property("pgn_card_names").toJsonObject().value(id.toLower()).toString().remove("NVIDIA ").remove("GeForce "));
      ticketProgressRail->present(packet);
      const auto phase=observed.value("phase").toString();
-     const bool audit=observed.value("work_role")=="audit";
      const bool retained=phase=="computed"||phase=="staged";
      const bool active=created->active()&&phase=="computing"&&!observed.value("sample_stale").toBool();
      const auto statistics=observed.value("result_scope").toObject().value("statistics").toObject();
@@ -2829,12 +2827,8 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
      if(active&&observed.value("speed_rate").isDouble())lane.e2ePositionsPerSecond=observed.value("speed_rate").toDouble();
      if(active&&observed.value("average_rate").isDouble())lane.e2eWindowPositionsPerSecond=observed.value("average_rate").toDouble();
      if(active&&observed.value("compute_tests_rate").isDouble())lane.powmPerSecond=observed.value("compute_tests_rate").toDouble();
-     lane.raw={{"pgn_work_role",audit?"audit":"search"},
-               {"pgn_device_enabled",worker->reconnecting()||((active||worker->stopping()||worker->draining())&&created->active())},
-               {"pgn_device_draining",worker->draining()},{"pgn_process_running",active},
-               {"pgn_cumulative_tests",observed.value("tests")},{"pgn_source_time_ns",observed.value("compute_time_ns")},
-               {"pgn_compute_epoch",created->epoch()},{"pgn_clock_namespace",observed.value("ticket_id")},
-               {"pgn_card_worker",true}};
+     lane.raw=worker->cardState(observed,created->epoch(),created->active(),active);
+     lane.raw.insert("pgn_card_worker",true);
      if(minimum)lane.raw.insert("pgn_native_min_gap",minimum);
      observeMiningGaps(lane,gapRates,active,statistics);
      pgn::ui::presentAdditionalDevice(canvas,lane);  // its own lane: the attached card's lane is never replaced

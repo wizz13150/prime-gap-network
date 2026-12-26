@@ -78,6 +78,10 @@ constexpr qint64 RosetteValidationMs = RosetteMorphMs + RosetteHoldMs + RosetteE
 // A report that is not yet audited is read again every second, within the
 // global budget of one Core query per second, so the scene follows the chain.
 constexpr qint64 LandingPollMs = 1000;
+QString auditWord(const CycleSlice& slice,const QString& state,bool atWork){
+ return state=="passed"?QStringLiteral("Passed"):state=="failed"?QStringLiteral("Mismatch"):
+     state=="committed"||slice.workerReportedCommit?QStringLiteral("Sent"):slice.active&&atWork?QStringLiteral("Computing"):QStringLiteral("Assigned");
+}
 QString resourceLabel(const QString& source,const QJsonObject& frame){
  if(source=="GPU")return source;
  if(source.startsWith("GPU-"))return frame.value("pgn_card_name").toString("GPU");
@@ -626,6 +630,33 @@ void MiningTicketProgress::setOwnCard(bool own){
  if(own==ownCard_)return;
  ownCard_=own;updateWorkHeight();update();
 }
+QVector<MiningTicketProgress::CardWork> MiningTicketProgress::cardWorks()const{
+ QVector<CardWork> out;
+ for(auto it=workViews_.constBegin();it!=workViews_.constEnd();++it){
+  if(it.key().startsWith("CPU/"))continue;
+  const bool chosen=it.key()==workSource_;
+  CardWork work;work.frame=chosen?frame_:it->frame;
+  if(work.frame.isEmpty())continue;
+  const auto& history=chosen?cycleHistory_:it->cycle;
+  const auto cycle=miningCycleProgress(chosen?cycleFrame():work.frame,history.audits(),history.search());
+  const auto phase=work.frame.value("phase").toString();
+  const bool late=work.frame.value("source_stale").toBool(),searching=phase=="Searching",atWork=!late&&(searching||phase=="Auditing"||phase=="Waiting for storage");
+  const double total=work.frame.value("positions_total").toString().toDouble(),done=work.frame.value("positions").toString().toDouble();
+  if(cycle.known){
+   if(!cycle.preparing)work.progress=cycle.fraction;
+   if(searching||phase=="Auditing")work.eta=cycle.cycleEta;
+   const auto verdicts=chosen&&!late?auditVerdicts_:QJsonArray{};
+   for(const auto& slice:cycle.slices)
+    if(slice.role!="search")work.audits.append(auditWord(slice,confirmedProgressAuditState(verdicts,slice.auditRef),atWork));
+  }else if(total>0)work.progress=std::clamp(done/total,0.,1.);
+  out.append(work);
+ }
+ return out;
+}
+QJsonObject MiningTicketProgress::cycleFrame()const{
+ return legacyAuditScope_==legacyAuditScope(frame_)&&!legacyAuditScope_.isEmpty()&&!legacyAuditSnapshot_.isEmpty()
+     ?withLegacyAuditRefs(frame_,legacyAuditSnapshot_):frame_;
+}
 QStringList MiningTicketProgress::worksBeside()const{
  auto out=workViews_.keys();out.removeOne(workSource_);if(!ownCard_)out.removeOne("GPU");return out;
 }
@@ -704,10 +735,7 @@ void MiningTicketProgress::paintEvent(QPaintEvent*){
  // Breath of the active startup step: presentation only, it measures nothing.
  const double startupPulse=.5+.5*std::sin(clock_.elapsed()/1000.*2*3.14159265/1.4);
  const double total=frame_.value("positions_total").toString().toDouble(),done=frame_.value("positions").toString().toDouble();
- const auto legacyBound=legacyAuditScope_==legacyAuditScope(frame_)&&!legacyAuditScope_.isEmpty()&&
-      !legacyAuditSnapshot_.isEmpty();
- const auto frameForCycle=legacyBound?withLegacyAuditRefs(frame_,legacyAuditSnapshot_):frame_;
- const auto cycle=miningCycleProgress(frameForCycle,cycleHistory_.audits(),cycleHistory_.search());
+ const auto cycle=miningCycleProgress(cycleFrame(),cycleHistory_.audits(),cycleHistory_.search());
  const auto fraction=total>0?std::optional<double>(std::clamp(done/total,0.,1.)):std::nullopt;
  const auto trackFraction=cycle.known?cycle.markerFraction:fraction;
  if(cycle.known&&(active||phase=="Auditing"))displayPhase=cycle.phase;
@@ -794,9 +822,9 @@ void MiningTicketProgress::paintEvent(QPaintEvent*){
    startupSlices.append(QJsonObject{{"key",step.key},{"color",color.name()},{"x",left},{"width",area.width()}});
   }
   trackSlices=startupSlices;
-  setProperty("pgn_ticket_cycle_fraction",QVariant{});setProperty("pgn_ticket_audit_colors",QVariant{});setProperty("pgn_ticket_audit_words",QVariant{});
+  setProperty("pgn_ticket_cycle_fraction",QVariant{});setProperty("pgn_ticket_audit_colors",QVariant{});
  }else if(cycle.known){
-  double offset=0;QJsonArray auditColors,auditWords;int auditNumber=0;
+  double offset=0;QJsonArray auditColors;int auditNumber=0;
   const auto verdicts=frame_.value("source_stale").toBool()?QJsonArray{}:auditVerdicts_;
   const auto workPhase=frame_.value("phase");
   const bool showAssignedSlice=(workPhase=="Searching"||workPhase=="Auditing"||storageWait)&&!frame_.value("source_stale").toBool();
@@ -808,12 +836,7 @@ void MiningTicketProgress::paintEvent(QPaintEvent*){
    else if(slice.workerReportedCommit)color=auditStatusPresentation("committed").color;
    else if(slice.active&&showAssignedSlice)color=auditStatusPresentation("assigned").color;  // violet while it runs, blue once done
    else if(state=="assigned")color=auditStatusPresentation(state).color;
-   if(slice.role!="search"){
-    auditColors.append(color.name());
-    // The same reading in words, for Home.
-    auditWords.append(state=="passed"?"Passed":state=="failed"?"Mismatch":state=="committed"||slice.workerReportedCommit?"Sent":
-        slice.active&&showAssignedSlice?QString("Computing"):QString("Assigned"));
-   }
+   if(slice.role!="search")auditColors.append(color.name());
    const auto named=color;
    const auto look=steps_.look(stepNumber++,slice.auditRef.value("audit_id").toString(),color,slice.role!="search"&&state=="passed",now);
    color=look.color;
@@ -849,11 +872,11 @@ void MiningTicketProgress::paintEvent(QPaintEvent*){
    trackSlices.append(QJsonObject{{"name",name},{"label",label},{"color",named.name()},{"x",left},{"width",background.width()}});
    offset+=slice.weight;
   }
-  setProperty("pgn_ticket_audit_colors",auditColors);setProperty("pgn_ticket_audit_words",auditWords);
+  setProperty("pgn_ticket_audit_colors",auditColors);
   setProperty("pgn_ticket_cycle_fraction",cycle.preparing?QVariant{}:QVariant(cycle.fraction));
   setProperty("pgn_ticket_cycle_eta_seconds",(active||phase=="Auditing")&&cycle.cycleEta?QVariant(*cycle.cycleEta):QVariant{});
  }else{
-  setProperty("pgn_ticket_cycle_fraction",QVariant{});setProperty("pgn_ticket_audit_colors",QVariant{});setProperty("pgn_ticket_audit_words",QVariant{});
+  setProperty("pgn_ticket_cycle_fraction",QVariant{});setProperty("pgn_ticket_audit_colors",QVariant{});
  }
  QJsonValue cursorX;
  if(cursorAt){

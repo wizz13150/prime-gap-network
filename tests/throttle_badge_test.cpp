@@ -6,7 +6,7 @@
 #include <iostream>
 int main(int argc,char** argv){
  QGuiApplication application(argc,argv);
- const QStringList classes{"NONE","THERMAL","POWER/CURRENT","HARDWARE","CLOCK/POLICY","UNKNOWN"};
+ const QStringList classes{"NONE","THERMAL","POWER/CURRENT","HARDWARE","CLOCK/POLICY"};
  for(const auto& reason:classes){
   const auto label=pgn::ui::throttleBadgeLabel(reason);
   if(label!=QStringLiteral("THROTTLE ")+reason||label.contains("CONTROL"))return 1;
@@ -18,7 +18,7 @@ int main(int argc,char** argv){
    painter.drawText(image.rect(),Qt::AlignLeft|Qt::AlignVCenter,visible);
   }
  }
- for(const auto& invalid:QStringList{"","CONTROL ON","CONTROL OFF","UNKNOWN · CONTROL ON"})
-  if(pgn::ui::throttleBadgeLabel(invalid)!="THROTTLE UNKNOWN")return 3;
- std::cout<<"PASS observational throttle badge: six driver states, three render widths, no mining/control status conflation; no hardware mutations.\n";
+ for(const auto& invalid:QStringList{"","UNKNOWN","CONTROL ON","CONTROL OFF","UNKNOWN · CONTROL ON"})
+  if(pgn::ui::throttleBadgeLabel(invalid)!="")return 3;
+ std::cout<<"PASS observational throttle badge: five driver states, three render widths, no mining/control status conflation; no hardware mutations.\n";
 }

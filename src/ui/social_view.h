@@ -144,6 +144,7 @@ private:
     QString leaderboardCacheDirectory_, leaderboardCacheGenesis_;
     QString ownMiningScript_;
     std::function<void(QVector<social::Miner>)> ownMinersListener_;
+    void tellOwnMiners();
     bool ownLeaderboardRow(const social::Miner& miner)const;
     bool leaderboardWarmInFlight_{};
     int leaderboardStartupRetries_{};

@@ -240,7 +240,7 @@ private:
             const auto id = card.value("id").toString();
             if (!ui::remoteMiningCard(canvas_, computer, id)) continue;  // a card of this computer, or one another computer shows
             here.insert(id.toLower());
-            Work work{computer, id, name.toUpper() + QString::fromUtf8(" · ") + shortName(card.value("name").toString()), card.value("view").toObject().value("work").toObject(), ageMs, {}, false};
+            Work work{computer, id, name + QString::fromUtf8(" · ") + shortName(card.value("name").toString()), card.value("view").toObject().value("work").toObject(), ageMs, {}, false};
             if (work.frame.isEmpty()) continue;
             work.received.start();
             works_.insert(id.toLower(), work);

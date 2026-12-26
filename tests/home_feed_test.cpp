@@ -137,16 +137,33 @@ try {
     check(card.tickets == 5 && card.blocks == 2 && card.hours.size() == 24 && card.hours[21] == 2 && card.hours[22] == 3 && card.firstHour == int((midnight - 75600) / 3600 % 24)
         && card.gold.contains("merit 31.00") && card.gold.endsWith("Wizz") && !card.light, "the day in the tray card");
 
-    feed.mining({{{"phase", "Searching"}, {"ticket_id", "a"}, {"ticket_number", 5253}},
-        {{"devices", QJsonArray{QJsonObject{{"name", "NVIDIA GeForce RTX 3090"}}}}},
-        {{"ticket_id", "a"}, {"target_merit", 28.}, {"rows", QJsonArray{QJsonObject{{"gap", 1176}, {"merit", 25.3}}}}}, true, 0.68, 100, {"Sent", "Sent"}});
-    auto mining = feed.packet(at).value("mining").toObject();
-    check(mining.value("running") == true && mining.value("device") == "RTX 3090" && mining.value("ticket") == "5253"
-        && mining.value("progress") == 0.68 && mining.value("eta") == 100 && mining.value("best") == 1176 && mining.value("audits").toArray().size() == 2, "the card at work");
-    feed.mining({{{"phase", "Searching"}, {"ticket_id", "b"}, {"ticket_number", 5254}}, {},
-        {{"ticket_id", "a"}, {"rows", QJsonArray{QJsonObject{{"gap", 1176}}}}}, true, 2, -1, {}});
-    mining = feed.packet(at).value("mining").toObject();
-    check(!mining.contains("best") && !mining.contains("progress") && !mining.contains("eta"), "the best gap of another ticket, an impossible progress");
+    const auto work = [](int ticket, const QString& phase, int gap, double merit) {
+        return QJsonObject{{"phase", phase}, {"ticket_number", ticket}, {"target_merit", 28.}, {"work_role", phase == "Auditing" ? "audit" : "search"},
+            {"scopes", QJsonObject{{"ticket", QJsonObject{{"best", gap ? QJsonArray{QJsonObject{{"gap", gap}, {"merit", merit}}} : QJsonArray{}}}}}}};
+    };
+    using Card = pgn::app::HomeFeed::Card;
+    QVector<Card> cards{{"GPU-a", "RTX 3090", true, false, false, work(5253, "Searching", 1176, 25.3), 0.68, 100, {"Sent", "Sent"}},
+        {"GPU-b", "Wizz · RTX 3060", true, false, false, work(5261, "Searching", 1290, 28.4), 0.2, 600, {}}};
+    const auto told = [&] { return feed.packet(at).value("mining").toObject().value("cards").toArray(); };
+    feed.mining(cards, "GPU-b", false);
+    auto first = told().at(0).toObject(), second = told().at(1).toObject();
+    check(feed.packet(at).value("mining").toObject().value("running") == true && told().size() == 2 && first.value("device") == "RTX 3090"
+        && first.value("ticket") == "5253" && first.value("progress") == 0.68 && first.value("eta") == 100 && first.value("best") == 1176
+        && first.value("audits").toArray().size() == 2 && second.value("tier") == "Gold", "every card this person manages");
+    check(feed.summary(at).ticket == "5261" && feed.summary(at).progress == 0.2, "the chosen card, where there is room for one");
+    cards[1].frame = work(5261, "Auditing", 0, 0);
+    feed.mining(cards, "GPU-b", false);
+    check(told().at(1).toObject().value("best") == 1290 && told().at(1).toObject().value("tier") == "Gold", "the best gap stays while the audits run");
+    cards[0].progress = 2, cards[0].eta = -1, cards[0].frame = work(5254, "Searching", 0, 0), cards[1].late = true;
+    feed.mining(cards, "GPU-a", false);
+    first = told().at(0).toObject(), second = told().at(1).toObject();
+    check(!first.contains("best") && !first.contains("progress") && !first.contains("eta"), "the best gap of another ticket, an impossible progress");
+    check(second.value("late") == true && second.value("running") == false && !second.contains("eta"), "a computer that went silent is not said to be mining");
+    cards = QVector<Card>(6, cards[0]);
+    feed.mining(cards, "", false);
+    check(told().size() == 4, "never more than four cards");
+    feed.mining({}, "", false);
+    check(told().isEmpty() && feed.packet(at).value("mining").toObject().value("running") == false && !feed.summary(at).mining, "no card at all");
 
     using namespace pgn::social::news;
     const auto row = [&](const QString& text, Link link, qint64 start) {
