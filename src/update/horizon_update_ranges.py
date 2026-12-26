@@ -7,6 +7,7 @@ catalogue and a verified inventory of reusable files for the chosen base.
 from contextlib import ExitStack, contextmanager
 from hashlib import sha256
 from http.client import HTTPException
+import os
 from time import sleep
 import zlib
 from urllib.error import HTTPError
@@ -16,7 +17,7 @@ import zipfile
 
 from horizon_update_transport import open_range_request as urlopen
 from stage_component_bundle import (
-    MAX_MANIFEST, StageError, _json, _manifest, _zip_index, _zip_preflight,
+    MAX_MANIFEST, StageError, _json, _manifest, _plain_chain, _zip_index, _zip_preflight,
     require,
 )
 
@@ -30,7 +31,11 @@ def changed_windows_members(source, authenticated_manifest, context, selected, v
     those immutable base files once again, while staging each changed item.
     """
     require(context["platform"]=="windows-x86_64", "Selected-member download requires Windows")
-    _zip_preflight(source)
+    directory_offset,directory,trailer=_zip_preflight(source)
+    remember_directory=getattr(source,"remember_directory",None)
+    if remember_directory is not None:
+        remember_directory(directory_offset,directory,trailer)
+    del directory,trailer
     with zipfile.ZipFile(source) as archive:
         index=_zip_index(archive)
         require(index["component-bundle.json"].file_size<=MAX_MANIFEST, "Catalogue exceeds its bound")
@@ -46,8 +51,9 @@ def changed_windows_members(source, authenticated_manifest, context, selected, v
         plan=getattr(source,"plan_members",None)
         if plan is not None:
             # Each changed entry ends where the next entry of the ZIP begins.
-            offsets=sorted({info.header_offset for info in archive.infolist()}|{source.length})
-            plan([(index[path].header_offset,offsets[offsets.index(index[path].header_offset)+1]) for path in changed])
+            offsets=sorted({info.header_offset for info in index.values()}|{archive.start_dir})
+            stops=dict(zip(offsets,offsets[1:]))
+            plan([(index[path].header_offset,stops[index[path].header_offset]) for path in changed])
         yield archive,changed
 
 
@@ -64,7 +70,6 @@ class RangeInterrupted(Exception):
 
 
 class GitHubRangeSource:
-    WINDOW_BYTES=2*1024*1024
     MAX_RANGE=8*1024*1024
     # Bounds the work, not the time: a slow connection may take as long as it
     # needs while bytes keep arriving. MEMBER_BUDGET bounds the bytes.
@@ -84,15 +89,28 @@ class GitHubRangeSource:
         self.window_start=0
         self.window=b""
         self.members=()
+        self.partial_path=None
+
+    def remember_directory(self,offset,directory,trailer):
+        # ZipFile revisits the directory already read by the bounded preflight.
+        self.window_start=offset
+        self.window=directory+trailer
 
     def plan_members(self,spans):
         """Byte spans [start,end) of the entries to be read.
 
         A read inside one asks for the rest of that entry at once (at most
-        MAX_RANGE), never for bytes of the next one: fewer requests, no bytes
-        fetched twice. Elsewhere the read window stays WINDOW_BYTES.
+        MAX_RANGE), never for bytes of the next one. Metadata reads ask for
+        their exact size.
         """
         self.members=tuple(sorted(spans))
+
+    def discard_member_prefix(self,offset):
+        span=next(((begin,stop) for begin,stop in self.members if begin==offset),None)
+        if self.partial_path is not None and span is not None:
+            path=_plain_chain(self.partial_path(*span))
+            try:path.unlink(missing_ok=True)
+            except OSError:pass # An interrupted cleanup can be retried under the cache lock.
 
     def tell(self):
         return self.position
@@ -115,20 +133,48 @@ class GitHubRangeSource:
         if self.window_start<=start and end<=self.window_start+len(self.window):
             self.position=end
             return self.window[start-self.window_start:end-self.window_start]
-        last=min(self.length,max(end,start+self.WINDOW_BYTES))
-        member=next((stop for begin,stop in self.members if begin<=start<stop),None)
-        if member is not None:
-            last=max(end,min(member,start+self.MAX_RANGE))
-        if (last-start>self.MAX_RANGE or self.downloaded+last-start>=self.length):
+        span=next(((begin,stop) for begin,stop in self.members if begin<=start<stop),None)
+        last=min(span[1],start+self.MAX_RANGE) if span else end
+        last=max(end,last)
+        if last-start>self.MAX_RANGE:
             raise RangeUnavailable("Selected download exceeds its bounded request budget")
         # Bytes of the current window from start on are kept: ask only for the rest.
         data=bytearray(self.window[start-self.window_start:]
                        if self.window_start<=start<self.window_start+len(self.window) else b"")
-        kept=len(data)
+        if span is not None and last<=span[1] and self.partial_path is not None:
+            path=_plain_chain(self.partial_path(*span))
+            with path.open('a+b',buffering=0) as prefix:
+                self._read_member_prefix(prefix,span,start,last,data)
+        else:
+            self._receive_with_retry(start,last,data)
+        self.window_start=start
+        self.window=bytes(data)
+        self.position=end
+        return self.window[:end-start]
+
+    def _read_member_prefix(self,prefix,span,start,last,data):
+        begin,stop=span
+        size=prefix.seek(0,os.SEEK_END)
+        if size>stop-begin:
+            prefix.truncate(0);size=0
+        if size<start-begin:
+            # A seek over an unread ZIP field cannot create a hole in the prefix.
+            self._receive_with_retry(start,last,data)
+            return
+        prefix.seek(start-begin)
+        data[:]=prefix.read(last-start)
+        if len(data)<last-start:
+            self._receive_with_retry(start,last,data,prefix)
+            os.fsync(prefix.fileno())
+
+    def _receive_with_retry(self,start,last,data,prefix=None):
+        if self.downloaded+last-start-len(data)>=self.length:
+            raise RangeUnavailable("Selected download exceeds its bounded request budget")
+        if len(data)==last-start:return
         failure=None
         for delay in (*self.RETRY_DELAYS,None):
             try:
-                self._receive(start,last,data)
+                self._receive(start,last,data,prefix)
                 break
             except (OSError,ValueError,HTTPException) as error:
                 failure=error
@@ -138,13 +184,8 @@ class GitHubRangeSource:
                         "while downloading the update. Try downloading again; files already received are kept.") from failure
                 raise RangeUnavailable("The optional GitHub range request failed") from failure
             sleep(delay)
-        self.downloaded+=len(data)-kept
-        self.window_start=start
-        self.window=bytes(data)
-        self.position=end
-        return self.window[:end-start]
 
-    def _receive(self,start,last,data):
+    def _receive(self,start,last,data,prefix):
         """One request for the bytes still missing in [start,last)."""
         if self.requests>=self.MAX_REQUESTS:
             raise RangeUnavailable("Selected download exceeds its bounded request budget")
@@ -167,12 +208,23 @@ class GitHubRangeSource:
                 raise RangeUnavailable("GitHub did not return the requested range")
             if reply.headers.get("Content-Encoding") not in (None,"identity"):
                 raise RangeUnavailable("GitHub returned a differently encoded range")
+            length=reply.headers.get("Content-Length")
+            if length is not None and length!=str(last-begin):
+                raise RangeUnavailable("GitHub returned a different range length")
             self.answered+=1
             while len(data)<last-start:
                 # Each read waits at most STALL_SECONDS (socket timeout).
                 chunk=reply.read1(min(128*1024,last-start-len(data)))
                 if not chunk:
                     raise ConnectionError("GitHub closed the connection before the whole range arrived")
+                self.downloaded+=len(chunk)
+                if prefix is not None:
+                    # Append only bytes received. Keep a prefix across helper exits.
+                    try:written=prefix.write(chunk)
+                    except OSError as error:
+                        raise RangeInterrupted("Could not save the selected-member prefix; check free space") from error
+                    if written!=len(chunk):
+                        raise RangeInterrupted("Could not save the selected-member prefix; check free space")
                 data.extend(chunk)
 
 

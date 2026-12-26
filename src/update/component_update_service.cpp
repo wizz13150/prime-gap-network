@@ -598,7 +598,7 @@ void warmComponentUpdateHelper(const ComponentUpdateDeployment& deployment){
 #ifdef Q_OS_WIN
     process.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* args){args->flags|=CREATE_NO_WINDOW|BELOW_NORMAL_PRIORITY_CLASS;});
 #endif
-    process.start(deployment.helper,QStringList{});
+    process.start(deployment.helper,{"--warm-up"});
     if(!process.waitForStarted(20000))return;
     process.closeWriteChannel();
     if(!process.waitForFinished(5000)){process.kill();process.waitForFinished(1000);}

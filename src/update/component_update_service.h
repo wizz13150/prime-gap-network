@@ -61,7 +61,7 @@ QJsonObject readDetachedComponentInstallResult(const QString& resultPath);
 
 // The first start of a program holds the thread that asks for it while the antivirus reads it: 0.1 to 0.2 s on a calm
 // computer, seconds on a busy one; the next ones take 5 ms. Called away from the window's thread before the first check:
-// the helper is started once with nothing to do, says so and ends. Once per program and per Horizon.
+// the helper exits before loading the updater modules. Once per program and per Horizon.
 void warmComponentUpdateHelper(const ComponentUpdateDeployment&);
 
 // One bounded helper at a time. This class never controls a mining process or

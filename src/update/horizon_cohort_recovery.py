@@ -146,15 +146,24 @@ class NativeRecovery:
         live=[p for p in (original,updated)if p is not None and not p.exited()]
         stage.require(len(live)<=1,'Multiple owned interfaces are active; recovery retained')
         owner_path=self.core_runtime/'wallet-owned.json';owner_raw=None;core=None;cores=[]
+        core_relative=self.lifecycle_class.core_relative
+        old_digest=old[core_relative.casefold()]['sha256']
+        new_digest=new[core_relative.casefold()]['sha256']
+        fixed=self.lifecycle_class.fixed_core_place(self.core_runtime)/'program'/core_relative
+        permitted={previous/core_relative:{old_digest},failed/core_relative:{new_digest},
+                   fixed:{old_digest,new_digest}}
+        if external:permitted={external[0]:{external[1]}}
         if frame.get('Core'):
-            digest=external[1] if external else old[self.lifecycle_class.core_relative.casefold()]['sha256']
+            original_core=Path(frame['Core']['executable'])
+            stage.require(original_core in ({external[0]} if external else {previous/core_relative,fixed}),
+                          'Original Core is outside the recorded code scope')
+            digest=external[1] if external else old_digest
             core=self._process(frame['Core'],digest);cores.append(core)
         if owner_path.exists():
             owner_raw=stage._read_plain(owner_path,32768);owner=stage._json(owner_raw)
             stage.require(owner.get('genesis_hash')==self.store.context['genesis_hash'],'Current Core recovery genesis differs')
-            program=Path(owner['executable']);permitted={previous/self.lifecycle_class.core_relative:old[self.lifecycle_class.core_relative.casefold()]['sha256'],failed/self.lifecycle_class.core_relative:new[self.lifecycle_class.core_relative.casefold()]['sha256']}
-            if external:permitted={external[0]:external[1]}
-            stage.require(permitted.get(program)==owner.get('executable_sha256'),'Current Core is outside the recorded code scope')
+            program=Path(owner['executable']);digest=owner.get('executable_sha256')
+            stage.require(type(digest)is str and digest in permitted.get(program,()),'Current Core is outside the recorded code scope')
             core=self._process(dict(pid=int(owner['pid']),birth=str(owner['birth']),executable=owner['executable']),owner['executable_sha256'])
             cores.append(core)
         if live:self.graceful_drain(live[0],core if core and not core.exited()else None)

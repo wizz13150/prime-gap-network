@@ -40,6 +40,15 @@ class ContinuityTests(unittest.TestCase):
                 install.inventory(self.base)
 
     def test_duplicate_case_folded_entry_is_not_ignored(self):
+        duplicate = self.base / 'COMPONENTS.JSON'
+        if not duplicate.exists():
+            duplicate.write_bytes((self.base / 'components.json').read_bytes())
+            try:
+                with self.assertRaisesRegex(ValueError, 'cohort files'):
+                    install.inventory(self.base)
+            finally:
+                duplicate.unlink()
+            return
         walk = install.os.walk
         def alias(root, **kw):
             for path, dirs, names in walk(root, **kw):

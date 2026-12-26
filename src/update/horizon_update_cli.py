@@ -4,13 +4,18 @@ Repository addresses and initial trust roots are build-pinned. They cannot be
 selected by a downloaded catalogue or by the JSON request. No shell commands,
 private publisher keys or wallet files are accepted by this interface.
 """
+import sys
+
+# Warm up executable loading on the background thread, without starting TUF.
+if __name__=='__main__' and sys.argv[1:]==['--warm-up']:
+    raise SystemExit(0)
+
 import argparse
 import errno
 import json
 import os
 import re
 from pathlib import Path
-import sys
 if not getattr(sys,'frozen',False):
     sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'tools'))
 import stage_component_bundle as stage
@@ -221,7 +226,7 @@ def run(request,*,repositories=REPOSITORIES,fetcher=None,lifecycle_factory=None,
     store_path=Path(request['installation_store'])
     store=(CohortStore(store_path,context,context_sha,running_base=Path(request['base_cohort']),
                        before_preparation=action in ('prepare_install','install') and context['platform']=='windows-x86_64')
-           if store_path.exists() and (action!='prepare_install' or os.path.lexists(store_path/'current.json'))
+           if os.path.lexists(store_path/'current.json')
            else CohortStore.initialize(store_path,Path(request['base_cohort']),context,context_sha,
                                        running_base=Path(request['base_cohort'])))
     verify_running_base=None
@@ -316,17 +321,15 @@ def main():
                     len(path.parent.name)==32 and all(c in '0123456789abcdef'for c in path.parent.name),'Invalid owned update session path')
                 stage.require(args.result_file is not None and stage._plain_chain(args.result_file)==path.with_name('result.json'),'Result must stay in the same owned update session')
                 result_path=path.with_name('result.json')
-                _write(result_path,dict(schema='PGN_UPDATE_INSTALL_PROGRESS_V1',state='verifying',installation_committed=False))
+                try:_write(result_path,dict(schema='PGN_UPDATE_INSTALL_PROGRESS_V1',state='verifying',installation_committed=False))
+                except OSError:pass # This status file is advisory.
             else:
                 stage.require(args.result_file is None,'A result file requires an owned request file')
                 raw=sys.stdin.buffer.read(stage.MAX_MANIFEST+1);stage.require(len(raw)<=stage.MAX_MANIFEST,'Update request exceeds bound');request=stage._json(raw)
             def emit_progress(value):
                 if result_path:
                     try:_write(result_path,value)
-                    except OSError as error:
-                        # Progress is advisory. A temporarily locked status
-                        # file must not abort authenticated download/staging.
-                        if getattr(error,'winerror',None)not in(5,32,33):raise
+                    except OSError:pass # Progress cannot invalidate the operation.
                 else:sys.stderr.write(json.dumps(value,separators=(',',':'))+'\n');sys.stderr.flush()
             progress.configure(emit_progress)
             try:result=run(request)

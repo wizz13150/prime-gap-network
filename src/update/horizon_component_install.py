@@ -291,14 +291,20 @@ class CohortStore:
         portable=cls._legacy_portable(root,context,base,running_base)
         value,_,digest,_=inventory(base,legacy_portable=True) if portable else inventory(base)
         stage.require(value['network']==context['network'] and value.get('platform','windows-x86_64')==context['platform'],'Base cohort network or platform differs')
-        # Older updaters could die after writing only .owner. A matching
-        # marker alone is sufficient only during first-time preparation
-        # from a separately verified running base. Never reset a used store.
+        with locked_cache(root.parent,wait_seconds=5,lock_name='.pgn-install-init.lock'):
+            if not os.path.lexists(root/'current.json'):
+                cls._publish_initial_store(root,base,context,digest,running_base)
+        return cls(root,context,context_sha256,running_base=running_base)
+
+    @staticmethod
+    def _publish_initial_store(root,base,context,digest,running_base):
+        # Older updaters could stop after creating the directory or .owner.
+        # Resume only from the verified running base and these initial states.
         resume=root.exists()
         if resume:
             stage.require(running_base is not None and base==stage._plain_chain(running_base)
-                          and {p.name for p in root.iterdir()}=={'.owner'}
-                          and stage._read_plain(root/'.owner',128)==MARKER,
+                          and {p.name for p in root.iterdir()}<={'.owner'}
+                          and (not os.path.lexists(root/'.owner') or stage._read_plain(root/'.owner',128)==MARKER),
                           'Installation store already exists')
         # The CLI treats the existence of this directory as a completed
         # initialization. Publish the owner and selector together, even on
@@ -314,6 +320,8 @@ class CohortStore:
             if resume:
                 # The hard link publishes a fully written file, with no
                 # replace even if another first-time writer won the race.
+                if not os.path.lexists(root/'.owner'):
+                    os.link(pending/'.owner',root/'.owner')
                 stage.require({p.name for p in root.iterdir()}=={'.owner'}
                               and stage._read_plain(root/'.owner',128)==MARKER,
                               'Incomplete installation changed during recovery')
@@ -322,7 +330,6 @@ class CohortStore:
                 stage._publish_pending(pending,root,lambda:False)
         finally:
             if pending.exists():stage._remove_pending(pending,root.parent)
-        return cls(root,context,context_sha256,running_base=running_base)
 
     @staticmethod
     def _legacy_portable(store,context,base,running_base):
@@ -782,9 +789,17 @@ class CohortStore:
             prepared={}
             with authenticated_component_changes(source,manifest,self.context,selected,hint) as (archive,changed):
                 kept={name:client.member_path(spec['sha256']) for name,spec in changed.items()}
-                missing={name:spec for name,spec in changed.items() if not self._kept_member(kept[name],spec)}
-                size=sum(spec['bytes'] for spec in missing.values())
-                if size>source.MEMBER_BUDGET or size+16*1024*1024>shutil.disk_usage(client.cache).free:
+                verified={}
+                missing={}
+                for name,spec in changed.items():
+                    path=kept[name]
+                    if path not in verified:
+                        verified[path]=self._kept_member(path,spec)
+                        if not verified[path]:missing[path]=name
+                size=sum(changed[name]['bytes'] for name in missing.values())
+                # The compressed prefix and the verified output briefly coexist.
+                prefix=max((archive.getinfo(name).compress_size for name in missing.values()),default=0)
+                if size>source.MEMBER_BUDGET or size+prefix+16*1024*1024>shutil.disk_usage(client.cache).free:
                     raise RangeUnavailable("Selected download exceeds the staging budget")
                 partial=client.partial_path(receipt['archive_sha256'])
                 if partial.is_file() and source.length-partial.stat().st_size<=size:
@@ -795,10 +810,13 @@ class CohortStore:
                 for name,spec in changed.items():
                     component=name.split('/')[1]
                     totals[component]=totals.get(component,0)+spec['bytes']
-                    if name not in missing:completed[component]=completed.get(component,0)+spec['bytes']
+                    if verified[kept[name]]:completed[component]=completed.get(component,0)+spec['bytes']
                 for name,spec in changed.items():
                     component=name.split('/')[1]
-                    if name in missing:
+                    path=kept[name]
+                    discard_prefix=getattr(source,'discard_member_prefix',None)
+                    offset=archive.getinfo(name).header_offset
+                    if not verified[path]:
                         def received(count,component=component):
                             completed[component]=completed.get(component,0)+count
                             progress.report('download',component=component,completed=completed[component],
@@ -810,18 +828,27 @@ class CohortStore:
                                 output.flush();os.fsync(output.fileno())
                             # Verified against its signed length and hash; kept
                             # under that hash so a later attempt need not fetch it.
-                            os.replace(pending,kept[name])
+                            os.replace(pending,path)
+                            verified[path]=True
+                        except RangeUnavailable:
+                            if discard_prefix is not None:discard_prefix(offset)
+                            raise
                         finally:
                             pending.unlink(missing_ok=True)
-                    prepared[name]=download.enter_context(kept[name].open('rb'))
+                    elif path in missing:
+                        completed[component]=completed.get(component,0)+spec['bytes']
+                    if discard_prefix is not None:discard_prefix(offset)
+                    prepared[name]=download.enter_context(path.open('rb'))
                     progress.report('download',component=component,completed=completed.get(component,0),
                                     total=totals[component],force=True)
             result=self._prepare_authenticated_receipt(receipt,base_cohort=base,writer_wait=writer_wait,
                 range_payload=(manifest,selector,prepared,hint),evidence=evidence)
-        # The prepared cohort now holds these bytes.
-        for path in kept.values():
-            try:path.unlink(missing_ok=True)
-            except OSError:pass
+            # The prepared cohort now holds these bytes. Release readers and
+            # reclaim while still holding the download-cache writer lock.
+            download.close()
+            for path in set(kept.values()):
+                try:path.unlink(missing_ok=True)
+                except OSError:pass
         return result
 
     def _prepare_authenticated_receipt(self,receipt,*,base_cohort=None,verify_running_base=None,writer_wait=0,range_payload=None,evidence=None):
@@ -880,6 +907,9 @@ class CohortStore:
                     _write(self.root/'current.json',before)
             key=stage.sha(json.dumps([base_digest,receipt['manifest_sha256'],sorted(chosen)],separators=(',',':')).encode())
             cohorts=self.root/'cohorts';cohorts.mkdir(exist_ok=True);destination=cohorts/key[:20]
+            for abandoned in cohorts.iterdir():
+                if re.fullmatch(r'\.pending-[0-9a-f]{32}',abandoned.name):
+                    stage._remove_pending(abandoned,cohorts)
             if destination.exists():
                 _,_,digest,_=inventory(destination);stage.require(digest==expected_digest,'Existing prepared cohort differs from authenticated files')
                 if range_payload is not None:

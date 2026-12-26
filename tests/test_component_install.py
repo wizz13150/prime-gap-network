@@ -117,6 +117,22 @@ class InstallTests(unittest.TestCase):
  def test_shutdown_refusal_keeps_old_selector_and_does_not_start_candidate(self):
   candidate=self.store.prepare(self.client,['cpu']);calls=[]
   self.assertFalse(self.store.activate(candidate,lambda:False,lambda path:calls.append(path),lambda *args:None));self.assertFalse(calls);self.assertEqual(self.store.current()['cohort'],str(self.base))
+ def test_simultaneous_activations_drain_only_once(self):
+  from concurrent.futures import ThreadPoolExecutor
+  from threading import Barrier
+  candidate=self.store.prepare(self.client,['cpu']);ready=Barrier(2,timeout=5);drains=[]
+  def activate():
+   store=install.CohortStore(self.store.root,self.context,self.context_sha)
+   def drain():
+    drains.append(True)
+    return True
+   ready.wait()
+   try:return store.activate(candidate,drain,lambda _:True,lambda *_:None,writer_wait=5)
+   except stage.StageError as error:
+    self.assertIn('Installation changed since preparation',str(error));return False
+  with ThreadPoolExecutor(max_workers=2) as pool:
+   self.assertEqual(sorted(pool.map(lambda _:activate(),range(2))),[False,True])
+  self.assertEqual(drains,[True]);self.assertEqual(self.store.current()['cohort'],candidate['cohort'])
  def test_failed_start_restores_old_runtime_and_selector(self):
   candidate=self.store.prepare(self.client,['cpu']);restores=[]
   self.assertFalse(self.store.activate(candidate,lambda:True,lambda path:False,lambda *args:restores.append(args)));self.assertEqual(restores,[(self.base,Path(candidate['cohort']))]);self.assertEqual(self.store.current()['cohort'],str(self.base))

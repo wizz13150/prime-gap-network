@@ -65,6 +65,13 @@ class WindowsRecoveryTests(unittest.TestCase):
   self.owner.unlink();self.live.add(200)
   with self.assertRaisesRegex(ValueError,'owned Core'):self.call()
   self.assertEqual(self.live,{200});self.assertFalse(self.launches)
+ def test_recovery_accepts_the_verified_fixed_core_path(self):
+  fixed=self.runtime/'program/Core/pgn-core.exe'
+  self.frame['Core']['executable']=str(fixed);self.save_frame()
+  owner=json.loads(self.owner.read_bytes());owner['executable']=str(fixed)
+  self.owner.write_text(json.dumps(owner))
+  self.assertEqual(self.call()['cohort'],str(self.previous))
+  self.assertEqual(self.launches,[self.previous])
  def test_foreign_current_core_is_refused_without_deleting_its_receipt(self):
   value=json.loads(self.owner.read_bytes());value['executable']=str(self.fixture.root/'foreign.exe');self.owner.write_text(json.dumps(value));before=self.owner.read_bytes()
   with self.assertRaisesRegex(ValueError,'recorded code scope'):self.call()

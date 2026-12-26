@@ -395,8 +395,13 @@ def _zip_preflight(stream):
     # Bound the central directory BEFORE ZipFile allocates one object per entry.
     stream.seek(0, os.SEEK_END)
     size = stream.tell()
-    stream.seek(max(0, size - 65557))
-    tail = stream.read(65557)
+    # Published packages have no comment. Avoid reading payload bytes just
+    # to find their end record, while still accepting the bounded comments.
+    stream.seek(max(0, size - 22))
+    tail = stream.read(22)
+    if len(tail) != 22 or tail[:4] != b'PK\x05\x06' or tail[-2:] != b'\0\0':
+        stream.seek(max(0, size - 1046))
+        tail = stream.read(1046)
     offset = tail.rfind(b'PK\x05\x06')
     require(offset >= 0 and len(tail) - offset >= 22, 'Missing ZIP directory')
     signature, disk, cd_disk, on_disk, entries, cd_size, cd_offset, comment = struct.unpack_from('<4s4H2IH', tail, offset)
@@ -415,6 +420,7 @@ def _zip_preflight(stream):
         require(count <= MAX_ENTRIES and cursor <= len(directory), 'ZIP entry bound exceeded')
     require(count == entries and cursor == len(directory), 'ZIP directory count mismatch')
     stream.seek(0)
+    return cd_offset, directory, tail[offset:]
 
 
 def _file_digest(stream, cancelled):

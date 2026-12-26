@@ -33,9 +33,6 @@ class OwnedLinuxProcess:
         original = Path(executable)
         if not original.is_absolute() or original.is_symlink():
             raise LifecycleError('Plain absolute owned executable required')
-        self.executable = original.resolve(strict=True)
-        if not self.executable.is_file():
-            raise LifecycleError('Owned executable is unavailable')
         self.pid = pid
         try:
             self.handle = os.pidfd_open(pid)
@@ -44,6 +41,9 @@ class OwnedLinuxProcess:
             self.birth = _birth(pid)
             if birth is not None and self.birth != str(birth):
                 raise ProcessAbsentError('Original owned process is absent; boot/start identity differs')
+            self.executable = original.resolve(strict=True)
+            if not self.executable.is_file():
+                raise LifecycleError('Owned executable is unavailable')
             proc = Path(f'/proc/{pid}')
             if proc.stat().st_uid != os.getuid():
                 raise LifecycleError('Owned process belongs to another user')

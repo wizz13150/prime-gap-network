@@ -13,7 +13,7 @@ from urllib3.exceptions import (
     TimeoutError as HttpTimeoutError,
 )
 from urllib3.util import Retry
-from tuf.api.exceptions import DownloadError, DownloadHTTPError
+from tuf.api.exceptions import DownloadError, DownloadHTTPError, DownloadLengthMismatchError
 from tuf.ngclient.fetcher import FetcherInterface
 from tuf.ngclient.urllib3_fetcher import Urllib3Fetcher
 from horizon_update_transport import UpdaterProxyEnvironment
@@ -121,6 +121,8 @@ class ProgressFetcher(FetcherInterface):
         """
         if not 0 <= offset <= length:
             raise ValueError('Invalid resume offset')
+        if offset == length:
+            return
         target_fetch = getattr(self.inner, 'fetch_target', None)
         if target_fetch is not None:
             yield from self._fetch_target(url, target_fetch, length, start=offset)
@@ -137,7 +139,7 @@ class ProgressFetcher(FetcherInterface):
             try:
                 for chunk in fetch(current, received, length):
                     if received + len(chunk) > length:
-                        raise DownloadError('The update download exceeded its signed length.')
+                        raise DownloadLengthMismatchError('The update download exceeded its signed length.')
                     received += len(chunk)
                     report('download', completed=received, total=length)
                     yield chunk
