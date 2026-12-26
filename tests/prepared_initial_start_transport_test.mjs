@@ -64,7 +64,3 @@ test('application close rejects queued and newly received start_prepared before 
   let calls=0;const transport=f.transport(async()=>{calls++;return {status:'START_REQUESTED',request_id:request}}),queued=assert.rejects(transport.submit(command()),/freeze/),frozen=f.close.prepare(request);assert.throws(()=>transport.submit(command()),/freeze/);release();await Promise.all([active,queued,frozen]);assert.equal(calls,0);assert.equal(f.state().state,'PREPARED');await f.close.run('stop',()=>{});await f.close.run('snapshot',()=>{});
  }finally{f.dispose();}
 });
-
-test('live wire uses initial admission only, keeps finite control and blocks productive legacy start without importing relay',()=>{
- const source=fs.readFileSync(new URL('../tools/live-client.mjs',import.meta.url),'utf8');assert.match(source,/remote\('initial',null,admission\.base\.base_run,encoded\)/);assert.match(source,/-InitialAdmission/);assert.match(source,/applicationClose\.run\('start_prepared'/);assert.match(source,/if\(command\.action==='start'\)throw Error\('Productive start requires/);assert.match(source,/target\.kind==='bounded_test'/);assert.match(source,/action:'start_prepared'.*applied:false/);
-});

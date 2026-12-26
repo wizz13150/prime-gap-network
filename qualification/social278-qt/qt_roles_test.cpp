@@ -1,6 +1,6 @@
 #include "ui/social_access_dialog.h"
 #include "social/social_access_wire.h"
-#include "ui/social_remote_access_signer.h"
+#include "social/social_access_signing_contract.h"
 #include <QApplication>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -10,7 +10,6 @@
 #include <QDir>
 #include <QTabWidget>
 #include <QUuid>
-#include <QTemporaryDir>
 #include <iostream>
 using namespace pgn;using namespace pgn::social;
 static int checks=0;
@@ -50,11 +49,6 @@ static void signerScope(const Bridge& bridge){
  auto other=bridge.identity;other.subject="0014"+QString(40,'0');require(!accessSigningError(wire,other,bridge.native.script,bridge.native.community).isEmpty(),"Another Social context cannot use access signer");
  require(!accessSigningError(wire,bridge.identity,bridge.native.script,QString(64,'0')).isEmpty(),"Another community cannot use access signer");
  auto body=QJsonDocument::fromJson(wire.mid(wire.indexOf('\n')+1)).object();body["created_ms"]=QDateTime::currentMSecsSinceEpoch()-180000;require(!accessSigningError(QByteArray("PGN/SOCIAL/ACCESS/1\n")+QJsonDocument(body).toJson(QJsonDocument::Compact),bridge.identity,bridge.native.script,bridge.native.community).isEmpty(),"Expired command is not re-signed");
- QTemporaryDir temp;require(temp.isValid(),"Private signer-plan fixtures");auto path=[&](QString n){return temp.path()+"/"+n;};for(const auto& n:{"ssh.exe","key"}){QFile f(path(n));require(f.open(QIODevice::WriteOnly),"Create inert profile fixture");f.write("fixture");}
- QJsonArray args{"C:/QA/host.exe","--network","--genesis",bridge.identity.genesis,"--wallet","qa-wallet","--cookie","C:/QA/node/testnet/.cookie","--rpc-port","58639","--miner",bridge.native.address};
- const QJsonObject profile{{"program",path("ssh.exe")},{"hardware_endpoint",QJsonObject{{"host","127.0.0.1"},{"user","qa"},{"key_file",path("key")},{"host_key_alias","pgn-qa"},{"port",22}}},{"network_arguments",args},{"miner_address",bridge.native.address}};
- const auto plan=ui::remoteAccessConsentPlan(QJsonDocument(profile).toJson(QJsonDocument::Compact),bridge.identity,bridge.native.community,bridge.native.script,wire);if(!plan.error.isEmpty())std::cerr<<plan.error.toStdString()<<std::endl;require(plan.error.isEmpty(),"Scoped access SSH plan");require(plan.arguments.contains("StrictHostKeyChecking=yes")&&plan.arguments.contains("HostKeyAlias=pgn-qa"),"Pinned SSH host verification");require(plan.input.contains("PGN/SOCIAL/ACCESS/1"),"Only access purpose in signer input");
- require(!ui::remoteAccessConsentPlan(QJsonDocument(profile).toJson(QJsonDocument::Compact),bridge.identity,QString(64,'0'),bridge.native.script,wire).error.isEmpty(),"Wrong community refused before process start");
 }
 static void delayedAccess(Bridge& bridge,const AccessSnapshot& initial){
  struct Queued{AccessReadRequest request;std::function<void(AccessSnapshot,QString)> reply;};QVector<Queued> queued;auto services=bridge.services();services.readAccess=[&](auto r,auto done){queued.append({r,done});};
@@ -66,7 +60,7 @@ static void delayedAccess(Bridge& bridge,const AccessSnapshot& initial){
 }
 #include "http_client_probe.h"
 int main(int argc,char** argv){QApplication app(argc,argv);try{
- if(argc==3&&QString::fromLocal8Bit(argv[1])=="--signer-powershell"){QFile out(QString::fromLocal8Bit(argv[2]));require(out.open(QIODevice::WriteOnly),"Signer source output");out.write(ui::nativeAccessSignerPowerShell());return 0;} require(argc==6,"QA args python driver config captures actor");Bridge bridge{QString::fromLocal8Bit(argv[1]),QString::fromLocal8Bit(argv[2]),QString::fromLocal8Bit(argv[3])};bridge.actor=argv[5];QFile config(bridge.config);require(config.open(QIODevice::ReadOnly),"Read QA config");auto cfg=QJsonDocument::fromJson(config.readAll()).object();bridge.identity={cfg["genesis"].toString(),cfg["actors"].toObject()[bridge.actor].toObject()["client"].toString()};auto native=cfg["actors"].toObject()[bridge.actor].toObject();bridge.native={native["script"].toString(),native["address"].toString(),cfg["community"].toString()};QString captures=argv[4];QDir().mkpath(captures);
+ require(argc==6,"QA args python driver config captures actor");Bridge bridge{QString::fromLocal8Bit(argv[1]),QString::fromLocal8Bit(argv[2]),QString::fromLocal8Bit(argv[3])};bridge.actor=argv[5];QFile config(bridge.config);require(config.open(QIODevice::ReadOnly),"Read QA config");auto cfg=QJsonDocument::fromJson(config.readAll()).object();bridge.identity={cfg["genesis"].toString(),cfg["actors"].toObject()[bridge.actor].toObject()["client"].toString()};auto native=cfg["actors"].toObject()[bridge.actor].toObject();bridge.native={native["script"].toString(),native["address"].toString(),cfg["community"].toString()};QString captures=argv[4];QDir().mkpath(captures);
  signerScope(bridge);httpClientProbe(bridge,cfg,captures);auto initial=bridge.read({bridge.identity,"global",{}, {}});delayedAccess(bridge,initial);ui::SocialAccessDialog dialog(bridge.identity,initial,bridge.services(),"global",{});dialog.show();app.processEvents();
  auto* roles=dialog.findChild<QListWidget*>("pgn-social-role-list");auto* members=dialog.findChild<QListWidget*>("pgn-social-member-list");auto* permissions=dialog.findChild<QListWidget*>("pgn-social-role-permissions");auto* name=dialog.findChild<QLineEdit*>("pgn-social-role-name");auto* position=dialog.findChild<QSpinBox*>();require(roles&&members&&permissions&&name&&position,"Real Roles dialog controls");
  if(bridge.actor=="guest"){

@@ -164,12 +164,6 @@ target_compile_features(pgn-social-display-opening-test PRIVATE cxx_std_20)
 target_link_libraries(pgn-social-display-opening-test PRIVATE pgn-social-view)
 add_test(NAME social-display-opening COMMAND pgn-social-display-opening-test "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/social_display_core23.json")
 set_tests_properties(social-display-opening PROPERTIES TIMEOUT 30 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
-add_executable(pgn-social-remote-name-signer-test tests/social_remote_name_signer_test.cpp)
-target_include_directories(pgn-social-remote-name-signer-test PRIVATE src)
-target_compile_features(pgn-social-remote-name-signer-test PRIVATE cxx_std_20)
-target_link_libraries(pgn-social-remote-name-signer-test PRIVATE Qt6::Core)
-add_test(NAME social-remote-name-signer COMMAND pgn-social-remote-name-signer-test)
-set_tests_properties(social-remote-name-signer PROPERTIES TIMEOUT 30)
 add_executable(pgn-social-name-confirmation-test tests/social_name_confirmation_test.cpp)
 target_include_directories(pgn-social-name-confirmation-test PRIVATE src)
 target_compile_features(pgn-social-name-confirmation-test PRIVATE cxx_std_20)
@@ -267,7 +261,6 @@ find_package(SQLite3 3.36 REQUIRED)
 if(NOT TARGET SQLite3::SQLite3 AND TARGET SQLite::SQLite3)
     add_library(SQLite3::SQLite3 ALIAS SQLite::SQLite3)
 endif()
-add_library(pgn-ssh-snapshot-transport src/mining/ssh_snapshot_transport.cpp)
 add_library(pgn-component-update-service src/update/component_update_service.cpp)
 target_include_directories(pgn-component-update-service PUBLIC src)
 target_compile_features(pgn-component-update-service PUBLIC cxx_std_20)
@@ -281,12 +274,6 @@ target_compile_features(pgn-mining-requested-marker-test PRIVATE cxx_std_20)
 target_link_libraries(pgn-mining-requested-marker-test PRIVATE Qt6::Widgets)
 add_test(NAME mining-requested-marker COMMAND pgn-mining-requested-marker-test)
 set_tests_properties(mining-requested-marker PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
-target_include_directories(pgn-ssh-snapshot-transport PUBLIC src)
-target_compile_features(pgn-ssh-snapshot-transport PUBLIC cxx_std_20)
-target_link_libraries(pgn-ssh-snapshot-transport PUBLIC Qt6::Core)
-add_executable(pgn-ssh-snapshot-transport-test tests/ssh_snapshot_transport_test.cpp)
-target_link_libraries(pgn-ssh-snapshot-transport-test PRIVATE pgn-ssh-snapshot-transport)
-add_test(NAME ssh-snapshot-transport COMMAND pgn-ssh-snapshot-transport-test)
 add_executable(pgn-native-observer-bridge-test tests/native_observer_bridge_test.cpp src/mining/native_bridge.cpp src/mining/raw_metrics.cpp src/booking/decimal_range.cpp)
 target_include_directories(pgn-native-observer-bridge-test PRIVATE src src/ui/render)
 target_compile_features(pgn-native-observer-bridge-test PRIVATE cxx_std_20)
@@ -514,18 +501,13 @@ add_executable(pgn-completion-advance-gate-test tests/completion_advance_gate_te
 target_link_libraries(pgn-completion-advance-gate-test PRIVATE pgn-completion-advance-gate)
 add_test(NAME completion-advance-gate COMMAND pgn-completion-advance-gate-test)
 if(WIN32)
-    add_library(pgn-native-observation-session src/mining/native_observation_session.cpp)
+    add_library(pgn-native-observation-session src/mining/native_observation_session.cpp src/mining/native_observation_frame.cpp)
     target_include_directories(pgn-native-observation-session PUBLIC src)
     target_compile_features(pgn-native-observation-session PUBLIC cxx_std_20)
     target_link_libraries(pgn-native-observation-session PUBLIC pgn-source-session pgn-completion-advance-gate)
     add_executable(pgn-native-observation-session-test tests/native_observation_session_test.cpp)
-    target_link_libraries(pgn-native-observation-session-test PRIVATE pgn-native-observation-session pgn-ssh-snapshot-transport SQLite3::SQLite3)
+    target_link_libraries(pgn-native-observation-session-test PRIVATE pgn-native-observation-session SQLite3::SQLite3)
     add_test(NAME native-observation-session COMMAND pgn-native-observation-session-test)
-    add_executable(pgn-observe-native-source src/diagnostics/observe_native_source.cpp)
-    target_link_libraries(pgn-observe-native-source PRIVATE pgn-native-observation-session pgn-ssh-snapshot-transport)
-    add_executable(pgn-observe-native-source-test tests/observe_native_source_test.cpp)
-    target_link_libraries(pgn-observe-native-source-test PRIVATE Qt6::Core SQLite3::SQLite3)
-    add_test(NAME observe-native-source COMMAND pgn-observe-native-source-test $<TARGET_FILE:pgn-observe-native-source>)
 endif()
 add_executable(pgn-exact-selection-test tests/exact_selection_test.cpp)
 target_link_libraries(pgn-exact-selection-test PRIVATE pgn-booking)
@@ -695,7 +677,7 @@ if(WIN32)
  target_link_libraries(pgn-wallet-view PRIVATE ole32 shlwapi)
 endif()
 target_include_directories(pgn-wallet-view PUBLIC src)
-target_link_libraries(pgn-wallet-view PUBLIC pgn-wallet-pages pgn-wallet-runtime pgn-catalog-projection Qt6::Gui Qt6::Widgets SQLite3::SQLite3 PRIVATE pgn-booking pgn-ssh-snapshot-transport pgn-component-update-service pgn-diagnostics)
+target_link_libraries(pgn-wallet-view PUBLIC pgn-wallet-pages pgn-wallet-runtime pgn-catalog-projection Qt6::Gui Qt6::Widgets SQLite3::SQLite3 PRIVATE pgn-booking pgn-component-update-service pgn-diagnostics)
 add_executable(pgn-wallet-view-test tests/wallet_view_test.cpp)
 target_link_libraries(pgn-wallet-view-test PRIVATE pgn-wallet-view)
 # Draws every Wallet page offscreen with sample data (review images); built on demand.
@@ -911,11 +893,6 @@ foreach(pgn_task82_test IN ITEMS horizon_home horizon_migration horizon_child_jo
   add_test(NAME ${pgn_task82_name} COMMAND pgn-${pgn_task82_name}-test)
   set_tests_properties(${pgn_task82_name} PROPERTIES TIMEOUT 120)
 endforeach()
-add_executable(pgn-paired-report-retry-test tests/paired_report_retry_test.cpp)
-target_include_directories(pgn-paired-report-retry-test PRIVATE src)
-target_link_libraries(pgn-paired-report-retry-test PRIVATE Qt6::Core)
-target_compile_features(pgn-paired-report-retry-test PRIVATE cxx_std_20)
-add_test(NAME paired-report-retry COMMAND pgn-paired-report-retry-test)
 add_executable(pgn-component-status-strip-test tests/component_status_strip_test.cpp)
 target_include_directories(pgn-component-status-strip-test PRIVATE src)
 target_link_libraries(pgn-component-status-strip-test PRIVATE pgn-wallet-view)
@@ -1120,9 +1097,8 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
  endif()
 endif()
 target_include_directories(PGN-Horizon PRIVATE "${PGN_RENDER_SOURCE}")
-target_link_libraries(PGN-Horizon PRIVATE pgn-diagnostics pgn-mining-ui pgn-wallet-view pgn-application-mining-close pgn-application-mining-start)
+target_link_libraries(PGN-Horizon PRIVATE pgn-diagnostics pgn-mining-ui pgn-wallet-view)
 target_link_libraries(PGN-Horizon PRIVATE pgn-social-view)
-target_link_libraries(PGN-Horizon PRIVATE pgn-source-proof-runtime)
 add_library(pgn-record-submissions src/science/record_submissions.cpp src/science/record_reference_refresh.cpp src/ui/record_submission_view.cpp)
 target_include_directories(pgn-record-submissions PUBLIC src)
 target_compile_features(pgn-record-submissions PUBLIC cxx_std_20)
@@ -1164,7 +1140,7 @@ target_link_libraries(pgn-mining-results-layout-test PRIVATE pgn-mining-results)
 add_test(NAME mining-results-layout COMMAND pgn-mining-results-layout-test)
 set_tests_properties(mining-results-layout PROPERTIES TIMEOUT 30 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 if(WIN32)
-    target_link_libraries(PGN-Horizon PRIVATE pgn-native-application-runtime shell32)
+    target_link_libraries(PGN-Horizon PRIVATE shell32)
 endif()
 if(WIN32)
     enable_language(RC)
@@ -1220,9 +1196,6 @@ add_executable(pgn-device-controller-isolation-test tests/device_controller_isol
 target_include_directories(pgn-device-controller-isolation-test PRIVATE "${PGN_RENDER_SOURCE}")
 target_link_libraries(pgn-device-controller-isolation-test PRIVATE pgn-mining-ui)
 add_test(NAME device-controller-isolation COMMAND pgn-device-controller-isolation-test)
-add_executable(pgn-test-device-control-integration EXCLUDE_FROM_ALL tests/native_test_device_control_integration.cpp src/mining/native_bridge.cpp src/mining/relay_runtime.cpp)
-target_include_directories(pgn-test-device-control-integration PRIVATE "${PGN_RENDER_SOURCE}")
-target_link_libraries(pgn-test-device-control-integration PRIVATE pgn-mining-ui)
 add_executable(pgn-relay-failure-test tests/relay_failure_test.cpp src/mining/native_bridge.cpp)
 target_include_directories(pgn-relay-failure-test PRIVATE "${PGN_RENDER_SOURCE}")
 target_link_libraries(pgn-relay-failure-test PRIVATE pgn-mining-ui)
@@ -1406,25 +1379,6 @@ add_executable(pgn-native-search-manifest-store-test tests/native_search_manifes
 target_link_libraries(pgn-native-search-manifest-store-test PRIVATE pgn-booking SQLite3::SQLite3)
 add_test(NAME native-search-manifest-store COMMAND pgn-native-search-manifest-store-test)
 
-# P04 native command construction/strict response decoding only. No transport
-# activation, QProcess, SSH, Node, GUI or hardware action in this target.
-add_library(pgn-native-control-command src/mining/native_control_command.cpp src/mining/native_finite_device.cpp)
-target_include_directories(pgn-native-control-command PUBLIC src)
-target_compile_features(pgn-native-control-command PUBLIC cxx_std_20)
-target_link_libraries(pgn-native-control-command PUBLIC pgn-ssh-snapshot-transport pgn-booking Qt6::Core PRIVATE pgn-run-source-profile)
-add_executable(pgn-native-control-command-test tests/native_control_command_test.cpp)
-target_link_libraries(pgn-native-control-command-test PRIVATE pgn-native-control-command SQLite3::SQLite3)
-add_test(NAME native-control-command COMMAND pgn-native-control-command-test)
-
-# Single-use local SSH client lifecycle only; fake-child test, no real SSH.
-add_library(pgn-native-control-transport src/mining/native_control_transport.cpp)
-target_include_directories(pgn-native-control-transport PUBLIC src)
-target_compile_features(pgn-native-control-transport PUBLIC cxx_std_20)
-target_link_libraries(pgn-native-control-transport PUBLIC pgn-native-control-command Qt6::Core)
-add_executable(pgn-native-control-transport-test tests/native_control_transport_test.cpp)
-target_link_libraries(pgn-native-control-transport-test PRIVATE pgn-native-control-transport)
-add_test(NAME native-control-transport COMMAND pgn-native-control-transport-test)
-
 # Unified application channel only: no relay child, hardware or frontend.
 add_executable(pgn-native-runtime-port-test tests/native_bridge_runtime_port_test.cpp src/mining/native_bridge.cpp)
 target_include_directories(pgn-native-runtime-port-test PRIVATE "${PGN_RENDER_SOURCE}")
@@ -1434,15 +1388,9 @@ add_test(NAME native-runtime-port COMMAND pgn-native-runtime-port-test)
 # Read-only view of already conserved source epochs; own Win32 files/SQLite only.
 if(WIN32)
     add_executable(pgn-source-conservation-view-test tests/source_conservation_view_test.cpp)
-    target_link_libraries(pgn-source-conservation-view-test PRIVATE pgn-native-observation-session pgn-ssh-snapshot-transport SQLite3::SQLite3)
+    target_link_libraries(pgn-source-conservation-view-test PRIVATE pgn-native-observation-session SQLite3::SQLite3)
     add_test(NAME source-conservation-view COMMAND pgn-source-conservation-view-test)
 endif()
-
-# Existing bounded3060 controller: pure typed command/observation compatibility.
-# No deployment, SSH invocation, new task/profile or physical completion claim.
-add_executable(pgn-native-finite-device-command-test tests/native_finite_device_command_test.cpp)
-target_link_libraries(pgn-native-finite-device-command-test PRIVATE pgn-native-control-command)
-add_test(NAME native-finite-device-command COMMAND pgn-native-finite-device-command-test)
 
 # Logical raw resume-lineage proof producer. Closed own-file/SQLite fixtures;
 # no transport activation, GPU, Node, UI or source/process control.
@@ -1460,67 +1408,14 @@ endif()
 # Read-only SAME-SQLite initial receipt/admission consistency. Closed fixtures;
 # production command encoding only, never a transport or worker activation.
 add_executable(pgn-initial-start-admission-reader-test tests/initial_start_admission_reader_test.cpp)
-target_link_libraries(pgn-initial-start-admission-reader-test PRIVATE pgn-booking pgn-native-control-command SQLite3::SQLite3)
+target_link_libraries(pgn-initial-start-admission-reader-test PRIVATE pgn-booking SQLite3::SQLite3)
 add_test(NAME initial-start-admission-reader COMMAND pgn-initial-start-admission-reader-test)
 
 # Prepared checkpoint-resume admission is not the immutable epoch reader:
 # validate current local/dispatch/physical state without re-preparing anything.
 add_executable(pgn-prepared-checkpoint-resume-reader-test tests/prepared_checkpoint_resume_reader_test.cpp)
-target_link_libraries(pgn-prepared-checkpoint-resume-reader-test PRIVATE pgn-booking pgn-native-control-command SQLite3::SQLite3)
+target_link_libraries(pgn-prepared-checkpoint-resume-reader-test PRIVATE pgn-booking SQLite3::SQLite3)
 add_test(NAME prepared-checkpoint-resume-reader COMMAND pgn-prepared-checkpoint-resume-reader-test)
-
-# SAME SQLite -> one-use inventory -> one native command, closed SELF client.
-add_library(pgn-native-prepared-control src/mining/native_prepared_control.cpp)
-target_include_directories(pgn-native-prepared-control PUBLIC src)
-target_compile_features(pgn-native-prepared-control PUBLIC cxx_std_20)
-target_link_libraries(pgn-native-prepared-control PUBLIC pgn-native-application-writer pgn-native-control-transport pgn-booking)
-add_executable(pgn-native-prepared-control-test tests/native_prepared_control_test.cpp)
-target_link_libraries(pgn-native-prepared-control-test PRIVATE pgn-native-prepared-control SQLite3::SQLite3)
-add_test(NAME native-prepared-control COMMAND pgn-native-prepared-control-test)
-
-# In-process SOURCE worker + readonly inventory clients; no observer product.
-if(WIN32)
-    add_library(pgn-native-source-runtime src/mining/native_source_runtime.cpp)
-    target_include_directories(pgn-native-source-runtime PUBLIC src)
-    target_compile_features(pgn-native-source-runtime PUBLIC cxx_std_20)
-    target_link_libraries(pgn-native-source-runtime PUBLIC pgn-native-observation-session pgn-ssh-snapshot-transport pgn-held-win32-lineage-sources)
-    add_executable(pgn-native-source-runtime-test tests/native_source_runtime_test.cpp)
-    target_link_libraries(pgn-native-source-runtime-test PRIVATE pgn-native-source-runtime pgn-booking SQLite3::SQLite3)
-    add_test(NAME native-source-runtime COMMAND pgn-native-source-runtime-test)
-endif()
-
-# One in-process admission writer/barrier; no subprocess or hardware fixtures.
-add_library(pgn-native-application-writer src/mining/native_application_writer.cpp)
-target_include_directories(pgn-native-application-writer PUBLIC src)
-target_compile_features(pgn-native-application-writer PUBLIC cxx_std_20)
-target_link_libraries(pgn-native-application-writer PUBLIC Qt6::Core)
-add_executable(pgn-native-application-writer-test tests/native_application_writer_test.cpp)
-target_link_libraries(pgn-native-application-writer-test PRIVATE pgn-native-application-writer)
-add_test(NAME native-application-writer COMMAND pgn-native-application-writer-test)
-
-# Start/close acquisition composed inside the ONE application and writer.
-if(WIN32)
-    add_library(pgn-native-application-inventory src/mining/native_application_inventory.cpp)
-    target_include_directories(pgn-native-application-inventory PUBLIC src)
-    target_compile_features(pgn-native-application-inventory PUBLIC cxx_std_20)
-    target_link_libraries(pgn-native-application-inventory PUBLIC pgn-native-application-writer pgn-native-source-runtime pgn-native-control-transport)
-    add_executable(pgn-native-application-inventory-test tests/native_application_inventory_test.cpp src/mining/native_bridge.cpp)
-    target_include_directories(pgn-native-application-inventory-test PRIVATE src/ui/render)
-    target_link_libraries(pgn-native-application-inventory-test PRIVATE pgn-native-application-inventory pgn-mining-model SQLite3::SQLite3)
-    add_test(NAME native-application-inventory COMMAND pgn-native-application-inventory-test)
-    add_test(NAME native-inactive-driverless-close COMMAND pgn-native-application-inventory-test --driverless-close)
-endif()
-
-# Explicit application card controls share the same writer and SQLite as
-# prepared admission; tests spawn only the test's own fake observation client.
-add_library(pgn-native-application-control src/mining/native_application_control.cpp)
-target_include_directories(pgn-native-application-control PUBLIC src)
-target_compile_features(pgn-native-application-control PUBLIC cxx_std_20)
-target_link_libraries(pgn-native-application-control PUBLIC pgn-native-prepared-control)
-add_executable(pgn-native-application-control-test tests/native_application_control_test.cpp src/mining/native_bridge.cpp)
-target_include_directories(pgn-native-application-control-test PRIVATE src/ui/render)
-target_link_libraries(pgn-native-application-control-test PRIVATE pgn-native-application-control pgn-mining-model)
-add_test(NAME native-application-control COMMAND pgn-native-application-control-test)
 
 # Held Win32 source readers: same-owner freeze, no new service/transport.
 if(WIN32)
@@ -1547,43 +1442,10 @@ add_executable(pgn-engine-module-registry-test tests/engine_module_registry_nati
 target_link_libraries(pgn-engine-module-registry-test PRIVATE pgn-engine-module-registry SQLite3::SQLite3)
 add_test(NAME engine-module-registry-native COMMAND pgn-engine-module-registry-test)
 
-# Strict recovered DIRECT endpoint + explicit paths; never launches/creates DB.
-add_library(pgn-native-runtime-configuration src/mining/native_runtime_configuration.cpp)
-target_include_directories(pgn-native-runtime-configuration PUBLIC src)
-target_compile_features(pgn-native-runtime-configuration PUBLIC cxx_std_20)
-target_link_libraries(pgn-native-runtime-configuration PUBLIC pgn-ssh-snapshot-transport Qt6::Core)
-target_link_libraries(pgn-ssh-snapshot-transport-test PRIVATE pgn-native-runtime-configuration)
-add_executable(pgn-native-runtime-configuration-test tests/native_runtime_configuration_test.cpp)
-target_link_libraries(pgn-native-runtime-configuration-test PRIVATE pgn-native-runtime-configuration)
-add_test(NAME native-runtime-configuration COMMAND pgn-native-runtime-configuration-test)
-
-# Same SQLite continuation admission + ONE writer. CLOSED SELF transport test.
-add_library(pgn-native-queued-boundary-control src/mining/native_queued_boundary_control.cpp)
-target_include_directories(pgn-native-queued-boundary-control PUBLIC src)
-target_compile_features(pgn-native-queued-boundary-control PUBLIC cxx_std_20)
-target_link_libraries(pgn-native-queued-boundary-control PUBLIC pgn-native-application-writer pgn-native-control-transport pgn-booking pgn-completion-advance-gate)
-add_executable(pgn-native-queued-boundary-control-test tests/native_queued_boundary_control_test.cpp)
-target_link_libraries(pgn-native-queued-boundary-control-test PRIVATE pgn-native-queued-boundary-control SQLite3::SQLite3)
-add_test(NAME native-queued-boundary-control COMMAND pgn-native-queued-boundary-control-test)
-
 # Explicit existing-reservation arm, private SQLite only; never launches work.
 add_executable(pgn-arm-queued-intent-test tests/arm_queued_intent_test.cpp)
 target_link_libraries(pgn-arm-queued-intent-test PRIVATE pgn-booking SQLite3::SQLite3)
 add_test(NAME arm-queued-intent COMMAND pgn-arm-queued-intent-test)
-
-# Concrete in-process composition; deliberately not installed/cut over by tests.
-if(WIN32)
-    add_library(pgn-native-application-runtime src/mining/native_application_runtime.cpp)
-    target_include_directories(pgn-native-application-runtime PUBLIC src PRIVATE src/ui/render)
-    target_compile_features(pgn-native-application-runtime PUBLIC cxx_std_20)
-    target_link_libraries(pgn-native-application-runtime PUBLIC pgn-native-application-inventory pgn-native-application-control pgn-native-queued-boundary-control pgn-engine-module-registry pgn-native-runtime-configuration)
-    add_executable(pgn-native-application-runtime-test tests/native_application_runtime_test.cpp src/mining/native_bridge.cpp)
-    target_include_directories(pgn-native-application-runtime-test PRIVATE src/ui/render)
-    target_link_libraries(pgn-native-application-runtime-test PRIVATE pgn-native-application-runtime pgn-mining-model SQLite3::SQLite3)
-    add_test(NAME native-application-runtime COMMAND pgn-native-application-runtime-test)
-    add_test(NAME native-application-driver-recovery COMMAND pgn-native-application-runtime-test --driver-recovery)
-    set_tests_properties(native-application-driver-recovery PROPERTIES TIMEOUT 90)
-endif()
 
 # Explicit offline legacy enrollment; never selected by Runtime automatically.
 if(WIN32)
@@ -1592,16 +1454,6 @@ if(WIN32)
     add_executable(pgn-legacy-source-enrollment-test tests/legacy_source_enrollment_test.cpp)
     target_link_libraries(pgn-legacy-source-enrollment-test PRIVATE pgn-native-observation-session SQLite3::SQLite3)
     add_test(NAME legacy-source-enrollment COMMAND pgn-legacy-source-enrollment-test $<TARGET_FILE:pgn-enroll-legacy-source>)
-endif()
-
-# Finite SOURCE-only audit, never the application allocator/control runtime.
-if(WIN32)
-    add_executable(pgn-native-source-probe tools/native-source-probe.cpp)
-    target_link_libraries(pgn-native-source-probe PRIVATE pgn-native-source-runtime pgn-native-runtime-configuration)
-    add_executable(pgn-native-source-probe-test tests/native_source_probe_test.cpp)
-    target_link_libraries(pgn-native-source-probe-test PRIVATE Qt6::Core SQLite3::SQLite3)
-    add_dependencies(pgn-native-source-probe-test pgn-native-source-probe)
-    add_test(NAME native-source-probe COMMAND pgn-native-source-probe-test)
 endif()
 
 # Run-attached source-profile metadata only; no hashing, launch or attestation.
@@ -1622,17 +1474,6 @@ add_test(NAME raw-counter-coalescing COMMAND pgn-raw-counter-coalescing-test ${C
 
 # Stable application filename; experiment identities belong in receipts.
 set_target_properties(PGN-Horizon PROPERTIES OUTPUT_NAME "${PGN_UI_OUTPUT_NAME}")
-add_library(pgn-native-hardware-monitor src/mining/native_hardware_monitor.cpp)
-target_include_directories(pgn-native-hardware-monitor PUBLIC src PRIVATE "${PGN_RENDER_SOURCE}")
-target_compile_features(pgn-native-hardware-monitor PUBLIC cxx_std_20)
-target_link_libraries(pgn-native-hardware-monitor PUBLIC Qt6::Core pgn-ssh-snapshot-transport)
-target_link_libraries(PGN-Horizon PRIVATE pgn-native-hardware-monitor)
-add_executable(pgn-native-hardware-monitor-test tests/native_hardware_monitor_test.cpp src/mining/native_bridge.cpp src/mining/raw_metrics.cpp src/booking/decimal_range.cpp)
-target_include_directories(pgn-native-hardware-monitor-test PRIVATE src "${PGN_RENDER_SOURCE}")
-target_compile_features(pgn-native-hardware-monitor-test PRIVATE cxx_std_20)
-target_link_libraries(pgn-native-hardware-monitor-test PRIVATE Qt6::Core pgn-native-hardware-monitor)
-add_test(NAME native-hardware-monitor COMMAND pgn-native-hardware-monitor-test)
-
 add_library(pgn-prime-gap-engine-contract src/mining/prime_gap_engine.cpp)
 target_include_directories(pgn-prime-gap-engine-contract PUBLIC src)
 target_compile_features(pgn-prime-gap-engine-contract PUBLIC cxx_std_20)
@@ -1645,9 +1486,6 @@ target_link_libraries(pgn-source-stop-checkpoint-packet PUBLIC pgn-prime-gap-eng
 add_executable(pgn-prime-gap-engine-binding-test tests/prime_gap_engine_binding_test.cpp)
 target_link_libraries(pgn-prime-gap-engine-binding-test PRIVATE pgn-run-source-profile pgn-source-stop-checkpoint-packet)
 
-add_executable(pgn-prime-gap-capacity-test tests/prime_gap_capacity_test.cpp)
-target_link_libraries(pgn-prime-gap-capacity-test PRIVATE pgn-native-control-command)
-
 target_sources(pgn-prime-gap-engine-contract PRIVATE src/mining/prime_gap_source_stream.cpp)
 add_executable(pgn-prime-gap-source-stream-test tests/prime_gap_source_stream_test.cpp)
 target_link_libraries(pgn-prime-gap-source-stream-test PRIVATE pgn-prime-gap-engine-contract)
@@ -1658,12 +1496,6 @@ target_link_libraries(pgn-prime-gap-booking-checkpoint-test PRIVATE pgn-prime-ga
 target_link_libraries(pgn-application-mining-close PUBLIC pgn-run-source-profile)
 target_link_libraries(pgn-application-mining-start PUBLIC pgn-run-source-profile)
 
-add_executable(pgn-explicit-runtime-root-test tests/explicit_runtime_root_test.cpp)
-target_link_libraries(pgn-explicit-runtime-root-test PRIVATE pgn-native-runtime-configuration pgn-native-control-command)
-
-add_executable(pgn-native-engine-readonly-probe EXCLUDE_FROM_ALL tests/native_engine_readonly_probe.cpp)
-target_link_libraries(pgn-native-engine-readonly-probe PRIVATE pgn-native-runtime-configuration pgn-native-control-transport)
-
 add_executable(pgn-native-engine-bridge-test tests/native_engine_bridge_test.cpp src/mining/native_bridge.cpp src/mining/raw_metrics.cpp src/booking/decimal_range.cpp)
 target_include_directories(pgn-native-engine-bridge-test PRIVATE src "${PGN_RENDER_SOURCE}")
 target_compile_features(pgn-native-engine-bridge-test PRIVATE cxx_std_20)
@@ -1671,12 +1503,6 @@ target_link_libraries(pgn-native-engine-bridge-test PRIVATE Qt6::Core)
 
 add_executable(pgn-local-validation-registry-test tests/local_validation_registry_test.cpp)
 target_link_libraries(pgn-local-validation-registry-test PRIVATE pgn-booking)
-
-add_executable(pgn-native-engine-application-qa EXCLUDE_FROM_ALL tests/native_engine_application_qa.cpp src/mining/native_bridge.cpp)
-target_include_directories(pgn-native-engine-application-qa PRIVATE "${PGN_RENDER_SOURCE}")
-target_link_libraries(pgn-native-engine-application-qa PRIVATE pgn-native-application-runtime pgn-application-mining-start pgn-application-mining-close Qt6::Widgets)
-
-target_sources(pgn-native-engine-application-qa PRIVATE src/mining/raw_metrics.cpp)
 
 # Horizon owns the optimized native sources and computation-only service.
 # Host packaging is explicit; configuring the GUI does not install build tools.
@@ -1703,9 +1529,25 @@ add_test(NAME component-release-notes-dialog COMMAND pgn-component-release-notes
 set_tests_properties(component-catalog PROPERTIES TIMEOUT 15 LABELS "components;synthetic")
 
 find_package(Python3 QUIET COMPONENTS Interpreter)
+add_executable(pgn-local-worker-profile-test tests/horizon_local_worker_profile_test.cpp)
+target_include_directories(pgn-local-worker-profile-test PRIVATE src)
+target_compile_features(pgn-local-worker-profile-test PRIVATE cxx_std_20)
+target_link_libraries(pgn-local-worker-profile-test PRIVATE Qt6::Core)
+add_test(NAME local-worker-profile COMMAND pgn-local-worker-profile-test)
+if(Python3_Interpreter_FOUND)
+    set(pgn_transport_check "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_no_direct_transport.py")
+    add_test(NAME no-direct-transport-fixtures COMMAND "${Python3_EXECUTABLE}" -B -I -X utf8 "${pgn_transport_check}" --self-test)
+    add_test(NAME no-direct-transport COMMAND "${Python3_EXECUTABLE}" -B -I -X utf8 "${pgn_transport_check}"
+        --horizon "$<TARGET_FILE:PGN-Horizon>" --source-root "${CMAKE_CURRENT_SOURCE_DIR}")
+    set(PGN_ENGINE_RUNTIME_TEST_PATH "" CACHE PATH "Staged EngineRuntime directory or package for the direct transport regression")
+    if(PGN_ENGINE_RUNTIME_TEST_PATH)
+        add_test(NAME no-direct-transport-engine COMMAND "${Python3_EXECUTABLE}" -B -I -X utf8 "${pgn_transport_check}"
+            --engine-runtime "${PGN_ENGINE_RUNTIME_TEST_PATH}")
+    endif()
+endif()
 if(Python3_Interpreter_FOUND)
     # Normal-cycle CPU resources: deterministic synthetic tests need no private
-    # fixtures, installed worker, GPU, SSH, wallet, peers or network enrollment.
+    # fixtures, installed worker, GPU, wallet, peers or network enrollment.
     add_executable(pgn-mining-update-abort-resume-test tests/mining_update_abort_resume_test.cpp)
     target_include_directories(pgn-mining-update-abort-resume-test PRIVATE src)
     target_compile_features(pgn-mining-update-abort-resume-test PRIVATE cxx_std_20)
@@ -1738,6 +1580,8 @@ if(Python3_Interpreter_FOUND)
     add_custom_target(pgn-build-engine-host
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/build_horizon_engine_host.py"
             --output "${CMAKE_CURRENT_BINARY_DIR}/engine-host"
+        COMMAND "${Python3_EXECUTABLE}" -B -I -X utf8 "${pgn_transport_check}"
+            --engine-runtime "${CMAKE_CURRENT_BINARY_DIR}/engine-host/dist/horizon-engine-host"
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
         COMMENT "Building the Horizon computation-only engine service")
 endif()
@@ -1971,7 +1815,9 @@ target_link_libraries(pgn-vanity-runtime-responsiveness-test PRIVATE pgn-wallet-
 add_test(NAME vanity-runtime-responsiveness COMMAND pgn-vanity-runtime-responsiveness-test)
 set_tests_properties(vanity-runtime-responsiveness PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 180)
 add_executable(pgn-vanity-runtime-test tests/vanity_runtime_test.cpp)
-target_link_libraries(pgn-vanity-runtime-test PRIVATE pgn-ssh-snapshot-transport)
+target_include_directories(pgn-vanity-runtime-test PRIVATE src)
+target_compile_features(pgn-vanity-runtime-test PRIVATE cxx_std_20)
+target_link_libraries(pgn-vanity-runtime-test PRIVATE Qt6::Core)
 add_test(NAME vanity-runtime COMMAND pgn-vanity-runtime-test)
 
 add_executable(pgn-confirmed-snapshot-anchor-test tests/confirmed_snapshot_anchor_test.cpp)
@@ -2286,13 +2132,6 @@ target_include_directories(pgn-network-controller-recovery-test PRIVATE src)
 target_compile_features(pgn-network-controller-recovery-test PRIVATE cxx_std_20)
 target_link_libraries(pgn-network-controller-recovery-test PRIVATE Qt6::Core)
 add_test(NAME network-controller-recovery COMMAND pgn-network-controller-recovery-test)
-
-add_executable(pgn-paired-horizon-worker-recovery-test tests/paired_horizon_worker_recovery_test.cpp)
-target_include_directories(pgn-paired-horizon-worker-recovery-test PRIVATE src)
-target_compile_features(pgn-paired-horizon-worker-recovery-test PRIVATE cxx_std_20)
-target_link_libraries(pgn-paired-horizon-worker-recovery-test PRIVATE Qt6::Widgets)
-add_test(NAME paired-horizon-worker-recovery COMMAND pgn-paired-horizon-worker-recovery-test)
-set_tests_properties(paired-horizon-worker-recovery PROPERTIES TIMEOUT 20 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
 add_executable(pgn-light-worker-restart-test tests/light_worker_restart_test.cpp)
 target_include_directories(pgn-light-worker-restart-test PRIVATE src)
@@ -2632,11 +2471,6 @@ target_include_directories(pgn-remembered-work-page-test PRIVATE src)
 target_compile_features(pgn-remembered-work-page-test PRIVATE cxx_std_20)
 target_link_libraries(pgn-remembered-work-page-test PRIVATE Qt6::Core)
 add_test(NAME remembered-work-page COMMAND pgn-remembered-work-page-test)
-add_executable(pgn-c3-executor-test tests/c3_executor_test.cpp)
-target_include_directories(pgn-c3-executor-test PRIVATE src)
-target_compile_features(pgn-c3-executor-test PRIVATE cxx_std_20)
-target_link_libraries(pgn-c3-executor-test PRIVATE Qt6::Core)
-add_test(NAME c3-executor COMMAND pgn-c3-executor-test)
 add_executable(pgn-light-gateway-configuration-test tests/light_gateway_configuration_test.cpp)
 target_include_directories(pgn-light-gateway-configuration-test PRIVATE src)
 target_compile_features(pgn-light-gateway-configuration-test PRIVATE cxx_std_20)

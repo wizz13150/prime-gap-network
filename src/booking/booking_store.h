@@ -126,7 +126,7 @@ public:
     // A missing legacy origin cannot be adopted after its run was retired.
     QString saveSourceRunManifest(const QString& device,const QJsonObject& actualManifest);
     SourceRunManifestRead savedSourceRunManifest(const QString& device,const QString& run) const;
-    // Explicit INITIAL_START only, no worker/SSH call. Same SQLite atomic
+    // Explicit INITIAL_START only, no worker call. Same SQLite atomic
     // mode+booking+PREPARED+command receipt. Replay/pending returns reconciliation,
     // NEVER a new launch token. Interrupted is ResumeRequired, not a new run.
     InitialStartResult prepareInitialStart(const QString& requestUUID,const QString& device,

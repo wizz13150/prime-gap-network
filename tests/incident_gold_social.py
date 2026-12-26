@@ -19,10 +19,10 @@ def readings():
 
     source = CPP.replace("/* DETECT */", between("const auto protectedWalletSeen=",
                                                    "const auto presentWalletIdentity="))
-    source = source.replace("/* SELECT */", between("const auto pairedNameWallet=", "\n };") + "\n };")
+    source = source.replace("/* SELECT */", between("const auto protectedNameWallet=", "\n };") + "\n };")
     source = source.replace("/* RETRY */", between("const auto askIdentity=[toolsButton,protectedWallet,",
                                                   "QObject::connect(identityRetry,"))
-    source = source.replace("/* SIGN */", between("const auto sign=[inspectWallet,current,owner,root,identity,",
+    source = source.replace("/* SIGN */", between("const auto sign=[inspectWallet,current,identity,side,script,source,done,protectedNameWallet,activity]",
                                                  "if(profileSlot.isEmpty()){sign(identity.subject)"))
     headers = [native.ROOT / "src/social" / n for n in ("social_chain_cards.h", "social_data.h", "social_timeline.h")]
     return probe("incident_social", source, headers)
@@ -40,20 +40,11 @@ CPP = r"""
 #include "social/social_link_flow.h"
 
 bool available=false;
-int remote=0;
-namespace pgn::app {
-QString mutableDataRoot(const QString& path){return path;}
-}
 namespace pgn::ui {
 using WalletAccountRequest=std::function<void(QString,QJsonArray,std::function<void(QJsonValue,QString)>)>;
 void signWalletDisplayLink(bool,QString,QString,social::NameLinkSide,QString,QByteArray,
                            std::function<void(QString,QString)> done){
     done({},"PGN_NATIVE_CONSENT_OTHER_WALLET"); // local mining profile differs from the Core wallet
-}
-void requestRemoteNameConsent(QObject*,QString,social::Identity,social::NameLinkSide,QString,QByteArray,
-                              std::function<bool()>,std::function<void(QString,QString)> done){
-    ++remote;
-    done({},"offline");
 }
 }
 
@@ -62,24 +53,21 @@ struct QFileInfo {
     explicit QFileInfo(QString){}
     bool isFile() const { return available; }
 };
-enum class Wallet { Normal, Missing, Unavailable, Changed, Paired, AfterRetry };
+enum class Wallet { Normal, Missing, Unavailable, Changed, AfterRetry };
 void exercise(const char* label, bool presentAtStart, bool activity, Wallet scenario=Wallet::Normal) {
     available=presentAtStart;
-    remote=0;
     int signedHere=0;
     const bool goldOnlyTestnet=true, inspectWallet=true;
-    const std::optional<int> pairedWallet=scenario==Wallet::Paired ? std::optional<int>(1) : std::nullopt;
-    const QString lightState="memory", root="memory";
+    const QString lightState="memory";
     const QString script="native-mining-fixture";
     const QByteArray source="same-certificate";
     const pgn::social::Identity identity{QString(64,'a'),"social-fixture"};
     const auto side=pgn::social::NameLinkSide::Native;
     QObject object;
     auto* toolsButton=&object;
-    QPointer<QObject> owner(&object);
     /* DETECT */
     pgn::ui::WalletAccountRequest protectedWallet=[&](QString method, QJsonArray args, auto done){
-        if(!available&&!pairedWallet){done({},"identity not ready");return;}
+        if(!available){done({},"identity not ready");return;}
         if(method=="miningIdentity"){done(script,{});return;}
         if(method!=(activity?"signProfileBinding":"signPublicName") || args.at(0).toString()!=script
                 ||args.at(2).toString().toUtf8()!=source) throw std::logic_error("wrong identity or operation");
@@ -104,13 +92,13 @@ void exercise(const char* label, bool presentAtStart, bool activity, Wallet scen
     auto done=[&](QString reply, QString err){complete=reply=="test-only"&&err.isEmpty();};
     auto current=[](){return true;};
     /* SIGN */
-    available=scenario!=Wallet::Missing&&scenario!=Wallet::Paired&&scenario!=Wallet::AfterRetry;
+    available=scenario!=Wallet::Missing&&scenario!=Wallet::AfterRetry;
     askIdentity();
     const bool readyAfter=toolsButton->property("pgn_public_audit_address").toString()==script;
     if(scenario==Wallet::Unavailable)available=false;
     if(scenario==Wallet::AfterRetry)available=true;
     sign(identity.subject);
-    std::cout <<label<<" "<<readyBefore<<" "<<readyAfter<<" "<<signedHere<<" "<<remote<<" "<<complete<<"\n";
+    std::cout <<label<<" "<<readyBefore<<" "<<readyAfter<<" "<<signedHere<<" "<<complete<<"\n";
 }
 void card(const char* label, qint64 local, bool timestamp) {
     using namespace pgn::social;
@@ -145,7 +133,6 @@ int main(){
     fixture::exercise("name_unavailable",false,false,fixture::Wallet::Unavailable);
     fixture::exercise("name_refused",false,false,fixture::Wallet::Changed);
     fixture::exercise("name_after_retry",false,false,fixture::Wallet::AfterRetry);
-    fixture::exercise("name_paired",false,false,fixture::Wallet::Paired);
     fixture::card("observed2030",20*3600+30*60,false);
     fixture::card("observed2100",21*3600,false);
     fixture::card("dated",21*3600,true);

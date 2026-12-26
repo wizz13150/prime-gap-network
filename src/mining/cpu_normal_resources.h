@@ -9,7 +9,7 @@
 #include <memory>
 #include <optional>
 namespace pgn::mining {
-// GUI owns each exact local/SSH CPU endpoint; the logical miner supplies work.
+// The GUI owns each local CPU endpoint. The logical miner supplies work.
 class CpuNormalResources final:public QObject {
     struct Bridge {QPointer<QProcess> miner;QString identity;};
     struct Choice {QString request;bool enabled{};int percent{};int exactWorkers{};};

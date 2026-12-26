@@ -182,24 +182,8 @@ int main(int argc, char** argv)
     }
     check(show({"Starting", "Waiting for Gold Work · relay unavailable · retrying automatically", "ready", "", ""}, true)
               .value("status") == "No network", "An offline computer blames the gateway");
-    // The link to WIZZ crashed at 00:28: a name while it lasts, nothing left afterwards.
-    check(show({"Restarting", "WIZZ link lost · retrying in 2 s", "gpu_unavailable", "WIZZ not responding", ""}).value("status") ==
-              "WIZZ link lost · retrying in 2 s", "The crashed link is not named");
     const auto back = show({"Searching", "Light Miner calculating the ticket", "ready", "", ""});
     check(back.value("status").toString().startsWith("Searching") && !back.value("problem").toBool(), "The problem stays after the recovery");
-    const struct { const char* error; const char* line; } links[] = {
-        {"", "WIZZ link lost"},
-        {"Local runtime discovery/preparation timed out", "WIZZ not responding"},
-        {"Mining controller: timed out", "WIZZ not responding"},
-        {"[WinError 10061] No connection could be made because the target machine actively refused it", "WIZZ refused the connection"},
-        {"[Errno 11001] getaddrinfo failed", "WIZZ not reachable"},
-        {"Permission denied (publickey).", "WIZZ refused the key"},
-        {"Installed local runtime could not start", "WIZZ miner could not start"},
-        {"Traceback (most recent call last):\nMemoryError", "Out of memory"},
-        {"C3 engine identity mismatch", "WIZZ GPU engine changed"},
-    };
-    for (const auto& item : links)
-        check(miningLinkProblem("WIZZ", item.error) == item.line, QString("%1 -> %2").arg(item.error, miningLinkProblem("WIZZ", item.error)));
     const QString unknown = miningProblem(QString("A very long explanation that no rule knows. ").repeated(20));
     check(unknown.size() <= 72 && unknown.endsWith(QChar(0x2026)), "An unknown reason does not fit on one line");
     // No NVIDIA GPU here: the rail says this computer does not mine; a driver that does not answer is not that case.

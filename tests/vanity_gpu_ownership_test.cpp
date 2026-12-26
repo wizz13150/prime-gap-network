@@ -47,7 +47,7 @@ int main(int argc,char** argv){
   QFile profile(root+"/data/vanity-runtime.json");require(profile.open(QIODevice::WriteOnly),"Profile unavailable");profile.write(QJsonDocument(QJsonObject{{"schema","pgn-vanity-runtime-1"},{"executable",native},{"sha256",hash},{"local_gpu_module","INERT-NEVER-LOAD-GPU"}}).toJson());profile.close();
   QWidget wrapper;auto* view=pgn::ui::createVanityView(root,nullptr,root+"/vault",true);view->setParent(&wrapper);diagnosticView=view;
   std::vector<std::function<void(QString)>> pauses;QString currentLease;int released=0;bool requestedResume=false,drained=false;
-  pgn::ui::VanityGpuServices services;services.device="GPU-INERT";services.label="Isolated ownership fixture";services.host="local";services.state=[scenario]{return scenario==3||scenario==4?QString("on"):QString("off");};
+  pgn::ui::VanityGpuServices services;services.device="GPU-INERT";services.label="Isolated ownership fixture";services.state=[scenario]{return scenario==3||scenario==4?QString("on"):QString("off");};
   services.pause=[&](const QString& lease,std::function<void(QString)> done){currentLease=lease;pauses.push_back(std::move(done));};
   services.release=[&](const QString& lease,bool resume,std::function<void(QString)> done){require(lease==currentLease,"Foreign lease released");++released;requestedResume=resume;done({});};
   pgn::ui::bindVanityGpu(&wrapper,services);view->findChild<QLineEdit*>("pgn-vanity-prefix")->setText("a");stage=QString("%1 pattern").arg(scenario);wait([&]{return view->property("pgn_vanity_pattern_ready").toBool();});

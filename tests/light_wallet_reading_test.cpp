@@ -98,21 +98,40 @@ static qint64 trusted(const QJsonValue& balances) {
         .toString().toLongLong();
 }
 
+static bool stageFakeWalletWorker(const QTemporaryDir& directory) {
+    auto program = directory.filePath(QStringLiteral("EngineRuntime/light/pgn-light-worker"));
+#ifdef Q_OS_WIN
+    program += QStringLiteral(".exe");
+#endif
+    return QDir().mkpath(QFileInfo(program).path()) && QFile::copy(QCoreApplication::applicationFilePath(), program);
+}
+
+static int runFakeWalletWorker() {
+    const auto script = qEnvironmentVariable("PGN_FAKE_WALLET_SCRIPT");
+    return script.isEmpty() ? 3 : fakeWorker(script, qEnvironmentVariable("PGN_FAKE_WALLET_COUNTER"));
+}
+
+static QProcessEnvironment fakeWalletEnvironment(const QString& script, const QString& counter) {
+    auto environment = QProcessEnvironment::systemEnvironment();
+    environment.insert("PGN_FAKE_WALLET_SCRIPT", script);
+    environment.insert("PGN_FAKE_WALLET_COUNTER", counter);
+    return environment;
+}
+
 int main(int argc, char** argv) {
-    if (argc == 4 && QByteArray(argv[1]) == "--fake-worker")
-        return fakeWorker(QString::fromLocal8Bit(argv[2]), QString::fromLocal8Bit(argv[3]));
     // Launched as the wallet provider of this computer: it answers only in a prepared environment.
-    if (argc > 1 && QByteArray(argv[1]) == "--wallet") {
-        const auto prepared = qEnvironmentVariable("PGN_FAKE_WALLET_SCRIPT");
-        return prepared.isEmpty() ? 3 : fakeWorker(prepared, qEnvironmentVariable("PGN_FAKE_WALLET_COUNTER"));
-    }
+    if (argc > 1 && QByteArray(argv[1]) == "--wallet") return runFakeWalletWorker();
     QCoreApplication app(argc, argv);
     QTemporaryDir dir;
+    if (!dir.isValid() || !stageFakeWalletWorker(dir)) {
+        std::cerr << "FAIL staging the fake wallet provider\n";
+        return 2;
+    }
     const auto script = dir.filePath("answers.txt"), counter = dir.filePath("calls.txt");
-    const pgn::app::HorizonC3Command worker{QCoreApplication::applicationFilePath(), {"--fake-worker", script, counter}};
+    const auto environment = fakeWalletEnvironment(script, counter);
 
     {
-        pgn::app::HorizonLightWallet wallet(nullptr, dir.path(), dir.path(), QString(64, '0'), {}, worker);
+        pgn::app::HorizonLightWallet wallet(nullptr, dir.path(), dir.path(), QString(64, '0'), environment);
         write(script, {summary(10, 10, true)});
         const auto history = ask(wallet, "listtransactions");
         check(history.error.isEmpty() && history.value.toArray().size() == 1, "a complete reading shows the history");
@@ -136,7 +155,7 @@ int main(int argc, char** argv) {
     {
         // A page that does not move forward is not read again at once (no endless loop).
         QFile::remove(counter);
-        pgn::app::HorizonLightWallet wallet(nullptr, dir.path(), dir.path(), QString(64, '0'), {}, worker);
+        pgn::app::HorizonLightWallet wallet(nullptr, dir.path(), dir.path(), QString(64, '0'), environment);
         write(script, {summary(0, 60, false)});
         ask(wallet, "listtransactions");
         waitIdle(wallet);
@@ -150,13 +169,6 @@ int main(int argc, char** argv) {
     {
         // Plan 81: the wallet of this computer prepares the environment of each operation, because an
         // issuer-free full node provisions its own gateway after Horizon starts.
-        const auto program = dir.filePath(QStringLiteral("EngineRuntime/light/pgn-light-worker"
-#ifdef Q_OS_WIN
-                                                         ".exe"
-#endif
-                                                         ));
-        check(QDir().mkpath(QFileInfo(program).path()) && QFile::copy(QCoreApplication::applicationFilePath(), program),
-              "the fake wallet provider is staged");
         QFile::remove(counter);
         pgn::app::HorizonLightWallet wallet(nullptr, dir.path(), dir.path(), QString(64, '0'), {});
         int prepared = 0;
@@ -173,7 +185,7 @@ int main(int argc, char** argv) {
     }
     {
         // After a payment that failed, Horizon must know whether it may have left: the wallet's program tells what it holds.
-        pgn::app::HorizonLightWallet wallet(nullptr, dir.path(), dir.path(), QString(64, '0'), {}, worker);
+        pgn::app::HorizonLightWallet wallet(nullptr, dir.path(), dir.path(), QString(64, '0'), environment);
         const auto answered = [&](const QJsonObject& fields) {
             QFile::remove(counter);
             QJsonObject answer = fields;

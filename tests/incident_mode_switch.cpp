@@ -1,6 +1,7 @@
 // AZM2/AZM3. Two synthetic identities, two GPU intents and a real role selector.
 // The restart request and the mining command both terminate in inert counters.
 #include "app/horizon_user_paths.h"
+#include "app/horizon_local_worker_profile.h"
 #include "social/social_configured_mining_identity.h"
 #include "ui/horizon_role_selector.h"
 #include "ui/mining_worker_close_attempt.h"
@@ -50,8 +51,7 @@ const QString large="GPU-bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
 QJsonObject identity(const QString& root,Role role){
     const auto installedGenesis=genesis;
     const bool useLocalCore=app::horizonRoleUsesLocalCore(role),testnetMode=true,goldOnlyTestnet=true;
-    const auto lightState=root;
-    const std::optional<int> pairedWallet=std::nullopt;
+    const auto lightState=root,applicationDirectory=root;
     QWidget window;
     auto* toolsButton=ui::createPublicProfileButton(&window);
     auto* canvas=&window;
@@ -96,7 +96,7 @@ QJsonObject identity(const QString& root,Role role){
     auto* field=toolsButton->findChild<QPlainTextEdit*>("pgn-public-audit-address");
     if(!field)throw std::logic_error("no profile address field");
     return {{"role",app::horizonRoleLabel(role)},{"profile",field->toPlainText()},
-            {"work",work.last},{"social",socialAddress},{"provider",bool(pairedNameWallet())},
+            {"work",work.last},{"social",socialAddress},{"provider",bool(protectedNameWallet())},
             {"mining",display.mining},{"node",display.node},{"asked",count}};
 }
 
@@ -157,7 +157,6 @@ int probe(const QString& mode){
     /* RESTORE */
     const auto restored=*pendingUpdateResume;
     const auto replay=update::takeMiningUpdateResume(data,installedGenesis,true);
-    const bool paired=false;
     const QJsonObject value{{"devices",QJsonArray{
         QJsonObject{{"id",large},{"implementation_architecture",120},{"memory_total_bytes","34359738368"}},
         QJsonObject{{"id",small},{"implementation_architecture",86},{"memory_total_bytes","8589934592"}}}}};

@@ -48,7 +48,7 @@ QJsonObject packet(qint64 offset,const QByteArray& bytes={}){
         {"manifest",QJsonObject{{"schema","pgn-native-process-1"},{"run",run},{"uuid",device},{"pid",qint64(1234)},
             {"birth","2026-10-14T17:00:00.1234567Z"},{"start","199900000000000000000"},{"end","199901000000000000000"}}}};
 }
-SshObservationFrame frame(const QJsonObject& p){return decodeSshSnapshot(QJsonDocument(p).toJson(QJsonDocument::Compact));}
+NativeObservationFrame frame(const QJsonObject& p){return decodeNativeObservationFrame(QJsonDocument(p).toJson(QJsonDocument::Compact));}
 void missingAndZero(){
     QTemporaryDir temp;require(temp.isValid(),"own temporary directory");SourceHistory history(temp.filePath("history.sqlite"));SourceMirror mirror(temp.path());SourceSession session(history,mirror);
     require(!history.cursorRecord(run),"absent cursor not stored zero");

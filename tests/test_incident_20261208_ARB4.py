@@ -11,45 +11,44 @@ HEADERS = r'''
 #include <QtWidgets/QtWidgets>
 #include <QSettings>
 #include <QTextDocumentFragment>
-#include "ui/network_metrics_view.h"
-#include "ui/wallet_core_view.h"
+#include <memory>
+#include "ui/wallet_account_panel.h"
 #include "ui/wallet_history_view.h"
-#include "ui/wallet_style.h"
 #include "wallet/currency_units.h"
 #include "wallet/exact_rpc_money.h"
 
+namespace pgn::ui {
+// No metrics provider. Only the unrelated network chart is replaced by a blank widget.
+QWidget* createNetworkMetricsView(NetworkMetricsHub*) { return new QWidget; }
+} // namespace pgn::ui
 '''
 
 PROBE = r'''
 int main(int argc, char** argv) {
-    if (argc == 4 && QByteArray(argv[1]) == "--fake-worker")
-        return fakeWorker(QString::fromLocal8Bit(argv[2]), QString::fromLocal8Bit(argv[3]));
+    if (argc > 1 && QByteArray(argv[1]) == "--wallet") return runFakeWalletWorker();
     QTemporaryDir dir;
     if (!dir.isValid()) return 2;
-    qputenv("PGN_HORIZON_HOME", dir.path().toUtf8());
-    QApplication app(argc, argv);
-    QCoreApplication::setOrganizationName("PGN ARB4 data fixture");
+    qputenv("PGN_HORIZON_HOME", dir.filePath("home").toUtf8());
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, dir.path());
-    QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, dir.path());
+    QApplication app(argc, argv);
+    app.setOrganizationName("PGN ARB4");
+    if (!stageFakeWalletWorker(dir)) return 2;
     const auto script = dir.filePath("pages.txt"), counter = dir.filePath("calls.txt");
-    const pgn::app::HorizonC3Command worker{QCoreApplication::applicationFilePath(),
-                                            {"--fake-worker", script, counter}};
-    pgn::app::HorizonLightWallet wallet(nullptr, dir.path(), dir.path(), QString(64, '0'), {}, worker);
-    pgn::ui::NetworkMetricsHub metrics([](int, auto reply) {
-        reply(QJsonObject{}, QStringLiteral("No network metrics in the ARB4 fixture"));
-    });
+    pgn::app::HorizonLightWallet wallet(nullptr, dir.path(), dir.path(), QString(64, '0'),
+                                        fakeWalletEnvironment(script, counter));
     int reads = 0;
     int historyPageSize = 100;
     write(script, {summary(10, 10, true)});
-    std::unique_ptr<QWidget> panel(pgn::ui::createLightWalletAccountView(
+    auto panel = std::make_unique<pgn::ui::WalletAccountPanel>(
         [&](const QString& method, const QJsonArray& args, auto done) {
             if (method == "listtransactions") {
                 ++reads;
                 check(args == pgn::ui::walletHistoryParameters(0, historyPageSize), "the normal history request");
             }
             wallet.request(method, args, std::move(done));
-        }, &metrics, false));
+        }, [] { return true; }, nullptr, false, true, nullptr);
+    QTimer::singleShot(0, panel.get(), [view = panel.get()] { view->refreshWallet(); });
     auto* balance = panel->findChild<QLabel*>("pgn-wallet-balance-available");
     auto* table = panel->findChild<QTableWidget*>("pgn-wallet-transactions");
     auto* status = panel->findChild<QLabel*>("pgn-wallet-history-status");
@@ -58,14 +57,12 @@ int main(int argc, char** argv) {
     for (auto* button : panel->findChildren<QPushButton*>())
         if (button->objectName() == "pgn-wallet-refresh") refresh = button;
     if (!balance || !table || !status || !empty || !refresh) return 3;
-    const auto balanceText = [&] {
-        return QTextDocumentFragment::fromHtml(balance->text()).toPlainText();
-    };
+    const auto balanceText = [&] { return QTextDocumentFragment::fromHtml(balance->text()).toPlainText(); };
     auto visible = [&](qint64 amount, QChar id) {
         const auto money = pgn::wallet::formatAtomicPgn(amount);
         return balanceText() == money + " PGN" && table->rowCount() == 1
             && table->item(0, 0) && table->item(0, 0)->toolTip().contains(QString(64, id))
-            && table->item(0, 3) && table->item(0, 3)->text() == QStringLiteral("+") + money
+            && table->item(0, 3) && table->item(0, 3)->text() == "+" + money
             && panel->property("pgn_wallet_history_rows").toInt() == 1 && empty->isHidden();
     };
     QCoreApplication::processEvents();
@@ -122,11 +119,23 @@ def probe_source():
 
 class HistoryDuringReading(unittest.TestCase):
     def test_interrupted_then_replaced(self):
+        fixture = (TESTS / "light_wallet_reading_test.cpp").read_text(encoding="utf-8")
+        provider, marker, _ = fixture.partition("int main(")
+        self.assertTrue(marker)
+        wallet_pages = [ROOT / "src/ui" / name for name in (
+            "wallet_account_panel.cpp", "wallet_contacts.cpp", "wallet_payees.cpp",
+            "wallet_send_page.cpp", "wallet_speed_up.cpp", "wallet_flow.cpp", "wallet_earnings.cpp",
+        )]
+        wallet_state = [ROOT / "src/wallet" / name for name in ("address_book.cpp", "payment_journal.cpp")]
+        money = [ROOT / "src/wallet/exact_rpc_money.cpp", CORE / "pgn/exact_amount.cpp"]
+        lib = CORE / "univalue/lib"
+        money += [lib / f"univalue{suffix}.cpp" for suffix in ("", "_get", "_read", "_write")]
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)
             source = directory / "ARB4.cpp"
-            source.write_text(probe_source(), encoding="utf-8")
-            exe, env = build(source, directory, extra=wallet_linker_inputs())
+            source.write_text(provider + HEADERS + PROBE, encoding="utf-8")
+            exe, env = build(source, directory, includes=[CORE / "univalue/include", lib],
+                             extra=[*wallet_pages, *wallet_state, *money, "-lsqlite3"])
             result = subprocess.run([exe], cwd=directory, env=env, capture_output=True,
                                     timeout=90, text=True, errors="replace")
             self.assertEqual(result.returncode, 0, result.stderr[-1600:])

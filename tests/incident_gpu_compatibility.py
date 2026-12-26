@@ -59,7 +59,7 @@ def fixture_code():
     code = (HERE/'incident_gpu_admission.cpp').read_text(encoding='utf-8')
     # Both control functions use only QObject dynamic properties. No QWidget is instantiated.
     controls = controls[controls.index('namespace pgn::ui'):].replace('QWidget*','QObject*')
-    pick = part(app,'if(!paired&&profileGpu.isEmpty()&&environment.value("PGN_HORIZON_LIGHT_PROFILE").isEmpty()){',
+    pick = part(app,'if(profileGpu.isEmpty()&&environment.value("PGN_HORIZON_LIGHT_PROFILE").isEmpty()){',
                 'const auto match=std::find_if(sample->devices.cbegin()')
     register = part(app,'canvas->setProperty("pgn_managed_source_device",device->deviceId);',
                     '// Voie B: the architecture and the name of every card').rsplit('{', 1)[0]

@@ -6003,9 +6003,7 @@ private:
         painter.drawLine(QPointF(0, strip.top() + 0.5), QPointF(width(), strip.top() + 0.5));
         painter.setFont(Font(8, QFont::Normal, true));
         painter.setPen(QColor(QStringLiteral("#6f918f")));
-        const QString executionCaption=property("pgn_relay_runtime_source").toString()==QStringLiteral("native-in-process")
-            ? (property("pgn_native_runtime_started").toBool()?QStringLiteral("UNIFIED NATIVE APP"):QStringLiteral("NATIVE APP UNAVAILABLE"))
-            : QStringLiteral("CLI NOT CONFIGURED");
+        const QString executionCaption=QStringLiteral("CLI NOT CONFIGURED");
         setProperty("pgn_execution_footer",executionCaption);
         QString verifierFooter;
         int validated = 0;

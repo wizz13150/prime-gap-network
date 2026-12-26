@@ -13,6 +13,7 @@
 
 #include <cstdlib>
 #include <iostream>
+#include <memory>
 #include <string>
 #include <vector>
 #ifdef Q_OS_WIN
@@ -42,8 +43,7 @@ static int worker()
             return 1;
         }
         if (mode == "silent") return 7;
-        if (mode == "crash" || mode == "paired") {
-            if (mode == "paired") say("Computing", R"(,"phase":"computing")");
+        if (mode == "crash") {
 #ifdef Q_OS_WIN
             // A real access violation, only when no error box can open on the screen.
             if (!(GetErrorMode() & SEM_NOGPFAULTERRORBOX)) return 8;
@@ -105,8 +105,6 @@ int main(int argc, char** argv)
         std::cout << "Could not stage the fake worker" << std::endl;
         return 1;
     }
-    const auto transport = temp.filePath("pgn-paired-transport" + suffix);
-    if (!QFile::copy(program, transport)) return 1;
     const auto wait = [&](auto predicate, int deadline = 20000) {
         QElapsedTimer timer;
         timer.start();
@@ -142,8 +140,7 @@ int main(int argc, char** argv)
         environment.insert("PGN_FIXTURE_LOG", run->log);
         environment.insert("PGN_FIXTURE_FAILURES", QString::number(failures));
         run->worker = std::make_unique<pgn::app::HorizonLightWorker>(
-            nullptr, temp.path(), temp.filePath("state"), "00", &run->button, &run->status, environment,
-            mode == "paired" ? std::optional(pgn::app::HorizonC3Command{transport, {}}) : std::nullopt);
+            nullptr, temp.path(), temp.filePath("state"), "00", &run->button, &run->status, environment);
         hurry(*run->worker, first, longest, lasting);
         auto* it = run.get();
         run->worker->onReconnecting = [it](int delay) {
@@ -183,19 +180,6 @@ int main(int argc, char** argv)
         check(run->messages.value(0) == expected, mode + ": message is \"" + run->messages.value(0) + '"');
         check(run->messages.value(2) == expected + " (3)", mode + ": third message is \"" + run->messages.value(2) + '"');
         stop(*run, mode);
-    }
-    {
-        // The link to another computer crashes while its miner keeps computing.
-        auto run = prepare("paired", 1);
-        run->worker->linkName = "WIZZ";
-        run->worker->start();
-        check(wait([&] { return run->computing == 2; }), "paired: the remote miner did not come back on screen");
-        check(run->finished == 0 && run->worker->requested() && !run->worker->reconnecting() && run->delays.size() == 1 &&
-                  run->messages.value(0) == "WIZZ link lost · retrying in 1 s",
-              "paired: the crash turned mining OFF, \"" + run->messages.value(0) + '"');
-        stop(*run, "paired");
-        QFile command(run->log + ".command");
-        check(command.open(QIODevice::ReadOnly) && command.readAll() == "stop", "paired: OFF did not reach the remote miner");
     }
     {
         auto run = prepare("engine", 1000, 20, 60);

@@ -241,6 +241,27 @@ QJsonObject history() {
     return {{"before",before},{"current",current},{"after",after},{"reloaded",select("pgn-summary-history")}};
 }
 
+void retainedLightTelemetry() {
+    HorizonLightMiningPresentation desk(nullptr);
+    QJsonObject sample{{"ticket_id",hashA},{"request_id",hashB},{"phase","computing"},
+        {"start","150000000000000000000"},{"end","150000000000000001000"},
+        {"positions","250"},{"positions_total","1000"},{"speed_rate",6000.}};
+    desk.start();
+    check(desk.present(sample,hashB),"rejected local GPU sample");
+    check(desk.observation().value("speed_rate").toDouble()==6000,"fresh GPU sample supplies a rate");
+    desk.stop();
+    check(!desk.active()&&!desk.observation().contains("speed_rate"),"stopped worker clears the live rate");
+    desk.start();
+    const auto retained=desk.observation();
+    check(retained.value("sample_stale").toBool()&&!retained.contains("speed_rate")&&
+          retained.value("ticket_id")==hashA&&retained.value("positions")=="250",
+          "local worker restart retains progress while waiting for fresh telemetry");
+    sample.insert("positions","620");
+    check(desk.present(sample,hashB)&&!desk.observation().value("sample_stale").toBool()&&
+          desk.observation().value("positions")=="620"&&desk.observation().value("speed_rate").toDouble()==6000,
+          "fresh local telemetry restores progress and rate");
+}
+
 QJsonObject elapsed(const QJsonArray& input) {
     HorizonLightMiningPresentation desk(nullptr);
     MiningTicketProgress rail;
@@ -303,7 +324,7 @@ int main(int argc,char** argv) {
             std::string input;
             std::getline(std::cin,input);
             out.insert(section,elapsed(QJsonDocument::fromJson(QByteArray::fromStdString(input)).array()));
-        }else if(section=="history")out.insert(section,history());
+        }else if(section=="history"){retainedLightTelemetry();out.insert(section,history());}
         else if(section=="network")out.insert(section,connection());
         else throw std::invalid_argument("unknown mining view");
         std::cout<<QJsonDocument(out).toJson(QJsonDocument::Compact).constData()<<'\n';

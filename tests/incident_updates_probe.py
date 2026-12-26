@@ -50,13 +50,14 @@ def gpu_source():
         'finished': region(worker, 'const bool clean = status == QProcess::NormalExit', '\n        });'),
         'controls': (SRC/'ui/mining_control_binding.h').read_text('utf-8-sig').split('namespace pgn::ui {', 1)[1].rsplit('}', 1)[0],
         'request': region(main, 'const auto requestLightMining=', 'const auto localHost='),
-        'timeout': region(main, 'const bool expired=std::any_of(pendingUpdateResume', '\n   });'),
+        'timeout': region(main, 'const bool expired=device->deviceId.isEmpty()&&std::any_of(pendingUpdateResume', '\n   });'),
         'reconnect': region(main, 'canvas->setProperty("pgn_worker_reconnect_delay_ms"', 'if(!pendingControl->isEmpty())',
                             'lightWorker->onReconnecting='),
         'click': region(main, 'static const QRegularExpression gpuUuid(', '\n   });',
                         'pgn::ui::bindMiningResourceControls(canvas,[canvas,lightWorker'),
-        'missing': region(main, 'if(!sample){', 'if(paired){', 'auto sample=pgn::engine::localHardwareSnapshot(value);'),
-        'scan': region(main, 'auto profileGpu=paired?', 'pgn->present(pgn::ui::miningCardStates(canvas));'),
+        'missing': region(main, 'if(!sample){', 'pgn::ui::presentResources(canvas,*sample);',
+                          'auto sample=pgn::engine::localHardwareSnapshot(value);'),
+        'scan': region(main, 'auto profileGpu=lightWorker->running()?', 'pgn->present(pgn::ui::miningCardStates(canvas));'),
     }
     for key, body in parts.items():
         template = template.replace('//@' + key, body)

@@ -29,7 +29,7 @@ public:
  // In-process channel for the unified native runtime. Attachment is only a
  // local capability, NOT connectivity/physical ownership. Requests are queued
  // on this lifetime owner's thread; no reentrant acknowledgement or retry.
- // No Node/SSH/process is launched by either method.
+ // Neither attachment method launches a child process.
  using NativeRequestSink=std::function<bool(const QJsonObject&)>;
  bool attachNativeRuntime(QObject* lifetime,NativeRequestSink);
   // Observation capability refuses commands before they reach a request sink.

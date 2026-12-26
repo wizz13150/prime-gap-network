@@ -73,7 +73,7 @@ void readIncidents(const wchar_t* channel, const QString& query, bool onlyPgn, Q
 bool pgnProgram(const QString& fileName)
 {
     static const QRegularExpression known(
-        "\\A(?:pgn-(?:horizon|core|light-worker|light-key-provider|light-payment-signer|paired-transport|gold-gateway|continuous-gpu|"
+        "\\A(?:pgn-(?:horizon|core|light-worker|light-key-provider|light-payment-signer|gold-gateway|continuous-gpu|"
         "native-gap-evidence|gap-evidence|count-proof|vanity-session|psp-tail-producer)|"
         "horizon-(?:engine-host|updater|cpu-controller|cpu-inventory|cpu-shared68-worker)|"
         "prime-gap-worker-sm\\d+-k\\d+|riecoind)(?:\\.exe)?\\z", QRegularExpression::CaseInsensitiveOption);

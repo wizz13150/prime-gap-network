@@ -51,12 +51,12 @@ def wallet_code():
 def wallet_linker_inputs():
     build = Path(os.getenv('PGN_CMAKE_BUILD', native.ROOT.parent/'build-rr')).resolve()
     names = ('wallet-view wallet-pages wallet-runtime exact-rpc-money catalog-projection source-history '
-             'booking ssh-snapshot-transport component-update-service wallet-setup diagnostics')
+             'booking component-update-service wallet-setup diagnostics')
     libs = [build / ('libpgn-' + name + '.a') for name in names.split()]
     extra = ['-Wl,--start-group', *libs, '-Wl,--end-group',
              '-L'+str(native.qt_prefix()/'lib'), '-lQt6Concurrent','-lz','-lsqlite3']
     if os.name == 'nt':
-        extra += '-lole32 -lshlwapi -ld3d11 -ldxgi -ldxguid -ld3d12 -lws2_32 -lmpr -luserenv'.split()
+        extra += '-lole32 -lshlwapi -ld3d11 -ldxgi -ldxguid -ld3d12 -lws2_32 -lmpr -luserenv -lwevtapi -lpsapi'.split()
     return extra
 
 
@@ -71,15 +71,15 @@ def roles_code():
     slices = {
         'ATTACH': ('const auto attachAuditIdentity=[', 'pgn::ui::WalletAccountRequest protectedWallet;'),
         'DETECT': ('const auto protectedWalletSeen=', 'if(goldOnlyTestnet){\n   auto* wallet='),
-        'NAME': ('const auto pairedNameWallet=[', '// A Full Node that does not mine'),
+        'NAME': ('const auto protectedNameWallet=[', '// A Full Node that does not mine'),
         'DISPLAY': ('if(*socialBinding==wanted&&*socialConnection)', 'if(*socialPreparing)return;'),
         'RESTART': ('struct HorizonRestart {', '\n};\n'),
         'COMMIT': ('const bool roleClose=roleTransition->pending(epoch);','if(!useLocalCore)return finish();'),
         'CAPTURE': ('captureMiningUpdate=[canvas,cpuFleet,pendingUpdateResume]', '// After every applied mining request:'),
         'SWITCH': ('[&window,&roleNotice,roleTransition,closeOwned,&captureMiningUpdate,pendingUpdateResume]', ',roleNotice,top)'),
         'RESTORE': ('try{*pendingUpdateResume=pgn::update::takeMiningUpdateResume(', 'if(resumeAfterInterruption)pgn::diagnostics::recordEvent'),
-        'REQUEST': ('const auto requestLightMining=[canvas,lightWorker,device,', 'const auto localHost=QDir(root).filePath("EngineRuntime/network/'),
-        'PICK': ('if(!paired&&profileGpu.isEmpty()&&environment.value("PGN_HORIZON_LIGHT_PROFILE").isEmpty()){',
+        'REQUEST': ('const auto requestLightMining=[canvas,lightWorker,device,', 'const auto localHost='),
+        'PICK': ('if(profileGpu.isEmpty()&&environment.value("PGN_HORIZON_LIGHT_PROFILE").isEmpty()){',
                  'const auto match=std::find_if(sample->devices.cbegin()'),
         'MATCH': ('bool saved=false;\n       for(const auto& entry:*pendingUpdateResume)', 'const bool switchCrashed='),
         'ON': ('else if(saved&&!lightWorker->running())requestLightMining(true,','// The first-start wish:'),

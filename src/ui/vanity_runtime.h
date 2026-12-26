@@ -21,7 +21,7 @@ enum class VanityRuntimeCheck {
 inline QJsonObject shippedVanityProfile(){
 #ifdef Q_OS_WIN
  return {{"schema","pgn-vanity-runtime-1"},{"executable","pgn-vanity-session.exe"},
-  {"sha256","f492f07c12f8d6d0e3963fb6dec65f3c420b88d1e181f47dd02b4ae2ce54509d"},
+  {"sha256","d7adc0e2f6087488964d70b57ce030b6364d442454f755a4762f8108a3b199ad"},
   {"local_gpu_module","EngineRuntime/vanity/pgn-vanity-gpu.dll"},
   {"local_gpu_module_sha256","a719a4250b27f51935e998cf415469db0d55044bbac624ecd788adc7a1544233"}};
 #else
@@ -72,13 +72,9 @@ inline QJsonObject loadVanityRuntime(const QString& codeRoot,const QString& data
   if(scope.isEmpty()||!resolved.startsWith(scope+"/",Qt::CaseInsensitive)||QFileInfo(resolved).fileName()!="pgn-vanity-gpu.dll")fail("GPU generator path is outside its deployment.");
   checkedHash(resolved,profile.value("local_gpu_module_sha256").toString(),134217728);profile.insert("local_gpu_module",resolved);
  }
- // Remote strings become shell arguments later: retain one canonical, unquoted
- // Windows-path alphabet and reject traversal/metacharacters before use.
- for(const auto& key:{"remote_executable","remote_gpu_module","remote_gpu_lease_file"}){
-  const auto value=profile.value(key).toString();
-  if(!value.isEmpty()&&(!QRegularExpression("^[A-Za-z]:/[A-Za-z0-9_./-]+$").match(value).hasMatch()||QDir::cleanPath(value)!=value||value.contains("/../")))fail("Remote generator deployment path is invalid.");
- }
- if(!profile.value("remote_executable").toString().isEmpty()&&QFileInfo(profile.value("remote_executable").toString()).fileName()!=name)fail("Remote generator executable is invalid.");
- return profile;
+ QJsonObject local;
+ for(const auto* field:{"schema","executable","sha256","local_gpu_module","local_gpu_module_sha256","local_gpu_lease_file"})
+  if(profile.contains(field))local.insert(field,profile.value(field));
+ return local;
 }
 }
