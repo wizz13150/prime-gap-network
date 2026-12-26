@@ -66,7 +66,7 @@ int main(int argc, char** argv)
     need(std::abs(yg::shareAtLeast(cramer, 40, 1) - cramer.atLeast(40)) < 1e-15, "one gap per ticket: the tail");
 
     // Edge cases.
-    need(yg::analyse({}, L, 20000).error.contains("No ticket"), "empty");
+    need(yg::analyse({}, L, 20000).error.contains("No range"), "empty");
     need(yg::analyse({{60, "1000003", 4.3, 1}}, std::nan(""), 20000).error.contains("unknown"), "no height, no ranking");
     const auto one = yg::analyse({{60, "1000003", 4.3, 1}}, L, 20000);
     need(one.error.isEmpty() && one.unusual.size() == 1 && std::abs(one.bestOfAll - one.unusual[0].pGranville) < 1e-12, "one ticket: best of one");

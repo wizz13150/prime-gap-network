@@ -124,7 +124,7 @@ int main(int argc,char** argv){
  v.observedUtc=QDateTime::currentDateTimeUtc().addSecs(1);pgn::ui::presentEngineTools(bench.get(),v);REQUIRE(!measure->isEnabled());
  v=source();pgn::ui::presentEngineTools(bench.get(),v);REQUIRE(measure->isEnabled());measure->click();
  v.artifactSha256="fixture-artifact-B";v.raw["pgn_source_time_ns"]="31000000000";pgn::ui::presentEngineTools(bench.get(),v);
- REQUIRE(bench->property("pgn_benchmark_error").toString().contains("artifact"));REQUIRE(bench->property("pgn_benchmark_saved_count").toInt()==0);
+ REQUIRE(bench->property("pgn_benchmark_error").toString().contains("identity of the engine changed"));REQUIRE(bench->property("pgn_benchmark_saved_count").toInt()==0);
  v=source();pgn::ui::presentEngineTools(bench.get(),v);measure->click();REQUIRE(!bench->property("pgn_benchmark_error").isValid());
  v.raw["pgn_source_time_ns"]="0";pgn::ui::presentEngineTools(bench.get(),v);REQUIRE(bench->property("pgn_benchmark_error").toString().contains("clock reset"));
  // Zero counters are real measurements; missing hardware stays null in receipt.

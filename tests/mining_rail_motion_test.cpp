@@ -75,7 +75,7 @@ int main(int argc, char** argv)
     auto* gold = sheetOf();
     check(gold && gold->clock().moving(), "a Gold was not announced");
     if (!gold) return 1;
-    check(gold->words() == "Gold found · merit 28.455", "wrong words: " + gold->words());
+    check(gold->words() == "Gold found · gap 1322 · merit 28.455", "wrong words: " + gold->words());
     send(frame());
     check(gold->words().startsWith("Gold found"), "the same Gold was counted twice");
     for (const int at : {500, 1300, 2300, 3100, 3700}) { gold->clock().hold(at); pass(40); shot(&page, true); }
@@ -87,7 +87,7 @@ int main(int argc, char** argv)
     recent.prepend(railPair(1340, "28.80", 6)); recent.prepend(railPair(1350, "29.05", 7));
     Paints paints(gold), scene(page.findChild<QWidget*>("pgn-card-gap-flow")), tracks(rail);
     send(frame());
-    check(gold->words() == "2 Golds found · best merit 29.050", "wrong words: " + gold->words());
+    check(gold->words() == "2 Golds found · best gap 1350 · merit 29.050", "wrong words: " + gold->words());
     pass(4700);
     std::cout << "16A one image " << paints.mean() << " ms (worst " << paints.worst / 1e6 << "), " << paints.count + paints.whole << " images" << std::endl;
     std::cout << "    the flow of the rail " << (scene.total + scene.wide) / 1e6 / std::max(1, scene.count + scene.whole) << " ms, the rail "

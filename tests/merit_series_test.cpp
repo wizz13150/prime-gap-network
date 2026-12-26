@@ -73,7 +73,7 @@ int main(int argc, char** argv)
     need(ms::rolling(line, 10).size() == 91 && ms::rolling(line, 10).front() == 4.5, "rolling mean");
 
     // Edge cases.
-    need(ms::analyse({}).error.contains("No ticket"), "empty");
+    need(ms::analyse({}).error.contains("No range"), "empty");
     const auto few = ms::analyse(noise(5, 1));
     need(few.error.contains("at least 20") && few.merit.size() == 5, "too few, points kept");
     const auto dirty = ms::analyse({{1, 2}, {2, std::nan("")}, {3, -1}});
