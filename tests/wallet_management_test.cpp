@@ -192,6 +192,33 @@ int main(int argc,char** argv){
    wait(slow);
    require(slow.displayWallet()==(chosen?watched:savings));
   }
+  {
+   // Two silences, then a choice by hand: no later list takes the choice back.
+   QStringList silent{"getwalletinfo"};
+   WalletManager slow([&](const QString& method,const QJsonArray& params,const QString& wallet,WalletReply done){
+    if(silent.removeOne(method)){QTimer::singleShot(0,&app,[done=std::move(done)]{done({},"Core did not answer in time");});return;}
+    transport(method,params,wallet,std::move(done));});
+   slow.activate(QString(64,'b'),"test",directory,"service",state);wait(slow);
+   silent={"listwallets"};
+   QElapsedTimer patience;patience.start();
+   while((!silent.isEmpty()||slow.busy())&&patience.elapsed()<3000)app.processEvents(QEventLoop::AllEvents,20);
+   require(silent.isEmpty()&&slow.displayWallet()=="service");
+   slow.select(watched);wait(slow);slow.refresh();wait(slow);
+   require(slow.displayWallet()==watched);
+  }
+  {
+   // Core opens the main wallet long after its answer was given up.
+   loaded.remove(savings);int asked=0;
+   WalletManager slow([&](const QString& method,const QJsonArray& params,const QString& wallet,WalletReply done){
+    if(method=="loadwallet"){++asked;QTimer::singleShot(0,&app,[done=std::move(done)]{done({},"Core did not answer in time");});
+     QTimer::singleShot(3500,&app,[&]{loaded.insert(savings);});return;}
+    transport(method,params,wallet,std::move(done));});
+   slow.activate(QString(64,'b'),"test",directory,"service",state);wait(slow);
+   QElapsedTimer patience;patience.start();
+   while(slow.displayWallet()!=savings&&patience.elapsed()<9000)app.processEvents(QEventLoop::AllEvents,20);
+   wait(slow);
+   require(asked==1&&slow.displayWallet()==savings);
+  }
   WalletManager otherGenesis(transport);otherGenesis.activate(QString(64,'c'),"main",directory,"service",state);wait(otherGenesis);
   require(!otherGenesis.mainWallet()&&!otherGenesis.isMiningMain()&&otherGenesis.displayWallet()=="service");
  }

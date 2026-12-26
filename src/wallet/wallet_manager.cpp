@@ -252,7 +252,7 @@ void WalletManager::selectVerified(const QString& name,bool save,bool makeMain,s
 void WalletManager::select(const QString& name,std::function<void()> selected)
 {
  if(!isLoaded(name)){changed("Open the wallet before selecting it.");return;}
- startupUnanswered_=false;
+ if(name==display_||!busy())keepChoice();
  if(name==display_){if(selected)selected();return;}
  selectVerified(name,true,false,std::move(selected));
 }
@@ -398,14 +398,14 @@ void WalletManager::setMain(const QString& name)
 {
  if(!ready_||!hasWallet(name)){changed("Connect PGN Core and select a wallet to make it main.");return;}
  if(busy())return;
- startupUnanswered_=false;
+ keepChoice();
  if(isLoaded(name))selectVerified(name,false,true);
  else operate("loadwallet",name,false,true);
 }
 void WalletManager::setMiningMain()
 {
  if(busy())return;
- startupUnanswered_=false;
+ keepChoice();
  storeMain({},true);
 }
 void WalletManager::restoreStartupDisplay()
@@ -425,6 +425,8 @@ void WalletManager::restoreStartupDisplay()
  }
  restoreDisplay_=false;
  const auto name=mainWallet_?mainWallet_:savedDisplay_;
+ // Core did not say in time that the main wallet is open: it may still be opening it.
+ if(mainWallet_&&startupTries_&&!isLoaded(*mainWallet_)&&hasWallet(*mainWallet_))retryStartupDisplay();
  if(!miningMain_&&name&&*name!=display_&&isLoaded(*name))selectVerified(*name,false);
  else if(refreshWanted_&&!busy()){refreshWanted_=false;refresh();}
 }
@@ -433,7 +435,7 @@ void WalletManager::restoreStartupDisplay()
 // Once somebody has chosen a wallet, that choice stays.
 void WalletManager::retryStartupDisplay()
 {
- constexpr int Tries=10;
+ constexpr int Tries=6; // a minute and a half: later, the wallet shown stays under the hand of its reader
  if(startupTries_>=Tries)return;
  startupUnanswered_=true;
  const int wait=2000*(1<<std::min(startupTries_++,4));

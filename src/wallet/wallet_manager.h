@@ -85,6 +85,7 @@ private:
  void saveBalanceSnapshots();
  void restoreStartupDisplay();
  void retryStartupDisplay();
+ void keepChoice(){restoreDisplay_=startupUnanswered_=false;} // chosen by hand: the opening no longer decides
  QString pathForWallet(const QString& name)const;
  QString folderForWallet(const QString& name)const;
  bool begin();
