@@ -166,6 +166,8 @@ public:
         const std::optional<pgn::work::ExchangeId>& filter) = 0;
     virtual bool SendPgnCorpus(NodeId peer, std::string_view payload) = 0;
     virtual std::optional<pgn::corpus::Message> PollPgnCorpus() = 0;
+    virtual bool SetPgnCorpus(bool enabled) = 0;
+    virtual int PgnCorpusPeerRole(NodeId peer) const = 0;
 
     /** Set the height of the best block and its time (seconds since epoch). */
     virtual void SetBestBlock(int height, std::chrono::seconds time) = 0;

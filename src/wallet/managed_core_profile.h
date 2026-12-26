@@ -7,7 +7,7 @@
 namespace pgn::wallet {
 enum class CoreOwnerPresence {Absent,Live,Unknown};
 using CoreOwnerProbe=std::function<CoreOwnerPresence(const CoreProfile&,const QJsonObject&)>;
-struct CoreProfilePreparation {CoreProfile profile;QString digest,error,notice;bool ownedUpgradePending{};};
+struct CoreProfilePreparation {CoreProfile profile;QString digest,error,notice;bool ownedUpgradePending{},corpusSupported{};};
 // A retained user/configuration root can contain an older portable Core.
 // Prefer the bundle next to the running program; test/tools without a bundled
 // Core retain their explicit bundle root.
@@ -159,7 +159,20 @@ inline CoreProfilePreparation prepareManagedCoreProfile(const QString& root,cons
     const auto invalid=result.profile.validate(root);if(!invalid.isEmpty())return reject(invalid);
     QFile executable(result.profile.executable);if(!executable.open(QIODevice::ReadOnly))return reject("Pinned Core program could not be read");
     QCryptographicHash hash(QCryptographicHash::Sha256);
-    if(!hash.addData(&executable))return reject("Pinned Core program could not be checked");
+    // Detect the registered option during the existing executable hash pass.
+    const auto marker=QByteArrayLiteral("Optional extra-corpus transport (0: disabled, 1: repository, 2: miner; default: 0)\0");
+    QByteArray tail;
+    while(!executable.atEnd()){
+        const auto chunk=executable.read(256*1024);
+        if(chunk.isEmpty())return reject("Pinned Core program could not be checked");
+        hash.addData(chunk);
+        if(!result.corpusSupported){
+            const auto overlap=tail+chunk.left(marker.size()-1);
+            result.corpusSupported=chunk.contains(marker)||overlap.contains(marker);
+            tail=chunk.right(marker.size()-1);
+        }
+    }
+    if(executable.error()!=QFile::NoError)return reject("Pinned Core program could not be checked");
     result.digest=QString::fromLatin1(hash.result().toHex());
     return result;
 }

@@ -146,6 +146,7 @@ static RPCMethod getpeerinfo()
                     {RPCResult::Type::NUM, "mapped_as", /*optional=*/true, "Mapped AS (Autonomous System) number at the end of the BGP route to the peer, used for diversifying\n"
                                                         "peer selection (only displayed if the -asmap config option is set)"},
                     {RPCResult::Type::STR_HEX, "services", "The services offered"},
+                    {RPCResult::Type::NUM, "pgncorpus", "Current extra-corpus role on this connection (0: disabled, 1: repository, 2: miner)"},
                     {RPCResult::Type::ARR, "servicesnames", "the services offered, in human-readable form",
                     {
                         {RPCResult::Type::STR, "SERVICE_NAME", "the service name if it is recognised"}
@@ -247,6 +248,7 @@ static RPCMethod getpeerinfo()
         }
         ServiceFlags services{statestats.their_services};
         obj.pushKV("services", strprintf("%016x", services));
+        obj.pushKV("pgncorpus", peerman.PgnCorpusPeerRole(stats.nodeid));
         obj.pushKV("servicesnames", GetServicesNames(services));
         obj.pushKV("relaytxes", statestats.m_relay_txs);
         obj.pushKV("last_inv_sequence", statestats.m_last_inv_seq);
@@ -1425,6 +1427,21 @@ static RPCMethod pgncorpuspoll()
     };
 }
 
+static RPCMethod setpgncorpus()
+{
+    return RPCMethod{
+        "setpgncorpus",
+        "Enable or disable the optional extra-corpus repository on the running node.",
+        {{"enabled", RPCArg::Type::BOOL, RPCArg::Optional::NO, "Enable the repository"}},
+        RPCResult{RPCResult::Type::BOOL, "", "Whether the preference was applied"},
+        RPCExamples{""},
+        [](const RPCMethod& self, const JSONRPCRequest& request) -> UniValue {
+            auto& peerman = EnsurePeerman(EnsureAnyNodeContext(request.context));
+            return peerman.SetPgnCorpus(self.Arg<bool>("enabled"));
+        },
+    };
+}
+
 void RegisterNetRPCCommands(CRPCTable& t)
 {
     static const CRPCCommand commands[]{
@@ -1434,6 +1451,7 @@ void RegisterNetRPCCommands(CRPCTable& t)
         {"network", &pgnworkpoll},
         {"network", &pgncorpussend},
         {"network", &pgncorpuspoll},
+        {"network", &setpgncorpus},
         {"network", &ping},
         {"network", &getpeerinfo},
         {"network", &addnode},

@@ -1,19 +1,25 @@
 """Voluntary recovery exercised with disk storage, fake Core and inert compute."""
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import os
 import subprocess
 import sys
+from threading import Event
 import time
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 from test_extra_corpus_verification import END, GENESIS, START, ranges, specimen
+from test_extra_corpus_replication import Bench
 from extra_corpus_chain import ChainReport, Inventory
-from extra_corpus_recovery import RecoveryService
+from extra_corpus_recovery import RecoveryService, serve
 from extra_corpus_runtime import _snapshot, _ticket_state, _write_object, main
 from extra_corpus_store import CorpusStore
 from extra_corpus_verification import read_reference, verify_centile
+from extra_corpus_wire import decode, parse_mask
 
 GPU = 'GPU-12345678-1234-1234-1234-123456789abc'
 GAPS = ranges([(START + 1, 1500)])
@@ -35,6 +41,7 @@ class Fixture:
         self.gpu()
         with CorpusStore(self.root, GENESIS) as store:
             _write_object(self.path.with_name('corpus-binding.json'), store.binding)
+            store.save_inventory(block, {self.report.identity: {}}, [(self.report.identity, {})])
 
     def verify(self, _, index, gaps):
         return verify_centile(self.reference, index, gaps)
@@ -66,10 +73,39 @@ class Fixture:
         self.gpu()
         service.apply_command(dict(id='start-' + kind, action='start', scope=dict(kind=kind, **scope), device=GPU))
 
+    def network(self, service, offered):
+        identity = self.report.identity
+        bench = Bench([identity], GENESIS)
+        source, source_store = bench.node(1, check=self.verify)
+        if offered:
+            source_store.saved[identity] = frozenset(offered)
+            source.bind(bench.inventory, source_store)
+
+        def retained(report, index, verify):
+            if index in source_store.saved.get(report, ()) and verify(report, index, GAPS[index]):
+                return GAPS[index]
+            return None
+
+        source_store.read_verified_centile = retained
+        receiver, _ = bench.node(2, check=self.verify)
+        wire = receiver.rpc.call
+
+        def call(method, params=None):
+            return wire(method, params) if method.startswith('pgncorpus') else self.rpc.call(method, params)
+
+        receiver.rpc = SimpleNamespace(call=call)
+        receiver.read_reference = lambda *_: self.reference
+        with CorpusStore(self.root, GENESIS) as store:
+            receiver.bind(self.inventory, store)
+        service.replication = receiver
+        return bench, source, source_store
+
 
 def crash_worker(directory, stage):
     fixture = Fixture(directory)
     service = fixture.service()
+    if stage == 'committed':
+        fixture.network(service, ())
     fixture.start(service)
     service.advance()
     assert fixture.coverage().verified == {0}
@@ -98,6 +134,19 @@ def crash_worker(directory, stage):
                lambda rpc, report: fixture.reference), patch.object(CorpusStore, 'write_centile', new=write):
         service.advance()
     raise AssertionError('The requested cut was not reached')
+
+
+def hold_service(directory):
+    folder = Path(directory)
+
+    def run(_):
+        (folder / 'ready').touch()
+        deadline = time.monotonic() + 10
+        while not (folder / 'release').is_file() and time.monotonic() < deadline:
+            time.sleep(.025)
+
+    with patch.object(RecoveryService, 'run', run):
+        serve(folder / 'state.json', folder / 'corpus', GENESIS, None, None, folder)
 
 
 class RecoveryTests(unittest.TestCase):
@@ -202,6 +251,169 @@ class RecoveryTests(unittest.TestCase):
                                    '--state', str(path), *flags]), 0)
             self.assertFalse(path.parent.exists())
 
+    def test_half_from_peer_while_gpu_is_busy_each_centile_committed_once(self):
+        computing, release = Event(), Event()
+        writes = Counter()
+        original = CorpusStore._write_centile
+
+        def write(store, report, index, *args, **kwargs):
+            result = original(store, report, index, *args, **kwargs)
+            writes[index, result] += 1
+            return result
+
+        def compute(report, index, device, continue_):
+            if not computing.is_set():
+                computing.set()
+                if not release.wait(5):
+                    raise RuntimeError('Test did not release its GPU')
+            return self.f.compute(report, index, device, continue_)
+
+        service = self.f.service(compute)
+        self.addCleanup(service.close_store)
+        service.executor = self.enterContext(ThreadPoolExecutor(max_workers=1))
+        self.addCleanup(release.set)
+        bench, source, store = self.f.network(service, range(50))
+
+        # Delay the first response until Recovery is really executing.
+        def deliver(sender, target, payload):
+            if sender == 1 and decode(payload)['t'] == 'data':
+                self.assertTrue(computing.is_set())
+                self.assertFalse(release.is_set())
+                self.assertLess(bench.now, 15)
+            return [payload]
+
+        bench.filter = deliver
+        self.f.start(service)
+        with patch.object(CorpusStore, '_write_centile', new=write):
+            source.step(store)
+            service.transfer()
+            row = service.state['tickets'][0]
+            self.assertEqual(row['source'], 'requested')
+            self.assertEqual(row['peerCentiles'], list(range(1, 51)))
+            service.advance()
+            self.assertTrue(computing.wait(2))
+            for _ in range(4):
+                bench.now += .1
+                source.step(store)
+                service.transfer()
+            self.assertFalse(service.active[-1].done())
+            self.assertEqual(row['verified'], list(range(1, 51)))
+            release.set()
+            service.active[-1].result(timeout=2)
+            service.advance()
+            service.transfer()
+            first_offer = [decode(packet['payload']) for packet in bench.inbox[1]]
+            self.assertTrue(any(frame['t'] == 'offer' and parse_mask(frame['v'][0][1]) & (1 << 50)
+                                for frame in first_offer))
+            for _ in range(99):
+                if service.active is not None:
+                    service.active[-1].result(timeout=2)
+                service.advance()
+                service.transfer()
+                if service.phase == 'complete':
+                    break
+        self.assertEqual(service.phase, 'complete')
+        self.assertEqual(self.f.computed, list(range(50, 100)))
+        self.assertEqual(writes, Counter({(i, 'saved'): 1 for i in range(100)}))
+
+    def test_source_disappears_mid_receive_and_only_missing_centiles_resume(self):
+        service = self.f.service()
+        self.addCleanup(service.close_store)
+        bench, source, store = self.f.network(service, range(100))
+        self.f.start(service)
+        source.step(store)
+        service.transfer()
+        source.step(store)
+        service.transfer()
+        received = set(service.state['tickets'][0]['verified'])
+        self.assertTrue(0 < len(received) < 100)
+        self.assertEqual(service.state['tickets'][0]['source'], 'receiving')
+        service.advance()
+        self.assertEqual(self.f.computed, [])
+        bench.live.pop(1)
+        bench.now = 3.1
+        service.transfer()
+        for _ in range(100):
+            service.advance()
+            if service.phase == 'complete':
+                break
+        self.assertEqual(service.phase, 'complete')
+        self.assertEqual(set(self.f.computed), set(range(100)) - {n - 1 for n in received})
+
+    def test_stop_during_receive_acknowledged_and_transfer_continues(self):
+        service = self.f.service()
+        self.addCleanup(service.close_store)
+        bench, source, store = self.f.network(service, range(100))
+        self.f.start(service)
+        source.step(store)
+        service.transfer()
+        source.step(store)
+        service.commands.mkdir()
+        original = CorpusStore.write_received_centile
+        stopped_at = []
+
+        def receive(db, *args, **kwargs):
+            if not stopped_at:
+                stopped_at.append(time.perf_counter())
+                _write_object(service.commands / 'stop.json', dict(id='stop', action='stop'))
+            if len(stopped_at) == 1 and service.phase == 'stopped':
+                stopped_at.append(time.perf_counter())
+            time.sleep(.02)
+            return original(db, *args, **kwargs)
+
+        with patch.object(CorpusStore, 'write_received_centile', new=receive):
+            service.transfer()
+        self.assertEqual(len(stopped_at), 2)
+        stop_ms = (stopped_at[1] - stopped_at[0]) * 1000
+        print(f'Stop during receive: {stop_ms:.1f} ms', flush=True)
+        self.assertLess(stop_ms, 500)
+        self.assertEqual(service.last_command, dict(id='stop', accepted=True))
+        self.assertEqual(service.phase, 'stopped')
+        for _ in range(5):
+            bench.now += .1
+            source.step(store)
+            service.transfer()
+        self.assertEqual(service.state['tickets'][0]['verified'], list(range(1, 101)))
+        self.assertEqual(self.f.computed, [])
+
+    def test_silent_source_releases_centiles_after_two_deadlines(self):
+        service = self.f.service()
+        self.addCleanup(service.close_store)
+        bench, source, store = self.f.network(service, range(100))
+        self.f.start(service)
+        source.step(store)
+        for now in (0, 15.1):
+            bench.now = now
+            service.transfer()
+            service.advance()
+            self.assertEqual(self.f.computed, [])
+            self.assertEqual(service.state['tickets'][0]['source'], 'requested')
+        bench.now = 30.2
+        service.transfer()
+        service.advance()
+        self.assertEqual(bench.count[2, 1, 'ask'], 2)
+        self.assertEqual(self.f.computed, [0])
+
+    def test_two_service_processes_have_one_owner(self):
+        worker = subprocess.Popen([sys.executable, '-B', str(Path(__file__).resolve()),
+                                   '--hold', str(self.folder)])
+        try:
+            deadline = time.monotonic() + 5
+            while not (self.folder / 'ready').is_file() and worker.poll() is None and time.monotonic() < deadline:
+                time.sleep(.025)
+            self.assertTrue((self.folder / 'ready').is_file())
+            with patch.object(RecoveryService, 'run') as run:
+                serve(self.f.path, self.f.root, GENESIS, None, None, self.folder)
+                run.assert_not_called()
+                (self.folder / 'release').touch()
+                self.assertEqual(worker.wait(timeout=5), 0)
+                serve(self.f.path, self.f.root, GENESIS, None, None, self.folder)
+                run.assert_called_once()
+        finally:
+            if worker.poll() is None:
+                worker.terminate()
+                worker.wait(timeout=5)
+
     def test_process_cut_at_every_durable_boundary(self):
         for stage in ('reference', 'compute', 'check', 'transaction', 'committed'):
             with self.subTest(stage=stage):
@@ -218,6 +430,16 @@ class RecoveryTests(unittest.TestCase):
                 self.assertEqual(reopened.coverage().verified, expected)
                 service = reopened.service()
                 self.assertEqual(service.phase, 'stopped')
+                if stage == 'committed':
+                    bench, _, _ = reopened.network(service, ())
+                    try:
+                        service.transfer()
+                        advertised = [decode(packet['payload']) for packet in bench.inbox[1]]
+                        self.assertTrue(any(frame['t'] == 'have' and frame['v']
+                                            and parse_mask(frame['v'][0][1]) == 3 for frame in advertised))
+                    finally:
+                        service.close_store()
+                    service.replication = None
                 service.apply_command(dict(id='resume', action='resume'))
                 service.advance()
                 self.assertEqual(reopened.computed, [len(expected)])
@@ -226,5 +448,7 @@ class RecoveryTests(unittest.TestCase):
 if __name__ == '__main__':
     if len(sys.argv) > 1 and sys.argv[1] == '--cut':
         crash_worker(*sys.argv[2:])
+    elif len(sys.argv) > 1 and sys.argv[1] == '--hold':
+        hold_service(sys.argv[2])
     else:
         unittest.main()

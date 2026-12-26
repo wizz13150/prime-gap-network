@@ -24,8 +24,11 @@ def _read_object(path):
 
 
 def _write_object(path, value, *, durable=True):
-    atomic_bytes(path, (json.dumps(value, separators=(',', ':'), allow_nan=False) + '\n').encode(),
-                 durable=durable)
+    atomic_bytes(path, _json_bytes(value) + b'\n', durable=durable)
+
+
+def _json_bytes(value):
+    return json.dumps(value, separators=(',', ':'), allow_nan=False).encode()
 
 
 def _snapshot(tickets, *, status=None, free_bytes=None):
@@ -121,11 +124,7 @@ def scan_local(role, enabled, root, genesis, state_file, rpc, local_roots=(), *,
             inventory = read_inventory(rpc, genesis, previous=previous)
             source_roots = local_ticket_roots(local_roots)
             state_tickets = []
-            next_transfer = 0
             for identity, report in inventory.reports.items():
-                if replication is not None and time.monotonic() >= next_transfer:
-                    _transfer(replication, store)
-                    next_transfer = time.monotonic() + 0.1
                 # Resolve the reference on demand. A completely absent ticket
                 # has no data to verify and needs no historical block read.
                 reference = None
@@ -199,13 +198,13 @@ def scan_local(role, enabled, root, genesis, state_file, rpc, local_roots=(), *,
     return state
 
 
-def _transfer(replication, store):
+def pump_replication(replication, store, preferred):
     from horizon_core_rpc import CoreRpcError, CoreRpcUnavailable
 
     if not replication.available:
         return
     try:
-        replication.step(store)
+        replication.step(store, preferred=preferred)
     except CoreRpcError as error:
         # Older local Cores can still run the existing local scan.
         if error.code == -32601:
@@ -214,37 +213,6 @@ def _transfer(replication, store):
             raise
     except CoreRpcUnavailable:
         pass
-
-
-def watch_local(root, genesis, state_file, rpc, local_roots, *, create_default, unavailable_location):
-    from extra_corpus_miner import RetainedMinerReports
-    from extra_corpus_replication import Replication
-    from extra_corpus_store import CorpusStore
-
-    replication = Replication(rpc, genesis, miner=RetainedMinerReports(genesis, local_roots))
-    while True:
-        snapshot = scan_local('full_node', True, root, genesis, state_file, rpc, local_roots,
-                              create_default=create_default, unavailable_location=unavailable_location,
-                              replication=replication)
-        next_scan = time.monotonic() + 60
-        if snapshot is None or snapshot.get('status') is not None or not replication.inventory:
-            time.sleep(5)
-            continue
-        try:
-            binding = _read_object(state_file.with_name('corpus-binding.json'))
-            while time.monotonic() < next_scan and replication.available:
-                # Release the writer between slices so a local recovery worker can commit.
-                with CorpusStore(root, genesis, expected_binding=binding, create=False) as store:
-                    release = time.monotonic() + 1
-                    while time.monotonic() < release:
-                        _transfer(replication, store)
-                        time.sleep(0.05 if replication.roles else 0.25)
-                time.sleep(0.05)
-            if not replication.available:
-                time.sleep(max(0, next_scan - time.monotonic()))
-        except (OSError, sqlite3.Error, ValueError, RuntimeError):
-            # Reopen through the checked location and rescan following a failed commit or RPC.
-            time.sleep(2)
 
 
 def _background_priority():
@@ -263,7 +231,7 @@ def _background_priority():
 
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=('scan', 'serve', 'watch', 'confirm-delete', 'delete'))
+    parser.add_argument('action', choices=('scan', 'serve', 'confirm-delete', 'delete'))
     parser.add_argument('--root', required=True, type=Path)
     parser.add_argument('--genesis', required=True)
     parser.add_argument('--role', choices=('full_node', 'light_miner'))
@@ -277,7 +245,7 @@ def main(argv):
     parser.add_argument('--confirmation')
     parser.add_argument('--bundle', type=Path)
     args = parser.parse_args(argv)
-    if args.action in ('scan', 'serve', 'watch'):
+    if args.action in ('scan', 'serve'):
         if args.role != 'full_node' or not args.enabled:
             return 0
         if args.port is None or args.cookie is None or args.state is None:
@@ -289,18 +257,17 @@ def main(argv):
         rpc = CoreRpc(args.port, args.cookie, args.genesis, '', exact_amounts=True)
         try:
             background_rpc = BackgroundCore(rpc)
-            scan = lambda publish: scan_local(
-                args.role, args.enabled, args.root, args.genesis, args.state, background_rpc,
-                args.local_root, create_default=args.create_default,
-                unavailable_location=args.unavailable, publish=publish)
+            def scan(publish, replication=None):
+                return scan_local(args.role, args.enabled, args.root, args.genesis, args.state,
+                                  background_rpc, args.local_root, create_default=args.create_default,
+                                  unavailable_location=args.unavailable, publish=publish,
+                                  replication=replication)
+
             if args.action == 'scan':
                 scan(None)
-            elif args.action == 'watch':
-                watch_local(args.root, args.genesis, args.state, background_rpc, args.local_root,
-                            create_default=args.create_default, unavailable_location=args.unavailable)
             else:
                 from extra_corpus_recovery import serve
-                serve(args.state, args.root, args.genesis, background_rpc, scan, args.bundle)
+                serve(args.state, args.root, args.genesis, background_rpc, scan, args.bundle, args.local_root)
         finally:
             rpc.cancel_all()
         return 0

@@ -1,16 +1,20 @@
 """Voluntary, one-centile-at-a-time recovery on an opted-in full node."""
-from contextlib import contextmanager
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, nullcontext
 from datetime import date
 import math
 import os
 from pathlib import Path
 import re
 import sqlite3
+from threading import Event
 import time
 
-from extra_corpus_runtime import _read_object, _snapshot, _write_object
+from extra_corpus_runtime import _json_bytes, _read_object, _snapshot, _write_object, pump_replication
 from extra_corpus_store import CorpusDriveUnavailable, CorpusStore, CorpusWriterBusy
 from extra_corpus_verification import centile_fingerprints, read_reference
+from pgn_session import atomic_bytes
 
 
 _RUNNING = ('running', 'resumed')
@@ -82,17 +86,20 @@ def _saved_job(path):
     return job
 
 
-def _holes(row):
+def _holes(row, *, ignore_source=False):
     source = row.get('source')
-    if row.get('local') is True or (isinstance(source, str) and source.lower() in _PEER_PENDING):
+    if row.get('local') is True:
         return []
-    return sorted(_CENTILES.difference(row['verified'], row['conflicts'], row['unavailable']))
+    holes = _CENTILES.difference(row['verified'], row['conflicts'], row['unavailable'])
+    if not ignore_source and isinstance(source, str) and source.lower() in _PEER_PENDING:
+        holes = holes.difference(row.get('peerCentiles', _CENTILES))
+    return sorted(holes)
 
 
 def _selection(rows, kind, first, last):
     chosen = []
     for key, row in rows.items():
-        if not _holes(row):
+        if not _holes(row, ignore_source=True):
             continue
         if kind == 'zone' and not first <= row['id'] <= last:
             continue
@@ -145,7 +152,8 @@ def _service_lock(path):
 
 
 class RecoveryService:
-    def __init__(self, path, root, genesis, rpc, scan, compute, *, clock=time.monotonic):
+    def __init__(self, path, root, genesis, rpc, scan, compute, *, clock=time.monotonic,
+                 replication=None, executor=None):
         self.path, self.root, self.genesis = Path(path), Path(root), genesis
         self.rpc, self.scan, self.compute, self.clock = rpc, scan, compute, clock
         self.job_path = self.path.with_name('state-job.json')
@@ -164,9 +172,15 @@ class RecoveryService:
         self.message = None
         self.last_command = None
         self.reference_key = self.reference = None
-        self.queue = iter(())
+        self.queue = deque()
         self.started_at = None
         self.refresh_requested = True
+        self.replication, self.executor = replication, executor
+        self.store = self.active = None
+        self._discovery = None
+        self._encoded_rows = {}
+        self._ticket_bytes = self._last_header = None
+        self._command_check_at = 0
 
     def publish(self):
         devices = available_devices(self.device_path)
@@ -177,11 +191,38 @@ class RecoveryService:
                      device=device, devices=devices, lastCommand=self.last_command,
                      canStart=self.inventory is not None,
                      measuredHundredthTime=estimate, measuredHundredthTimeByDevice=self.rates)
-        _write_object(self.path, state, durable=False)
+        tickets = state.pop('tickets')
+        header = _json_bytes(state)
+        if self._ticket_bytes is None:
+            if tickets is None:
+                self._ticket_bytes = b'null'
+            else:
+                self._ticket_bytes = b'[' + b','.join(self._encode_row(row) for row in tickets) + b']'
+            self._last_header = None
+        if header != self._last_header:
+            atomic_bytes(self.path, b''.join((header[:-1], b',"tickets":', self._ticket_bytes, b'}\n')),
+                         durable=False)
+            self._last_header = header
+
+    def _encode_row(self, row):
+        key = _key(row)
+        if key not in self._encoded_rows:
+            self._encoded_rows[key] = _json_bytes(row)
+        return self._encoded_rows[key]
+
+    def _dirty_row(self, row):
+        self._encoded_rows.pop(_key(row), None)
+        self._ticket_bytes = None
 
     def scanned(self, state, inventory):
+        previous = self.state['tickets']
         self.state, self.inventory = state, inventory
         self.rows = {_key(row): row for row in state['tickets'] or ()}
+        if previous != state['tickets']:
+            self._ticket_bytes = None
+            old_rows = {_key(row): row for row in previous or ()}
+            self._encoded_rows = {key: encoded for key, encoded in self._encoded_rows.items()
+                                  if key in self.rows and old_rows.get(key) == self.rows[key]}
         self.reports = {(identity.physical_request, identity.owner, identity.a2): report
                         for identity, report in inventory.reports.items()} if inventory else {}
         self.reference_key = self.reference = None
@@ -196,10 +237,11 @@ class RecoveryService:
         _write_object(self.job_path, self.job)
 
     def configure_queue(self):
-        self.queue = ((key, index) for key in map(tuple, self.job['reports']) if key in self.rows
-                      for index in _holes(self.rows[key]))
+        self.queue = deque(key for key in map(tuple, self.job['reports']) if key in self.rows)
 
     def stop(self, message):
+        if self.active is not None:
+            self.active[-2].set()
         if self.job is not None and self.started_at is not None:
             self.charge_time()
         self.started_at = None
@@ -278,17 +320,29 @@ class RecoveryService:
 
     def stop_requested(self):
         for path in self.commands.glob('*.json'):
-            if not _COMMAND_ID.fullmatch(path.stem) or path.stat().st_size > 4096:
+            try:
+                size = path.stat().st_size
+            except FileNotFoundError:
+                continue
+            if not _COMMAND_ID.fullmatch(path.stem) or size > 4096:
                 continue
             command = _optional_object(path)
             if command and command.get('id') == path.stem and command.get('action') == 'stop':
                 return True
         return False
 
+    def receive_checkpoint(self):
+        now = time.monotonic()
+        if self.phase in _RUNNING and now >= self._command_check_at:
+            self._command_check_at = now + .05
+            if self.stop_requested():
+                self.read_commands()
+
     def should_continue(self):
-        return (self.phase in _RUNNING and self._active_device() and not self.stop_requested()
-                and (self.job['remaining'] is None
-                     or self.clock() - self.started_at < self.job['remaining']))
+        started = self.started_at
+        return (self.phase in _RUNNING and started is not None and self._active_device()
+                and not self.stop_requested() and (self.job['remaining'] is None
+                     or self.clock() - started < self.job['remaining']))
 
     def _finish(self):
         self.charge_time()
@@ -315,18 +369,115 @@ class RecoveryService:
         if field == 'verified':
             row['unavailable'] = [other for other in row['unavailable'] if other != index]
             row['local'] = len(row['verified']) == 100
+        self._dirty_row(row)
+
+    def _source(self, report, row, *, discovery=False):
+        if self.replication is None:
+            return
+        source, reserved = self.replication.source(report.identity, discovery=discovery)
+        centiles = sorted(index + 1 for index in reserved)
+        if row.get('source') != source or row.get('peerCentiles', []) != centiles:
+            row['source'] = source
+            if centiles:
+                row['peerCentiles'] = centiles
+            else:
+                row.pop('peerCentiles', None)
+            self._dirty_row(row)
+
+    def _preferred(self):
+        if self.phase not in _RUNNING or not self.queue:
+            return None
+        report = self.reports.get(self.queue[0])
+        return report.identity if report is not None else None
+
+    def transfer(self):
+        replication = self.replication
+        if replication is None or self.inventory is None:
+            return
+        preferred = self._preferred()
+        if replication.available:
+            if self.store is None:
+                self.store = self._open_store().__enter__()
+            replication.receive_checkpoint = self.receive_checkpoint
+            pump_replication(replication, self.store, preferred)
+        changes, replication.changed = replication.changed, set()
+        received, replication.received = replication.received, {}
+        if self._discovery is not None:
+            changes.add(self._discovery)
+        if preferred is not None:
+            changes.add(preferred)
+        self._discovery = preferred
+        if not replication.available:
+            changes.update(identity for offers in replication.have.values() for identity in offers)
+            replication.have.clear()
+        for identity in changes | received.keys():
+            key = identity.physical_request, identity.owner, identity.a2
+            if key not in self.rows or key not in self.reports:
+                continue
+            row = self.rows[key]
+            for index in received.get(identity, ()):
+                self._update_row(row, index + 1, 'saved')
+            self._source(self.reports[key], row, discovery=identity == preferred)
+        if self.active is not None:
+            row, index, report, _, _, cancel, _ = self.active
+            self._source(report, row, discovery=True)
+            if index not in _holes(row):
+                cancel.set()
+        if self._ticket_bytes is None:
+            self.publish()
+
+    def _open_store(self):
+        binding = _optional_object(self.path.with_name('corpus-binding.json'))
+        if binding is None:
+            raise CorpusDriveUnavailable('Corpus drive unavailable')
+        return CorpusStore(self.root, self.genesis, create=False, expected_binding=binding)
 
     def advance(self):
+        if self.active is not None:
+            row, index, report, reference, began, cancel, future = self.active
+            if not future.done():
+                return
+            self.active = None
+            try:
+                gaps = future.result()
+            except InterruptedError:
+                if not cancel.is_set():
+                    self.interrupted()
+                return
+            except (OSError, RuntimeError, ValueError) as error:
+                if not cancel.is_set():
+                    self.stop('Recovery engine unavailable: ' + str(error)[:200])
+                return
+            if not cancel.is_set():
+                self._save(row, index, report, reference, began, gaps)
+            return
+        if self.phase not in _RUNNING:
+            return
         if not self.should_continue():
             self.interrupted()
             return
-        for key, index in self.queue:
+        for _ in range(min(64, len(self.queue))):
+            key = self.queue.popleft()
             row = self.rows[key]
-            if index not in _holes(row):
+            if not _holes(row, ignore_source=True):
                 continue
-            break
+            self._source(self.reports[key], row, discovery=True)
+            holes = _holes(row)
+            if holes:
+                self.queue.appendleft(key)
+                index = holes[0]
+                break
+            # Ask about a newly selected report before moving past it.
+            if self.replication is not None and self.replication.roles:
+                self.queue.append(key)
+                if self.work is not None:
+                    self.work = None
+                self.publish()
+                return
+            self.queue.append(key)
         else:
-            self._finish()
+            if not self.queue:
+                self._finish()
             return
 
         report = self.reports[key]
@@ -339,6 +490,7 @@ class RecoveryService:
             self.reference_key = key
         if self.reference is None:
             row['unavailable'] = sorted(_CENTILES.difference(row['verified']))
+            self._dirty_row(row)
             self.message = 'Verification unavailable'
             self.publish()
             return
@@ -348,6 +500,12 @@ class RecoveryService:
                          current=index, step='compute', expected=expected)
         self.publish()
         began = self.clock()
+        if self.executor is not None:
+            cancel = Event()
+            future = self.executor.submit(self.compute, report, index - 1, self.job['device'],
+                                          lambda: not cancel.is_set() and self.should_continue())
+            self.active = row, index, report, self.reference, began, cancel, future
+            return
         try:
             gaps = self.compute(report, index - 1, self.job['device'], self.should_continue)
         except InterruptedError:
@@ -356,12 +514,15 @@ class RecoveryService:
         except (OSError, RuntimeError, ValueError) as error:
             self.stop('Recovery engine unavailable: ' + str(error)[:200])
             return
+        self._save(row, index, report, self.reference, began, gaps)
+
+    def _save(self, row, index, report, reference, began, gaps):
         if not self.should_continue():
             self.interrupted()
             return
 
         self.work['step'] = 'check'
-        expected, calculated = centile_fingerprints(self.reference, index - 1, gaps)
+        expected, calculated = centile_fingerprints(reference, index - 1, gaps)
         self.work.update(expected=expected, calculated=calculated)
         self.publish()
         if not self.should_continue():
@@ -370,11 +531,8 @@ class RecoveryService:
 
         valid = None if expected is None else calculated == expected
         self.work['step'] = 'saveAndShare'
-        binding = _optional_object(self.path.with_name('corpus-binding.json'))
         try:
-            if binding is None:
-                raise CorpusDriveUnavailable('Corpus drive unavailable')
-            with CorpusStore(self.root, self.genesis, create=False, expected_binding=binding) as store:
+            with (nullcontext(self.store) if self.store is not None else self._open_store()) as store:
                 result = store.write_centile(report.identity, index - 1, gaps,
                                              lambda *_: valid,
                                              check_tip=lambda: self.inventory.is_current(self.rpc))
@@ -390,6 +548,8 @@ class RecoveryService:
             return
         self._update_row(row, index, result)
         if result in ('saved', 'present'):
+            if self.replication is not None:
+                self.replication.committed(report.identity, index - 1)
             elapsed = max(1, round(1000 * (self.clock() - began)))
             device = self.job['device'].lower()
             prior = self.rates.get(device, elapsed)
@@ -406,37 +566,64 @@ class RecoveryService:
         next_view = self.clock()
         devices = None
         while True:
-            if self.refresh_requested or (self.phase not in _RUNNING and self.clock() >= next_scan):
+            self.read_commands()
+            exchanges = self.replication and (self.replication.pending or self.replication.replies)
+            now = self.clock()
+            scan_due = now >= next_scan and (not exchanges or now >= next_scan + 15)
+            if self.active is None and (self.refresh_requested or (self.phase not in _RUNNING and scan_due)):
                 self.refresh_requested = False
+                self.close_store()
                 self.state['refreshStep'] = 'Comparing lists'
                 self.publish()
                 try:
-                    self.scan(self.scanned)
+                    self.scan(self.scanned, self.replication)
                 finally:
                     if self.state.get('refreshStep'):
                         self.state['refreshStep'] = ''
                         self.publish()
                 next_scan = self.clock() + 60
+            try:
+                self.transfer()
+            except (OSError, sqlite3.Error, ValueError, RuntimeError):
+                self.close_store()
+                self.refresh_requested = True
+                if self.phase in _RUNNING:
+                    self.stop('Corpus storage unavailable')
             self.read_commands()
-            if self.phase in _RUNNING:
-                self.advance()
-            else:
+            self.advance()
+            if self.phase not in _RUNNING:
                 if self.clock() >= next_view:
                     current = available_devices(self.device_path)
                     if devices != current:
                         self.publish()
                         devices = current
                     next_view = self.clock() + 0.5
-                time.sleep(0.1)
+            time.sleep(0.05 if self.active or exchanges or self.phase in _RUNNING else 0.1)
+
+    def close_store(self):
+        if self.store is not None:
+            self.store.close()
+            self.store = None
 
 
-def serve(path, root, genesis, rpc, scan, bundle):
+def serve(path, root, genesis, rpc, scan, bundle, local_roots=()):
     from extra_corpus_compute import NativeRecoveryCompute
+    from extra_corpus_miner import RetainedMinerReports
+    from extra_corpus_replication import Replication
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
         with _service_lock(path.with_name('state-service.lock')):
             compute = NativeRecoveryCompute(bundle, path.parent / 'compute',
                                             path.with_name('state-devices.json'))
-            RecoveryService(path, root, genesis, rpc, scan, compute.compute).run()
+            replication = Replication(rpc, genesis, miner=RetainedMinerReports(genesis, local_roots))
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                service = RecoveryService(path, root, genesis, rpc, scan, compute.compute,
+                                          replication=replication, executor=executor)
+                try:
+                    service.run()
+                finally:
+                    if service.active is not None:
+                        service.active[-2].set()
+                    service.close_store()
     except CorpusWriterBusy:
         return

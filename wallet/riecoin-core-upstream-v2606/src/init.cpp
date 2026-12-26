@@ -1003,6 +1003,7 @@ bool AppInitParameterInteraction(const ArgsManager& args)
     } else if (corpus_role != "0") {
         return InitError(_("-pgncorpus must be 0, 1 or 2."));
     }
+    if (corpus_role != "2") g_local_services = ServiceFlags(g_local_services | NODE_PGN_CORPUS_LIVE);
 
     // Signal NODE_COMPACT_FILTERS if peerblockfilters and basic filters index are both enabled.
     if (args.GetBoolArg("-peerblockfilters", DEFAULT_PEERBLOCKFILTERS)) {

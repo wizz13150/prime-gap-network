@@ -101,6 +101,7 @@ static std::string serviceFlagToStr(size_t bit)
     case NODE_P2P_V2:          return "P2P_V2";
     case NODE_PGN_CORPUS:      return "PGN_CORPUS";
     case NODE_PGN_CORPUS_MINER: return "PGN_CORPUS_MINER";
+    case NODE_PGN_CORPUS_LIVE:  return "PGN_CORPUS_LIVE";
     // Not using default, so we get warned when a case is missing
     }
 

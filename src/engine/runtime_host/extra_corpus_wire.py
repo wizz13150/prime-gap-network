@@ -134,7 +134,14 @@ def peer_roles(rpc):
     roles = {}
     for row in rpc.call('getpeerinfo', []):
         peer = row.get('id')
-        if type(peer) is not int or type(row.get('services')) is not str:
+        if type(peer) is not int:
+            continue
+        if 'pgncorpus' in row:
+            native_role = row['pgncorpus']
+            if type(native_role) is int and native_role in (1, 2):
+                roles[peer] = NODE_SERVICE if native_role == 1 else MINER_SERVICE
+            continue
+        if type(row.get('services')) is not str:
             continue
         try:
             services = int(row['services'], 16)
