@@ -6,8 +6,8 @@ This guide is for the Gold testnet. Its coins, tPGN, have no value.
 
 To mine, you need an NVIDIA card and its driver:
 
-- Windows, 64-bit: RTX 30, RTX 40 or RTX 50 series. RTX 40 support is not yet confirmed by a tester: tell us if it works for you.
-- Ubuntu 24.04, 64-bit: RTX 30 or RTX 50 series.
+- Windows, 64-bit, or Ubuntu 24.04, 64-bit: RTX 30, RTX 40 or RTX 50 series.
+- RTX 40 support is not yet confirmed by a tester: tell us if it works for you.
 
 Without such a card, you can still run a Full Node.
 
@@ -71,7 +71,6 @@ Please stay on the latest version: an older one may stop following the chain whe
 
 - **No mining on the processor.** Only the graphics cards listed above can mine.
 - **One Horizon for each computer that mines.** Install it on each of them, then link them: see section 5.
-- **No RTX 40 on Ubuntu.** These cards mine on Windows only.
 - AMD and Intel cards, and NVIDIA cards older than the RTX 30 series, are not supported.
 
 ## 8. Report a problem

@@ -8,6 +8,7 @@ magique 0xBA55ED50) sont d'abord extraits. Compare, octet par octet, les instruc
 C'est un complement : l'essai sur la carte (verifier_justesse.py) reste necessaire.
 """
 from pathlib import Path
+import re
 import struct
 import subprocess
 import sys
@@ -54,8 +55,24 @@ def code(cuobjdump, programme):
     return resultat
 
 
+def noms_communs(image):
+    """Un entier de 64 bits s'appelle unsigned long long sous Windows et unsigned long sous Linux : les noms des memes
+    fonctions different donc d'un systeme a l'autre. Ils sont ecrits ici d'une seule facon."""
+    cles = list(image)
+    coupes = [re.match(r"(\.(?:text|nv\.constant\d+)\.)(.*)", nom) for _, nom in cles]
+    clairs = subprocess.run(["c++filt"], input="\n".join(coupe[2] if coupe else "" for coupe in coupes), text=True,
+                            capture_output=True, check=True, timeout=60).stdout.split("\n")
+    communs = {}
+    for (architecture, nom), coupe, clair in zip(cles, coupes, clairs):
+        clair = re.sub(r"(?<=\d)ull?\b", "", clair.replace("unsigned long long", "unsigned long"))
+        cle = architecture, coupe[1] + clair if coupe else nom
+        if communs.setdefault(cle, image[architecture, nom]) != image[architecture, nom]:
+            sys.exit("Deux fonctions sous le meme nom : " + clair)
+    return communs
+
+
 if __name__ == "__main__":
-    actuelle, nouvelle = (code(sys.argv[1], programme) for programme in sys.argv[2:4])
+    actuelle, nouvelle = (noms_communs(code(sys.argv[1], programme)) for programme in sys.argv[2:4])
     if not actuelle or not nouvelle:
         sys.exit("Aucun code GPU lu")
     for titre, image in (("actuelle", actuelle), ("nouvelle", nouvelle)):
