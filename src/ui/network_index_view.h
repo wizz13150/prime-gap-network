@@ -265,9 +265,9 @@ inline NetworkIndexPicture networkIndexPicture(const QJsonObject& index)
 // large figures on the right, three lamps below. Teal is a node's connection, amber a Light Miner's.
 // A Light Miner holds one of the connections of its node (light_frames.py, MAX_LIGHT_PEERS): it is drawn among them.
 // A new reading moves the bars, the lamps and the connections once, from the last figures to the new ones; a node comes or
-// leaves. The links are live while the window is open (25 Dec 2026): on this computer's link a dot is an exchange its Core
-// just counted with one neighbour, out or in; on the others, the requests each node announced, at the pace it announced
-// them; a larger dot is the announcement itself, when a node's news arrive.
+// leaves. The links are live while the window is open (25 Dec 2026): the requests each node announced, at the pace it
+// announced them, on this computer's link as on the others (Alex, 26 Dec 2026: the dots of two nodes compare); a larger
+// dot is the announcement itself, when a node's news arrive.
 class NetworkIndexView final : public QWidget {
 public:
     std::function<QString(const QString&)> nodeName;
@@ -323,32 +323,6 @@ public:
                 if (picture_.nodes[i].age < before_.nodes.value(i).age) flow_.send(int(i), false, 0, int(120 * i), true);
         pace();
     }
-    // This computer's Core, read every second while the window is open: what it exchanged with each neighbour since the last
-    // reading. The first one, or another run of Core, compares with nothing.
-    void exchanged(const QJsonArray& peers)
-    {
-        // The same number after a restart of Core is another connection.
-        QHash<std::pair<qint64, qint64>, std::pair<qint64, qint64>> now;
-        for (const auto& value : peers) {
-            const auto peer = value.toObject();
-            const auto id = peer.value("id").toInteger(-1), out = peer.value("bytessent").toInteger(-1), in = peer.value("bytesrecv").toInteger(-1);
-            if (id >= 0 && out >= 0 && in >= 0) now.insert({id, peer.value("conntime").toInteger()}, {out, in});
-        }
-        const int own = ownLink();
-        const bool first = !heard_.isValid() || heard_.elapsed() > QuietMs;
-        if (!first && own >= 0) {
-            int step = 0;
-            for (auto it = now.cbegin(); it != now.cend(); ++it) {
-                const auto was = counted_.constFind(it.key());
-                if (was == counted_.cend()) continue;
-                if (it->first > was->first) flow_.send(own, false, it->first - was->first, 110 * step++ % 1000);
-                if (it->second > was->second) flow_.send(own, true, it->second - was->second, 110 * step++ % 1000);
-            }
-        }
-        counted_ = std::move(now);
-        heard_.start();
-        if (first) { pace(); update(QRect(0, 0, width(), int(Header))); }
-    }
     // The most Light Miners the owner of this computer accepts, as chosen below the picture; -1 on a Light Miner.
     void setOwnLimit(int most) { if (std::exchange(ownLimit_, most) != most) { still_ = {}; update(); } }
     LiveFlow& flow() { return flow_; }
@@ -358,7 +332,6 @@ public:
         eachDot([&](const LiveFlow::Dot&, double, QPointF at, double size) { out += QRectF(at.x() - size - 2, at.y() - size - 2, 2 * size + 4, 2 * size + 4).toAlignedRect(); });
         return out;
     }
-    bool hearsItsCore() const { return heard_.isValid() && heard_.elapsed() <= QuietMs; }
     motion::Motion& changeMotion() { return change_; }
     const NetworkIndexPicture& picture() const { return picture_; }
     bool moving() const { return change_.moving(); }
@@ -403,7 +376,7 @@ private:
     static QColor together(int strength) { return QColor(105, 239, 197, strength); }
     static QColor open() { return QColor("#6b5a34"); }
 
-    static constexpr int Most = 12, QuietMs = 5000;
+    static constexpr int Most = 12;
     struct Left { NetworkIndexNode node; QPointF at; };
     struct Places { QList<QPointF> at; double radius{}, nameWidth{}; QPointF centre; };
 
@@ -412,7 +385,7 @@ private:
         if (a.state != b.state || a.live != b.live || a.used != b.used || a.places != b.places || a.lightUsed != b.lightUsed || a.lightPlaces != b.lightPlaces ||
             a.requests != b.requests || a.usual != b.usual || a.nodes.size() != b.nodes.size() || a.health.size() != b.health.size()) return false;
         for (qsizetype i = 0; i < a.nodes.size(); ++i)
-            if (a.nodes[i].owner != b.nodes[i].owner || a.nodes[i].used != b.nodes[i].used || a.nodes[i].light != b.nodes[i].light) return false;
+            if (a.nodes[i].owner != b.nodes[i].owner || a.nodes[i].used != b.nodes[i].used || a.nodes[i].light != b.nodes[i].light || a.nodes[i].lightPlaces != b.nodes[i].lightPlaces) return false;
         for (qsizetype i = 0; i < a.health.size(); ++i) if (a.health[i].level != b.health[i].level) return false;
         return true;
     }
@@ -423,17 +396,11 @@ private:
         for (const auto& node : picture.nodes) out.append(node.owner + u'#' + node.id);
         return out;
     }
-    int ownLink() const
-    {
-        for (qsizetype i = 0; i < qMin<qsizetype>(picture_.nodes.size(), Most); ++i) if (picture_.nodes[i].own) return int(i);
-        return -1;
-    }
-    // The other nodes at the pace they announced, as long as the engine answers; this computer's own link shows its real exchanges instead, when it can.
+    // Every node at the pace it announced, as long as the engine answers.
     void pace()
     {
         std::vector<double> rates;
-        const int own = hearsItsCore() ? ownLink() : -1;
-        for (qsizetype i = 0; i < qMin<qsizetype>(picture_.nodes.size(), Most); ++i) rates.push_back(int(i) == own || !picture_.live || unanswered_ ? 0 : double(picture_.nodes[i].requests));
+        for (qsizetype i = 0; i < qMin<qsizetype>(picture_.nodes.size(), Most); ++i) rates.push_back(!picture_.live || unanswered_ ? 0 : double(picture_.nodes[i].requests));
         flow_.setRates(rates);
     }
     QRect figures() const { return QRectF(width() - Margin - Side, Header, Side, map().height()).toAlignedRect(); }
@@ -446,7 +413,7 @@ private:
         if (a.color != b.color) parts += QRect(0, 0, width(), int(Header));
         if (a.color != b.color || a.used != b.used || a.places != b.places || a.requests != b.requests || a.usual != b.usual || a.lightUsed != b.lightUsed || a.lightPlaces != b.lightPlaces) parts += figures();
         bool nodes = a.nodes.size() != b.nodes.size() || a.live != b.live;
-        for (qsizetype i = 0; !nodes && i < a.nodes.size(); ++i) nodes = a.nodes[i].owner != b.nodes[i].owner || a.nodes[i].used != b.nodes[i].used || a.nodes[i].light != b.nodes[i].light;
+        for (qsizetype i = 0; !nodes && i < a.nodes.size(); ++i) nodes = a.nodes[i].owner != b.nodes[i].owner || a.nodes[i].used != b.nodes[i].used || a.nodes[i].light != b.nodes[i].light || a.nodes[i].lightPlaces != b.nodes[i].lightPlaces;
         if (nodes) parts += map().toAlignedRect();
         for (qsizetype i = 0; i < qMin(a.health.size(), b.health.size()); ++i) if (a.health[i].level != b.health[i].level) parts += lamps();
         return parts;
@@ -512,7 +479,7 @@ private:
         text(p, {Margin + 48, 54, width() - 2 * Margin - 48, 22}, picture_.sentence, 14, ink());
         if (age_ >= 0 && picture_.known >= 0)
             text(p, {width() - Margin - RefreshWidth - 12 - 300, 14, 300, 30},
-                 (unanswered_ ? QStringLiteral("No answer \u00b7 updated %1 ago") : hearsItsCore() ? QStringLiteral("Live \u00b7 nodes heard %1 ago") : QStringLiteral("Updated %1 ago")).arg(networkIndexAge(age_ / 1000)), 12,
+                 (unanswered_ ? QStringLiteral("No answer \u00b7 updated %1 ago") : QStringLiteral("Updated %1 ago")).arg(networkIndexAge(age_ / 1000)), 12,
                  unanswered_ || age_ > 120000 ? QColor("#e8bf72") : soft(), Qt::AlignRight | Qt::AlignVCenter);
     }
 
@@ -615,7 +582,8 @@ private:
         const double y = area.bottom() - 26;
         // The whole key stays inside the panel: its spaces close up before anything is cut.
         QStringList words{QStringLiteral("node"), QStringLiteral("Light Miner"), QStringLiteral("free"), QStringLiteral("exchanges")};
-        if (ownLimit_ >= 0) words << QStringLiteral("kept open for Light Miners");
+        const bool kept = keepsPlaces();
+        if (kept) words << QStringLiteral("kept open for Light Miners");
         if (shared) words << QStringLiteral("same person");
         double taken = 0;
         for (const auto& word : words) taken += 22 + widthOf(word, 12);
@@ -632,7 +600,7 @@ private:
         };
         key(teal(), QStringLiteral("node"));
         key(amber(), QStringLiteral("Light Miner"));
-        if (ownLimit_ >= 0) key(open(), QStringLiteral("kept open for Light Miners"));
+        if (kept) key(open(), QStringLiteral("kept open for Light Miners"));
         key(track(), QStringLiteral("free"));
         if (shared) key(together(120), QStringLiteral("same person"));
         p.setPen(Qt::NoPen);
@@ -643,19 +611,17 @@ private:
             text(p, {area.right() - 116, y - 1, 100, 18}, QStringLiteral("+ %1 more").arg(picture_.nodes.size() - count), 12, soft(), Qt::AlignRight | Qt::AlignVCenter);
     }
 
-    // Where each dot is, between the two circles only. What comes in and what goes out keep to their own side of the link.
+    // Where each dot is, between the two circles only.
     template <class Draw> void eachDot(Draw&& draw) const
     {
         if (!picture_.live || !flow_.dots()) return;
         const auto to = places(picture_);
         flow_.each([&](const LiveFlow::Dot& dot, double t) {
             if (dot.link >= to.at.size()) return;
-            if (dot.back) t = 1 - t;
             const auto from = to.at.at(dot.link), way = to.centre - from;
             const double length = std::hypot(way.x(), way.y());
             if (length <= 0 || t * length < to.radius + 7 || (1 - t) * length < 36) return;
-            const QPointF side = picture_.nodes.at(dot.link).own ? QPointF(-way.y(), way.x()) / length * (dot.back ? 3.5 : -3.5) : QPointF{};
-            draw(dot, t, from + way * t + side, dot.news ? 4.6 : dot.size);
+            draw(dot, t, from + way * t, dot.news ? 4.6 : dot.size);
         });
     }
     void drawFlow(QPainter& p) const
@@ -669,17 +635,18 @@ private:
         });
     }
 
-    // What Light Miners may still take now: never more than the node announced, nor than its owner chose since.
-    int openPlaces(const NetworkIndexNode& node) const { return qMax(0, qMin(node.lightPlaces, ownLimit_) - node.light); }
+    // What Light Miners may still take now: what the node announced, and on this computer never more than its owner chose since.
+    int openPlaces(const NetworkIndexNode& node) const { return qMax(0, (node.own && ownLimit_ >= 0 ? qMin(node.lightPlaces, ownLimit_) : node.lightPlaces) - node.light); }
+    bool keepsPlaces() const { return std::any_of(picture_.nodes.cbegin(), picture_.nodes.cend(), [this](const auto& node) { return node.counted && openPlaces(node) > 0; }); }
 
-    // The places of a node in the words of the choice below: this computer's own limit is the one its owner chose.
+    // The places of a node, in the words of the choice below.
     QString placesText(const NetworkIndexNode& node, bool compact) const
     {
         if (node.used < 0) return {};
         const int nodes = node.used - node.light;
         if (compact) return QStringLiteral("Light %1 \u00b7 nodes %2").arg(node.light).arg(nodes);
-        const int free = node.own && ownLimit_ >= 0 ? openPlaces(node) : -1;
-        const auto light = free < 0 ? QString::number(node.light) : free ? QStringLiteral("%1, %2 open").arg(node.light).arg(free) : QStringLiteral("%1, none open").arg(node.light);
+        const int free = openPlaces(node);
+        const auto light = free ? QStringLiteral("%1, %2 open").arg(node.light).arg(free) : QStringLiteral("%1, none open").arg(node.light);
         return QStringLiteral("Light Miners %1 \u00b7 nodes %2").arg(light).arg(nodes);
     }
 
@@ -718,8 +685,8 @@ private:
         const int places = qBound(1, node.places, 128);
         const double step = 360.0 / places, gap = places > 1 ? qMin(4.0, step * .3) : 0;
         const QRectF ring(at.x() - radius, at.y() - radius, 2 * radius, 2 * radius);
-        // What the owner chose below is seen in the ring: the free connections that Light Miners may still take.
-        const int free = node.own && !faded && ownLimit_ >= 0 ? openPlaces(node) : 0;
+        // The free connections that Light Miners may still take, on every node.
+        const int free = faded ? 0 : openPlaces(node);
         const auto segment = [faded, free](const NetworkIndexNode& of, int i) {
             if (i >= of.used) return i - of.used < free ? open() : track();
             return faded ? QColor("#5f8790") : of.full ? QColor("#ff9d77") : i < of.light ? amber() : teal();
@@ -808,8 +775,6 @@ private:
     bool seen_{}, unanswered_{};
     QPixmap still_; // the map without its dots, while they cross
     LiveFlow flow_{this};
-    QHash<std::pair<qint64, qint64>, std::pair<qint64, qint64>> counted_;  // Core's peer id and connection time: bytes sent, received
-    QElapsedTimer heard_;
     int ownLimit_{-1};
     QRegion crossed_;  // where the dots were drawn last
     motion::Motion change_{this};
@@ -835,15 +800,14 @@ public:
         connect(refresh_, &QPushButton::clicked, this, [this] { if (onRefresh) onRefresh(); });
         new LoadingOutline(refresh_, [this] { return reading && reading() ? QStringLiteral("Asking the nodes\u2026") : QString{}; });
         resize(960, 620);
-        // The window lives while it is open: this computer's Core every second, the news of the other nodes as they come.
-        live_.setInterval(1000);
-        connect(&live_, &QTimer::timeout, this, [this] { live(); });
+        connect(&live_, &QTimer::timeout, this, [this] { if (!isMinimized() && onRefresh && !(reading && reading())) onRefresh(); });
     }
     // Asks for a new index, and says whether one is on its way.
     std::function<void()> onRefresh;
     std::function<bool()> reading;
-    // Core's getpeerinfo, on a full node only. Always answers, with an empty list when Core said nothing.
-    std::function<void(std::function<void(QJsonArray)>)> readPeers;
+    // The window lives while it is open. The engine adds the announcements up every 15 seconds: its answer is asked every
+    // 10 on this computer, every 30 at the full node of a Light Miner.
+    void askEvery(int seconds) { live_.setInterval(seconds * 1000); }
     void setUnanswered(bool on) { view_->setUnanswered(on); }
     // On a full node only: the folder its engine reads the owner's choice from.
     void setLightMinerLimit(const QString& directory)
@@ -867,7 +831,7 @@ public:
     }
 
 protected:
-    void showEvent(QShowEvent* event) override { QDialog::showEvent(event); turn_ = 0; live_.start(); live(); }
+    void showEvent(QShowEvent* event) override { QDialog::showEvent(event); live_.start(); }
     void hideEvent(QHideEvent* event) override { live_.stop(); QDialog::hideEvent(event); }
     void resizeEvent(QResizeEvent* event) override
     {
@@ -877,25 +841,9 @@ protected:
     }
 
 private:
-    // The engine adds the announcements up every 15 seconds: its answer is asked every 10 on this computer, every 30 at
-    // the full node of a Light Miner.
-    void live()
-    {
-        if (isMinimized()) return;
-        if (turn_ && turn_ % (readPeers ? 10 : 30) == 0 && onRefresh && !(reading && reading())) onRefresh();
-        ++turn_;
-        if (!readPeers || std::exchange(asked_, true)) return;
-        readPeers([self = QPointer<NetworkIndexDialog>(this)](const QJsonArray& peers) {
-            if (!self) return;
-            self->asked_ = false;
-            if (!peers.isEmpty()) self->view_->exchanged(peers);
-        });
-    }
     NetworkIndexView* view_{};
     QPushButton* refresh_{};
     QTimer live_;
-    int turn_{};
-    bool asked_{};
 };
 
 } // namespace pgn::ui

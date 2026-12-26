@@ -101,24 +101,25 @@ static void measurements(const QJsonObject& cases, const QString& captures) {
         check(asked > 0, "the case announces requests");
         const auto crossed = [&](int seconds) { flow.reset(); dialog.present(fluid, 0); std::size_t most = 0; for (int ms = 0; ms < seconds * 1000; ms += 40) { flow.step(40); most = std::max(most, flow.dots()); } return most; };
         check(crossed(20) > 0, "the announced requests keep crossing");
-        // This computer's Core: the first reading compares with nothing, then each exchange is a dot, out or in.
-        const auto peers = [](qint64 out, qint64 in) { return QJsonArray{QJsonObject{{"id", 3}, {"bytessent", out}, {"bytesrecv", in}}, QJsonObject{{"id", 4}, {"bytessent", 50}, {"bytesrecv", 70}}}; };
-        const auto own = [&] { int out = 0, in = 0; flow.each([&](const LiveFlow::Dot& dot, double) { if (view->picture().nodes.at(dot.link).own && !dot.news) ++(dot.back ? in : out); }); return std::pair{out, in}; };
-        view->exchanged(peers(1000, 1000));
-        flow.reset();
-        dialog.present(fluid, 0);
-        flow.step(200);
-        flow.step(200);
-        check(view->hearsItsCore() && own() == std::pair{0, 0}, "a first reading of Core is no exchange");
-        view->exchanged(peers(2900, 1000));
-        flow.step(200);
-        check(own() == std::pair{1, 0}, "bytes sent to one neighbour are one dot that leaves");
-        view->exchanged(peers(2900, 4000));
-        flow.step(200);
-        check(own() == std::pair{1, 1}, "bytes received come in");
-        view->exchanged(peers(2900, 4000));
-        flow.step(200);
-        check(own() == std::pair{1, 1}, "nothing exchanged, nothing shown");
+        // This computer's link follows the same rule as the others: twice the requests, twice the dots.
+        {
+            auto paced = fluid;
+            auto rows = paced.value("nodes").toArray();
+            for (qsizetype n = 0; n < rows.size(); ++n) { auto row = rows.at(n).toObject(); row.insert("served_last_minute", row.value("own").toBool() ? 60 : 120); rows.replace(n, row); }
+            paced.insert("nodes", rows);
+            dialog.present(paced, 0);
+            flow.reset();
+            dialog.present(paced, 0);
+            for (int ms = 0; ms < 4000; ms += 40) flow.step(40);
+            int own = 0, other = 0, others = 0;
+            for (const auto& node : view->picture().nodes) others += !node.own;
+            for (int ms = 0; ms < 16000; ms += 1600) {
+                flow.each([&](const LiveFlow::Dot& dot, double) { if (!dot.news) ++(view->picture().nodes.at(dot.link).own ? own : other); });
+                for (int k = 0; k < 40; ++k) flow.step(40);
+            }
+            check(own > 0 && others > 0 && std::abs(double(other) / others / own - 2) < .35, "the dots of two nodes compare, this computer included");
+            dialog.present(fluid, 0);
+        }
         // A node that announced itself again since the last reading: its news cross once.
         auto older = fluid;
         auto aged = older.value("nodes").toArray();
@@ -187,8 +188,6 @@ static void measurements(const QJsonObject& cases, const QString& captures) {
         fresh.present(fuller, 0);
         fresh.show();
         QApplication::processEvents();
-        view->exchanged(peers(2900, 4000));
-        dynamic_cast<NetworkIndexView*>(fresh.findChild<QWidget*>("pgn-network-index-picture"))->exchanged(peers(2900, 4000));
         check(!view->moving() && fresh.grab().toImage() == rest, "at rest the picture is the one of a first reading");
         dialog.present(fluid, 0);
         view->changeMotion().hold(150);

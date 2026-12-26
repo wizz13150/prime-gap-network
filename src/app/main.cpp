@@ -1357,11 +1357,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
        return true;
       },roleNotice,top));
   if(useLocalCore&&issuerFreeChain)roleSelector->lightMinerLimitDirectory=ownedGatewayDirectory;
-  if(useLocalCore)roleSelector->readCorePeers=[&inspectWallet](std::function<void(QJsonArray)> done){
-   auto* core=pgn::ui::walletNetworkRuntime(inspectWallet);
-   if(!core)return done({});
-   core->readPeerSnapshot([done=std::move(done)](QJsonArray peers,QString){done(peers);});
-  };
+  roleSelector->ownFullNode=useLocalCore;
   // A Light Miner's full node is the one Horizon reads; its waits are measured like the miner's own.
   if(lightStatus)lightStatus->onExchange=[roleSelector](const pgn::ui::GatewayExchange& exchange){
    if(roleSelector)roleSelector->recordGatewayExchange(exchange);
