@@ -2,6 +2,7 @@
 from base64 import b64encode
 import json
 from pathlib import Path
+from socket import socket
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
@@ -9,7 +10,7 @@ from unittest.mock import Mock, patch
 
 from test_self_reservations import COLOUR_GENESIS as CHAIN, OWNER_ONE
 from light_ticket_cycle import LightTicketCycle
-from light_work_client import WorkClockDiffers, WorkServiceUnavailable
+from light_work_client import LightWorkClient, WorkClockDiffers, WorkServiceUnavailable
 from self_reservations import HOUR, SelfReservation, lane_request
 
 
@@ -137,7 +138,7 @@ class FailureMessages(unittest.TestCase):
                 self.assertNotIn("not reachable", text)
 
     def test_network_wait_preserves_cause_and_still_retries(self):
-        client, stop = Mock(), Mock()
+        client, stop = Mock(longest_wait=Mock(return_value=30.0)), Mock()
         stop.is_set.return_value = False
         client.status.side_effect = [WorkServiceUnavailable("The pinned gateways are synchronizing"),
                                      WorkServiceUnavailable("Work-service connection failed"),
@@ -150,6 +151,33 @@ class FailureMessages(unittest.TestCase):
         self.assertIn("HTTP 503", messages[2])
         self.assertTrue(all("retrying automatically" in m for m in messages))
         self.assertEqual(stop.wait.call_count, 3)
+
+    def waits(self, client, answers):
+        stop, waited = Mock(), []
+        stop.is_set.return_value = False
+        stop.wait.side_effect = waited.append
+        asks = iter([client.status] * answers + [lambda: {"ready": True}])
+        with patch.object(client, "status", side_effect=lambda: next(asks)()), \
+                patch.object(self.desktop, "status"), patch.object(self.desktop, "uniform", return_value=1.0):
+            self.assertEqual(self.desktop.wait_for_work_network(client, stop), {"ready": True})
+        return waited
+
+    def test_a_gateway_that_starts_on_this_computer_is_seen_at_once(self):
+        with socket() as unused:
+            unused.bind(("127.0.0.1", 0))
+            here = f"https://127.0.0.1:{unused.getsockname()[1]}"
+        light = LightWorkClient(here, CHAIN, "0" * 64, timeout=1)
+        self.assertEqual(self.waits(light, 6), [1.0] * 6)
+
+    def test_a_node_that_serves_others_is_asked_ever_less_often(self):
+        far = LightWorkClient("https://node.example", CHAIN, "0" * 64, timeout=1)
+        with patch.object(far, "status", side_effect=WorkServiceUnavailable("test", http_status=503)):
+            self.assertEqual(self.waits(far, 7), [1.0, 2.0, 4.0, 8.0, 16.0, 30.0, 30.0])
+
+    def test_this_computers_own_node_is_asked_each_second_while_it_finds_its_peers(self):
+        own = LightWorkClient("https://127.0.0.1:1", CHAIN, "0" * 64, timeout=1, owned_work=True)
+        with patch.object(own, "status", return_value={"ready": False}):
+            self.assertEqual(self.waits(own, 5), [1.0] * 5)
 
 
 if __name__ == "__main__":

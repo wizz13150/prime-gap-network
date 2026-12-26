@@ -1414,6 +1414,14 @@ class LightWorkClient:
                 return status, endpoint
         return None
 
+    def longest_wait(self, error=None):
+        """Seconds between two questions while the network is not ready. Ever longer waits spare a node that serves
+        others. Asking this computer's own node, or a gateway of this computer that does not listen yet, costs
+        nobody anything: the card starts as soon as it is there (WIZZ, 26 Dec 2026: up to 16 s lost at each start)."""
+        starting = (isinstance(error, _WorkTransportUnavailable) and not error.request_started
+                    and self.preferred_gateway[0] == "127.0.0.1")
+        return 1.0 if starting or self._owned_work is not None else 30.0
+
     def status(self, *, gateway=None, prefer_native_work=True):
         status, _ = self._status_observation(gateway=gateway, prefer_native_work=prefer_native_work)
         return status
