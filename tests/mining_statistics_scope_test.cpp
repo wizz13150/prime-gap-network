@@ -1,5 +1,6 @@
 #include "ui/mining_results_view.h"
 #include <QApplication>
+#include <QEventLoop>
 #include <QGroupBox>
 #include <QJsonArray>
 #include <QPushButton>
@@ -7,6 +8,7 @@
 #include <QStandardPaths>
 #include <QTableWidget>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <cmath>
 #include <iostream>
 #include <memory>
@@ -31,6 +33,7 @@ static void picture(const QString& file){
   auto scopes=p.value("scopes").toObject();auto ticket=scopes.value("ticket").toObject();ticket.insert("statistics",stats);scopes.insert("ticket",ticket);p.insert("scopes",scopes);return p;};
  QTemporaryDir dir;auto view=std::unique_ptr<QWidget>(pgn::ui::createMiningResultsView(dir.path()));view->show();pgn::ui::presentMiningTicketData(view.get(),real(1,1552,1,27.5));settle(view.get());
  view.reset();view.reset(pgn::ui::createMiningResultsView(dir.path()));view->resize(1500,430);view->show();pgn::ui::presentMiningTicketData(view.get(),real(2,2,1.1,28.));pgn::ui::presentMiningTicketData(view.get(),real(3,1,.7,27.5));settle(view.get());
+ QEventLoop rest;QTimer::singleShot(2500,&rest,&QEventLoop::quit);rest.exec();  // at rest, the counts have stopped growing
  need(view->grab().save(file),"The picture was not written");
 }
 int main(int argc,char** argv){
