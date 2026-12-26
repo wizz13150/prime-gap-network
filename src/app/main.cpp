@@ -773,6 +773,12 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  markStartup(3,"Building the interface");
  const bool legacyResidentViewer=startup.developerLegacy&&(startupArguments.contains("--resident-viewer")||startupArguments.contains("--observe-only"));
  HorizonMainWindow window;window.setProperty("pgn_startup_profile_state",startup.profileState);window.setProperty("pgn_startup_testnet",testnetMode);window.setProperty("pgn_startup_developer_legacy",startup.developerLegacy);window.setProperty("pgn_startup_root",root);window.setWindowTitle(testnetMode?"PGN Horizon · TESTNET":"PGN Horizon · Prime Gap Network");window.setWindowIcon(QIcon(":/frontier/app-icon.png"));
+ // After the updater: its health check is the launch that stays open. Once the update is kept, the services held until
+ // then start, this version is noted as seen and no assistant comes (Alex, 18 Dec 2026: only a release freshly
+ // downloaded brings it). Nothing else changes: mining resumes as after any update.
+ if(updateHealthcheck)pgn::app::holdServicesUntilKept(&window,
+  [store=updateState+"/installation",applicationDirectory,installedGenesis]{return pgn::app::updateKept(store,installedGenesis,applicationDirectory);},
+  [launch]{if(!launch.installedByUpdater)return;QSettings settings;pgn::app::beginFirstRun(settings,pgn::app::firstRunAfterUpdate(launch));});
  window.setProperty("pgn_startup_role",pgn::app::horizonRoleLabel(startupRole.role));
  if(goldOnlyTestnet){
   const auto title=QStringLiteral("PGN Horizon · GOLD TESTNET");
@@ -1596,7 +1602,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    displayNetwork();
   }
   if(useLocalCore){
-   if(startupRole.role==pgn::app::HorizonRole::FullNode&&!updateHealthcheck)
+   if(startupRole.role==pgn::app::HorizonRole::FullNode)
     pgn::app::startLocalCorpus(&window,pgn::ui::walletNetworkRuntime(inspectWallet),lensViews,canvas,root,installedGenesis,
       {lightState,pgn::app::horizonEngineDirectory(installedGenesis),pgn::app::mutableDataRoot(root)});
    if(auto* hub=pgn::ui::walletNetworkMetrics(inspectWallet);hub&&networkPower){hub->readPower=[networkPower](const std::vector<qint64>& times){return networkPower->at(times);};hub->powerRevision=[networkPower]{return networkPower->revision();};}
@@ -1699,7 +1705,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   socialServices.linkPreview=[linkFetcher](QString url,auto done){if(linkFetcher)linkFetcher->fetch(url,std::move(done));else done(std::nullopt);};
   socialServices.linkPreviewStop=[linkFetcher]{if(linkFetcher)linkFetcher->stop();};}
  auto* social=new pgn::ui::SocialView(socialRoot+"/drafts.json",std::move(socialServices));
- if(useLocalCore&&goldOnlyTestnet&&!updateHealthcheck){
+ if(useLocalCore&&goldOnlyTestnet){
   *computers=new pgn::app::HorizonDevices(&window,pgn::ui::walletNetworkRuntime(inspectWallet),canvas,ticketProgressRail,miningResults,social,root,installedGenesis);
   (*computers)->shownElsewhere=[feed=QPointer(homeFeed)]{return feed&&feed->shown();};
   (*computers)->onCards=[pgn,canvas]{pgn->present(pgn::ui::miningCardStates(canvas));};}
@@ -3846,19 +3852,6 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
                   "You can try again with the Updates button at the bottom of the window."),QMessageBox::Ok,&window);
   box->setObjectName("pgn-update-rollback-notice");box->setAttribute(Qt::WA_DeleteOnClose);box->setModal(false);box->show();
  });
- // After the updater: its health check is the launch that stays open. Once the update is kept, this version is
- // noted as seen and no assistant comes (Alex, 18 Dec 2026: only a release freshly downloaded brings it).
- // Nothing else changes: mining resumes as after any update.
- if(updateHealthcheck&&launch.installedByUpdater){
-  auto* kept=new QTimer(&window);
-  QObject::connect(kept,&QTimer::timeout,&window,[kept,launch=pgn::app::firstRunAfterUpdate(launch),store=updateState+"/installation",applicationDirectory,installedGenesis]{
-   if(!pgn::app::updateKept(store,installedGenesis,applicationDirectory))return;
-   kept->stop();
-   QSettings settings;
-   pgn::app::beginFirstRun(settings,launch);
-  });
-  kept->start(2000);
- }
  return exitGuard.status(app.exec());
 }
 

@@ -239,7 +239,7 @@ inline void startLocalCorpus(QObject* owner,wallet::CoreRuntime* core,QWidget* l
  const auto local=std::make_shared<LocalRecovery>();
  const auto issue=[owner,local](const QString& action,QJsonObject scope=QJsonObject{},const QString& device=QString{}){
   const QSettings settings(horizonSettingsFile(),QSettings::IniFormat);
-  if(owner->property("pgn_closing").toBool()||owner->property("pgn_update_shutdown").toBool()
+  if(servicesHeld(owner)
      ||!settings.value(first_run_key::extraCorpusWanted,false).toBool())return;
   if(enqueueRecoveryCommand(local->stateFile,action,std::move(scope),device))return;
   if(local->view){
@@ -290,7 +290,7 @@ inline void startLocalCorpus(QObject* owner,wallet::CoreRuntime* core,QWidget* l
  *refresh=[owner,worker,lens=QPointer<QWidget>(lens),core=QPointer<wallet::CoreRuntime>(core),
                      canvas=QPointer<QWidget>(canvas),installation,genesis,localRoots,local]{
   QSettings settings(horizonSettingsFile(),QSettings::IniFormat);
-  const bool closing=owner->property("pgn_closing").toBool()||owner->property("pgn_update_shutdown").toBool();
+  const bool closing=servicesHeld(owner);
   const bool wanted=settings.value(first_run_key::extraCorpusWanted,false).toBool();
   if(closing||!wanted){
    if(!local->stateFile.isEmpty())writeRecoveryDevices(local->stateFile,{},{},{});

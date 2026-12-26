@@ -31,6 +31,7 @@
 #include <QSettings>
 #include <QStorageInfo>
 #include <QStringList>
+#include <QTimer>
 #include <functional>
 #include <optional>
 
@@ -230,6 +231,28 @@ inline bool updateKept(const QString& store, const QString& genesis, const QStri
     const auto running = QFileInfo(applicationDirectory).canonicalFilePath();
     return selected.value("schema") == QStringLiteral("PGN_ACTIVE_COHORT_V1") && selected.value("genesis_hash") == genesis &&
            !running.isEmpty() && QFileInfo(selected.value("cohort").toString()).canonicalFilePath() == running;
+}
+
+// The launch the updater opens to check a new version is also the one that stays open once the update is kept. Until
+// then the services that write to this computer's own stores (the link between its owner's computers, the extra corpus)
+// wait, so that the previous version finds them as it left them; as soon as it is kept they start by themselves
+// (26 Dec 2026: they stayed away until Horizon was opened again, and the cards of the other computer were gone).
+inline constexpr char updateOnTrial[] = "pgn_update_on_trial";
+inline bool servicesHeld(const QObject* window)
+{
+    return window->property("pgn_closing").toBool() || window->property("pgn_update_shutdown").toBool() || window->property(updateOnTrial).toBool();
+}
+inline void holdServicesUntilKept(QObject* window, std::function<bool()> kept, std::function<void()> then, int everyMs = 2000)
+{
+    window->setProperty(updateOnTrial, true);
+    auto* clock = new QTimer(window);
+    QObject::connect(clock, &QTimer::timeout, window, [window, clock, kept = std::move(kept), then = std::move(then)] {
+        if (!kept()) return;
+        clock->stop();
+        window->setProperty(updateOnTrial, false);
+        if (then) then();
+    });
+    clock->start(everyMs);
 }
 
 // Alex, 18 Dec 2026: a release freshly downloaded lands in a folder Horizon never ran from. Files replaced in the

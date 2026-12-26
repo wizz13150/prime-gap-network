@@ -133,8 +133,7 @@ private:
 
     void beat()
     {
-        const bool closing = window_->property("pgn_closing").toBool() || window_->property("pgn_update_shutdown").toBool();
-        const auto connection = core_ && !closing ? core_->localCorpusConnection() : QJsonObject{};
+        const auto connection = core_ && !servicesHeld(window_) ? core_->localCorpusConnection() : QJsonObject{};
         if (connection.value("genesis").toString() != genesis_) {
             if (worker_.state() != QProcess::NotRunning) worker_.closeWriteChannel();
             return;

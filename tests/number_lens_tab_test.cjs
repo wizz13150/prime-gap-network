@@ -226,11 +226,11 @@ const stale = /27,?637|2,455|previous test chain|synthetic|simulated coverage|te
     await run(`document.querySelector('#native-range-atlas [data-zoom="all"]').click()`);
     check(!(await view()).zoomed, "range-atlas: Reset view does not bring the whole range back");
     // Enlarge gives the whole tab to the picture, from view to view, and Escape brings the menu back.
-    const wide = () => run(`Math.round(document.querySelector('#native-range-atlas svg[data-chart]').getBoundingClientRect().width)`), narrow = await wide();
+    const chartWidth = () => run(`Math.round(document.querySelector('#native-range-atlas svg[data-chart]').getBoundingClientRect().width)`), narrow = await chartWidth();
     await run(`document.getElementById("line-large").click()`); await sleep(300);
-    check(await wide() > narrow + 300 && await run(`!document.getElementById("lens-rail").offsetParent`), `Enlarge does not give the tab to the picture (${narrow} then ${await wide()} px)`);
+    check(await chartWidth() > narrow + 300 && await run(`!document.getElementById("lens-rail").offsetParent`), `Enlarge does not give the tab to the picture (${narrow} then ${await chartWidth()} px)`);
     await run(`document.dispatchEvent(new KeyboardEvent("keydown", {bubbles: true, key: "Escape"}))`); await sleep(300);
-    check(await wide() === narrow, "Escape does not bring the menu and the reading back");
+    check(await chartWidth() === narrow, "Escape does not bring the menu and the reading back");
     // The menu folds into a strip and opens again; Lessons opens the list of lessons.
     const railWidth = () => run(`Math.round(document.getElementById("lens-rail").getBoundingClientRect().width)`), railOpen = await railWidth();
     await run(`document.querySelector("#lens-rail [data-rail-fold]").click()`);

@@ -14,6 +14,7 @@
 #include "app/horizon_first_run_core.h"
 
 #include <QCoreApplication>
+#include <QEventLoop>
 #include <QTemporaryDir>
 #include <functional>
 #include <iostream>
@@ -775,6 +776,28 @@ void updatedInPlace()
     }
 }
 
+// 26 Dec 2026: after a real update to Beta 150 the cards of the other computer were gone and the extra corpus was off,
+// until Horizon was opened again. The launch that checks an update is the one that stays: its services start with it.
+void servicesAfterAnUpdate()
+{
+    const auto turn = [](int ms) { QEventLoop loop; QTimer::singleShot(ms, &loop, &QEventLoop::quit); loop.exec(); };
+    QObject window;
+    need(!servicesHeld(&window), "an ordinary start holds nothing");
+    bool kept = false;
+    int started = 0;
+    holdServicesUntilKept(&window, [&] { return kept; }, [&] { need(!servicesHeld(&window), "free before the rest starts"); ++started; }, 5);
+    turn(40);
+    need(servicesHeld(&window) && !started, "an update on trial: the stores stay as the previous version left them");
+    kept = true;
+    turn(40);
+    need(!servicesHeld(&window) && started == 1, "the update is kept: the services start in the same window, once");
+    window.setProperty("pgn_update_shutdown", true);
+    need(servicesHeld(&window), "held again while Horizon closes for the next update");
+    window.setProperty("pgn_update_shutdown", false);
+    window.setProperty("pgn_closing", true);
+    need(servicesHeld(&window), "and while it closes");
+}
+
 int main(int argc, char** argv)
 {
     QCoreApplication app(argc, argv);
@@ -787,6 +810,7 @@ int main(int argc, char** argv)
         everyNewVersion();
         currentChoicesKept();
         afterTheUpdater();
+        servicesAfterAnUpdate();
         updatedInPlace();
         specialLaunches();
         answersApplied();
