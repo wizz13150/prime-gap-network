@@ -365,7 +365,7 @@ WalletManagementPanel::WalletManagementPanel(pgn::wallet::WalletManager* manager
    "QPushButton#pgn-wallet-remove:disabled{color:#6f9296;}"
    "QWidget#pgn-wallet-management-core{border:1px solid #17434d;border-radius:8px;}"
    "QToolButton#pgn-wallet-open{padding-right:28px;}"
-   "QToolButton#pgn-wallet-open::menu-indicator{image:url(:/frontier/chevron-down.svg);width:11px;height:7px;"
+   "QToolButton#pgn-wallet-open::menu-indicator{image:url(:/frontier/chevron-down.png);width:11px;height:7px;"
    "subcontrol-origin:padding;subcontrol-position:right center;right:10px;}"
    "QToolButton#pgn-wallet-core-disclosure{padding:0 10px;}"));
  auto* outer=new QVBoxLayout(this);

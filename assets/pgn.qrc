@@ -1,8 +1,11 @@
 <RCC><qresource prefix="/frontier">
 <file alias="app-icon.png">pgn-mark.png</file>
 <file alias="benchmark/W1-cpu.json">../data/benchmark/W1-cpu.json</file>
-<file alias="chevron-down.svg">chevron-down.svg</file>
-<file alias="chevron-up.svg">chevron-up.svg</file>
-<file alias="checkbox-tick.svg">checkbox-tick.svg</file>
+<file alias="chevron-down.png">chevron-down.png</file>
+<file alias="chevron-down@2x.png">chevron-down@2x.png</file>
+<file alias="chevron-up.png">chevron-up.png</file>
+<file alias="chevron-up@2x.png">chevron-up@2x.png</file>
+<file alias="checkbox-tick.png">checkbox-tick.png</file>
+<file alias="checkbox-tick@2x.png">checkbox-tick@2x.png</file>
 <file alias="release-notes.json">../data/release-notes/release-notes-150-168.json</file>
 </qresource></RCC>

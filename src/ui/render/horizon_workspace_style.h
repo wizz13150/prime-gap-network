@@ -11,10 +11,10 @@ inline QString HorizonWorkspaceControlStyle()
         QCheckBox { color:#c9eee7; spacing:10px; padding:4px 0; }
         QCheckBox::indicator { width:19px; height:19px; border:2px solid #57bfc5; border-radius:4px; background:#092c36; }
         QCheckBox::indicator:hover { border-color:#a6ffec; background:#12434a; }
-        QCheckBox::indicator:checked { border-color:#9bffe3; background:#69efc5; image:url(:/frontier/checkbox-tick.svg); }
+        QCheckBox::indicator:checked { border-color:#9bffe3; background:#69efc5; image:url(:/frontier/checkbox-tick.png); }
         QCheckBox:disabled { color:#7da9aa; }
         QCheckBox::indicator:disabled { border-color:#42666f; background:#10252d; }
-        QCheckBox::indicator:checked:disabled { border-color:#59a99b; background:#389384; image:url(:/frontier/checkbox-tick.svg); }
+        QCheckBox::indicator:checked:disabled { border-color:#59a99b; background:#389384; image:url(:/frontier/checkbox-tick.png); }
         QLabel { color:#c9eee7; background:transparent; }
         QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {
             min-height:34px; background:#03131a; color:#e8fffb;
@@ -37,7 +37,7 @@ inline QString HorizonWorkspaceControlStyle()
             border-top-right-radius:7px; border-bottom-right-radius:7px;
         }
         QComboBox::down-arrow {
-            image:url(:/frontier/chevron-down.svg); width:11px; height:7px;
+            image:url(:/frontier/chevron-down.png); width:11px; height:7px;
         }
         QComboBox QAbstractItemView {
             background:#061a22; color:#e8fffb; border:1px solid #2a737e;
@@ -57,10 +57,10 @@ inline QString HorizonWorkspaceControlStyle()
             subcontrol-position:bottom right; border-bottom-right-radius:7px;
         }
         QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {
-            image:url(:/frontier/chevron-up.svg); width:14px; height:9px;
+            image:url(:/frontier/chevron-up.png); width:14px; height:9px;
         }
         QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {
-            image:url(:/frontier/chevron-down.svg); width:14px; height:9px;
+            image:url(:/frontier/chevron-down.png); width:14px; height:9px;
         }
         QPushButton {
             min-height:34px; background:#0b3939; color:#69efc5;
@@ -92,6 +92,7 @@ inline QString HorizonWorkspaceControlStyle()
         QScrollBar::handle:horizontal { background:#23606a; min-width:28px; border-radius:4px; }
         QScrollBar::handle:horizontal:hover { background:#45a999; }
         QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width:0; }
+        QScrollBar::add-page, QScrollBar::sub-page { background:transparent; }
         QSplitter::handle { background:#123b45; }
         QSplitter::handle:hover { background:#69efc5; }
         QTabWidget::pane {

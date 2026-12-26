@@ -191,7 +191,7 @@ QString recoveryStyle()
     QPushButton:disabled { background:#081d22; color:#789da0; border-color:#193941; }
     QComboBox { padding-right:30px; }
     QComboBox::drop-down { subcontrol-origin:padding; subcontrol-position:top right; border:0; width:28px; }
-    QComboBox::down-arrow { image:url(:/frontier/chevron-down.svg); width:11px; height:7px; }
+    QComboBox::down-arrow { image:url(:/frontier/chevron-down.png); width:11px; height:7px; }
     QComboBox QAbstractItemView { background:#061b22; color:#e8fffb; border:1px solid #256573;
         selection-background-color:#123a40; selection-color:#e8fffb; outline:0; padding:4px; }
     QLineEdit { padding:0 9px; selection-background-color:#14695f; }
