@@ -96,15 +96,19 @@ struct SettledCount {
  *  An audit starts on a block that came after the ticket. Every ticket a block takes was therefore finished before the
  *  last block that is older than it by the time of the audits: its mark. After a long wait the first block takes a few
  *  tickets only and the next ones the others; divided by the time of the blocks that take them, the rate falls by half
- *  and jumps back (27.61 instead of 28.35 at block 998). Divided by the time between two marks, it does not move. */
+ *  and jumps back (27.61 instead of 28.35 at block 998). Divided by the time between two marks, it does not move.
+ *  Nobody works before the first block of a chain but on its first tickets: the genesis, often dated days earlier, counts
+ *  as ten minutes before it. Otherwise those days held a new chain at its floor for two hours (bench, 27 Dec 2026). */
 template <typename Index, typename Tickets>
 std::optional<SettledCount> Settle(const Index& parent, Tickets&& tickets)
 {
     const Index* mark = &parent;
+    int64_t after{}; // When the block after the mark came.
+    const auto back = [&] { after = mark->GetBlockTime(); mark = mark->pprev; };
     const auto marked = [&](const Index& block) { // From the newest block down: the mark only goes back.
-        if (block.pprev && mark->nHeight >= block.nHeight) mark = block.pprev;
-        while (mark->pprev && mark->GetBlockTime() > block.GetBlockTime() - AuditTime) mark = mark->pprev;
-        return mark->GetBlockTime();
+        if (block.pprev && mark->nHeight >= block.nHeight) back();
+        while (mark->pprev && mark->GetBlockTime() > block.GetBlockTime() - AuditTime) back();
+        return mark->pprev ? mark->GetBlockTime() : std::max(mark->GetBlockTime(), after - Spacing);
     };
     const auto until = marked(parent);
     SettledCount count;

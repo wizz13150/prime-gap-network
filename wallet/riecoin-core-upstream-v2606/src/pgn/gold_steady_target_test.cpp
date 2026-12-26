@@ -78,6 +78,11 @@ int main()
     if (Quote(branch.blocks.back(), 55U * 32768U, 64U * 65536U, [](const Block& b) { return b.nHeight == 18 ? std::optional<uint64_t>{} : std::optional<uint64_t>{b.tickets}; })) Need(1, 0, "a missing answer");
     // Each ticket over the time it was computed in: the same rate as long as nothing waits.
     Need(Branch{}.Add(200, 600, 6, 2812).Merit(true), 2822, "settled, 6 tickets every ten minutes");
+    // A genesis dated ten days before the first block: the empty days are nobody's time.
+    for (const int blocks : {1, 3, 12, 200}) {
+        Need(Branch{}.Add(1, 864000, 0, 2750).Add(blocks, 600, 6, 2822).Merit(true), 2822, "settled, a chain opened ten days after its genesis");
+    }
+    Need(Branch{}.Add(1, 864000, 0, 2750).Add(1, 14400, 0, 2750).Add(1, 600, 144, 2750).Merit(true), 2822, "settled, four hours without a block after the first still count");
     Need(Branch{}.Add(200, 600, 120, 3085).Merit(true), 3090, "settled, 120");
     Need(Branch{}.Add(200, 300, 3, 2812).Merit(true), 2822, "settled, blocks twice as often");
     Need(Branch{}.Merit(true), 2750, "settled, a chain without a block");
