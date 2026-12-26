@@ -25,7 +25,7 @@ int main()
     using namespace pgn::ui;
     const auto now = QDateTime::fromString("2026-12-09T08:30:00Z", Qt::ISODate);
     const auto none = ownMinersText({}, now);
-    check(none.contains("none linked to you") && none.contains("Social"), "No own miner says how to link one: " + none);
+    check(none.contains("No miner of yours") && none.contains("Your computers"), "No own miner says how to link one: " + none);
 
     const auto wizz = ownMinersText({miner("Wizz", "12", "40", now.addSecs(-240))}, now);
     check(wizz == "Your miners on the network today: Wizz · 12 Golds, 40 tickets validated, active 4 min ago", wizz);

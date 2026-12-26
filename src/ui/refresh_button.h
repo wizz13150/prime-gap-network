@@ -25,7 +25,7 @@ inline QIcon refreshArrow(const QColor& ink){
 inline void dressRefreshButton(QPushButton* button){
     // Alex 22 Dec 2026: the circular arrow of the reset key under the graph, and only the height of its icon and text.
     button->setIcon(refreshArrow(QColor("#d7fff5")));button->setIconSize({14,14});button->setFixedHeight(22);button->setCursor(Qt::PointingHandCursor);
-    button->setStyleSheet("QPushButton{min-height:0;min-width:0;background:#0d3a40;border:1px solid #2b8a7c;border-radius:7px;color:#d7fff5;font:600 12px 'Segoe UI';padding:0 12px 0 9px;} QPushButton:hover{background:#12525a;} QPushButton:pressed{background:#082d31;}");
+    button->setStyleSheet("QPushButton{min-height:20px;max-height:20px;min-width:0;background:#0d3a40;border:1px solid #2b8a7c;border-radius:7px;color:#d7fff5;font:600 12px 'Segoe UI';padding:0 12px 0 9px;} QPushButton:hover{background:#12525a;} QPushButton:pressed{background:#082d31;}");
 }
 
 } // namespace pgn::ui

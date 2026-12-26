@@ -156,6 +156,7 @@ int main(int argc, char** argv)
     const auto notice = [&] { app.processEvents(); return canvas->grab(QRect(276, 34, 210, 13)).toImage(); };
     const auto said = notice();
     measure(true);
+    notice();
     measure(false);
     check(notice() != said, "a stop decided here later is not said to be the other computer's");
     check(obey(here, true).startsWith("done") && local == 1, "start goes through the local door");

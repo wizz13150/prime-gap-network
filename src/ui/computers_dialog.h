@@ -271,7 +271,7 @@ private:
 
     class Mark final : public QWidget {
     public:
-        explicit Mark(bool live) : live_(live) { setFixedSize(40, 36); }
+        explicit Mark(bool live) : live_(live) { setFixedSize(40, 36); setStyleSheet("background:transparent;"); }
     protected:
         void paintEvent(QPaintEvent*) override
         {
@@ -501,7 +501,7 @@ private:
         if (state_.step == Step::Allow && !changing_) {
             bool any = false;
             for (const auto& card : choice_) any |= card.see || card.command;
-            go_->setText(any ? QStringLiteral("Allow and link") : QStringLiteral("Link, allow nothing"));
+            go_->setText(any ? QStringLiteral("Allow and link") : choice_.isEmpty() ? QStringLiteral("Link") : QStringLiteral("Link, allow nothing"));
         }
         go_->setVisible(state_.step != Step::Waiting);
         go_->setEnabled(!state_.busy && (state_.step != Step::Code || (code_ && code_->text().size() == 9)));

@@ -11,7 +11,7 @@ let verifiedActivity=null,markers=[];
 // Alex, 19 + 20 Dec 2026: the tip of the arrow aims, the nearest mark is taken from anywhere on the bar, and a
 // small bubble beside it enlarges the ticket with two neighbours on each side and gives its number. A ticket
 // nobody took is a hole: it is aimed and drawn like the others, never skipped.
-const reach=28,bubbleHeight=32,pageTickets=512n;
+const reach=28,bubbleHeight=24,pageTickets=512n;
 let pages=new Map(),askedPages=new Map();
 let points=[],pointer=null,aimLayer=null,stageOfTicket=new Map();
 let movingLayer=null,axisLayer=null,renderedViewport=null,pressed=null,panFrame=0,panSequence=0,pendingMoves=[];
@@ -222,9 +222,10 @@ function showAim(){
  const name=aimedName(point);if(!name)return;
  const hole=point.stage==='hole',one=point.exact!==null,shade=hole?'#8fb3bb':stageColor(point.shade??point.stage),bright='#f4fff9';
  const textX=one?80:30,width=textX+name.length*7.7+13;
- // Beside the tip, up and to the right; on the left at the right edge. Its lower corner almost touches the ticket.
+ // Beside the tip, up and to the right; on the left at the right edge. It stays inside the bar: above it are the dates
+ // of the graph, below it the ticket numbers (Alex, 26 Dec 2026).
  const side=point.x+9+width<=rail.clientWidth?1:-1,left=side>0?point.x+9:Math.max(0,point.x-9-width);
- const top=point.y-8-bubbleHeight,middle=top+bubbleHeight/2,base=top+bubbleHeight,foot=side>0?left+7:left+width-7;
+ const top=Math.max(0,point.y-3-bubbleHeight),middle=top+bubbleHeight/2,near=side>0?left:left+width,tail=clamp(point.y,top+7,top+bubbleHeight-7);
  const paint=make('defs',{},aimLayer);
  const glass=make('linearGradient',{id:'aim-glass',x1:0,y1:0,x2:0,y2:1},paint);
  make('stop',{offset:0,'stop-color':'#1d5a64'},glass);make('stop',{offset:.5,'stop-color':'#123f4a'},glass);make('stop',{offset:1,'stop-color':'#0b2c36'},glass);
@@ -234,9 +235,9 @@ function showAim(){
  make('feDropShadow',{dx:0,dy:2,stdDeviation:3,'flood-color':'#000','flood-opacity':.65},cast);
  // One shape, no outline: the glass and the short point that comes out of it towards the ticket.
  const body=make('g',{filter:'url(#aim-cast)',fill:'url(#aim-glass)'},aimLayer);
- make('path',{d:`M${foot-4*side} ${base-7}L${point.x+side*3} ${point.y-3}L${foot+9*side} ${base-2}Z`,fill:'#0b2c36'},body);
- make('rect',{x:left,y:top,width,height:bubbleHeight,rx:11,'data-bubble':''},body);
- make('path',{d:`M${left+11} ${top+1.2}H${left+width-11}`,stroke:'#9ff3e0','stroke-opacity':.28,'stroke-width':1,'stroke-linecap':'round'},aimLayer);
+ make('path',{d:`M${near+side*2} ${tail-5}L${point.x+side*3} ${point.y}L${near+side*2} ${tail+5}Z`,fill:'#0f3641'},body);
+ make('rect',{x:left,y:top,width,height:bubbleHeight,rx:9,'data-bubble':''},body);
+ make('path',{d:`M${left+9} ${top+1.2}H${left+width-9}`,stroke:'#9ff3e0','stroke-opacity':.28,'stroke-width':1,'stroke-linecap':'round'},aimLayer);
  if(hole)hollow(point.x,point.y,4.4);else make('circle',{cx:point.x,cy:point.y,r:4.4,fill:shade,stroke:bright,'stroke-width':1.2},aimLayer);
  const centre=left+(one?42:17);
  // The lens: the ticket large, its neighbours smaller and fainter as they go away.
@@ -246,10 +247,10 @@ function showAim(){
   if(stage==='hole')hollow(cx,middle,r);
   else make('circle',{cx,cy:middle,r,fill:stage?stageColor(stage):'#2c5963',opacity:far?.7:.92},aimLayer);
  }
- if(hole)hollow(centre,middle,7);else{make('circle',{cx:centre,cy:middle,r:13,fill:'url(#aim-halo)'},aimLayer);
-  make('circle',{cx:centre,cy:middle,r:6.6,fill:shade},aimLayer);
-  make('ellipse',{cx:centre-1.8,cy:middle-2.4,rx:2.3,ry:1.5,fill:'#fff',opacity:.5},aimLayer)}
- make('text',{x:left+textX,y:middle+4.7,fill:bright,'font-size':13.5,'font-weight':600},aimLayer).textContent=name;
+ if(hole)hollow(centre,middle,7);else{make('circle',{cx:centre,cy:middle,r:11.5,fill:'url(#aim-halo)'},aimLayer);
+  make('circle',{cx:centre,cy:middle,r:6,fill:shade},aimLayer);
+  make('ellipse',{cx:centre-1.8,cy:middle-2.2,rx:2.1,ry:1.3,fill:'#fff',opacity:.5},aimLayer)}
+ make('text',{x:left+textX,y:middle+4.5,fill:bright,'font-family':'"Segoe UI",system-ui,sans-serif','font-size':13,'font-weight':600},aimLayer).textContent=name;
 }
 function trackPointer(event){
  const bounds=rail.getBoundingClientRect();pointer={x:event.clientX-bounds.left,y:event.clientY-bounds.top};
@@ -277,7 +278,7 @@ function drawAxis(view,width){
  }else{
   const divisions=width>=480?4:width>=240?2:1;
   const oneTicket=firstTicket&&firstTicket===lastTicket;
-  if(oneTicket)make('text',{x:width/2,y:37,'text-anchor':'middle',class:'atlas-axis','data-ticket-tick':firstTicket},axisLayer).textContent=firstTicket;
+  if(oneTicket)make('text',{x:width/2,y:40,'text-anchor':'middle',class:'atlas-axis','data-ticket-tick':firstTicket},axisLayer).textContent=firstTicket;
   let previousTicket='';
   for(let i=0;i<=divisions;i++){
    const x=width*i/divisions,n=a+(b-a)*BigInt(i)/BigInt(divisions),s=n.toString();
@@ -285,7 +286,7 @@ function drawAxis(view,width){
    const ticket=i===divisions?lastTicket:ticketLabel(n);
    make('path',{d:`M${x} 0V32`,stroke:'#27505a','stroke-width':.6},axisLayer);
    if(!oneTicket&&ticket&&ticket!==previousTicket&&(i===divisions||ticket!==lastTicket))
-    make('text',{x,y:37,'text-anchor':anchor,class:'atlas-axis','data-ticket-tick':ticket},axisLayer).textContent=ticket;
+    make('text',{x,y:40,'text-anchor':anchor,class:'atlas-axis','data-ticket-tick':ticket},axisLayer).textContent=ticket;
    previousTicket=ticket;
    const text=make('text',{x,y:firstTicket?55:45,'text-anchor':anchor,class:'atlas-axis'},axisLayer);
    text.textContent='≈ '+s[0]+'.'+s.slice(1,5)+'e'+(s.length-1);

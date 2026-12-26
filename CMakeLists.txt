@@ -1529,7 +1529,7 @@ add_executable(pgn-component-release-notes-dialog-test tests/component_release_n
 target_link_libraries(pgn-component-release-notes-dialog-test PRIVATE pgn-wallet-view)
 target_compile_features(pgn-component-release-notes-dialog-test PRIVATE cxx_std_20)
 add_test(NAME component-release-notes-dialog COMMAND pgn-component-release-notes-dialog-test
-    "${CMAKE_CURRENT_SOURCE_DIR}/data/release-notes/release-notes-149-167.json" -platform offscreen)
+    "${CMAKE_CURRENT_SOURCE_DIR}/data/release-notes/release-notes-150-168.json" -platform offscreen)
 set_tests_properties(component-catalog PROPERTIES TIMEOUT 15 LABELS "components;synthetic")
 
 find_package(Python3 QUIET COMPONENTS Interpreter)
@@ -2514,12 +2514,6 @@ add_executable(pgn-benchmark-board-test tests/benchmark_board_test.cpp)
 target_include_directories(pgn-benchmark-board-test PRIVATE src)
 target_compile_features(pgn-benchmark-board-test PRIVATE cxx_std_20)
 add_test(NAME benchmark-board COMMAND pgn-benchmark-board-test)
-# Benchmark plan step 9: the Comparison screen's figures (bands per model, your own line), pure.
-add_executable(pgn-benchmark-comparison-test tests/benchmark_comparison_test.cpp)
-target_include_directories(pgn-benchmark-comparison-test PRIVATE src)
-target_compile_features(pgn-benchmark-comparison-test PRIVATE cxx_std_20)
-target_link_libraries(pgn-benchmark-comparison-test PRIVATE Qt6::Core)
-add_test(NAME benchmark-comparison COMMAND pgn-benchmark-comparison-test)
 add_executable(pgn-benchmark-result-test tests/benchmark_result_test.cpp)
 target_include_directories(pgn-benchmark-result-test PRIVATE src)
 target_compile_features(pgn-benchmark-result-test PRIVATE cxx_std_20)

@@ -1,5 +1,47 @@
 [
   {
+    "version": "150",
+    "title": "PGN Horizon Beta 150 · Gold Testnet",
+    "date": "2026-12-26",
+    "added": [
+      "Your computers · Add another computer: type a short code, compare one number on both screens, and accept on each of them. Your messages, roles and history stay.",
+      "Your computers · The cards of your other computers appear in tab 01, with their speed, temperature, power, ticket and tables. An old reading is shown as Last reported, with its age.",
+      "Your computers · Start a card of another computer, or stop it after its ticket. The computer that owns the card decides, card by card, and nothing is ticked in advance.",
+      "Your computers · Stop all remote access closes every link at once, even when the computer is offline.",
+      "Social · A Links page opens the official pages of PGN, the projects around it and the places where prime gaps are studied.",
+      "Social · The tab counts unread messages, up to 999 and then 999+.",
+      "Extra corpus · A full node can keep and share the gaps of merit 21 and more of every audited range, with their exact position and size. This is your choice.",
+      "Extra corpus · Recovery finds the holes, asks the other nodes first and recomputes the rest on your card. Stop it whenever you want: it never takes the place of a ticket.",
+      "Wallet · A wallet takes a passphrase from its own page.",
+      "Explorer · A block you search for comes first in the list, on its own row."
+    ],
+    "improved": [
+      "One person, one name · Your computers share one line in Members, in Chat settings, in the rankings and in Network, once you have linked them.",
+      "Windows and updates · Every tab has its own drawing, in the style of Home.",
+      "Windows and updates · The download is about 80 MB lighter on Windows and 70 MB on Ubuntu: one mining program serves every card of a family.",
+      "Windows and updates · An update that was interrupted resumes where it stopped, and each file is checked before it is installed.",
+      "Windows and updates · From this version on, you read the changelog of an update before you install it.",
+      "Benchmark · A new page draws the speed of each measurement, compares your cards and says the result in plain words.",
+      "Loading · Vanity, Console and the memory search show their loading on their button.",
+      "Wallet · Every window of the wallet has the same look as the rest of Horizon.",
+      "Wallet · Earnings says that a payment covers several audits, no longer one.",
+      "Social · A profile picture can be taken down by a member of the same rank or above."
+    ],
+    "fixed": [
+      "Mining (tab 01) · With two cards, the tables of the first card no longer freeze when the second one works.",
+      "Network Work (tab 02) · The bubble of a ticket stays inside its bar and no longer hides the dates of the graph.",
+      "Social · A person with two computers no longer appears twice in Members and in Chat settings.",
+      "Windows and updates · The profile window always opens whole.",
+      "Explorer · The coins of a block with many rosettes always fit in their column.",
+      "Security · The two former direct links between computers (SSH) are removed. Computers now speak only through the PGN network."
+    ],
+    "impact": {
+      "miner": "Link your computers, follow their cards in tab 01 and start or stop them from where you are.",
+      "node": "Choose whether your node keeps and shares the extra corpus. The rules of the chain do not change.",
+      "light_miner": "Beta 146 to 150 work together. Your tickets, audits and payments work as before."
+    }
+  },
+  {
     "version": "149",
     "title": "PGN Horizon Beta 149 · Gold Testnet",
     "date": "2026-12-26",
