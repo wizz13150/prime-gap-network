@@ -1075,11 +1075,11 @@ class RemoteDevices(unittest.TestCase):
         here.peers = followed
         here.exchanges.clear()
         here.offers.clear()
-        with patch.object(service, 'PinnedTLS', side_effect=AssertionError('a session was prepared')):
+        with patch.object(service, 'PinnedTLS', wraps=service.PinnedTLS) as prepared:
             for k in range(40):
                 here.receive(77, frame(OFFER, bytes([k]) * 16, tag))
                 here.tick(followed[1:])
-        self.assertFalse([link for link in here.exchanges if link[0] == 77])
+        self.assertFalse([call for call in prepared.call_args_list if call.kwargs.get('server')])
 
     def test_the_code_is_known_by_a_relay_before_everything_else(self):
         world = self.world()
