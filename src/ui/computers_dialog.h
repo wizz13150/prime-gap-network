@@ -406,6 +406,7 @@ private:
                 line->setContentsMargins(14, 10, 12, 10);
                 auto* said = plain("Remote access is off here. Nobody sees or commands the cards of this computer.", "secondary");
                 said->setStyleSheet("color:#ffad4a;");
+                said->setWordWrap(true);
                 line->addWidget(said, 1);
                 auto* again = key("Allow again", "pgn-computers-allow-again");
                 connect(again, &QPushButton::clicked, this, [this] { call(actions_.allowAgain); });

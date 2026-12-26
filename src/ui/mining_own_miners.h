@@ -22,8 +22,8 @@ inline QString ownMinerActivity(const QDateTime& last,const QDateTime& nowUtc)
 inline QString ownMinersText(const QVector<social::Miner>& own,const QDateTime& nowUtc)
 {
  if(own.isEmpty())
-  return QStringLiteral("No miner of yours on the network today. To see the cards of another computer here, "
-                        "open Your computers in your profile menu.");
+  return QStringLiteral("No miner of yours on the network today. The cards you link in Your computers, "
+                        "in your profile menu, appear above.");
  QStringList parts;
  for(const auto& m:own.mid(0,4)){
   QStringList facts;
