@@ -1,6 +1,7 @@
 """Coherent historical audited tickets and scientific awards from local Core."""
 from collections import defaultdict
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from decimal import Decimal, localcontext
 from http.client import HTTPException
 import re
@@ -178,6 +179,7 @@ def _winning(payload):
 def _read_awards(rpc, genesis, tip, height, entries, previous):
     rules = rules_for(genesis)
     by_request, anchors = defaultdict(list), {}
+    dated_events = defaultdict(list)
     prior_height = 0
     prior_rows = {}
     if previous is not None and previous.is_current(rpc):
@@ -196,6 +198,13 @@ def _read_awards(rpc, genesis, tip, height, entries, previous):
                 event[kind].extend(old[kind])
         else:
             first = min(first, scientific["earliest"])
+        if old is not None and "audit_date" in old:
+            event["audit_date"] = old["audit_date"]
+        else:
+            # Backfill inventories created before audit dates were stored. The
+            # award scan already visits the relevant blocks for new events.
+            first = min(first, event["height"])
+            dated_events[event["height"]].append(event)
     block_hash = tip
     if not entries:
         return
@@ -204,6 +213,12 @@ def _read_awards(rpc, genesis, tip, height, entries, previous):
         block = rpc.call("getblock", [block_hash, 1])
         _require(block["hash"] == block_hash and block["height"] == at, "A block of the inventory is unavailable")
         _number(block["confirmations"], 1)
+        if at in dated_events:
+            timestamp = block.get("time")
+            date = (datetime.fromtimestamp(timestamp, timezone.utc).date().isoformat()
+                    if type(timestamp) is int and 0 <= timestamp < 1 << 32 else None)
+            for event in dated_events[at]:
+                event["audit_date"] = date
         parent = _hash(block["previousblockhash"])
         outputs = coinbase_outputs(bytes.fromhex(rpc.call("getrawtransaction", [block["tx"][0], False, block_hash])))
         proof = tagged(outputs, b"PGNPROOF-UNAPPROVED-1")
@@ -281,6 +296,9 @@ def read_inventory(rpc, genesis, *, page_size=100, previous=None):
                 entries.append((report, event, scientific))
         _require(height != 0 or tip == genesis, "Empty chain has a foreign anchor")
         _read_awards(rpc, genesis, tip, height, entries, previous)
+        for report, event, _ in entries:
+            # Events are newest first. A re-audit does not duplicate the report.
+            reports[report.identity].metadata.setdefault("audit_date", event["audit_date"])
         result = Inventory(tip, height, reports, tuple((report.identity, event) for report, event, _ in entries))
         _require(result.is_current(rpc), "The inventory branch changed before publication")
         return result

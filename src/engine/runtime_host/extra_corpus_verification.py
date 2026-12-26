@@ -69,21 +69,31 @@ def meets_corpus_merit(prime, gap):
     return gap >= _MAXIMUM_MERIT_21_THRESHOLD or prime < next_threshold_integer(gap, "21")
 
 
-def verify_centile(reference, index, gaps, *, curve=witness_curve):
-    """True for the exact authorized list, False for a mismatch, None for no reference."""
+def centile_fingerprints(reference, index, gaps, *, curve=witness_curve):
+    """Return the committed and independently calculated point encodings, in hex."""
     if reference is None:
-        return None
+        return None, None
+    deposit = reference.deposit
+    expected = None
     try:
         lower, upper = centile_bounds(reference.start, reference.end, index)
+        expected = deposit.data[index * 32:(index + 1) * 32].hex()
         if not isinstance(gaps, (tuple, list)) or len(gaps) > MAX_GAPS:
-            return False
+            return expected, None
         if any(not meets_corpus_merit(prime, gap) for prime, gap in gaps):
-            return False
+            return expected, None
         sample = trace(lower, upper, gaps)
     except (TypeError, ValueError, OverflowError):
-        return False
-    deposit = reference.deposit
-    return centile_point(curve, deposit.report, index, sample) == deposit.data[index * 32:(index + 1) * 32]
+        return expected, None
+    return expected, centile_point(curve, deposit.report, index, sample).hex()
+
+
+def verify_centile(reference, index, gaps, *, curve=witness_curve):
+    """True for the exact authorized list, False for a mismatch, None for no reference."""
+    expected, actual = centile_fingerprints(reference, index, gaps, curve=curve)
+    if reference is None:
+        return None
+    return actual is not None and actual == expected
 
 
 def _plain_directory(path):

@@ -782,6 +782,9 @@ def main():
     if len(sys.argv) > 1 and sys.argv[1] == "--extra-corpus":
         if not getattr(sys, 'frozen', False):
             sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'gold'))
+        if sys.argv[2:3] == ["compute-centile"]:
+            from extra_corpus_compute import child_main
+            return child_main(sys.argv[3:])
         from extra_corpus_runtime import main as corpus_main
         return corpus_main(sys.argv[2:])
     if "--audit-batch-self-test" in sys.argv:

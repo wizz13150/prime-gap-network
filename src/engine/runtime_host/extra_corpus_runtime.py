@@ -1,4 +1,4 @@
-"""Local, read-only chain scan and durable import for an opted-in full node."""
+"""Local inventory, import and user-initiated Recovery for an opted-in full node."""
 import argparse
 from http.client import HTTPException
 import json
@@ -44,7 +44,9 @@ def _prior_tickets(path):
 def _ticket_state(report, coverage, unavailable):
     identity = report.identity
     unavailable = (coverage.unavailable | unavailable) - coverage.verified
-    return dict(id=report.ticket_number, report=[identity.physical_request, identity.owner, identity.a2],
+    return dict(id=report.ticket_number, number=str(report.ticket_number),
+                report=[identity.physical_request, identity.owner, identity.a2],
+                start=str(report.start), end=str(report.end), auditDate=report.metadata.get('audit_date'),
                 local=len(coverage.verified) == 100, source=None, sourceName='',
                 verified=sorted(index + 1 for index in coverage.verified),
                 conflicts=sorted(index + 1 for index in coverage.conflicts),
@@ -71,7 +73,7 @@ class BackgroundCore:
 
 
 def scan_local(role, enabled, root, genesis, state_file, rpc, local_roots=(), *,
-               create_default=False, unavailable_location=False):
+               create_default=False, unavailable_location=False, publish=None):
     if role != 'full_node' or not enabled:
         return None
 
@@ -163,7 +165,10 @@ def scan_local(role, enabled, root, genesis, state_file, rpc, local_roots=(), *,
                                  {key: report.metadata for key, report in inventory.reports.items()},
                                  inventory.events, check_tip=lambda: inventory.is_current(rpc))
             state = _snapshot(state_tickets, free_bytes=free_bytes)
-            _write_object(state_file, state, durable=False)
+            if publish is None:
+                _write_object(state_file, state, durable=False)
+            else:
+                publish(state, inventory)
             return state
     except CorpusWriterBusy:
         # A concurrent scan must not publish over the owner's snapshot.
@@ -181,7 +186,10 @@ def scan_local(role, enabled, root, genesis, state_file, rpc, local_roots=(), *,
         status = 'Scan incomplete'
 
     state = _snapshot(_prior_tickets(state_file), status=status)
-    _write_object(state_file, state, durable=False)
+    if publish is None:
+        _write_object(state_file, state, durable=False)
+    else:
+        publish(state, None)
     return state
 
 
@@ -201,7 +209,7 @@ def _background_priority():
 
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=('scan', 'confirm-delete', 'delete'))
+    parser.add_argument('action', choices=('scan', 'serve', 'confirm-delete', 'delete'))
     parser.add_argument('--root', required=True, type=Path)
     parser.add_argument('--genesis', required=True)
     parser.add_argument('--role', choices=('full_node', 'light_miner'))
@@ -213,19 +221,29 @@ def main(argv):
     parser.add_argument('--state', type=Path)
     parser.add_argument('--local-root', action='append', type=Path, default=[])
     parser.add_argument('--confirmation')
+    parser.add_argument('--bundle', type=Path)
     args = parser.parse_args(argv)
-    if args.action == 'scan':
+    if args.action in ('scan', 'serve'):
         if args.role != 'full_node' or not args.enabled:
             return 0
         if args.port is None or args.cookie is None or args.state is None:
             parser.error('scan requires the verified local Core connection and a state file')
+        if args.action == 'serve' and args.bundle is None:
+            parser.error('serve requires the installed engine bundle')
         from horizon_core_rpc import CoreRpc
         _background_priority()
         rpc = CoreRpc(args.port, args.cookie, args.genesis, '', exact_amounts=True)
         try:
-            scan_local(args.role, args.enabled, args.root, args.genesis, args.state,
-                       BackgroundCore(rpc), args.local_root, create_default=args.create_default,
-                       unavailable_location=args.unavailable)
+            background_rpc = BackgroundCore(rpc)
+            scan = lambda publish: scan_local(
+                args.role, args.enabled, args.root, args.genesis, args.state, background_rpc,
+                args.local_root, create_default=args.create_default,
+                unavailable_location=args.unavailable, publish=publish)
+            if args.action == 'scan':
+                scan(None)
+            else:
+                from extra_corpus_recovery import serve
+                serve(args.state, args.root, args.genesis, background_rpc, scan, args.bundle)
         finally:
             rpc.cancel_all()
         return 0

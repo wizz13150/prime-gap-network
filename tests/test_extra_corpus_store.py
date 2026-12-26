@@ -183,6 +183,19 @@ class CorpusStoreTests(unittest.TestCase):
                 store.save_inventory("2" * 64, {}, [], check_tip=lambda: False)
             self.assertEqual(store.load_inventory(), original)
 
+    def test_centile_commit_is_atomic_on_tip_change(self):
+        candidate = ((1009, 160),)
+        with CorpusStore(self.root, GENESIS) as store:
+            self.assertEqual(store.write_centile(REPORT, 0, (), verify), "saved")
+            self.assertEqual(store.write_centile(REPORT, 0, candidate, verify, check_tip=lambda: False),
+                             "unavailable")
+            self.assertEqual(store.write_centile(REPORT, 1, candidate, verify, check_tip=lambda: False),
+                             "unavailable")
+        with CorpusStore(self.root, GENESIS) as store:
+            self.assertEqual(store.read_centiles(REPORT, verify), {0: ()})
+            self.assertEqual(store.read_coverage(REPORT, verify).conflicts, frozenset())
+            self.assertEqual(store.write_centile(REPORT, 1, candidate, verify, check_tip=lambda: True), "saved")
+
     def test_deletion_confirms_location_independently_of_writer(self):
         with self.assertRaises(CorpusDriveUnavailable):
             read_deletion_confirmation(self.root, GENESIS)

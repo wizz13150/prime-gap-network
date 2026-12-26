@@ -1,7 +1,9 @@
 #include "ui/recovery_view.h"
+#include "app/horizon_recovery_state.h"
 
 #include "ui/explorer_widgets.h"
 #include <QApplication>
+#include <QComboBox>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QImage>
@@ -83,9 +85,9 @@ RecoveryPlan preview(const RecoveryState& state, const RecoverySelection& select
     }
     for (const auto& ticket : *state.tickets) {
         if (ticket.local != false || ticket.source != RecoverySource::NoKnownSource) continue;
-        if (selection.scope == RecoveryScope::Zone && (ticket.id < *selection.firstTicket || ticket.id > *selection.lastTicket)) continue;
+        if (selection.scope == RecoveryScope::Zone && (ticket.id.number < *selection.firstTicket || ticket.id.number > *selection.lastTicket)) continue;
         if (selection.scope == RecoveryScope::Dates) {
-            const auto date = epoch + days{std::int64_t(ticket.id / 150)};
+            const auto date = epoch + days{std::int64_t(ticket.id.number / 150)};
             if (date < *selection.firstDate || date > *selection.lastDate) continue;
         }
         if (selection.scope == RecoveryScope::Count && plan.tickets->size() == *selection.count) break;
@@ -146,10 +148,74 @@ private:
 
 } // namespace
 
+void checkRuntimeProjection()
+{
+    using namespace pgn::app;
+    const auto row = [](const char* number, const char* report, const QJsonArray& verified) {
+        return QJsonObject{{"number", number}, {"report", QJsonArray{"request", "owner", report}},
+                           {"local", false}, {"verified", verified}, {"auditDate", "2026-12-25"}};
+    };
+    const auto first = row("4103", "aaaaaaaaa", {1, 4, 98});
+    const auto second = row("4103", "bbbbbbbbb", {2});
+    const auto third = row("4131", "ccccccccc", {});
+    const auto payload = QJsonObject{
+        {"tickets", QJsonArray{first, second, third}}, {"status", "Scan incomplete"}, {"phase", "idle"},
+        {"devices", QJsonArray{QJsonObject{{"id", "GPU-a"}, {"idle", true}}, QJsonObject{{"id", "GPU-b"}, {"idle", true}}}},
+        {"measuredHundredthTimeByDevice", QJsonObject{{"gpu-a", 250}, {"gpu-b", 1000}}},
+        {"work", QJsonObject{{"number", "4103"}, {"report", second.value("report")}, {"current", 3}, {"step", "check"}}}};
+    auto state = readRecoveryState(payload);
+    check(state.tickets && state.tickets->size() == 3 && (*state.tickets)[0].id != (*state.tickets)[1].id,
+          "JSON identifies two independent reports numbered 4103");
+    const auto& verified = (*state.tickets)[0].verified;
+    check(verified && verified->count() == 3 && verified->test(0) && verified->test(3) && verified->test(97),
+          "JSON keeps noncontiguous hundredths");
+    check(state.work && state.work->ticket == (*state.tickets)[1].id && state.work->saved == 1,
+          "work is bound to the exact report");
+    check(!state.canStart && state.status == "Scan incomplete", "stale inventory stays readable and cannot start");
+    RecoverySelection choice;
+    choice.scope = RecoveryScope::Duration;
+    choice.duration = 1s;
+    choice.device = "GPU-a";
+    check(previewRecovery(state, choice).hundredths == 4, "preview uses the chosen fast card");
+    choice.device = "GPU-b";
+    check(previewRecovery(state, choice).hundredths == 1, "preview uses the chosen slow card");
+    choice.device.clear();
+    check(previewRecovery(state, choice).startWithoutEstimate, "duration may start before a rate is measured");
+    std::string startedDevice;
+    int resumed = 0;
+    RecoveryView screen({previewRecovery, [&](const auto& selection) { startedDevice = selection.device; },
+                         {}, {}, [&] { ++resumed; }});
+    screen.present(state);
+    const auto* holes = dynamic_cast<ExplorerTable*>(screen.findChild<QWidget*>("recoveryHoles"));
+    check(holes && holes->rowCount() == 3, "all report rows remain visible");
+    const auto firstLabel = holes->item(0, 0)->text();
+    const auto secondLabel = holes->item(1, 0)->text();
+    const auto thirdLabel = holes->item(2, 0)->text();
+    const auto space = QChar(0x202f);
+    check(firstLabel.startsWith(QString("4") + space + "103") && thirdLabel.startsWith(QString("4") + space + "131")
+          && firstLabel != secondLabel, "one grouping space and distinct duplicate captions");
+    check(holes->item(0, 1)->toolTip().contains(QStringLiteral("2–3")), "sparse holes remain inspectable");
+
+    state.status.clear();
+    state.canStart = true;
+    state.phase = RecoveryPhase::Stopped;
+    state.activeDevice = "GPU-missing";
+    screen.present(state);
+    auto* picker = screen.findChild<QComboBox*>("recoveryDevice");
+    auto* pause = screen.findChild<QPushButton*>("recoveryStart");
+    auto* start = screen.findChild<QPushButton*>("recoveryNewStart");
+    check(picker && pause && start && !pause->isEnabled() && !start->isHidden() && start->isEnabled(),
+          "a missing paused card only blocks resuming its saved plan");
+    picker->setCurrentIndex(picker->findData(QStringLiteral("GPU-b")));
+    start->click();
+    check(startedDevice == "GPU-b" && resumed == 0, "Start uses the new GPU independently of Resume");
+}
+
 int main(int argc, char** argv)
 {
     QApplication app(argc, argv);
     QApplication::setStyle("Fusion");
+    checkRuntimeProjection();
     check(app.arguments().size() == 2, "usage: pgn-recovery-view-test <image-directory>");
     const QDir output(app.arguments().at(1));
     check(QDir().mkpath(output.absolutePath()), "create output directory");

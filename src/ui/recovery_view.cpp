@@ -9,6 +9,7 @@
 #include "ui/motion_paint.h"
 
 #include <QButtonGroup>
+#include <QComboBox>
 #include <QDate>
 #include <QHBoxLayout>
 #include <QLineEdit>
@@ -85,6 +86,42 @@ QString estimatedTime(std::optional<std::uint64_t> hundredths,
 
 QString text(const std::string& value) { return QString::fromStdString(value); }
 QString ticketName(RecoveryTicketId id) { return QStringLiteral("Ticket %1").arg(number(id)); }
+
+QString reportName(const RecoveryReportKey& key)
+{
+    const auto name = ticketName(key.number);
+    return key.report.empty() ? name : name + QStringLiteral(" · ") + text(key.report);
+}
+
+QString hundredthRanges(const RecoveryHundredths& cells)
+{
+    QStringList ranges;
+    for (unsigned index = 0; index < cells.size();) {
+        if (!cells.test(index)) {
+            ++index;
+            continue;
+        }
+        const auto first = ++index;
+        while (index < cells.size() && cells.test(index)) ++index;
+        ranges += first == index ? number(first) : number(first) + u'–' + number(index);
+    }
+    return ranges.join(QStringLiteral(", "));
+}
+
+struct ReportHash {
+    std::size_t operator()(const RecoveryReportKey& key) const
+    {
+        return std::hash<RecoveryTicketId>{}(key.number) ^ std::hash<std::string>{}(key.report);
+    }
+};
+
+RecoveryHundredths savedCells(const RecoveryWork& work)
+{
+    if (work.verified) return *work.verified;
+    RecoveryHundredths cells;
+    for (unsigned i = 0; i < std::min(work.saved.value_or(0), 100u); ++i) cells.set(i);
+    return cells;
+}
 
 QLabel* label(const QString& words, int size, bool bold = false, const QColor& color = ink, bool mono = false)
 {
@@ -187,22 +224,24 @@ struct Bin {
 };
 
 struct HoleRow {
-    RecoveryTicketId id{};
+    RecoveryReportKey id;
     QString status;
     QColor shade;
     bool active{};
+    QString hundredths;
+    QString reportSuffix;
     bool operator==(const HoleRow&) const = default;
 };
 
 struct Changes {
     std::array<bool, Cells> opened{}, closed{};
     std::optional<int> firstScan, lastScan;
-    std::optional<unsigned> savedFrom;
+    RecoveryHundredths newlySaved;
     std::vector<RecoveryTransfer> transfers;
     bool stopped{}, resumed{}, mismatch{}, complete{};
     bool band() const { return firstScan || stopped || resumed || complete
         || std::ranges::any_of(opened, std::identity{}) || std::ranges::any_of(closed, std::identity{}); }
-    bool grid() const { return savedFrom || stopped || resumed || mismatch; }
+    bool grid() const { return newlySaved.any() || stopped || resumed || mismatch; }
     bool any() const { return !transfers.empty() || band() || grid(); }
 };
 
@@ -245,9 +284,10 @@ struct RecoveryView::Display {
     mutable QColor bandTileColor;
     std::array<int, Cells> beforeSelection{};
     std::optional<std::pair<int, int>> zone, beforeZone;
-    std::unordered_map<RecoveryTicketId, std::size_t> index;
+    std::unordered_map<RecoveryReportKey, std::size_t, ReportHash> index;
+    std::unordered_map<RecoveryTicketId, unsigned> numberUses;
     std::vector<HoleRow> holes;
-    std::unordered_map<RecoveryTicketId, std::size_t> holeIndex;
+    std::unordered_map<RecoveryReportKey, std::size_t, ReportHash> holeIndex;
     std::array<QIcon, 4> holeIcons{holeIcon(amber), holeIcon(blue), holeIcon(mint), holeIcon(rust)};
     std::optional<std::uint64_t> lastTransfer;
     std::uint64_t here{};
@@ -268,9 +308,10 @@ struct RecoveryView::Display {
     QStackedWidget *holeStack{}, *inputs{};
     QStackedLayout* workStack{};
     Canvas *band{}, *grid{}, *stages{}, *overlay{}, *previewBand{}, *estimates{}, *noHoles{};
-    QPushButton *refresh{}, *start{}, *stop{};
+    QPushButton *refresh{}, *start{}, *stop{}, *newStart{};
     LoadingOutline* loading{};
     QLineEdit *zoneFirst{}, *zoneLast{}, *dateFirst{}, *dateLast{}, *count{}, *duration{};
+    QComboBox* device{};
     QSlider* durationSlider{};
 
     Display(RecoveryView* owner, Actions callbacks);
@@ -285,6 +326,7 @@ struct RecoveryView::Display {
     void showPeers();
     void showWork();
     void readSelection(RecoveryScope scope);
+    void showDevices();
     void showPlan(bool animate, std::optional<RecoveryScope> oldScope = {});
     void updateActions();
     void repaintDashboard();
@@ -296,7 +338,7 @@ struct RecoveryView::Display {
     void drawPreview(QPainter& p, const QRectF& rect) const;
     void drawEstimates(QPainter& p, const QRectF& rect) const;
     void drawComplete(QPainter& p, const QRectF& rect) const;
-    std::optional<int> binFor(RecoveryTicketId id) const;
+    std::optional<int> binFor(const RecoveryReportKey& id) const;
     std::optional<QPointF> peerPoint(const std::string& id) const;
     QRectF ribbon(QRectF rect) const { return {rect.left(), rect.top() + 4, rect.width(), 64}; }
     QPointF atBand(int cell) const { return band->mapTo(view, QPoint{}) + centerOfBin(ribbon(band->rect()), cell); }
@@ -499,6 +541,9 @@ RecoveryView::Display::Display(RecoveryView* owner, Actions callbacks)
     stop->setMinimumWidth(81);
     start->setMinimumWidth(100);
     planHeader->addWidget(stop);
+    newStart = button(QStringLiteral("Start selected plan"), "recoveryNewStart");
+    newStart->hide();
+    planHeader->addWidget(newStart);
     planHeader->addWidget(start);
     planLayout->addLayout(planHeader);
     QObject::connect(start, &QPushButton::clicked, view, [this] {
@@ -510,6 +555,10 @@ RecoveryView::Display::Display(RecoveryView* owner, Actions callbacks)
         }
     });
     QObject::connect(stop, &QPushButton::clicked, view, [this] { if (actions.stop) actions.stop(); });
+    QObject::connect(newStart, &QPushButton::clicked, view, [this] {
+        const auto requested = selection;
+        if (actions.start) actions.start(requested);
+    });
 
     auto* options = new QHBoxLayout;
     auto* modes = new QButtonGroup(view);
@@ -554,6 +603,15 @@ RecoveryView::Display::Display(RecoveryView* owner, Actions callbacks)
     inputRow({durationSlider, duration, label(QStringLiteral("s"), 12, false, dim)});
     options->addWidget(inputs, 1);
     planLayout->addLayout(options);
+    device = new QComboBox;
+    device->setObjectName("recoveryDevice");
+    device->setAccessibleName(QStringLiteral("GPU for Recovery"));
+    device->hide();
+    planLayout->addWidget(device, 0, Qt::AlignLeft);
+    QObject::connect(device, &QComboBox::currentIndexChanged, view, [this] {
+        selection.device = device->currentData().toString().toStdString();
+        showPlan(true);
+    });
     QObject::connect(modes, &QButtonGroup::idClicked, view, [this](int id) { readSelection(RecoveryScope(id)); });
     for (auto* edit : {zoneFirst, zoneLast, dateFirst, dateLast, count, duration})
         QObject::connect(edit, &QLineEdit::textChanged, view, [this] { readSelection(selection.scope); });
@@ -596,7 +654,7 @@ RecoveryView::Display::Display(RecoveryView* owner, Actions callbacks)
     showPlan(false);
 }
 
-std::optional<int> RecoveryView::Display::binFor(RecoveryTicketId id) const
+std::optional<int> RecoveryView::Display::binFor(const RecoveryReportKey& id) const
 {
     const auto at = index.find(id);
     if (at == index.end()) return {};
@@ -615,13 +673,15 @@ void RecoveryView::Display::prepareTickets(const RecoveryState& previous, Change
     bins = {};
     bandTiles = {};
     here = 0;
+    numberUses.clear();
     allCompared = state.tickets.has_value();
-    std::unordered_map<RecoveryTicketId, std::size_t> current;
+    std::unordered_map<RecoveryReportKey, std::size_t, ReportHash> current;
     if (state.tickets) {
         const auto size = state.tickets->size();
         current.reserve(size);
         for (std::size_t i = 0; i < size; ++i) {
             const auto& ticket = (*state.tickets)[i];
+            ++numberUses[ticket.id.number];
             current.emplace(ticket.id, i);
             const int cell = int(i * Cells / size);
             auto& bin = bins[cell];
@@ -660,6 +720,8 @@ void RecoveryView::Display::setState(RecoveryState next)
         || (previous.work && state.work && previous.work->ticket != state.work->ticket);
     const bool peersChanged = previous.peers != state.peers;
     const bool rateChanged = previous.measuredHundredthTime != state.measuredHundredthTime;
+    if (previous.devices != state.devices || previous.deviceAdmissionKnown != state.deviceAdmissionKnown
+        || previous.activeDevice != state.activeDevice || phaseChanged) showDevices();
     Changes event;
     if (ticketsChanged) {
         choosing.finish();
@@ -667,10 +729,8 @@ void RecoveryView::Display::setState(RecoveryState next)
     }
     if (hasReading) {
         const bool sameWork = state.work && previous.work && state.work->ticket == previous.work->ticket;
-        if (state.work && state.work->saved) {
-            const auto savedBefore = sameWork ? previous.work->saved.value_or(*state.work->saved) : 0;
-            if (*state.work->saved > savedBefore) event.savedFrom = savedBefore;
-        }
+        if (state.work)
+            event.newlySaved = savedCells(*state.work) & ~(sameWork ? savedCells(*previous.work) : RecoveryHundredths{});
         event.stopped = state.phase == RecoveryPhase::Stopped && previous.phase != state.phase;
         event.resumed = (state.phase == RecoveryPhase::Resumed && previous.phase != state.phase)
             || (previous.phase == RecoveryPhase::Stopped && running(state));
@@ -691,7 +751,8 @@ void RecoveryView::Display::setState(RecoveryState next)
     hasReading = true;
 
     if (ticketsChanged || phaseChanged || issueChanged || peersChanged || rateChanged
-        || previous.freeBytes != state.freeBytes || previous.refreshStep != state.refreshStep) showFacts();
+        || previous.freeBytes != state.freeBytes || previous.refreshStep != state.refreshStep
+        || previous.status != state.status || previous.workStatus != state.workStatus) showFacts();
     if (ticketsChanged) showHoles();
     else if (workChanged) updateWorkRows(previous.work);
     if (peersChanged
@@ -728,9 +789,15 @@ void RecoveryView::Display::showFacts()
 
     auto message = QStringLiteral("Compare the chain with your lists.");
     auto tone = dim;
-    if (mismatch(state.work)) {
+    if (!state.status.empty()) {
+        message = text(state.status);
+        tone = amber;
+    } else if (mismatch(state.work)) {
         message = QStringLiteral("Fingerprint differs. Nothing was overwritten.");
         tone = rust;
+    } else if (!state.workStatus.empty()) {
+        message = text(state.workStatus);
+        tone = amber;
     } else if (state.phase == RecoveryPhase::Stopped) {
         message = QStringLiteral("Recovery stopped. Saved work is kept.");
         tone = amber;
@@ -765,12 +832,34 @@ void RecoveryView::Display::showFacts()
 HoleRow RecoveryView::Display::holeRow(const RecoveryTicket& ticket) const
 {
     HoleRow row{ticket.id, unknown, dim, false};
+    if (numberUses.at(ticket.id.number) > 1 && !ticket.id.report.empty()) {
+        const auto report = text(ticket.id.report);
+        const auto closing = report.lastIndexOf(u'"');
+        const auto opening = closing > 0 ? report.lastIndexOf(u'"', closing - 1) : -1;
+        const auto fingerprint = opening >= 0 ? report.mid(opening + 1, closing - opening - 1) : report;
+        row.reportSuffix = QStringLiteral(" · ") + fingerprint.left(8);
+    }
+    if (ticket.verified && (ticket.verified->any() || ticket.conflicts.any() || ticket.unavailable.any())) {
+        const auto remaining = ~(*ticket.verified | ticket.conflicts | ticket.unavailable);
+        QStringList details;
+        if (remaining.any()) details += QStringLiteral("Missing %1").arg(hundredthRanges(remaining));
+        if (ticket.conflicts.any()) details += QStringLiteral("Fingerprint differs at %1").arg(hundredthRanges(ticket.conflicts));
+        if (ticket.unavailable.any()) details += QStringLiteral("Verification unavailable at %1").arg(hundredthRanges(ticket.unavailable));
+        row.hundredths = details.join(u'\n');
+    }
     if (state.work && state.work->ticket == ticket.id) {
         row.active = true;
-        row.status = mismatch(state.work) ? QStringLiteral("Fingerprint differs")
+        row.status = !state.work->status.empty() ? text(state.work->status)
+            : mismatch(state.work) ? QStringLiteral("Fingerprint differs")
             : state.phase == RecoveryPhase::Stopped ? QStringLiteral("Stopped")
             : state.work->saved ? QStringLiteral("%1 of 100").arg(*state.work->saved) : unknown;
         row.shade = mismatch(state.work) ? rust : state.phase == RecoveryPhase::Stopped ? amber : mint;
+    } else if (ticket.conflicts.any()) {
+        row.status = QStringLiteral("Fingerprint differs");
+        row.shade = rust;
+    } else if (ticket.unavailable.any()) {
+        row.status = QStringLiteral("Verification unavailable");
+        row.shade = amber;
     } else if (ticket.source == RecoverySource::Receiving) {
         row.status = QStringLiteral("Arriving");
         row.shade = blue;
@@ -780,6 +869,9 @@ HoleRow RecoveryView::Display::holeRow(const RecoveryTicket& ticket) const
     } else if (ticket.source == RecoverySource::Available) {
         row.status = ticket.sourceName.empty() ? QStringLiteral("Source available") : text(ticket.sourceName);
         row.shade = blue;
+    } else if (ticket.verified && ticket.verified->any()) {
+        row.status = QStringLiteral("%1 of 100").arg(number(ticket.verified->count()));
+        row.shade = mint;
     } else if (ticket.source == RecoverySource::NoKnownSource) {
         row.status = QStringLiteral("No known source");
         row.shade = amber;
@@ -789,14 +881,15 @@ HoleRow RecoveryView::Display::holeRow(const RecoveryTicket& ticket) const
 
 void RecoveryView::Display::writeHole(std::size_t row, const HoleRow& value)
 {
-    auto* id = holesTable->cell(int(row), 0, number(value.id));
-    id->setFont(type(13, false, true));
-    id->setToolTip(ticketName(value.id));
+    static const auto idFont = type(13, false, true);
+    auto* id = holesTable->cell(int(row), 0, number(value.id.number) + value.reportSuffix);
+    id->setFont(idFont);
+    id->setToolTip(reportName(value.id));
     const auto& iconTone = value.shade;
     id->setIcon(holeIcons[iconTone == rust ? 3 : iconTone == mint ? 2 : iconTone == blue ? 1 : 0]);
     auto* status = holesTable->cell(int(row), 1, value.status, true);
+    status->setToolTip(value.hundredths.isEmpty() ? value.status : value.hundredths);
     status->setForeground(value.shade);
-    status->setToolTip(value.status);
     const auto fill = value.active ? QBrush(motion::between(panel, value.shade, .13)) : QBrush{};
     id->setBackground(fill);
     status->setBackground(fill);
@@ -846,9 +939,21 @@ void RecoveryView::Display::showHoles()
     } else {
         holesTable->setRowCount(int(next.size()));
     }
-    for (auto i = first; i < end; ++i) {
-        if (next.size() == holes.size() && next[i] == holes[i]) continue;
-        writeHole(i, next[i]);
+    const auto writeChangedRows = [&] {
+        for (auto i = first; i < end; ++i) {
+            if (next.size() == holes.size() && next[i] == holes[i]) continue;
+            writeHole(i, next[i]);
+        }
+    };
+    if (end - first > 256) {
+        auto* model = holesTable->model();
+        {
+            const QSignalBlocker block(model);
+            writeChangedRows();
+        }
+        emit model->dataChanged(model->index(int(first), 0), model->index(int(end - 1), 1));
+    } else {
+        writeChangedRows();
     }
     holesTable->setUpdatesEnabled(true);
     holes = std::move(next);
@@ -928,7 +1033,8 @@ void RecoveryView::Display::showPeers()
 void RecoveryView::Display::showWork()
 {
     workStack->setCurrentWidget(state.work ? workDetails : workEmpty);
-    workTitle->setText(state.work ? QStringLiteral("Rebuilding ticket %1").arg(number(state.work->ticket)) : QStringLiteral("Rebuilding"));
+    workTitle->setText(state.work ? QStringLiteral("Rebuilding ticket %1").arg(number(state.work->ticket.number)) : QStringLiteral("Rebuilding"));
+    workTitle->setToolTip(state.work ? reportName(state.work->ticket) : QString{});
     saved->setText(state.work && state.work->saved ? QStringLiteral("%1 of 100").arg(*state.work->saved) : unknown);
     color(saved, mismatch(state.work) ? rust : mint);
     if (!state.work) {
@@ -943,7 +1049,10 @@ void RecoveryView::Display::showWork()
     color(calculated, mismatch(state.work) ? rust : state.work->calculated && state.work->expected ? mint : ink);
     QString note;
     auto tone = dim;
-    if (mismatch(state.work)) {
+    if (!state.work->status.empty()) {
+        note = text(state.work->status);
+        tone = amber;
+    } else if (mismatch(state.work)) {
         note = QStringLiteral("Nothing was overwritten.");
         tone = rust;
     } else if (state.phase == RecoveryPhase::Stopped || state.phase == RecoveryPhase::Resumed) {
@@ -966,6 +1075,7 @@ void RecoveryView::Display::readSelection(RecoveryScope scope)
 {
     RecoverySelection draft;
     draft.scope = scope;
+    draft.device = selection.device;
     switch (scope) {
     case RecoveryScope::All: break;
     case RecoveryScope::Zone:
@@ -993,6 +1103,29 @@ void RecoveryView::Display::readSelection(RecoveryScope scope)
     showPlan(true, oldScope == scope ? std::nullopt : std::optional(oldScope));
 }
 
+void RecoveryView::Display::showDevices()
+{
+    const QSignalBlocker blocker(device);
+    device->setVisible(state.deviceAdmissionKnown);
+    device->setEnabled(!running(state));
+    device->clear();
+    device->addItem(QStringLiteral("Any idle GPU"), QString{});
+    for (const auto& candidate : state.devices) {
+        const auto id = text(candidate.id);
+        auto name = candidate.name.empty() ? id : text(candidate.name) + QStringLiteral(" · ") + id.right(8);
+        if (!candidate.idle) name += QStringLiteral(" · busy");
+        device->addItem(name, id);
+    }
+    const auto selected = running(state) ? state.activeDevice : selection.device;
+    const auto index = device->findData(text(selected));
+    if (index < 0 && !selected.empty()) {
+        device->addItem(text(selected) + QStringLiteral(" · unavailable"), text(selected));
+        device->setCurrentIndex(device->count() - 1);
+    } else {
+        device->setCurrentIndex(std::max(0, index));
+    }
+}
+
 void RecoveryView::Display::showPlan(bool animate, std::optional<RecoveryScope> oldScope)
 {
     const auto oldPlan = plan;
@@ -1003,7 +1136,7 @@ void RecoveryView::Display::showPlan(bool animate, std::optional<RecoveryScope> 
     }
     plan = hasReading && actions.preview && valid(selection) ? actions.preview(state, selection) : RecoveryPlan{};
     if (plan.tickets) {
-        for (auto id : *plan.tickets) {
+        for (const auto& id : *plan.tickets) {
             const auto at = index.find(id);
             if (at != index.end() && (*state.tickets)[at->second].local == false)
                 ++bins[at->second * Cells / index.size()].selected;
@@ -1014,7 +1147,7 @@ void RecoveryView::Display::showPlan(bool animate, std::optional<RecoveryScope> 
     if (selection.scope == RecoveryScope::Zone && valid(selection) && state.tickets && !state.tickets->empty()) {
         const auto size = state.tickets->size();
         for (std::size_t i = 0; i < size; ++i) {
-            const auto id = (*state.tickets)[i].id;
+            const auto id = (*state.tickets)[i].id.number;
             if (id < *selection.firstTicket || id > *selection.lastTicket) continue;
             const auto bin = int(i * Cells / size);
             if (!zone) zone = {bin, bin};
@@ -1023,9 +1156,11 @@ void RecoveryView::Display::showPlan(bool animate, std::optional<RecoveryScope> 
     }
 
     // The slider runs to the measured time for the full plan. The exact field also takes longer durations.
+    const auto measured = recoveryHundredthTime(state, selection);
     if (selection.scope == RecoveryScope::Duration) {
-        const auto all = actions.preview ? actions.preview(state, RecoverySelection{}) : RecoveryPlan{};
-        const auto measured = state.measuredHundredthTime;
+        RecoverySelection allSelection;
+        allSelection.device = selection.device;
+        const auto all = actions.preview ? actions.preview(state, allSelection) : RecoveryPlan{};
         const auto fullSeconds = all.hundredths && measured
             ? std::ceil(double(*all.hundredths) * double(measured->count()) / 1000.) : 0.;
         const auto limit = std::clamp(fullSeconds, 0., double(std::numeric_limits<int>::max()));
@@ -1038,7 +1173,7 @@ void RecoveryView::Display::showPlan(bool animate, std::optional<RecoveryScope> 
 
     const auto oldFigures = figures;
     figures = {plan.tickets ? number(plan.tickets->size()) : unknown,
-        estimatedTime(plan.hundredths, state.measuredHundredthTime), bytes(plan.bytes)};
+        estimatedTime(plan.hundredths, measured), bytes(plan.bytes)};
     estimates->setAccessibleName(QStringLiteral("Lists: %1. Time on this card: %2. Space for the lists: %3.")
                                  .arg(figures[0], figures[1], figures[2]));
     updateActions();
@@ -1061,9 +1196,18 @@ void RecoveryView::Display::updateActions()
 {
     refresh->setEnabled(bool(actions.refresh));
     const bool stopped = state.phase == RecoveryPhase::Stopped;
+    const auto idle = [this](const std::string& id) {
+        return !state.deviceAdmissionKnown || std::ranges::any_of(state.devices, [&id](const auto& candidate) {
+            return candidate.idle && (id.empty() || candidate.id == id);
+        });
+    };
+    const bool canStart = state.canStart && idle(selection.device) && bool(actions.start) && !running(state)
+        && valid(selection) && (plan.startWithoutEstimate || (plan.tickets && !plan.tickets->empty()));
+    const bool canResume = state.canStart && idle(state.activeDevice) && bool(actions.resume);
     start->setText(stopped ? QStringLiteral("Resume") : QStringLiteral("Start"));
-    start->setEnabled(stopped ? bool(actions.resume) : bool(actions.start) && !running(state)
-                      && valid(selection) && plan.tickets && !plan.tickets->empty());
+    start->setEnabled(stopped ? canResume : canStart);
+    newStart->setVisible(stopped && state.deviceAdmissionKnown);
+    newStart->setEnabled(canStart);
     stop->setEnabled(bool(actions.stop) && running(state));
 }
 
@@ -1175,8 +1319,8 @@ void RecoveryView::Display::drawBand(QPainter& p, const QRectF& rect) const
         }
     }
 
-    const auto first = state.tickets && !state.tickets->empty() ? ticketName(state.tickets->front().id) : unknown;
-    const auto last = state.tickets && !state.tickets->empty() ? ticketName(state.tickets->back().id) : unknown;
+    const auto first = state.tickets && !state.tickets->empty() ? ticketName(state.tickets->front().id.number) : unknown;
+    const auto last = state.tickets && !state.tickets->empty() ? ticketName(state.tickets->back().id.number) : unknown;
     const QRectF captions(0, line.bottom() + 5, rect.width(), 19);
     p.setFont(type(12, false, true));
     p.setPen(quiet);
@@ -1190,18 +1334,18 @@ void RecoveryView::Display::drawGrid(QPainter& p, const QRectF& rect) const
     const auto& work = *state.work;
     const auto u = dashboard.at();
     const auto width = rect.width() / 10;
-    const auto saved = std::min(work.saved.value_or(0), 100u);
+    const auto saved = savedCells(work);
     const auto current = work.current;
     for (unsigned i = 0; i < 100; ++i) {
         const QRectF cell(i % 10 * width + 1, i / 10 * width + 1, width - 3, width - 3);
-        const bool kept = work.saved && i < saved;
+        const bool kept = saved.test(i);
         const bool active = current == i + 1 && (!kept || mismatch(state.work)) && state.phase != RecoveryPhase::Stopped;
         auto tone = border;
         if (active) {
             tone = mismatch(state.work) ? rust : work.step == RecoveryStep::Check ? violet
                 : work.step == RecoveryStep::SaveAndShare ? mint : blue;
         }
-        const bool justSaved = kept && u < 1 && changes.savedFrom && i >= *changes.savedFrom;
+        const bool justSaved = kept && u < 1 && changes.newlySaved.test(i);
         auto fill = kept ? QColor("#29947e") : active ? motion::between(panel, tone, .27) : QColor("#0a2830");
         if (justSaved) fill = motion::between(fill, mint, .60 * (1 - motion::soft(u)));
         p.setPen(QPen(kept ? fill : tone, 1));
@@ -1226,7 +1370,7 @@ void RecoveryView::Display::drawGrid(QPainter& p, const QRectF& rect) const
 void RecoveryView::Display::drawStages(QPainter& p, const QRectF& rect) const
 {
     if (!state.work) return;
-    const std::array names{QStringLiteral("Compute"), QStringLiteral("Check fingerprint"), QStringLiteral("Save, then share")};
+    const std::array names{QStringLiteral("Compute"), QStringLiteral("Check fingerprint"), QStringLiteral("Saved locally")};
     const std::array tones{blue, mismatch(state.work) ? rust : violet, mint};
     for (int i = 0; i < 3; ++i) {
         const auto y = 16. + i * 31;

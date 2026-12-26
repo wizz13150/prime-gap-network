@@ -18,10 +18,10 @@ from gap_witness import MAX_GAPS
 
 DATABASE = "corpus-v1.sqlite3"
 DATABASE_FILES = {DATABASE, DATABASE + "-wal", DATABASE + "-shm", DATABASE + "-journal"}
-REPORT_FIELDS = {"start", "end", "threshold", "date", "miner", "auditors", "version"}
+REPORT_FIELDS = {"start", "end", "threshold", "date", "audit_date", "miner", "auditors", "version"}
 EVENT_FIELDS = {
     "ticket_number", "audit_request", "block", "height", "inclusion_block",
-    "inclusion_height", "gold", "golds", "audits", "rosettes",
+    "inclusion_height", "audit_date", "gold", "golds", "audits", "rosettes",
 }
 
 
@@ -338,7 +338,7 @@ class CorpusStore:
             raise ValueError("Report identity differs from this corpus")
         return identity
 
-    def write_centile(self, report, index, gaps, verify):
+    def write_centile(self, report, index, gaps, verify, *, check_tip=None):
         """Return saved, present, conflict, invalid, or unavailable after verification."""
         # The writer already owns an open connection. Check its exact file ID
         # here and recheck the full volume binding at scan and deletion boundaries.
@@ -355,21 +355,29 @@ class CorpusStore:
         if result is None:
             return "unavailable"
         db = self._db
-        row = db.execute(REPORT_SQL, identity).fetchone()
-        report_id = row[0] if row is not None else None
-        existing = db.execute("SELECT gaps FROM centiles WHERE report=? AND centile=?",
-                              (report_id, index)).fetchone()
-        if existing is not None and existing[0] == encoded:
-            return "present" if result is True else "invalid"
         with db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(REPORT_SQL, identity).fetchone()
+            report_id = row[0] if row is not None else None
+            existing = db.execute("SELECT gaps FROM centiles WHERE report=? AND centile=?",
+                                  (report_id, index)).fetchone()
+            if existing is not None and existing[0] == encoded:
+                if check_tip is not None and not check_tip():
+                    return "unavailable"
+                return "present" if result is True else "invalid"
             if report_id is None:
                 report_id = db.execute("INSERT INTO reports (physical_request, owner, a2) VALUES (?,?,?)",
                                        identity).lastrowid
             if existing is None and result is True:
                 db.execute("INSERT INTO centiles VALUES (?,?,?)", (report_id, index, encoded))
-                return "saved"
-            db.execute("INSERT OR IGNORE INTO conflicts VALUES (?,?,?)", (report_id, index, encoded))
-            return "conflict"
+                outcome = "saved"
+            else:
+                db.execute("INSERT OR IGNORE INTO conflicts VALUES (?,?,?)", (report_id, index, encoded))
+                outcome = "conflict"
+            if check_tip is not None and not check_tip():
+                db.rollback()
+                return "unavailable"
+            return outcome
 
     def _verified_rows(self, report, verify):
         db = self._db

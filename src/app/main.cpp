@@ -1605,7 +1605,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   }
   if(useLocalCore){
    if(startupRole.role==pgn::app::HorizonRole::FullNode&&!updateHealthcheck)
-    pgn::app::startLocalCorpus(&window,pgn::ui::walletNetworkRuntime(inspectWallet),root,installedGenesis,
+    pgn::app::startLocalCorpus(&window,pgn::ui::walletNetworkRuntime(inspectWallet),inspectWallet,canvas,root,installedGenesis,
       {lightState,pgn::app::horizonEngineDirectory(installedGenesis),pgn::app::mutableDataRoot(root)});
    if(auto* hub=pgn::ui::walletNetworkMetrics(inspectWallet);hub&&networkPower){hub->readPower=[networkPower](const std::vector<qint64>& times){return networkPower->at(times);};hub->powerRevision=[networkPower]{return networkPower->revision();};}
    if(roleSelector)pgn::ui::bindWalletPeerNetworkPlaces(inspectWallet,[roleSelector]{
@@ -2988,8 +2988,9 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
      }
     }
     const auto id=device->deviceId;
+    const pgn::app::CorpusMiningPriority priority(canvas,id,on);
     if(on&&(id.isEmpty()||window.property("pgn_closing").toBool()||window.property("pgn_update_shutdown").toBool()||
-            !canvas->property("pgn_vanity_gpu_lease").toString().isEmpty()||!lightWorker->start())){
+            !canvas->property("pgn_vanity_gpu_lease").toString().isEmpty()||!priority.released()||!lightWorker->start())){
      pgn::diagnostics::recordEvent("mining_request_refused",{{"by",by}});
      return false;
     }
@@ -3051,6 +3052,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
       // A late sample belongs to the closing instance. Leave every saved GPU for the next one.
       if(closingForRestart())return;
       auto sample=pgn::engine::localHardwareSnapshot(value);
+      canvas->setProperty("pgn_recovery_gpu_inventory",sample&&!paired?value.value("devices").toArray():QJsonArray{});
       if(!sample){
        const auto reason=value.value("reason").toString();
        pgn::ui::presentMiningStartup(canvas,ticketProgressRail,"gpu_unavailable",
@@ -3148,6 +3150,8 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
          if(choice.value("kind")!="gpu"||wanted.compare(device->deviceId,Qt::CaseInsensitive)==0)continue;
          const auto architecture=architectures.value(wanted.toLower()).toInt();
          if(!architecture)continue;
+         const pgn::app::CorpusMiningPriority priority(canvas,wanted,true);
+         if(!priority.released())continue;
          const auto refused=cardWorkers->start(wanted,architecture);
          pgn::diagnostics::recordEvent("mining_card_resumed",{{"device",wanted},{"reason",refused}});
          pendingUpdateResume->removeAt(i);
@@ -3250,9 +3254,10 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     // The attached card keeps every rule below. Before the chain's activation nothing changes (a card switch).
     if((cardWorkersLive||cardWorkers->contains(deviceId))&&!isPaired&&!device->deviceId.isEmpty()
        &&deviceId.compare(device->deviceId,Qt::CaseInsensitive)!=0&&gpuUuid.match(deviceId).hasMatch()){
+     const pgn::app::CorpusMiningPriority priority(canvas,deviceId,on);
      if(on){
       const auto architecture=canvas->property("pgn_card_architectures").toJsonObject().value(deviceId.toLower()).toInt();
-      const auto refused=cardWorkers->start(deviceId,architecture);
+      const auto refused=priority.released()?cardWorkers->start(deviceId,architecture):QString("Recovery is releasing this GPU");
       pgn::diagnostics::recordEvent(refused.isEmpty()?"mining_card_started":"mining_card_refused",{{"device",deviceId},{"reason",refused}});
       pgn::ui::resolveDeviceControl(canvas,deviceId,id,refused.isEmpty(),refused.isEmpty()?QString("Mining on this GPU too"):refused);
       if(!refused.isEmpty())return;
@@ -3544,6 +3549,8 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    *applyMiningIntent=[stream,networkMode,pendingNetwork,startNetwork,testnetSummary,miningToggle,stopRequested,canvas,connectionRecovery,device,processDiagnostics](bool on){
      processDiagnostics->intent(on);
     if(on&&!canvas->property("pgn_vanity_gpu_lease").toString().isEmpty()){const QSignalBlocker block(miningToggle);miningToggle->setChecked(false);testnetSummary->setText("GPU reserved by the vanity search");return;}
+    const pgn::app::CorpusMiningPriority priority(canvas,device,on);
+    if(!priority.released()){const QSignalBlocker block(miningToggle);miningToggle->setChecked(false);testnetSummary->setText("Recovery is releasing this GPU");return;}
     {const QSignalBlocker blocked(miningToggle);miningToggle->setChecked(on);}
     const bool newStop=!on&&*networkMode&&!*stopRequested;
     connectionRecovery->intent(on,newStop);canvas->setProperty("pgn_network_desired_on",on);

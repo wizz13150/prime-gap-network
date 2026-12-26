@@ -37,6 +37,9 @@ class CorpusRuntimeTests(unittest.TestCase):
         row = report(NUMBER, settled=HEIGHT, include=HEIGHT, physical=REQUEST,
                      a2=scientific.identity.a2, owner=OWNER)
         row[2].update(start=str(START), end=str(END))
+        rival = report(NUMBER, settled=HEIGHT, include=HEIGHT, physical=REQUEST,
+                       key=numbered_block(10), owner='52')
+        rival[2].update(start=str(START), end=str(END))
 
         class Core(FixtureRpc):
             def call(self, method, params):
@@ -44,14 +47,19 @@ class CorpusRuntimeTests(unittest.TestCase):
                     return witness_rpc.call(method, params)
                 return super().call(method, params)
 
-        rpc = Core([row], height=HEIGHT)
+        rpc = Core([row, rival], height=HEIGHT)
         local = [gaps[index] if index in (0, 3, 97) else None for index in range(100)]
-        with patch('extra_corpus_verification.find_local_ticket_folders', return_value=(self.root,)), \
+        original_source = lambda report, _roots: (self.root,) if report.identity == scientific.identity else ()
+        with patch('extra_corpus_verification.find_local_ticket_folders', side_effect=original_source), \
              patch('extra_corpus_verification.local_centiles', return_value=iter(local)):
             saved = self.scan(rpc, self.root)
         self.assertIsNone(saved['status'])
-        self.assertEqual(saved['tickets'][0]['verified'], [1, 4, 98])
-        self.assertFalse(saved['tickets'][0]['local'])
+        original, competing = saved['tickets']
+        self.assertEqual(original['id'], competing['id'])
+        self.assertNotEqual(original['report'], competing['report'])
+        self.assertEqual(original['verified'], [1, 4, 98])
+        self.assertFalse(original['local'])
+        self.assertEqual(competing['verified'], [])
         with CorpusStore(self.root, GENESIS) as store:
             self.assertEqual(store.load_inventory()[0], numbered_block(HEIGHT))
         rpc.mutate = lambda page: dict(page, reports=[])
@@ -74,13 +82,13 @@ class CorpusRuntimeTests(unittest.TestCase):
         self.assertEqual(unavailable['tickets'], complete['tickets'])
         self.assertEqual(list(self.root.iterdir()), [])
 
-    def test_inventory_4200_through_store_and_atomic_json(self):
-        rpc = FixtureRpc([report(number) for number in range(1, 4201)])
+    def test_inventory_20000_through_store_and_atomic_json(self):
+        rpc = FixtureRpc([report(number) for number in range(1, 20_001)])
         started = perf_counter()
         state = self.scan(rpc)
         elapsed = perf_counter() - started
         self.assertIsNone(state['status'])
-        self.assertEqual(len(state['tickets']), 4200)
+        self.assertEqual(len(state['tickets']), 20_000)
         self.assertFalse(any(ticket['local'] for ticket in state['tickets']))
         self.assertGreater(state['freeBytes'], 0)
         self.assertTrue(self.state.is_file())

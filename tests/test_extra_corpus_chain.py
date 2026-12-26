@@ -105,7 +105,8 @@ class FixtureRpc:
         height = int(block, 16) - 1_000_000
         if method == "getblock":
             return dict(hash=block, height=height, confirmations=self.height - height + 1,
-                        previousblockhash=numbered_block(height - 1), tx=[hex_id(height)], merit_target_q16=24 * 65536)
+                        previousblockhash=numbered_block(height - 1), tx=[hex_id(height)],
+                        merit_target_q16=24 * 65536, time=1_700_000_000 + height * 86_400)
         if method == "getrawtransaction":
             return coinbase(self.outputs.get(height, [(0, b"\x51")])).hex()
         if method == "getpgnduepayments":
@@ -168,6 +169,9 @@ class ExtraCorpusChainTests(unittest.TestCase):
         self.assertEqual(identities[0], identities[1])
         self.assertNotEqual(identities[0], identities[2])
         self.assertEqual(inventory.reports[identities[0]].inclusion_height, 1)
+        self.assertEqual(inventory.reports[identities[0]].metadata["audit_date"], "2025-09-14")
+        self.assertNotEqual(inventory.reports[identities[0]].metadata["audit_date"],
+                            inventory.reports[identities[2]].metadata["audit_date"])
         self.assertEqual(inventory.events[0][1]["golds"][0]["height"], 1)
         self.assertEqual(inventory.events[2][1]["rosettes"][0]["award"], "silver")
         self.assertFalse(inventory.events[1][1]["rosettes"])
@@ -186,6 +190,7 @@ class ExtraCorpusChainTests(unittest.TestCase):
             next_inventory = read_inventory(rpc, GENESIS, previous=previous)
         event = next_inventory.events[0][1]
         self.assertEqual([award["award"] for award in event["golds"] + event["rosettes"]], ["gold", "red"])
+        self.assertEqual(event["audit_date"], "2023-11-15")
         self.assertNotIn(("getblock", [numbered_block(2), 1]), rpc.calls)
         self.assertTrue(previous.is_current(rpc))
 
