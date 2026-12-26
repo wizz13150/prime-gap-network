@@ -2691,7 +2691,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   auto* lightMining=new pgn::ui::HorizonLightMiningPresentation(&window);
   auto device=std::make_shared<FrontierResourceDevice>();
   auto pendingControl=std::make_shared<QString>();
-  lightMining->changed=[canvas,ticketProgressRail,status,pgn,lightWorker,lightMining,
+  lightMining->changed=[canvas,ticketProgressRail,status,pgn,benchmark,engineConfiguration,lightWorker,lightMining,
                        device,pendingControl,state,installedGenesis,testnetSummary,sequence=qint64{},
                        streamId=QUuid::createUuid().toString(QUuid::WithoutBraces),gapRates=pgn::mining::GapRateWindow{},
                        verifiedRoot=QString{},report=QJsonObject{}]() mutable {
@@ -2739,6 +2739,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
      lane.raw.insert("pgn_native_min_gap",packet.value("minimum_gap"));
      observeMiningGaps(lane,gapRates,active,statistics);
      pgn::ui::presentDevice(canvas,lane);
+     pgn::ui::presentEngineTools(benchmark,lane);pgn::ui::presentEngineTools(engineConfiguration,lane);
      if(active&&!lightWorker->stopping()&&!pendingControl->isEmpty()){
       pgn::ui::resolveDeviceControl(canvas,device->deviceId,*pendingControl,true,"Computing on the GPU");
       pendingControl->clear();
@@ -2802,12 +2803,12 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    // Each card's packets go through its own presentation (the code of the attached card), then to its own lane:
    // its points reach the cloud of tab 01 like those of the attached card.
    const auto cardViews=std::make_shared<std::map<QString,pgn::ui::HorizonLightMiningPresentation*>>();
-   const auto cardView=[cardWorkers,cardViews,canvas,pgn,ticketProgressRail,installedGenesis](const QString& id){
+   const auto cardView=[cardWorkers,cardViews,canvas,pgn,benchmark,engineConfiguration,ticketProgressRail,installedGenesis](const QString& id){
     auto& view=(*cardViews)[id.toLower()];
     if(view)return view;
     auto* created=new pgn::ui::HorizonLightMiningPresentation(cardWorkers);
     view=created;
-    created->changed=[created,id,cardWorkers,canvas,pgn,ticketProgressRail,installedGenesis,sequence=qint64{},
+    created->changed=[created,id,cardWorkers,canvas,pgn,benchmark,engineConfiguration,ticketProgressRail,installedGenesis,sequence=qint64{},
                       streamId=QUuid::createUuid().toString(QUuid::WithoutBraces),gapRates=pgn::mining::GapRateWindow{},
                       verifiedRoot=QString{},report=QJsonObject{}]() mutable {
      auto* worker=cardWorkers->worker(id);
@@ -2854,6 +2855,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
      if(minimum)lane.raw.insert("pgn_native_min_gap",minimum);
      observeMiningGaps(lane,gapRates,active,statistics);
      pgn::ui::presentAdditionalDevice(canvas,lane);  // its own lane: the attached card's lane is never replaced
+     pgn::ui::presentEngineTools(benchmark,lane);pgn::ui::presentEngineTools(engineConfiguration,lane);
      pgn->present(pgn::ui::miningCardStates(canvas));
     };
     return created;

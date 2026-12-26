@@ -81,7 +81,7 @@ struct Sample {QString run,device,start,end,clock,engine,version,profile,artifac
 std::optional<Sample> counter(const FrontierTelemetrySnapshot& v){
  const auto age=v.observedUtc.msecsTo(QDateTime::currentDateTimeUtc());
  if(!v.authoritative||v.stale||!v.observedUtc.isValid()||age<0||age>5000||
-   !v.raw.value("pgn_process_running").toBool())return {};
+   !v.raw.value("pgn_process_running").toBool()||v.raw.value("pgn_work_role")=="audit")return {};  // a speed is the speed of a search
  bool a=false,b=false,c=false,d=false;
  Sample s{v.runId,v.gpuUuid,v.domainStart,v.domainEnd,v.raw.value("pgn_clock_namespace").toString()};
  s.engine=v.engineId;s.version=v.engineVersion;s.profile=v.engineProfile;s.artifact=v.artifactSha256;
@@ -198,12 +198,20 @@ public:
   timeout_=new QTimer(this);timeout_->setSingleShot(true);connect(timeout_,&QTimer::timeout,this,[this]{finishError("30 full seconds could not be measured: mining paused or stopped meanwhile. Nothing was saved.");});
  }
  void device(const FrontierTelemetrySnapshot& v){
+  // Several cards may mine: the one being measured, else the first one found searching, keeps the page.
+  if(v.gpuUuid!=(first_?first_->device:latest_.gpuUuid)&&(first_||counter(latest_)))return;
   if(memory_)presentMemoryBenchmarkSource(memory_,v);
   latest_=v;const auto p=profile(v);QList<QStringList> profileRows;for(const auto* key:{"gpu_name","gpu_uuid","engine","version","engine_artifact_sha256","profile","start","end","number_bits","source_observed_utc"})profileRows.append({fieldName(key),profileText(key,p)});stableRows(source_,profileRows);
   setProperty("pgn_engine_actual_run",v.runId);setProperty("pgn_engine_profile",p);
-  const auto next=counter(v);if(!first_){if(bench_)measure_->setEnabled(bool(next));if(!property("pgn_benchmark_last_receipt").isValid()&&!property("pgn_benchmark_error").isValid())status_->setText(!bench_?(next?"The running engine answers":"Waiting for the running engine"):next?"Mining is running: a measurement takes 30 seconds and does not stop it.":v.raw.value("pgn_process_running").toBool()?"Mining is running. Its counters are late: the measurement waits for them.":NotMining);return;}
-  if(!next)return;
-  if(next->run!=first_->run||next->device!=first_->device||next->start!=first_->start||next->end!=first_->end||next->clock!=first_->clock||next->engine!=first_->engine||next->version!=first_->version||next->profile!=first_->profile||next->artifact!=first_->artifact){finishError("The source identity, engine artifact or range changed during measurement. No result saved; measure the new run separately.");return;}
+  const auto next=counter(v);if(!first_){if(bench_)measure_->setEnabled(bool(next));if(!property("pgn_benchmark_last_receipt").isValid()&&!property("pgn_benchmark_error").isValid())status_->setText(!bench_?(next?"The running engine answers":"Waiting for the running engine"):next?QString("The %1 is mining: a measurement takes 30 seconds and does not stop it.").arg(shortCard(v.gpuName)):v.raw.value("pgn_process_running").toBool()&&v.raw.value("pgn_work_role")=="audit"?QString("The %1 is computing an audit. It can be measured as soon as it searches again.").arg(shortCard(v.gpuName)):v.raw.value("pgn_process_running").toBool()?"Mining is running. Its counters are late: the measurement waits for them.":NotMining);return;}
+  if(!next){
+   // An audit between two ranges is not a stop: the measurement waits for the search that follows.
+   if(v.raw.value("pgn_process_running").toBool()&&v.raw.value("pgn_work_role")=="audit"&&!v.stale){timeout_->start(45000);status_->setText(QString("The %1 is computing an audit. The 30 seconds start again with its next range.").arg(shortCard(v.gpuName)));}
+   return;
+  }
+  if(next->engine!=first_->engine||next->version!=first_->version||next->profile!=first_->profile||next->artifact!=first_->artifact){finishError("The identity of the engine changed during the measurement. Nothing was saved: measure again.");return;}
+  // The card went on to its next range: 30 seconds of one range only, so they start again.
+  if(next->run!=first_->run||next->start!=first_->start||next->end!=first_->end||next->clock!=first_->clock){first_=next;firstHardware_=hardwareSnapshot_;seconds_->begin();timeout_->start(45000);status_->setText(QString("The %1 started its next range: the 30 seconds start again.").arg(shortCard(v.gpuName)));return;}
   if(next->ns<first_->ns){finishError("Source clock reset. No result saved.");return;}
   if(next->ns<=first_->ns)return;
   if(next->positions<first_->positions||next->tests<first_->tests||next->retained<first_->retained){finishError("Source counter reset. No result saved.");return;}

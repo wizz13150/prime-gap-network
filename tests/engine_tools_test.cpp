@@ -65,8 +65,19 @@ int main(int argc,char** argv){
  if(mark->isHidden()||mark->text()!="1250"||!verdict->text().endsWith("25.0 % faster than usual")||!bench->findChild<QLabel*>("pgn-benchmark-compared")->text().contains("0.50 times the speed of the RTX3090"))return 95;
  for(int n=1;n<=4;++n)QFile::remove(folder+QString("earlier-%1.json").arg(n));bench->findChild<QPushButton*>("pgn-benchmark-refresh")->click();
 
- measure->click();source.runId="changed-run";source.raw["pgn_source_time_ns"]="62000000000";pgn::ui::presentEngineTools(bench.get(),source);
- if(bench->property("pgn_benchmark_saved_count").toInt()!=1||!bench->property("pgn_benchmark_error").toString().contains("identity"))return 7;
+ // The next range of the card starts the 30 seconds again, an audit makes them wait, another card changes nothing,
+ // and another engine ends them.
+ auto* status=bench->findChild<QLabel*>("pgn-tools-status");
+ measure->click();source.runId="next-range";source.raw["pgn_source_time_ns"]="62000000000";pgn::ui::presentEngineTools(bench.get(),source);
+ if(bench->property("pgn_benchmark_saved_count").toInt()!=1||bench->property("pgn_benchmark_error").isValid()||!cancel->isEnabled()||!status->text().contains("start again"))return 7;
+ source.raw["pgn_work_role"]="audit";pgn::ui::presentEngineTools(bench.get(),source);
+ if(!cancel->isEnabled()||!status->text().contains("computing an audit"))return 70;
+ source.raw["pgn_work_role"]="search";
+ {auto other=source;other.gpuUuid="second-gpu";other.gpuName="RTX3090";other.engineId="other-engine";pgn::ui::presentEngineTools(bench.get(),other);}
+ if(!cancel->isEnabled()||bench->property("pgn_benchmark_error").isValid())return 71;
+ source.engineId="other-engine";pgn::ui::presentEngineTools(bench.get(),source);
+ if(cancel->isEnabled()||!bench->property("pgn_benchmark_error").toString().contains("identity"))return 72;
+ source.engineId="pgn-native-walk";pgn::ui::presentEngineTools(bench.get(),source);
  measure->click();cancel->click();if(cancel->isEnabled()||!measure->isEnabled())return 8;
  FrontierResourceTelemetrySnapshot resources;resources.valid=true;resources.observedUtc=QDateTime::currentDateTimeUtc();FrontierResourceDevice d;d.name="RTX3060";d.deviceId="actual-gpu";d.smClockMhz=1800.;resources.devices.append(d);pgn::ui::presentBenchmarkResources(bench.get(),resources);
  auto* hardware=bench->findChild<QTableWidget*>("pgn-benchmark-hardware");if(hardware->rowCount()!=1||hardware->item(0,1)->text()!="1800"||hardware->item(0,2)->text()!="Unavailable")return 9;
