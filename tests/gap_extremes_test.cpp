@@ -1,5 +1,6 @@
 #include "science/gap_extremes.h"
 #include "science/gap_extremes_json.h"
+#include "science/published_gaps_json.h"
 
 #include <QCoreApplication>
 #include <QElapsedTimer>
@@ -249,6 +250,17 @@ int main(int argc, char** argv)
                     "The chain counters are wrong");
             require(near(in.lnX, std::log(1.5e20), 1e-5) && in.width == 2.5e14, "The chain height or ticket width is wrong");
             require(!chainExtremeInput(snap, "", "250000000000000", {}).error.isEmpty(), "A missing ticket grid was guessed");
+
+            // What one person published: the gaps of their ranges, and the Gold of a block of theirs whose range is not known
+            // yet. The near misses of others in that block, and the Golds of others, are not theirs.
+            for (auto& g : snap.gaps) g.kind = g.height == 12 ? PublishedGap::Kind::NearMiss : PublishedGap::Kind::Gold;
+            snap.gaps.append(gap(95, "150000250000000000901", 1180));
+            snap.gaps.last().kind = PublishedGap::Kind::NearMiss;
+            const auto mine = publishedBy(snap, "150000000000000000000", "250000000000000", {"1"}, {95});
+            require(mine.gaps.size() == 4 && mine.gaps.last().gap == 1400 && mine.height == snap.height, "The gaps of one person are not those of their ranges and Golds");
+            require(publishedBy(snap, "150000000000000000000", "250000000000000", {}, {}).gaps.isEmpty(), "Nobody's gaps were given to someone");
+            const auto all = chainExtremeInput(mine, "150000000000000000000", "250000000000000", {}, 0);
+            require(all.tickets.size() == 2 && all.tickets[1].gaps == std::vector<double>{1400}, "A record of the last blocks is not counted at once");
         }
 
         // Own reports: plain top-100 lists, labelled.
