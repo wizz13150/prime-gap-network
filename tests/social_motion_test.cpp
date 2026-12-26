@@ -12,6 +12,7 @@
 #include <QScrollBar>
 #include <QTabWidget>
 #include <QTemporaryDir>
+#include <functional>
 
 using namespace pgn;
 using namespace bench;
@@ -23,6 +24,12 @@ double same(const QImage& a, const QImage& b)
     qint64 equal = 0;
     for (int y = 0; y < a.height(); ++y) for (int x = 0; x < a.width(); ++x) equal += a.pixel(x, y) == b.pixel(x, y);
     return double(equal) / (qint64(a.width()) * a.height());
+}
+// The view reads beside the interface: a busy computer answers late.
+bool until(const std::function<bool()>& ready)
+{
+    for (int waited = 0; waited < 5000 && !ready(); waited += 5) pass(5);
+    return ready();
 }
 }  // namespace
 int main(int argc, char** argv)
@@ -52,8 +59,8 @@ int main(int argc, char** argv)
     // Somebody writes: the conversation goes up, the new message comes from below.
     const auto before = shot(chat->viewport());
     say(Robert, "Robert", "Block 977 just came in.");
-    view.refresh(); pass(30);
-    check(chat->arrival() && chat->arrival()->moving(), "a new message moved nothing");
+    view.refresh();
+    if (!until([&] { return chat->arrival() && chat->arrival()->moving(); })) { check(false, "a new message moved nothing"); return 1; }
     chat->arrival()->hold(0); pass(20);
     check(same(shot(chat->viewport()), before) > .999, "the movement does not start from the picture before");
     for (const int ms : {90, 200}) { chat->arrival()->hold(ms); pass(20); shot(&view, QString("43A-received-%1").arg(ms)); }
@@ -68,14 +75,13 @@ int main(int argc, char** argv)
     check(paints.count == 0, QString("the conversation at rest was painted %1 times").arg(paints.count));
     // Twenty together: one movement.
     for (int n = 0; n < 20; ++n) say(n % 2 ? Robert : Mart, n % 2 ? "Robert" : "Mart", QString("Message %1").arg(n));
-    view.refresh(); pass(30); chat->arrival()->hold(150); pass(20); shot(&view, "43A-twenty"); chat->arrival()->finish(); pass(30);
+    view.refresh(); until([&] { return chat->arrival()->moving(); }); chat->arrival()->hold(150); pass(20); shot(&view, "43A-twenty"); chat->arrival()->finish(); pass(30);
     check(chat->verticalScrollBar()->value() == chat->verticalScrollBar()->maximum(), "it does not end on the latest message");
     // One's own message leaves the field, pale; it takes its colours when the node keeps it.
     auto* draft = view.findChild<QPlainTextEdit*>("pgn-social-draft-body-0");
     draft->setPlainText("Same here, all quiet."); pass(30);
     if (auto* send = view.findChild<QPushButton*>("pgn-social-send-0"); send && send->isEnabled()) send->click(); else check(false, "Send is not available");
-    pass(30);
-    check(chat->arrival()->moving(), "one's own message did not rise");
+    check(until([&] { return chat->arrival()->moving(); }), "one's own message did not rise");
     chat->arrival()->hold(180); pass(20); shot(&view, "43A-own-leaving"); chat->arrival()->finish(); pass(30); shot(&view, "43A-own-waiting");
     say(Me, "Alex", "Same here, all quiet."); said.last().createdUtc = QDateTime::currentDateTimeUtc();
     if (sent) { social::SendResult done; done.identity = asked.identity; done.channel = asked.channel; done.requestId = asked.requestId; done.outcome = social::SendOutcome::Accepted; done.messageId = said.last().id; sent(done); }
@@ -96,8 +102,8 @@ int main(int argc, char** argv)
     said[said.size() - 3].reactions = QVector<social::Reaction>{{QString::fromUtf8("👍"), "Robert", "2", false}};
     view.refresh(); pass(1000);
     said[said.size() - 3].reactions = QVector<social::Reaction>{{QString::fromUtf8("👍"), "Robert", "3", true}, {QString::fromUtf8("🎉"), "Mart", "1", false}};
-    view.refresh(); pass(20);
-    check(chat->reactions() && chat->reactions()->moving(), "a reaction moved nothing");
+    view.refresh();
+    if (!until([&] { return chat->reactions() && chat->reactions()->moving(); })) { check(false, "a reaction moved nothing"); return 1; }
     for (const int ms : {130, 260, 380}) { chat->reactions()->hold(ms); pass(20); shot(&view, QString("44A-%1").arg(ms)); }
     chat->reactions()->finish(); pass(30);
     const auto chips = shot(chat->viewport(), "44A-end");
@@ -119,7 +125,8 @@ int main(int argc, char** argv)
     auto* table = static_cast<ui::LeaderboardTable*>(view.findChild<QTableWidget*>("pgn-social-miners"));
     tabs->setCurrentIndex(3); pass(500);
     check(table->rowCount() == 4 && !table->overtaking(), "the first ranking read moved something");
-    ranking[2].second = 378; view.refresh(); pass(30);
+    ranking[2].second = 378; view.refresh();
+    until([&] { return table->overtaking() && table->overtaking()->moving(); });
     const auto alex = QString(QCryptographicHash::hash("Alex", QCryptographicHash::Sha256).toHex());
     check(table->overtaking() && table->overtaking()->moving() && table->placesGained(alex) == 1, "Alex passed Mart and nothing moved");
     if (table->overtaking()) {
@@ -127,7 +134,8 @@ int main(int argc, char** argv)
         table->overtaking()->finish(); pass(30); shot(&view, "45A-end");
         check(table->placesGained(alex) == 1, "the arrow left with the movement");
         Paints rows(table->viewport());
-        ranking[3].second = 380; view.refresh(); rows.reset(); pass(1800);
+        ranking[3].second = 380; view.refresh(); rows.reset();
+        until([&] { return table->overtaking()->moving(); }); until([&] { return !table->overtaking()->moving(); }); pass(600);   // the arrow settles just after
         std::cout << "45A: " << rows.count << " paintings, " << rows.mean() << " ms each, worst " << rows.worst / 1e6 << std::endl;
         rows.reset(); pass(1000);
         check(rows.count == 0, "the ranking at rest was painted");
