@@ -60,9 +60,9 @@ class OutputCapacityTests(unittest.TestCase):
         for index in range(1,18):
             writer=self.writer(index);writer.append(b'closed result\n');writer.finish()
         before={str(p):p.read_bytes() for p in self.root.rglob('*.log')}
-        self.assertEqual(capacity._reserved_bytes(self.root/'tickets'),17*len(b'closed result\n'))
+        self.assertEqual(sum(capacity._reservations(self.root/'tickets').values()),17*len(b'closed result\n'))
         active=self.writer(18)
-        self.assertEqual(capacity._reserved_bytes(self.root/'tickets'),capacity.OWNER_CAPACITY+17*len(b'closed result\n'))
+        self.assertEqual(sum(capacity._reservations(self.root/'tickets').values()),capacity.OWNER_CAPACITY+17*len(b'closed result\n'))
         self.assertEqual({str(p):p.read_bytes()for p in self.root.rglob('*.log')if str(p)in before},before)
         with self.assertRaises((ValueError,RuntimeError,OSError)):
             self.writers[0].append(b'cannot grow a sealed spool\n')
@@ -81,7 +81,7 @@ class OutputCapacityTests(unittest.TestCase):
         first.collect()
         self.assertFalse(list(first.root.glob('*.log')))
         third = self.writer(3);third.append(b'new\n')
-        self.assertEqual(capacity._reserved_bytes(self.root/'tickets'),2*capacity.OWNER_CAPACITY)
+        self.assertEqual(sum(capacity._reservations(self.root/'tickets').values()),2*capacity.OWNER_CAPACITY)
         self.assertTrue((first.root/'index.json').exists())
 
     def test_partial_constructor_directory_retains_crash_reservation(self):
@@ -128,6 +128,45 @@ class OutputCapacityTests(unittest.TestCase):
             self.writer(2)
         self.assertEqual(list(spool.Reader(first.root, lambda: True)), ['closed and still retained\n'])
 
+    def test_the_tickets_already_computed_are_opened_once(self):
+        tickets = self.root / 'tickets'
+        before, unused = self.owner(1)
+        before.mkdir()  # An owner of an earlier version, in no list.
+        for index in range(100, 400):
+            (tickets / f'{index:064x}').mkdir()
+        opened, scandir = [], os.scandir
+        with patch.object(capacity.os, 'scandir', lambda path: opened.append(Path(path)) or scandir(path)):
+            second = self.writer(2)
+            self.assertGreater(len(opened), 300)
+            second.finish()
+            opened.clear()
+            self.writer(3)
+        self.assertLess(len(opened), 4)
+        self.assertNotIn(tickets, opened)
+        output, token = self.owner(4)
+        with self.assertRaises(capacity.OutputCapacityExceeded):
+            spool.Writer(output, token, 64, 128)
+
+    def test_the_list_forgets_retired_owners_and_is_made_again_when_unreadable(self):
+        import shutil
+        tickets = self.root / 'tickets'
+        first = self.writer(1)
+        first.finish()
+        shutil.rmtree(first.root.parent)
+        second = self.writer(2)
+        listed = json.loads((tickets / capacity.OWNER_LIST).read_bytes())
+        self.assertEqual(listed, [[second.root.parents[1].name, second.root.parent.name]])
+        for broken in (b'{', b'[1]', b'{"a": 1}', b'[["a"]]'):
+            (tickets / capacity.OWNER_LIST).write_bytes(broken)
+            self.assertEqual(sum(capacity._reservations(tickets).values()), capacity.OWNER_CAPACITY)
+
+    def test_an_owner_named_then_never_created_reserves_nothing(self):
+        output, token = self.owner(1)
+        with patch.object(Path, 'mkdir', side_effect=OSError('power cut')), self.assertRaises(OSError):
+            spool.Writer(output, token, 64, 128)
+        self.assertEqual(capacity._reservations(self.root / 'tickets'), {})
+        self.writer(2), self.writer(3)
+
     def test_existing_oversized_owner_is_not_undercharged(self):
         first=self.writer(1)
         first.append(b'a'*63+b'\n');first.append(b'b\n')
@@ -145,7 +184,7 @@ class OutputCapacityTests(unittest.TestCase):
 
     def test_no_capacity_inventory_on_append_or_resident_rotation(self):
         writer=self.writer(1)
-        with patch.object(capacity,'_reserved_bytes',side_effect=AssertionError('Hot-path scan')):
+        with patch.object(capacity,'_reservations',side_effect=AssertionError('Hot-path scan')):
             writer.append(b'a'*63+b'\n');writer.append(b'b\n');writer.finish()
 
     def test_redirection_never_expands_inventory_scope(self):
@@ -193,7 +232,7 @@ while True:
                 self.assertIn(child.returncode,(0,3),stderr.decode(errors='replace'))
                 codes.append(child.returncode)
             self.assertEqual(sorted(codes),[0,0,3])
-            self.assertEqual(capacity._reserved_bytes(self.root/'tickets'),2*len(b'retained\n'))
+            self.assertEqual(sum(capacity._reservations(self.root/'tickets').values()),2*len(b'retained\n'))
         finally:
             for child in children:
                 if child.poll() is None:child.kill()
