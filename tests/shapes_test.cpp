@@ -159,6 +159,15 @@ int main(int argc, char** argv)
         need(links.size() >= 2 && links.size() % 2 == 0, "every feature names its ranges");
         for (const auto& link : links) need(link.toInt(-1) >= 0 && link.toInt() < 80, "a range of the diagram");
     }
+    for (const auto& p : packet.value("shape_points").toArray()) need(p.toObject().contains("start") && !p.toObject().contains("lower"), "a sieve names a range by its first integer");
+    // A range of the chain is named by a prime it holds, never by the block that published it.
+    std::vector<QString> lowers;
+    for (std::size_t i = 0; i < tickets.size(); ++i) lowers.push_back(QString("prime-%1").arg(i));
+    const auto chain = shapesPacket("chain", tickets, lnX, 2e5, {}, {}, 19, 19, lowers);
+    QSet<QString> named;
+    for (const auto& p : chain.value("points").toArray())
+        if (p.toObject().value("kind") == "real") need(!p.toObject().contains("start"), "one name only"), named.insert(p.toObject().value("lower").toString());
+    need(named.size() == 200 && !named.contains(QString()), "each range has a name of its own");
     if (argc == 3 && std::string(argv[1]) == "--json") {
         QFile out(QString::fromLocal8Bit(argv[2]));
         if (out.open(QIODevice::WriteOnly)) out.write(QJsonDocument(shapesSievePacket()).toJson(QJsonDocument::Compact));

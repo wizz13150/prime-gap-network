@@ -42,8 +42,11 @@ inline QJsonArray diagram(const std::vector<shapes::Interval>& d, bool linked)
 }
 }  // namespace shapes_detail
 
+// `lowers` holds the exact lower prime of each ticket's largest gap: the page reads the number of the range from it, on
+// the chain's grid. A sieve has no such grid and names its ranges by their first integer.
 inline QJsonObject shapesPacket(const QString& source, const std::vector<extremes::Ticket>& tickets, double lnX, double width,
-                                const QJsonObject& counts, const QString& label = {}, int worlds = 199, int shapeWorlds = 99)
+                                const QJsonObject& counts, const QString& label = {}, int worlds = 199, int shapeWorlds = 99,
+                                const std::vector<QString>& lowers = {})
 {
     QJsonObject packet{{"channel", "shapes"}, {"source", source}};
     if (!label.isEmpty()) packet.insert("label", label);
@@ -55,6 +58,11 @@ inline QJsonObject shapesPacket(const QString& source, const std::vector<extreme
         return packet;
     }
     const auto round = [](double v, double unit) { return std::round(v / unit) * unit; };
+    const auto named = [&](QJsonObject point, std::size_t ticket) {
+        if (ticket < lowers.size()) point.insert("lower", lowers[ticket]);
+        else point.insert("start", tickets[ticket].order);
+        return point;
+    };
     QJsonArray points;
     for (std::size_t m = 0; m < r.map.size(); ++m) {
         const bool real = m < r.mapped.size();
@@ -63,8 +71,7 @@ inline QJsonObject shapesPacket(const QString& source, const std::vector<extreme
         for (const double v : row) gaps.append(std::round(v * lnX));
         QJsonObject p{{"x", round(r.map[m][0], 0.001)}, {"y", round(r.map[m][1], 0.001)}, {"kind", real ? "real" : "cramer"}, {"gaps", gaps}};
         if (real) {
-            const auto ticket = r.real.tickets[r.mapped[m]];
-            p.insert("order", tickets[ticket].order);
+            p = named(p, r.real.tickets[r.mapped[m]]);
             p.insert("isolation", round(r.realDensity.scores[m], 0.001));
         }
         points.append(p);
@@ -73,7 +80,7 @@ inline QJsonObject shapesPacket(const QString& source, const std::vector<extreme
     for (std::size_t m = 0; m < r.shaped.size(); ++m) {
         QJsonArray gaps;
         for (const double v : r.real.rows[r.shaped[m]]) gaps.append(std::round(v * lnX));
-        shaped.append(QJsonObject{{"order", tickets[r.real.tickets[r.shaped[m]]].order}, {"gaps", gaps}, {"x", round(r.shapedMap[m][0], 0.001)}, {"y", round(r.shapedMap[m][1], 0.001)}});
+        shaped.append(named({{"gaps", gaps}, {"x", round(r.shapedMap[m][0], 0.001)}, {"y", round(r.shapedMap[m][1], 0.001)}}, r.real.tickets[r.shaped[m]]));
     }
     QJsonArray ranks;
     for (const int k : r.real.ranks) ranks.append(k);
@@ -109,7 +116,7 @@ inline QJsonObject shapesFor(const QString& source, const ExtremeInput& input)
     if (!input.error.isEmpty() || input.tickets.empty())
         return {{"channel", "shapes"}, {"source", source}, {"status", "unavailable"},
                 {"error", input.error.isEmpty() ? QStringLiteral("No ranges to read.") : input.error}};
-    return shapesPacket(source, input.tickets, input.lnX, input.width, input.counts);
+    return shapesPacket(source, input.tickets, input.lnX, input.width, input.counts, {}, 199, 99, input.topLowers);
 }
 
 // Real tickets for everyone: 200 blocks of 200 000 integers from 10^9, each with its 100 largest gaps.

@@ -154,7 +154,15 @@ const stale = /27,?637|2,455|previous test chain|synthetic|simulated coverage|te
     // Views that compare whole tickets: 29 tickets published nothing more in the last 20 blocks, enough for each of them.
     for (const key of ["extremes-live", "gap-lengths", "residue-maps", "merit-series", "your-gaps", "gap-scale-live", "residue-ring-live", "gap-spacing", "ticket-map", "persistence-diagram"]) {
       await open(key);
-      check(await until(`!!document.querySelector("#native-${key} svg[role=img]")`, 30000), `${key}: nothing is drawn from the gaps of the chain`);
+      check(await until(`!!document.querySelector("#native-${key} :is(svg,canvas)[role=img]")`, 30000), `${key}: nothing is drawn from the gaps of the chain`);
+    }
+    // A range of the map answers to its number on the chain, the one that opens it, and to no other name.
+    await open("ticket-map");
+    check(await until(`(() => { const find = document.getElementById("tmap-find"); find.value = "1"; find.dispatchEvent(new Event("input", {bubbles: true})); const side = document.querySelector("#native-ticket-map .scene-side"), n = Number((side.querySelector("h3")?.innerText.match(/^Range ([\\d,]+)$/) || [])[1]?.replace(/,/g, "")); return n > 0 && window.pgnRangeKnown(n) && Number(side.querySelector("[data-open]")?.dataset.open) === n; })()`, 8000), "ticket-map: a range is not named by its number on the chain");
+    // The three rebuilt views fill the window, whatever they are reading.
+    for (const key of ["ticket-map", "persistence-diagram", "three-gaps"]) {
+      await open(key);
+      check(await until(`(() => { const s = document.querySelector("#native-${key} .scene")?.getBoundingClientRect(); return !!s && innerHeight - s.bottom < 24 && innerHeight - s.bottom >= 0 && s.height > innerHeight * .7 && document.documentElement.scrollHeight <= innerHeight + 1; })()`, 8000), `${key}: the view does not fill the window`);
     }
     // Published models at 10^30 (Cramér; Kourbatov and Wolf; Visser's formulas for the three conjectures).
     await shows("gap-scale", "4771.7", "4127.1", "3875.8", "4701.6", "4698.3", "4697.3");
