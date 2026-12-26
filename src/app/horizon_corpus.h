@@ -328,8 +328,8 @@ inline void startLocalCorpus(QObject* owner,wallet::CoreRuntime* core,QWidget* l
     local->pages->setCurrentWidget(local->setup);
    }
    owner->setProperty("pgn_recovery_state_file",QVariant{});
-   owner->setProperty("pgn_extra_corpus",QVariant{});
    // Wanted, and only waiting for the update to be kept: nothing to turn on.
+   owner->setProperty("pgn_extra_corpus",wanted?QVariant("Starting"):QVariant{});
    if(local->pages&&wanted)local->pages->setCurrentWidget(local->view);
    if(lens)ui::setNumberLensCorpusState(lens,wanted?"Starting":"Off");
    local->stateFile.clear();
