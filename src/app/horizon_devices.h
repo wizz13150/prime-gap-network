@@ -1,0 +1,327 @@
+#pragma once
+// The other computers of this person. The device service (remote_device_service.py) is the only one that speaks with them,
+// through the Core of this computer; this file gives it what the person does and what the cards of this computer do, and
+// gives the window, tab 01 and the chat profile what it answers. An order that arrives goes through the doors of tab 01.
+#include "app/horizon_corpus.h"
+#include "app/horizon_home.h"
+#include "diagnostics/flight_recorder.h"
+#include "ui/computers_dialog.h"
+#include "ui/date_text.h"
+#include "ui/mining_canvas.h"
+#include "ui/public_profile_button.h"
+#include "ui/social_view.h"
+#include "wallet/core_runtime.h"
+
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QPointer>
+#include <QProcess>
+#include <QSaveFile>
+#include <QSettings>
+#include <QSysInfo>
+#include <QTimer>
+
+#include <utility>
+
+namespace pgn::app {
+
+class HorizonDevices final : public QObject {
+public:
+    HorizonDevices(QWidget* window, wallet::CoreRuntime* core, QWidget* canvas, ui::SocialView* social, const QString& installation, QString genesis)
+        : QObject(window), window_(window), core_(core), canvas_(canvas), social_(social), genesis_(std::move(genesis)),
+          directory_(QDir(horizonStateRoot()).filePath("computers/" + genesis_.toLower())), worker_(this), clock_(this)
+    {
+        worker_.setObjectName("pgn-devices-worker");
+        worker_.setProgram(corpusHost(installation));
+        worker_.setStandardErrorFile(QProcess::nullDevice());
+        connect(&worker_, &QProcess::readyReadStandardOutput, this, [this] { listen(); });
+        connect(&worker_, &QProcess::finished, this, [this](int code) { ended(code); });
+        ui::bindRemoteMiningControls(canvas_, [this](const QString& computer, const QString& card, const QString& request, bool on) {
+            asked_.insert(request, card);
+            if (!say({{"op", "order"}, {"device", computer}, {"card", cardToken(card)}, {"action", on ? "start" : "stop"}, {"id", request}}))
+                answered(request, false, "The computers of this person are not connected right now. Nothing was asked.");
+        });
+        connect(&clock_, &QTimer::timeout, this, [this] { beat(); });
+        clock_.start(1000);
+    }
+    ~HorizonDevices() override
+    {
+        worker_.disconnect(this);
+        if (worker_.state() == QProcess::NotRunning) return;
+        worker_.closeWriteChannel();  // the service ends with this pipe
+        if (!worker_.waitForFinished(700)) worker_.kill();
+    }
+
+    void open()
+    {
+        if (!dialog_) {
+            ui::ComputersActions act;
+            act.add = [this] { say({{"op", "add"}}); };
+            act.cancel = [this] { say({{"op", "cancel"}}); };
+            act.finish = [this] { say({{"op", "finish"}}); };
+            act.join = [this](const QString& code) { say({{"op", "join"}, {"code", code}}); };
+            act.compared = [this](bool same) { say({{"op", "compared"}, {"same", same}}); };
+            act.remove = [this](const QString& device) { say({{"op", "remove"}, {"device", device}}); };
+            act.allow = [this](const QString& device, const QVector<ui::ComputerCard>& cards) {
+                QJsonArray rows;
+                for (const auto& card : cards) rows.append(QJsonObject{{"id", card.id}, {"see", card.see}, {"command", card.command}});
+                say({{"op", "allow"}, {"device", device}, {"cards", rows}});
+            };
+            act.stopAll = [this] { access(false); };
+            act.allowAgain = [this] { access(true); };
+            dialog_ = new ui::ComputersDialog(std::move(act), window_);
+        }
+        show();
+        dialog_->show();
+        dialog_->raise();
+        dialog_->activateWindow();
+    }
+
+private:
+    static QString cardToken(QString uuid) { return uuid.remove("GPU-", Qt::CaseInsensitive).remove('-').toLower(); }
+    static QString cardUuid(QString token)
+    {
+        for (const int at : {20, 16, 12, 8}) token.insert(at, '-');
+        return "GPU-" + token;
+    }
+    static QString shortName(QString card) { return card.remove("NVIDIA ").remove("GeForce ").trimmed(); }
+    QString offFile() const { return QDir(directory_).filePath("remote-access-off"); }
+
+    // Everything is refused as soon as this file exists: it needs neither the service nor the network.
+    void access(bool allowed)
+    {
+        bool done = QDir().mkpath(directory_);
+        if (allowed) done = QFile::remove(offFile()) || !QFileInfo::exists(offFile());
+        else if (done && !QFileInfo::exists(offFile())) {
+            QSaveFile file(offFile());
+            done = file.open(QIODevice::WriteOnly) && file.commit();
+        }
+        if (!allowed || done) say({{"op", "forbid"}, {"on", !allowed}});
+        problem_ = done ? QString() : allowed ? QStringLiteral("Remote access stays off: its file could not be removed from this disk.")
+                                              : QStringLiteral("The refusal could not be written on this disk. It holds until Horizon closes.");
+        diagnostics::recordEvent(allowed ? "remote_access_allowed" : "remote_access_off", {{"written", done}});
+        show();
+    }
+
+    bool say(const QJsonObject& line)
+    {
+        if (worker_.state() != QProcess::Running) return false;
+        const auto bytes = QJsonDocument(line).toJson(QJsonDocument::Compact) + '\n';
+        return worker_.write(bytes) == bytes.size();
+    }
+
+    void beat()
+    {
+        const bool closing = window_->property("pgn_closing").toBool() || window_->property("pgn_update_shutdown").toBool();
+        const auto connection = core_ && !closing ? core_->localCorpusConnection() : QJsonObject{};
+        if (connection.value("genesis").toString() != genesis_) {
+            if (worker_.state() != QProcess::NotRunning) worker_.closeWriteChannel();
+            return;
+        }
+        const QStringList arguments{"--remote-devices", "--directory", directory_, "--network", genesis_,
+            "--core-port", QString::number(connection.value("rpc_port").toInt()), "--core-credential", connection.value("cookie_file").toString()};
+        if (worker_.state() == QProcess::NotRunning) {
+            if (QDateTime::currentMSecsSinceEpoch() < again_) return;
+            again_ = QDateTime::currentMSecsSinceEpoch() + 5000;
+            told_ = {};
+            watching_.reset();
+            heard_.clear();
+            worker_.setArguments(arguments);
+            worker_.start();
+            return;
+        }
+        if (worker_.state() != QProcess::Running) return;
+        if (arguments != worker_.arguments()) { worker_.closeWriteChannel(); return; }
+        const QJsonObject me{{"op", "me"}, {"name", QSysInfo::machineHostName()}, {"subject", social_ ? social_->ownSubject() : QString{}}};
+        if (me != told_ && say(me)) told_ = me;
+        QJsonArray cards;
+        for (const auto& value : ui::miningCardsOfThisComputer(canvas_)) {
+            auto card = value.toObject();
+            card.insert("id", cardToken(card.value("id").toString()));
+            card.insert("name", shortName(card.value("name").toString()));
+            cards.append(card);
+        }
+        say({{"op", "cards"}, {"cards", cards}});
+        const bool watching = canvas_ && canvas_->isVisible() && !window_->isMinimized();
+        if (watching != watching_ && say({{"op", "watch"}, {"on", watching}})) watching_ = watching;
+    }
+
+    void listen()
+    {
+        heard_ += worker_.readAllStandardOutput();
+        for (qsizetype end; (end = heard_.indexOf('\n')) >= 0; heard_.remove(0, end + 1)) {
+            const auto line = QJsonDocument::fromJson(heard_.left(end)).object();
+            const auto event = line.value("event").toString();
+            if (event == "state") {
+                state_ = line;
+                show();
+                settle();
+            } else if (event == "cards") present(line);
+            else if (event == "order") obey(line);
+            else if (event == "receipt") {
+                const auto how = line.value("state").toString();
+                const auto reason = line.value("reason").toString();
+                answered(line.value("id").toString(), how == "done", reason.isEmpty() && how != "done" ? QStringLiteral("The other computer did not say what happened.") : reason);
+            } else if (event == "linked" || event == "unlinked") {
+                const auto device = line.value("device").toString(), subject = line.value("subject").toString();
+                diagnostics::recordEvent(event == "linked" ? "computer_linked" : "computer_removed", {{"computer", device.left(16)}});
+                if (event == "unlinked") {
+                    shown_.remove(device);
+                    ui::presentRemoteCards(canvas_, device, {}, 0, {});
+                    leave(subject);
+                }
+            } else if (event == "problem") {
+                diagnostics::recordEvent("remote_devices_problem", {{"reason", line.value("text")}});
+            }
+        }
+        if (heard_.size() > 4 * 1024 * 1024) worker_.kill();  // no line of the service is that long
+    }
+
+    void present(const QJsonObject& line)
+    {
+        const auto device = line.value("device").toString();
+        QJsonArray cards;
+        QStringList ids;
+        bool measured = true;
+        for (const auto& value : line.value("cards").toArray()) {
+            auto card = value.toObject();
+            card.insert("id", cardUuid(card.value("id").toString()));
+            measured = measured && card.value("view").isObject();
+            ids << card.value("id").toString();
+            cards.append(card);
+        }
+        // Asked while nobody looks at tab 01, the other computer sends no measure: what is drawn keeps its own age.
+        if (!measured && ids == shown_.value(device)) return;
+        shown_.insert(device, ids);
+        ui::presentRemoteCards(canvas_, device, line.value("name").toString(), line.value("age_ms").toInteger(), cards);
+    }
+
+    void obey(const QJsonObject& line)
+    {
+        const auto id = line.value("id").toString(), card = cardUuid(line.value("card").toString()), from = line.value("name").toString();
+        const bool start = line.value("action") == "start";
+        const auto settled = [weak = QPointer<HorizonDevices>(this), id, card, start](bool done, const QString& reason) {
+            diagnostics::recordEvent("remote_order", {{"device", card}, {"action", start ? "start" : "stop after the ticket"}, {"done", done}, {"reason", reason}});
+            if (weak) weak->say({{"op", "order_result"}, {"id", id}, {"done", done}, {"reason", reason}});
+        };
+        if (QFileInfo::exists(offFile())) settled(false, "Remote access is off on that computer.");
+        else if (window_->property("pgn_closing").toBool() || window_->property("pgn_update_shutdown").toBool()) settled(false, "Horizon is closing there.");
+        else ui::obeyMiningOrder(canvas_, card, start, settled);
+    }
+
+    void answered(const QString& request, bool done, const QString& reason)
+    {
+        const auto card = asked_.take(request);
+        if (!card.isEmpty()) ui::resolveDeviceControl(canvas_, card, request, done, reason);
+    }
+
+    void ended(int code)
+    {
+        heard_.clear();
+        if (code == 2) again_ = QDateTime::currentMSecsSinceEpoch() + 60000;  // the node of this computer has no such lane
+        const auto lost = std::exchange(asked_, {});
+        for (auto it = lost.cbegin(); it != lost.cend(); ++it)
+            ui::resolveDeviceControl(canvas_, it.value(), it.key(), false, "No answer from the other computer. Its card shows its real state when it is back.");
+        state_ = {};
+        show();
+    }
+
+    // The chat profiles of one person name each other, each signed by its own computer.
+    void settle()
+    {
+        if (!social_ || state_.isEmpty()) return;
+        QStringList linked;
+        for (const auto& value : state_.value("computers").toArray()) {
+            const auto row = value.toObject();
+            if (!row.value("here").toBool() && !row.value("subject").toString().isEmpty()) linked << row.value("subject").toString();
+        }
+        QSettings settings(horizonSettingsFile(), QSettings::IniFormat);
+        const auto before = settings.value(leftKey()).toStringList();
+        auto left = before;
+        for (const auto& subject : linked) left.removeAll(subject);
+        if (left != before) settings.setValue(leftKey(), left);
+        social_->setOwnComputers(linked, left);
+    }
+    void leave(const QString& subject)
+    {
+        if (subject.isEmpty()) return;
+        QSettings settings(horizonSettingsFile(), QSettings::IniFormat);
+        auto left = settings.value(leftKey()).toStringList();
+        left.removeAll(subject);
+        left.append(subject);
+        settings.setValue(leftKey(), left.mid(std::max<qsizetype>(0, left.size() - 32)));
+    }
+    static QString leftKey() { return "computers/left"; }
+
+    void show()
+    {
+        if (!dialog_) return;
+        using Step = ui::ComputersState::Step;
+        static const QHash<QString, Step> steps{{"list", Step::List}, {"code", Step::Code}, {"compare", Step::Compare}, {"allow", Step::Allow},
+            {"waiting", Step::Waiting}, {"linked", Step::Linked}, {"failed", Step::Failed}};
+        ui::ComputersState out;
+        out.accessOff = QFileInfo::exists(offFile()) || state_.value("off").toBool();
+        if (state_.isEmpty()) {
+            out.computers = {{"here", QSysInfo::machineHostName(), {}, true, true, {}, {}, {}}};
+            out.busy = true;
+            out.problem = problem_.isEmpty() ? QStringLiteral("Waiting for the node of this computer.") : problem_;
+            dialog_->present(out);
+            return;
+        }
+        out.step = steps.value(state_.value("step").toString(), Step::List);
+        out.busy = state_.value("busy").toBool();
+        out.code = state_.value("code").toString();
+        out.number = state_.value("number").toString();
+        out.other = state_.value("other").toString();
+        out.problem = problem_.isEmpty() ? state_.value("problem").toString() : problem_;
+        const auto rights = [](const QJsonArray& rows) {
+            QVector<ui::ComputerCard> cards;
+            for (const auto& value : rows) {
+                const auto row = value.toObject();
+                cards.append({row.value("id").toString(), row.value("name").toString(), row.value("see").toBool(), row.value("command").toBool()});
+            }
+            return cards;
+        };
+        out.cards = rights(state_.value("cards").toArray());
+        for (const auto& value : state_.value("computers").toArray()) {
+            const auto row = value.toObject();
+            ui::Computer one;
+            one.id = row.value("id").toString();
+            one.name = row.value("name").toString();
+            QStringList names;
+            for (const auto& name : row.value("cards").toArray()) names << shortName(name.toString());
+            one.cards = names.join(QString::fromUtf8(" · "));
+            one.here = row.value("here").toBool();
+            one.online = row.value("online").toBool();
+            if (const auto seen = row.value("seen").toInteger(); seen > 0) one.seen = ui::localDateText(seen);
+            one.allowed = rights(row.value("allowed").toArray());
+            if (const auto asked = row.value("asked").toObject(); !asked.isEmpty()) {
+                QString card = "a card";
+                for (const auto& each : one.allowed) if (each.id == asked.value("card").toString()) card = each.name;
+                const auto how = asked.value("state").toString();
+                one.asked = (asked.value("action") == "start" ? "start " : "stop ") + card + ", " + ui::localDateText(asked.value("at").toInteger())
+                    + (how == "refused" ? QString::fromUtf8(" · refused") : how == "done" ? QString() : QString::fromUtf8(" · not confirmed"));
+            }
+            out.computers.append(one);
+        }
+        dialog_->present(out);
+    }
+
+    QWidget* window_;
+    QPointer<wallet::CoreRuntime> core_;
+    QPointer<QWidget> canvas_;
+    QPointer<ui::SocialView> social_;
+    QString genesis_, directory_, problem_;
+    QProcess worker_;
+    QTimer clock_;
+    QByteArray heard_;
+    QJsonObject state_, told_;
+    std::optional<bool> watching_;
+    QHash<QString, QString> asked_;       // request of tab 01 -> card of the other computer
+    QHash<QString, QStringList> shown_;   // computer -> its cards in tab 01
+    qint64 again_{};
+    QPointer<ui::ComputersDialog> dialog_;
+};
+
+} // namespace pgn::app

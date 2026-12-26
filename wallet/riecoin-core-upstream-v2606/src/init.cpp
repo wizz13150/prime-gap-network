@@ -496,6 +496,7 @@ void SetupServerArgs(ArgsManager& argsman, bool can_listen_ipc)
     init::AddLoggingArgs(argsman);
     argsman.AddArg("-pgnsocial", "Enable off-chain Social relay over existing PGN peers; -pgnsocial=0 opts out (default:1)", ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
     argsman.AddArg("-pgnworkp2p", "Private Work transport over existing PGN peers (default: 1 on an issuer-free chain, otherwise 0)", ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
+    argsman.AddArg("-pgndevice", "Relay opaque frames between the computers of one person over existing PGN peers (default: 0)", ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
     argsman.AddArg("-pgncorpus=<role>", "Optional extra-corpus transport (0: disabled, 1: repository, 2: miner; default: 0)", ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
 
     const auto defaultBaseParams = CreateBaseChainParams(ChainType::MAIN);
@@ -1004,6 +1005,7 @@ bool AppInitParameterInteraction(const ArgsManager& args)
         return InitError(_("-pgncorpus must be 0, 1 or 2."));
     }
     if (corpus_role != "2") g_local_services = ServiceFlags(g_local_services | NODE_PGN_CORPUS_LIVE);
+    if (args.GetBoolArg("-pgndevice", false)) g_local_services = ServiceFlags(g_local_services | NODE_PGN_DEVICE);
 
     // Signal NODE_COMPACT_FILTERS if peerblockfilters and basic filters index are both enabled.
     if (args.GetBoolArg("-peerblockfilters", DEFAULT_PEERBLOCKFILTERS)) {
@@ -1611,6 +1613,7 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
 
     PeerManager::Options peerman_opts{};
     ApplyArgsManOptions(args, peerman_opts);
+    peerman_opts.pgn_device = (g_local_services & NODE_PGN_DEVICE) != 0;
     peerman_opts.pgn_corpus_services = ServiceFlags(g_local_services & (NODE_PGN_CORPUS | NODE_PGN_CORPUS_MINER));
     {
         // An issuer-free chain carries its tickets and audits only neighbour to neighbour, so its

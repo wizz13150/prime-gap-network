@@ -74,6 +74,8 @@ inline constexpr const char* VERACK{"verack"};
 inline constexpr const char* PGNSOCIAL{"pgnsocial"};
 /** Optional extra-corpus payload. V2 also uses the long command encoding. */
 inline constexpr const char* PGNCORPUS{"pgncorpus"};
+/** One opaque frame between the computers of one person (pgn/device_lane.h). */
+inline constexpr const char* PGNDEVICE{"pgndevice"};
 /** Negotiated Work messages use the established extension-command encoding. */
 inline constexpr const char* PGNWORK{"pgnwork"};
 /**
@@ -337,6 +339,7 @@ enum ServiceFlags : uint64_t {
     // NODE_P2P_V2 means the node supports BIP324 transport
     NODE_P2P_V2 = (1 << 11),
 
+    NODE_PGN_DEVICE = (1ULL << 27), // Relays opaque frames between the computers of one person.
     NODE_PGN_CORPUS = (1ULL << 28),
     NODE_PGN_CORPUS_MINER = (1ULL << 29),
     NODE_PGN_CORPUS_LIVE = (1ULL << 30), // Can signal a repository preference change on this connection.

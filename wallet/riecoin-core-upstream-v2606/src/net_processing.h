@@ -11,6 +11,7 @@
 #include <net.h>
 #include <node/txorphanage.h>
 #include <pgn/corpus_transport.h>
+#include <pgn/device_lane.h>
 #include <pgn/work_transport.h>
 #include <private_broadcast.h>
 #include <protocol.h>
@@ -102,6 +103,7 @@ public:
         bool pgn_work_p2p{false};
         //! Optional extra-corpus role advertised in VERSION.
         ServiceFlags pgn_corpus_services{NODE_NONE};
+        bool pgn_device{false};
     };
 
     static std::unique_ptr<PeerManager> make(CConnman& connman, AddrMan& addrman,
@@ -168,6 +170,8 @@ public:
     virtual std::optional<pgn::corpus::Message> PollPgnCorpus() = 0;
     virtual bool SetPgnCorpus(bool enabled) = 0;
     virtual int PgnCorpusPeerRole(NodeId peer) const = 0;
+    virtual bool SendPgnDevice(NodeId peer, std::string_view frame) = 0;
+    virtual std::optional<pgn::device::Message> PollPgnDevice() = 0;
 
     /** Set the height of the best block and its time (seconds since epoch). */
     virtual void SetBestBlock(int height, std::chrono::seconds time) = 0;

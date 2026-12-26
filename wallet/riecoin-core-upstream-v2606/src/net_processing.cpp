@@ -605,6 +605,13 @@ public:
         m_connman.WakeMessageHandler();
         return true;
     }
+    bool SendPgnDevice(NodeId peer, std::string_view frame) override
+    {
+        if (!m_pgn_device.Queue(peer, frame)) return false;
+        m_connman.WakeMessageHandler();
+        return true;
+    }
+    std::optional<pgn::device::Message> PollPgnDevice() override { return m_pgn_device.Poll(); }
     int PgnCorpusPeerRole(NodeId peer) const override
     {
         switch (m_pgn_corpus->PeerRole(peer)) {
@@ -840,6 +847,7 @@ private:
     pgn::work::Transport m_pgn_work;
     const std::unique_ptr<pgn::corpus::Transport> m_pgn_corpus;
     Mutex m_pgn_corpus_settings_mutex;
+    pgn::device::Lane m_pgn_device;  // no peer ever connects to it when this node does not offer it
 
     bool RejectIncomingTxs(const CNode& peer) const;
 
@@ -1715,6 +1723,7 @@ void PeerManagerImpl::FinalizeNode(const CNode& node)
     NodeId nodeid = node.GetId();
     m_pgn_work.Forget(nodeid);
     if (m_pgn_corpus) m_pgn_corpus->Forget(nodeid);
+    m_pgn_device.Forget(nodeid);
     {
     LOCK(cs_main);
     {
@@ -3834,6 +3843,10 @@ void PeerManagerImpl::ProcessMessage(Peer& peer, CNode& pfrom, const std::string
                 remote == NODE_PGN_CORPUS_MINER ? pgn::corpus::Role::Miner : pgn::corpus::Role::Disabled;
             m_pgn_corpus->Connect(pfrom.GetId(), role, live_corpus, (peer.m_our_services & NODE_PGN_CORPUS) != 0);
         }
+        if (m_opts.pgn_device && !pfrom.fDisconnect && (peer.m_their_services & NODE_PGN_DEVICE) &&
+            (pfrom.IsInboundConn() || pfrom.IsFullOutboundConn() || pfrom.IsManualConn())) {
+            m_pgn_device.Connect(pfrom.GetId());
+        }
         return;
     }
 
@@ -3855,6 +3868,13 @@ void PeerManagerImpl::ProcessMessage(Peer& peer, CNode& pfrom, const std::string
     if (m_pgn_corpus && msg_type == NetMsgType::PGNCORPUS) {
         if (!pfrom.fDisconnect) {
             m_pgn_corpus->Receive(pfrom.GetId(), reinterpret_cast<const char*>(vRecv.data()), vRecv.size());
+        }
+        return;
+    }
+
+    if (msg_type == NetMsgType::PGNDEVICE) {
+        if (!pfrom.fDisconnect) {
+            m_pgn_device.Receive(pfrom.GetId(), {reinterpret_cast<const char*>(vRecv.data()), vRecv.size()});
         }
         return;
     }
@@ -6322,7 +6342,11 @@ bool PeerManagerImpl::SendMessages(CNode& node)
     }
     if (m_pgn_corpus->HasOutbound() && !sent_relay && !node.fPauseSend && !node.fDisconnect &&
         !m_chainman.IsInitialBlockDownload()) {
-        m_pgn_corpus->Drain(node.GetId(), [&](auto& bytes) { return m_connman.TryPushPgnCorpus(node, bytes); });
+        m_pgn_corpus->Drain(node.GetId(), [&](auto& bytes) { return m_connman.TryPushPgnBackground(node, NetMsgType::PGNCORPUS, bytes); });
+    }
+    if (m_pgn_device.HasOutbound() && !sent_relay && !node.fPauseSend && !node.fDisconnect &&
+        !m_chainman.IsInitialBlockDownload()) {
+        m_pgn_device.Drain(node.GetId(), [&](auto& bytes) { return m_connman.TryPushPgnBackground(node, NetMsgType::PGNDEVICE, bytes); });
     }
     return true;
 }

@@ -787,6 +787,9 @@ def main():
             return child_main(sys.argv[3:])
         from extra_corpus_runtime import main as corpus_main
         return corpus_main(sys.argv[2:])
+    if sys.argv[1:2] == ["--remote-devices"]:
+        from remote_device_service import main as devices_main
+        return devices_main(sys.argv[2:])
     if "--audit-batch-self-test" in sys.argv:
         if not getattr(sys, 'frozen', False):
             sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'protocol'))

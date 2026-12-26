@@ -375,6 +375,7 @@ void CoreRuntime::startPreparedCore(){
    const bool wanted=horizonSettings.value(app::first_run_key::extraCorpusWanted,false).toBool();
    args.append(wanted?"-pgncorpus=1":"-pgncorpus=0");
    corpusMayBeEnabled_=wanted;
+   args.append("-pgndevice=1");
   }
   if(profile_.explicitWalletMode)args.append(profile_.walletDisabled?"-disablewallet=1":"-disablewallet=0");
   // The wallet folder sits beside the chain in the Horizon home.

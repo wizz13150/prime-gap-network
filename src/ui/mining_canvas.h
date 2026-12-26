@@ -40,6 +40,13 @@ void presentDevice(QWidget*, const FrontierTelemetrySnapshot&, bool secondary = 
 void presentTestDevice(QWidget*,const FrontierTelemetrySnapshot&);
 // Voie B (lot 144): the lane of another card of this computer, mining with its own worker; never the primary lane.
 void presentAdditionalDevice(QWidget*,const FrontierTelemetrySnapshot&);
+// Another computer of this person: all its cards at once (an empty list takes them away). Orders are only asked for, never made here.
+void presentRemoteCards(QWidget*,const QString& computer,const QString& name,qint64 ageMs,const QJsonArray& cards);
+bool remoteMiningCard(QWidget*,const QString& id);
+QJsonArray miningCardsOfThisComputer(QWidget*);
+// An order of another computer of this person: start, or stop after the ticket, through the doors of the clicks made here.
+void obeyMiningOrder(QWidget*,const QString& card,bool start,std::function<void(bool done,const QString& reason)>);
+void bindRemoteMiningControls(QWidget*,std::function<void(const QString& computer,const QString& card,const QString& request,bool on)>);
 // Several cards mining (voie B): the selected card (empty = none, every card drawn as before) and its click.
 void selectMiningCard(QWidget*,const QString& id);
 void bindMiningCardSelection(QWidget*,std::function<void(const QString&)>);

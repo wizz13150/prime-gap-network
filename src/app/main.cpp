@@ -38,6 +38,7 @@
 #include "app/horizon_child_job.h"
 #include "app/horizon_reset_request.h"
 #include "app/horizon_corpus.h"
+#include "app/horizon_devices.h"
 #include "app/windows_firewall_peer_rule.h"
 #include "app/windows_restart.h"
 #include "app/windows_session_end.h"
@@ -1403,6 +1404,9 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   pgn::ui::addProfileTool(toolsButton,title,[dialog]{dialog->show();dialog->raise();dialog->activateWindow();});};
  auto* engineConfiguration=pgn::ui::createEngineConfigurationView(root);addTool("Engine configuration",engineConfiguration);
  inspectEngineConfiguration=engineConfiguration;
+ // Alex, 25 Dec 2026: one person on several computers, linked from here. It speaks through the node of this computer.
+ const auto computers=std::make_shared<QPointer<pgn::app::HorizonDevices>>();
+ if(useLocalCore&&goldOnlyTestnet)pgn::ui::addProfileTool(toolsButton,"Your computers",[computers]{if(*computers)(*computers)->open();});
  // Alex, 23 Dec 2026: a node that no longer answers can be restarted from here, right under Engine configuration.
  if(useLocalCore){
   const auto restartNode=std::make_shared<QPointer<QPushButton>>();
@@ -1701,6 +1705,8 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   socialServices.linkPreview=[linkFetcher](QString url,auto done){if(linkFetcher)linkFetcher->fetch(url,std::move(done));else done(std::nullopt);};
   socialServices.linkPreviewStop=[linkFetcher]{if(linkFetcher)linkFetcher->stop();};}
  auto* social=new pgn::ui::SocialView(socialRoot+"/drafts.json",std::move(socialServices));
+ if(useLocalCore&&goldOnlyTestnet&&!updateHealthcheck)
+  *computers=new pgn::app::HorizonDevices(&window,pgn::ui::walletNetworkRuntime(inspectWallet),canvas,social,root,installedGenesis);
  // The profile picture of the chat, chosen from the profile window (Alex, 23 Dec 2026): shown in this corner, in the
  // conversation and in the members column, on every computer that shares this chat identity.
  pgn::ui::addProfilePictureTool(toolsButton,[weak=QPointer<pgn::ui::SocialView>(social)](QByteArray jpeg,bool remove,auto done){

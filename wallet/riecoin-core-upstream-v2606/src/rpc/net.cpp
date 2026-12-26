@@ -1383,7 +1383,7 @@ static RPCMethod pgncorpussend()
         RPCResult{RPCResult::Type::BOOL, "", "Whether the payload was queued"},
         RPCExamples{""},
         [](const RPCMethod& self, const JSONRPCRequest& request) -> UniValue {
-            const auto peer = self.Arg<std::int64_t>("peer");
+            const auto peer = self.Arg<UniValue>("peer").getInt<std::int64_t>();
             const auto payload = self.Arg<std::string_view>("payload");
             if (peer < 0 || payload.empty() || payload.size() > pgn::corpus::MAX_PAYLOAD) {
                 throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid extra-corpus peer or payload size");
@@ -1427,6 +1427,57 @@ static RPCMethod pgncorpuspoll()
     };
 }
 
+static RPCMethod pgndevicesend()
+{
+    return RPCMethod{
+        "pgndevicesend",
+        "Queue one opaque device frame for a peer that offers the device lane.",
+        {
+            {"peer", RPCArg::Type::NUM, RPCArg::Optional::NO, "Core peer ID"},
+            {"frame", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The frame"},
+        },
+        RPCResult{RPCResult::Type::BOOL, "", "Whether the frame was queued"},
+        RPCExamples{""},
+        [](const RPCMethod& self, const JSONRPCRequest& request) -> UniValue {
+            const auto peer = self.Arg<UniValue>("peer").getInt<std::int64_t>();
+            const auto text = self.Arg<std::string_view>("frame");
+            if (peer < 0 || text.size() > 2 * pgn::device::MAX_FRAME || !IsHex(text)) return false;
+            const auto bytes = ParseHex<unsigned char>(text);
+            auto& peerman = EnsurePeerman(EnsureAnyNodeContext(request.context));
+            return peerman.SendPgnDevice(peer, {reinterpret_cast<const char*>(bytes.data()), bytes.size()});
+        },
+    };
+}
+
+static RPCMethod pgndevicepoll()
+{
+    return RPCMethod{
+        "pgndevicepoll",
+        "Consume the queued device frames without waiting.",
+        {},
+        RPCResult{RPCResult::Type::ARR, "", "", {
+            {RPCResult::Type::OBJ, "", "", {
+                {RPCResult::Type::NUM, "peer", "Core peer ID"},
+                {RPCResult::Type::STR_HEX, "frame", "The opaque frame"},
+            }},
+        }},
+        RPCExamples{""},
+        [](const RPCMethod&, const JSONRPCRequest& request) -> UniValue {
+            auto& peerman = EnsurePeerman(EnsureAnyNodeContext(request.context));
+            UniValue frames{UniValue::VARR};
+            for (std::size_t count = 0; count < pgn::device::MAX_PENDING; ++count) {
+                const auto message = peerman.PollPgnDevice();
+                if (!message) break;
+                UniValue row{UniValue::VOBJ};
+                row.pushKV("peer", message->peer);
+                row.pushKV("frame", HexStr(message->frame));
+                frames.push_back(std::move(row));
+            }
+            return frames;
+        },
+    };
+}
+
 static RPCMethod setpgncorpus()
 {
     return RPCMethod{
@@ -1449,6 +1500,8 @@ void RegisterNetRPCCommands(CRPCTable& t)
         {"network", &getpgnworkpeers},
         {"network", &pgnworksend},
         {"network", &pgnworkpoll},
+        {"network", &pgndevicesend},
+        {"network", &pgndevicepoll},
         {"network", &pgncorpussend},
         {"network", &pgncorpuspoll},
         {"network", &setpgncorpus},

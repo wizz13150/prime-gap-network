@@ -99,6 +99,7 @@ static std::string serviceFlagToStr(size_t bit)
     case NODE_COMPACT_FILTERS: return "COMPACT_FILTERS";
     case NODE_NETWORK_LIMITED: return "NETWORK_LIMITED";
     case NODE_P2P_V2:          return "P2P_V2";
+    case NODE_PGN_DEVICE:      return "PGN_DEVICE";
     case NODE_PGN_CORPUS:      return "PGN_CORPUS";
     case NODE_PGN_CORPUS_MINER: return "PGN_CORPUS_MINER";
     case NODE_PGN_CORPUS_LIVE:  return "PGN_CORPUS_LIVE";

@@ -4,6 +4,7 @@
 #include "ui/social_news_widget.h"
 #include "ui/social_view.h"
 #include <QApplication>
+#include <QClipboard>
 #include <QTabWidget>
 
 namespace pgn::test::newscheck {

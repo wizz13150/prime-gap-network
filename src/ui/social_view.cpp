@@ -2035,6 +2035,30 @@ void SocialView::chatDirectory(const social::Snapshot& data){
     SocialFaces::shared().set(data.faces,rules_,persons_.heads());
     if(accessDialog_)if(auto* dialog=dynamic_cast<SocialAccessDialog*>(accessDialog_.data()))dialog->setRules(rules_,people_,persons_.heads());
     chatParticipants_=data.participants;renderMembers();
+    settleComputers();
+}
+void SocialView::setOwnComputers(QStringList linked,QStringList left){
+    linkedComputers_=std::move(linked);leftComputers_=std::move(left);
+    settleComputers();
+}
+// Only what the shared decisions do not say yet is signed: asked again, after a restart or a refusal, it changes nothing.
+void SocialView::settleComputers(){
+    namespace gov=social::gov;
+    if(computersSaying_||!rules_||!services_.govern||!identity_.valid())return;
+    const auto me=identity_.subject;
+    const auto standing=[&](const QString& other){const auto* said=rules_->link(me,other);return said&&said->standing;};
+    QJsonArray words;
+    for(const auto& other:linkedComputers_)if(other!=me&&gov::memberText(other)&&!standing(other))words.append(gov::ops::same(other));
+    for(const auto& other:leftComputers_)if(!linkedComputers_.contains(other)&&gov::memberText(other)&&standing(other))words.append(gov::ops::notSame(other));
+    const auto now=QDateTime::currentDateTimeUtc();
+    if(words.isEmpty()||(computersAgain_.isValid()&&now<computersAgain_))return;
+    computersSaying_=true;computersAgain_=now.addSecs(60);
+    const QPointer<SocialView> weak(this);
+    services_.govern({identity_,QUuid::createUuid().toString(QUuid::WithoutBraces),words,false},[weak](social::GovernResult result){
+        if(!weak)return;
+        weak->computersSaying_=false;
+        if(result.accepted)weak->read(0);
+    });
 }
 void SocialView::nameFromChain(social::Snapshot& data){
     // The node names a person by their own signing script when the display registry has no name for it. The owners of the

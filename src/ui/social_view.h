@@ -63,6 +63,9 @@ public:
     // Every chat code this computer has written with: they are one person here, shown on one line.
     void setOwnCodes(QSet<QString> codes){ownCodes_=std::move(codes);}
     QString ownName()const{return selfName_;}
+    QString ownSubject()const{return identity_.subject;}
+    // The profiles of the computers this person linked, and of those removed since: this one says so under its signature.
+    void setOwnComputers(QStringList linked,QStringList left);
     // The person behind a code, given whole or by its last characters (the nodes announce no more); empty when unknown.
     QString personOf(const QString& end)const;
     QString ownPerson()const{return persons_.of(identity_.subject);}
@@ -183,6 +186,8 @@ private:
     void nameFromChain(social::Snapshot& snapshot);   // a person the node names only by their script takes the name of their miner
     void shareNames();
     social::People persons_;  // who is one person under several codes
+    QStringList linkedComputers_,leftComputers_;bool computersSaying_{};QDateTime computersAgain_;
+    void settleComputers();
     QSet<QString> ownCodes_;
     social::ChainCards chainCards_;  // what the chain did while this Horizon watched (light mode)
     std::function<std::optional<QVector<social::RankedRange>>(qint64)> rankedRangeReader_;RankedRangesTable* ranges_{};QWidget *rankingRows_{},*rangeRows_{};QLabel* rangesNote_{};
