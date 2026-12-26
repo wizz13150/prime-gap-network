@@ -182,12 +182,12 @@ QString recoveryStyle()
     }
     QPushButton:hover { background:#0b3035; border-color:#4cb6ad; }
     QPushButton:checked { color:#e8fffb; background:#0c3a34; border-color:#69efc5; font-weight:600; }
-    QPushButton:focus, QLineEdit:focus, QComboBox:focus { border-color:#e8fffb; }
+    QPushButton:focus, QLineEdit:focus, QComboBox:focus { border-color:#4cb6ad; }
     QPushButton[primary="true"]:enabled { color:#05221e; background:#69efc5; border-color:#69efc5; font-weight:600; }
     QPushButton[primary="true"]:enabled:hover { background:#a0f7df; }
     QPushButton#recoveryTurnOff { min-height:20px; max-height:20px; border-color:#17434d; color:#9fc4c4; font:12px 'Segoe UI'; }
     QPushButton#recoveryTurnOff:hover { color:#e8fffb; border-color:#4cb6ad; }
-    QPushButton#recoveryTurnOff:focus { border-color:#e8fffb; }
+    QPushButton#recoveryTurnOff:focus { border-color:#4cb6ad; }
     QPushButton:disabled { background:#081d22; color:#789da0; border-color:#193941; }
     QComboBox { padding-right:30px; }
     QComboBox::drop-down { subcontrol-origin:padding; subcontrol-position:top right; border:0; width:28px; }
