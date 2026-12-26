@@ -169,6 +169,56 @@ QLineEdit* field(const QString& title, const char* name, bool date = false)
     return out;
 }
 
+QString recoveryStyle()
+{
+    return QStringLiteral(R"(
+    QWidget { background:transparent; }
+    QWidget#pgn-recovery { background:#010b10; color:#e8fffb; }
+    QFrame[recoveryCard="true"] { background:#061b22; border:1px solid #17434d; border-radius:12px; }
+    QLabel { border:0; background:transparent; color:#e8fffb; }
+    QPushButton, QLineEdit, QComboBox {
+        background:#04161b; border:1px solid #256573; border-radius:7px;
+        color:#e8fffb; padding:0 12px; min-height:30px; font:13px 'Segoe UI';
+    }
+    QPushButton:hover { background:#0b3035; border-color:#4cb6ad; }
+    QPushButton:checked { color:#e8fffb; background:#0c3a34; border-color:#69efc5; font-weight:600; }
+    QPushButton:focus, QLineEdit:focus, QComboBox:focus { border-color:#e8fffb; }
+    QPushButton[primary="true"]:enabled { color:#05221e; background:#69efc5; border-color:#69efc5; font-weight:600; }
+    QPushButton[primary="true"]:enabled:hover { background:#a0f7df; }
+    QPushButton#recoveryTurnOff { min-height:20px; max-height:20px; border-color:#17434d; color:#9fc4c4; font:12px 'Segoe UI'; }
+    QPushButton#recoveryTurnOff:hover { color:#e8fffb; border-color:#4cb6ad; }
+    QPushButton#recoveryTurnOff:focus { border-color:#e8fffb; }
+    QPushButton:disabled { background:#081d22; color:#789da0; border-color:#193941; }
+    QComboBox { padding-right:30px; }
+    QComboBox::drop-down { subcontrol-origin:padding; subcontrol-position:top right; border:0; width:28px; }
+    QComboBox::down-arrow { image:url(:/frontier/chevron-down.svg); width:11px; height:7px; }
+    QComboBox QAbstractItemView { background:#061b22; color:#e8fffb; border:1px solid #256573;
+        selection-background-color:#123a40; selection-color:#e8fffb; outline:0; padding:4px; }
+    QLineEdit { padding:0 9px; selection-background-color:#14695f; }
+    QTableWidget#recoveryHoles {
+        background:#061b22; alternate-background-color:#082129; color:#e8fffb; border:0;
+        selection-background-color:#123a40; selection-color:#e8fffb;
+    }
+    QScrollArea { background:transparent; border:0; }
+    QScrollBar:vertical { width:8px; background:#061b22; margin:0; }
+    QScrollBar::handle:vertical { border-radius:4px; background:#256573; min-height:24px; }
+    QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height:0; }
+)") + sliderStyle();
+}
+
+QHBoxLayout* pageHeader()
+{
+    auto* header = new QHBoxLayout;
+    auto* title = label(QStringLiteral("RECOVERY"), 13, true, mint);
+    QFont titleFont = title->font();
+    titleFont.setLetterSpacing(QFont::AbsoluteSpacing, 1.15);
+    title->setFont(titleFont);
+    header->addWidget(title);
+    header->addSpacing(8);
+    header->addWidget(label(QStringLiteral("Extra corpus of this node"), 13, false, dim), 1);
+    return header;
+}
+
 std::optional<std::uint64_t> unsignedValue(const QLineEdit* edit)
 {
     bool ok = false;
@@ -358,49 +408,17 @@ RecoveryView::Display::Display(RecoveryView* owner, Actions callbacks)
     view->setAccessibleName(QStringLiteral("Recovery"));
     view->setMinimumWidth(950);
     view->setFont(type(13));
-    view->setStyleSheet(QStringLiteral(R"(
-        QWidget { background:transparent; }
-        QWidget#pgn-recovery { background:#010b10; color:#e8fffb; }
-        QFrame[recoveryCard="true"] { background:#061b22; border:1px solid #17434d; border-radius:12px; }
-        QLabel { border:0; background:transparent; color:#e8fffb; }
-        QPushButton, QLineEdit, QComboBox {
-            background:#04161b; border:1px solid #256573; border-radius:7px;
-            color:#e8fffb; padding:0 12px; min-height:30px; font:13px 'Segoe UI';
-        }
-        QPushButton:hover { background:#0b3035; border-color:#4cb6ad; }
-        QPushButton:checked { color:#e8fffb; background:#0c3a34; border-color:#69efc5; font-weight:600; }
-        QPushButton:focus, QLineEdit:focus, QComboBox:focus { border-color:#e8fffb; }
-        QPushButton#recoveryStart:enabled { color:#05221e; background:#69efc5; border-color:#69efc5; font-weight:600; }
-        QPushButton#recoveryStart:enabled:hover { background:#a0f7df; }
-        QPushButton:disabled { background:#081d22; color:#789da0; border-color:#193941; }
-        QComboBox { padding-right:30px; }
-        QComboBox::drop-down { subcontrol-origin:padding; subcontrol-position:top right; border:0; width:28px; }
-        QComboBox::down-arrow { image:url(:/frontier/chevron-down.svg); width:11px; height:7px; }
-        QComboBox QAbstractItemView { background:#061b22; color:#e8fffb; border:1px solid #256573;
-            selection-background-color:#123a40; selection-color:#e8fffb; outline:0; padding:4px; }
-        QLineEdit { padding:0 9px; selection-background-color:#14695f; }
-        QTableWidget#recoveryHoles {
-            background:#061b22; alternate-background-color:#082129; color:#e8fffb; border:0;
-            selection-background-color:#123a40; selection-color:#e8fffb;
-        }
-        QScrollArea { background:transparent; border:0; }
-        QScrollBar:vertical { width:8px; background:#061b22; margin:0; }
-        QScrollBar::handle:vertical { border-radius:4px; background:#256573; min-height:24px; }
-        QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height:0; }
-    )") + sliderStyle());
+    view->setStyleSheet(recoveryStyle());
 
     auto* layout = new QVBoxLayout(view);
     layout->setContentsMargins(20, 9, 20, 11);
     layout->setSpacing(5);
 
-    auto* header = new QHBoxLayout;
-    auto* title = label(QStringLiteral("RECOVERY"), 13, true, mint);
-    QFont titleFont = title->font();
-    titleFont.setLetterSpacing(QFont::AbsoluteSpacing, 1.15);
-    title->setFont(titleFont);
-    header->addWidget(title);
-    header->addSpacing(8);
-    header->addWidget(label(QStringLiteral("Extra corpus of this node"), 13, false, dim), 1);
+    auto* header = pageHeader();
+    auto* off = button(QStringLiteral("Turn off"), "recoveryTurnOff");
+    off->setVisible(bool(actions.turnOff));
+    QObject::connect(off, &QPushButton::clicked, view, [this] { actions.turnOff(); });
+    header->addWidget(off);
     refresh = button(QStringLiteral("Refresh"), "recoveryRefresh");
     dressRefreshButton(refresh);
     header->addWidget(refresh);
@@ -547,6 +565,7 @@ RecoveryView::Display::Display(RecoveryView* owner, Actions callbacks)
     planHeader->addWidget(label(QStringLiteral("What to rebuild"), 14, true), 1);
     stop = button(QStringLiteral("Pause"), "recoveryStop");
     start = button(QStringLiteral("Start"), "recoveryStart");
+    start->setProperty("primary", true);
     stop->setMinimumWidth(124);
     start->setMinimumWidth(124);
     device = new QComboBox;
@@ -1601,6 +1620,142 @@ void RecoveryView::resizeEvent(QResizeEvent* event)
     const int side = std::clamp(180 + (height() - 730), 180, std::max(180, std::min(330, width() * 364 / 1084 - 200)));
     display_->grid->setFixedSize(side, side);
     display_->stages->setFixedHeight(side);
+}
+
+RecoverySetupView::RecoverySetupView(std::function<void()> chooseFolder, std::function<void()> turnOn, QWidget* parent)
+    : QWidget(parent)
+{
+    setObjectName("pgn-recovery");
+    setAccessibleName(QStringLiteral("Turn on the extra corpus"));
+    setStyleSheet(recoveryStyle());
+    auto* layout = new QVBoxLayout(this);
+    layout->setContentsMargins(20, 9, 20, 20);
+    layout->setSpacing(0);
+    layout->addLayout(pageHeader());
+    layout->addStretch(2);
+    layout->addWidget(label(QStringLiteral("Keep every large gap the network finds"), 27, true));
+    layout->addSpacing(6);
+    layout->addWidget(label(QStringLiteral("The chain keeps the results. The extra corpus also keeps where each large gap stands, so that anyone can study or check them later."), 14, false, dim));
+    layout->addSpacing(22);
+
+    const auto pen = [](const QColor& tone, double width) { return QPen(tone, width, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin); };
+    const auto dot = [](QPainter& p, QPointF at, double radius, const QColor& tone) {
+        p.setPen(QPen(tone, 1.8));
+        p.setBrush(panel);
+        p.drawEllipse(at, radius, radius);
+    };
+    // Two primes and the empty stretch between them.
+    const auto gap = [=](QPainter& p, const QRectF& r) {
+        const double y = r.center().y();
+        for (int i = 0; i < 27; ++i) {
+            const double x = r.left() + 6 + i * 9;
+            const bool inside = i > 6 && i < 20, edge = i == 6 || i == 20;
+            p.setPen(pen(edge ? mint : inside ? border : quiet, edge ? 2.4 : 1.4));
+            const double tall = edge ? 21 : inside ? 5 : i % 3 == 1 ? 13 : 8;
+            p.drawLine(QPointF(x, y - tall), QPointF(x, y + tall));
+        }
+        p.setPen(pen(mint, 1.4));
+        const double left = r.left() + 6 + 6 * 9 + 7, right = r.left() + 6 + 20 * 9 - 7;
+        p.drawLine(QPointF(left, y), QPointF(right, y));
+        for (const auto& [x, way] : {std::pair{left, 1}, std::pair{right, -1}}) {
+            p.drawLine(QPointF(x, y), QPointF(x + way * 5, y - 4));
+            p.drawLine(QPointF(x, y), QPointF(x + way * 5, y + 4));
+        }
+    };
+    // A list, and its fingerprint found the same in the chain.
+    const auto checked = [=](QPainter& p, const QRectF& r) {
+        const double y = r.center().y(), x = r.left() + 4;
+        p.setBrush(Qt::NoBrush);
+        p.setPen(pen(quiet, 1.4));
+        p.drawRoundedRect(QRectF(x, y - 21, 58, 42), 5, 5);
+        for (int i = 0; i < 4; ++i) p.drawLine(QPointF(x + 10, y - 12 + i * 8), QPointF(x + (i % 2 ? 36 : 47), y - 12 + i * 8));
+        p.setPen(QPen(border, 1.6, Qt::DashLine));
+        p.drawLine(QPointF(x + 66, y), QPointF(x + 96, y));
+        p.drawLine(QPointF(x + 144, y), QPointF(x + 174, y));
+        p.setPen(pen(mint, 1.8));
+        p.drawEllipse(QPointF(x + 120, y), 17, 17);
+        p.setPen(pen(mint, 2.4));
+        p.drawPolyline(QPolygonF({{x + 112, y + 1}, {x + 118, y + 7}, {x + 129, y - 6}}));
+        p.setPen(pen(blue, 1.6));
+        for (int i = 0; i < 2; ++i) p.drawRoundedRect(QRectF(x + 182 + i * 27, y - 10, 20, 20), 4, 4);
+        p.drawLine(QPointF(x + 202, y), QPointF(x + 209, y));
+    };
+    // Full nodes hand each other the lists they hold.
+    const auto shared = [=](QPainter& p, const QRectF& r) {
+        const double y = r.center().y(), x = r.left() + 16;
+        const QPointF nodes[]{{x, y + 9}, {x + 66, y - 14}, {x + 132, y + 12}, {x + 200, y - 10}};
+        p.setPen(QPen(border, 1.6));
+        for (const auto& [a, b] : {std::pair{0, 1}, std::pair{1, 2}, std::pair{2, 3}, std::pair{1, 3}, std::pair{0, 2}}) p.drawLine(nodes[a], nodes[b]);
+        for (int i = 0; i < 4; ++i) {
+            dot(p, nodes[i], 11, i == 1 ? mint : blue);
+            p.setPen(pen(i == 1 ? mint : blue, 1.6));
+            for (int line = -1; line < 2; ++line) p.drawLine(nodes[i] + QPointF(-4, line * 4), nodes[i] + QPointF(4, line * 4));
+        }
+    };
+    auto* steps = new QHBoxLayout;
+    steps->setSpacing(16);
+    const auto step = [&](Canvas::Draw draw, const QString& name, const QString& words) {
+        auto* frame = card("recoveryStep");
+        auto* inside = new QVBoxLayout(frame);
+        inside->setContentsMargins(18, 14, 18, 16);
+        inside->setSpacing(5);
+        auto* picture = new Canvas(std::move(draw));
+        picture->setFixedHeight(62);
+        inside->addWidget(picture);
+        inside->addSpacing(4);
+        inside->addWidget(label(name, 16, true));
+        auto* body = label(words, 13, false, dim);
+        body->setWordWrap(true);
+        body->setAlignment(Qt::AlignTop | Qt::AlignLeft);
+        inside->addWidget(body, 1);
+        steps->addWidget(frame, 1);
+    };
+    step(gap, QStringLiteral("Every large gap"), QStringLiteral("The exact place and size of each gap of merit 21 or more, for every audited ticket."));
+    step(checked, QStringLiteral("Checked against the chain"), QStringLiteral("A list is kept only if its fingerprint is the one the chain already holds for this ticket."));
+    step(shared, QStringLiteral("Shared between full nodes"), QStringLiteral("Your node asks the others first. Your card computes a list again only when you start it, and only if nobody has it."));
+    layout->addLayout(steps);
+    layout->addSpacing(16);
+
+    auto* own = card("recoverySetup");
+    auto* row = new QHBoxLayout(own);
+    row->setContentsMargins(18, 16, 18, 16);
+    row->setSpacing(12);
+    auto* where = new QVBoxLayout;
+    where->setSpacing(4);
+    where->addWidget(label(QStringLiteral("On this computer"), 12, false, dim));
+    folder_ = label({}, 15, true);
+    folder_->setObjectName("recoveryFolder");
+    folder_->setMinimumWidth(1);
+    folder_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    where->addWidget(folder_);
+    space_ = label({}, 13, false, dim);
+    space_->setObjectName("recoverySetupSpace");
+    where->addWidget(space_);
+    problem_ = label({}, 13, false, amber);
+    problem_->setObjectName("recoverySetupProblem");
+    problem_->setWordWrap(true);
+    where->addWidget(problem_);
+    row->addLayout(where, 1);
+    auto* choose = button(QStringLiteral("Choose folder"), "recoveryChooseFolder");
+    turnOn_ = button(QStringLiteral("Turn on"), "recoveryTurnOn");
+    turnOn_->setProperty("primary", true);
+    turnOn_->setMinimumWidth(116);
+    row->addWidget(choose, 0, Qt::AlignVCenter);
+    row->addWidget(turnOn_, 0, Qt::AlignVCenter);
+    connect(choose, &QPushButton::clicked, this, [act = std::move(chooseFolder)] { act(); });
+    connect(turnOn_, &QPushButton::clicked, this, [act = std::move(turnOn)] { act(); });
+    layout->addWidget(own);
+    setTabOrder(turnOn_, choose);
+    layout->addStretch(3);
+}
+
+void RecoverySetupView::present(const QString& folder, std::optional<std::uint64_t> freeBytes, const QString& problem)
+{
+    folder_->setText(folder);
+    space_->setText(freeBytes ? bytes(freeBytes) + QStringLiteral(" free · mining, audits and blocks always come first") : QStringLiteral("Mining, audits and blocks always come first"));
+    problem_->setText(problem);
+    problem_->setVisible(!problem.isEmpty());
+    turnOn_->setEnabled(problem.isEmpty());
 }
 
 } // namespace pgn::ui

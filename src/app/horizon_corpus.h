@@ -9,11 +9,15 @@
 #include <QEvent>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QFileDialog>
 #include <QFileInfo>
 #include <QJsonDocument>
+#include <QMessageBox>
 #include <QPointer>
 #include <QProcess>
 #include <QSaveFile>
+#include <QStackedWidget>
+#include <QStorageInfo>
 #include <QTabWidget>
 #include <QThread>
 #include <QTimer>
@@ -165,6 +169,18 @@ private:
  QPointer<QWidget> m_canvas;
 };
 
+// The free space of the disk a folder is on, or will be on.
+inline std::optional<std::uint64_t> freeSpaceFor(QString folder){
+ while(!folder.isEmpty()&&!QFileInfo::exists(folder)){
+  const auto up=QFileInfo(folder).absolutePath();
+  if(up==folder)return {};
+  folder=up;
+ }
+ const QStorageInfo disk(folder);
+ if(!disk.isValid()||!disk.isReady())return {};
+ return std::uint64_t(std::max<qint64>(0,disk.bytesAvailable()));
+}
+
 inline void startLocalCorpus(QObject* owner,wallet::CoreRuntime* core,QWidget* walletView,QWidget* canvas,const QString& installation,
                             const QString& genesis,const QStringList& localRoots){
  if(!core||!walletView)return;
@@ -176,6 +192,8 @@ inline void startLocalCorpus(QObject* owner,wallet::CoreRuntime* core,QWidget* w
  worker->setStandardErrorFile(QProcess::nullDevice());
  if(canvas)new CorpusMiningState(worker,owner,canvas);
  struct LocalRecovery {
+  QPointer<QStackedWidget> pages; // the tab: how to turn the extra corpus on, then Recovery itself
+  ui::RecoverySetupView* setup{};
   QPointer<ui::RecoveryView> view;
   QString stateFile;
   QDateTime modified;
@@ -196,39 +214,65 @@ inline void startLocalCorpus(QObject* owner,wallet::CoreRuntime* core,QWidget* w
    local->view->present(std::move(state));
   }
  };
+ const auto refresh=std::make_shared<std::function<void()>>();
+ if(tabs){
+  const auto write=[refresh](const std::function<void(QSettings&)>& change){
+   {QSettings settings(horizonSettingsFile(),QSettings::IniFormat);change(settings);settings.sync();}
+   (*refresh)();
+  };
+  local->pages=new QStackedWidget(tabs);
+  local->pages->setObjectName("pgn-recovery-tab");
+  local->setup=new ui::RecoverySetupView([write,pages=local->pages]{
+   const auto folder=QFileDialog::getExistingDirectory(pages,"Folder of the extra corpus",QFileInfo(extraCorpusDirectory()).absolutePath());
+   if(folder.isEmpty())return;
+   if(const auto error=validateExtraCorpusDirectory(folder);!error.isEmpty()){QMessageBox::warning(pages,"Extra corpus",error);return;}
+   write([&](QSettings& settings){setExtraCorpusDirectory(settings,folder);});
+  },[write]{write([](QSettings& settings){settings.setValue(first_run_key::extraCorpusWanted,true);});});
+  local->pages->addWidget(local->setup);
+  ui::RecoveryView::Actions actions;
+  actions.preview=[local](const auto& state,const auto& selection){
+   return previewRecovery(state,selection,local->reservations);
+  };
+  actions.start=[issue](const ui::RecoverySelection& selection){
+   issue("start",recoveryScope(selection),QString::fromStdString(selection.device));
+  };
+  actions.stop=[issue]{issue("stop");};
+  actions.resume=[issue]{issue("resume");};
+  actions.refresh=[issue]{issue("refresh");};
+  actions.turnOff=[write,pages=local->pages]{
+   QMessageBox question(QMessageBox::NoIcon,"Extra corpus","Turn off the extra corpus on this computer?",QMessageBox::Cancel,pages);
+   question.setInformativeText("Your node stops collecting and sharing the lists. Those already saved stay on this disk.");
+   auto* off=question.addButton("Turn off",QMessageBox::AcceptRole);
+   question.exec();
+   if(question.clickedButton()==off)write([](QSettings& settings){settings.setValue(first_run_key::extraCorpusWanted,false);});
+  };
+  local->view=new ui::RecoveryView(std::move(actions),local->pages);
+  local->pages->addWidget(local->view);
+  tabs->addTab(local->pages,"Recovery");
+ }
  auto* clock=new QTimer(worker);
  clock->setInterval(1000);
  clock->setTimerType(Qt::CoarseTimer);
- const auto refresh=[owner,worker,tabs=QPointer<QTabWidget>(tabs),core=QPointer<wallet::CoreRuntime>(core),
-                     canvas=QPointer<QWidget>(canvas),installation,genesis,localRoots,local,issue]{
+ *refresh=[owner,worker,core=QPointer<wallet::CoreRuntime>(core),
+                     canvas=QPointer<QWidget>(canvas),installation,genesis,localRoots,local]{
   QSettings settings(horizonSettingsFile(),QSettings::IniFormat);
   const bool closing=owner->property("pgn_closing").toBool()||owner->property("pgn_update_shutdown").toBool();
   const bool wanted=settings.value(first_run_key::extraCorpusWanted,false).toBool();
   if(closing||!wanted){
    if(!local->stateFile.isEmpty())writeRecoveryDevices(local->stateFile,{},{},{});
    if(worker->state()!=QProcess::NotRunning)worker->kill();
-   if(tabs&&local->view)tabs->setTabVisible(tabs->indexOf(local->view),false);
+   if(!closing&&local->pages){
+    const auto folder=extraCorpusDirectory(settings);
+    local->setup->present(QDir::toNativeSeparators(folder),freeSpaceFor(folder),validateExtraCorpusDirectory(folder));
+    local->pages->setCurrentWidget(local->setup);
+   }
    owner->setProperty("pgn_recovery_state_file",QVariant{});
    local->stateFile.clear();
    if(!closing&&core&&worker->state()==QProcess::NotRunning)core->syncLocalCorpusPreference(false);
    return;
   }
   const auto location=extraCorpusDirectory(settings),state=corpusStateFile(genesis,location);
-  if(tabs&&!local->view){
-   ui::RecoveryView::Actions actions;
-   actions.preview=[local](const auto& state,const auto& selection){
-    return previewRecovery(state,selection,local->reservations);
-   };
-   actions.start=[issue](const ui::RecoverySelection& selection){
-    issue("start",recoveryScope(selection),QString::fromStdString(selection.device));
-   };
-   actions.stop=[issue]{issue("stop");};
-   actions.resume=[issue]{issue("resume");};
-   actions.refresh=[issue]{issue("refresh");};
-   local->view=new ui::RecoveryView(std::move(actions),tabs);
-   tabs->addTab(local->view,"Recovery");
-  }
-  if(tabs&&local->view)tabs->setTabVisible(tabs->indexOf(local->view),true);
+  if(local->pages)local->pages->setCurrentWidget(local->view);
   if(state!=local->stateFile){
    if(!local->stateFile.isEmpty())writeRecoveryDevices(local->stateFile,{},{},{});
    if(worker->state()!=QProcess::NotRunning)worker->kill();
@@ -280,8 +324,8 @@ inline void startLocalCorpus(QObject* owner,wallet::CoreRuntime* core,QWidget* w
   worker->setArguments(arguments);
   worker->start();
  };
- QObject::connect(clock,&QTimer::timeout,worker,refresh);
- QTimer::singleShot(0,worker,refresh);
+ QObject::connect(clock,&QTimer::timeout,worker,[refresh]{(*refresh)();});
+ QTimer::singleShot(0,worker,[refresh]{(*refresh)();});
  clock->start();
 }
 

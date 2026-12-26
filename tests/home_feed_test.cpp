@@ -141,6 +141,9 @@ try {
         return QJsonObject{{"phase", phase}, {"ticket_number", ticket}, {"target_merit", 28.}, {"work_role", phase == "Auditing" ? "audit" : "search"},
             {"scopes", QJsonObject{{"ticket", QJsonObject{{"best", gap ? QJsonArray{QJsonObject{{"gap", gap}, {"merit", merit}}} : QJsonArray{}}}}}}};
     };
+    check(!feed.packet(at).value("node").toObject().contains("extra"), "no extra corpus kept here");
+    feed.corpus(true);
+    check(feed.packet(at).value("node").toObject().value("extra") == true, "the extra corpus of this node");
     using Card = pgn::app::HomeFeed::Card;
     QVector<Card> cards{{"GPU-a", "RTX 3090", true, false, false, work(5253, "Searching", 1176, 25.3), 0.68, 100, {"Sent", "Sent"}},
         {"GPU-b", "Wizz · RTX 3060", true, false, false, work(5261, "Searching", 1290, 28.4), 0.2, 600, {}}};

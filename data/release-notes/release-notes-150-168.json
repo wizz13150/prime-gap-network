@@ -7,10 +7,11 @@
       "Your computers · Add another computer: type a short code, compare one number on both screens, and accept on each of them. Your messages, roles and history stay.",
       "Your computers · The cards of your other computers appear in tab 01, with their speed, temperature, power, ticket and tables. An old reading is shown as Last reported, with its age.",
       "Your computers · Start a card of another computer, or stop it after its ticket. The computer that owns the card decides, card by card, and nothing is ticked in advance.",
+      "Home · Every card you manage is there, on this PC and on your linked ones, up to four: ticket, progress, time left and best gap.",
       "Your computers · Stop all remote access closes every link at once, even when the computer is offline.",
       "Social · A Links page opens the official pages of PGN, the projects around it and the places where prime gaps are studied.",
       "Social · The tab counts unread messages, up to 999 and then 999+.",
-      "Extra corpus · A full node can keep and share the gaps of merit 21 and more of every audited range, with their exact position and size. This is your choice.",
+      "Extra corpus · A full node can keep and share the gaps of merit 21 and more of every audited range, with their exact position and size. Turn it on or off in Wallet, Network, Recovery.",
       "Extra corpus · Recovery finds the holes, asks the other nodes first and recomputes the rest on your card. Stop it whenever you want: it never takes the place of a ticket.",
       "Wallet · A wallet takes a passphrase from its own page.",
       "Explorer · A block you search for comes first in the list, on its own row."

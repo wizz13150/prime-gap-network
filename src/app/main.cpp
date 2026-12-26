@@ -2249,9 +2249,12 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   else if(where=="notice"){
    const pgn::social::news::Link link{id.section(':',0,0),id.section(':',1)};
    if(link.valid()&&*openNotice)(*openNotice)(link);
-  }else if(where=="network"){
+  }else if(where=="network"||where=="recovery"){
    walletPage(1);
-   if(auto* pages=inspectWallet->findChild<QTabWidget*>("pgn-wallet-network-tabs"))pages->setCurrentIndex(1);
+   if(auto* pages=inspectWallet->findChild<QTabWidget*>("pgn-wallet-network-tabs")){
+    if(where=="network")pages->setCurrentIndex(1);
+    else if(auto* recovery=pages->findChild<QWidget*>("pgn-recovery-tab"))pages->setCurrentWidget(recovery);
+   }
   }else if(where=="block"){
    walletPage(1);
    homeFeed->findBlock(id.toInt(),[inspectWallet](const QString& hash){if(!hash.isEmpty())pgn::ui::inspectWalletBlock(inspectWallet,hash);});
@@ -2306,9 +2309,11 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    const auto work=works.value(card.id.toLower());
    cards.append({card.id,card.name,card.on,card.ending,card.late,work.frame,work.progress,work.eta,work.audits});
   }
+  homeFeed->corpus(!canvas->window()->property("pgn_recovery_state_file").toString().isEmpty());
   homeFeed->mining(cards,canvas->property("pgn_selected_mining_card").toString(),canvas->property("pgn_network_desired_on").toBool());
  };
  const auto scheduleHome=[homeFeed]{homeFeed->schedule();};
+ homeFeed->watch(&window,{"pgn_recovery_state_file"},scheduleHome);
  homeFeed->watch(canvas,{"pgn_network_ticket_frame","pgn_diagnostic_hardware","pgn_network_desired_on","pgn_selected_mining_card"},scheduleHome);
  homeFeed->watch(ticketProgressRail,{"pgn_ticket_cycle_fraction","pgn_ticket_progress_fraction","pgn_ticket_cycle_eta_seconds"},scheduleHome);
  const auto readChain=[homeFeed]{homeFeed->readLedger();};

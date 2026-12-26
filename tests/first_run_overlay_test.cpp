@@ -149,8 +149,8 @@ void opening()
     need(a.light->isEnabled() && a.light->isCheckable(), "the Light Miner card stays active");
     need(a.full->width() > a.light->width(), "the Full Node card is the larger one");
     need(a.full->accessibleName().contains("recommended"), "and it is the recommended one");
-    need(!a.corpus->isChecked() && a.corpus->isEnabled(), "the extra corpus is a wish, off by default");
-    need(a.corpus->text().contains("Extra corpus") && a.corpus->accessibleName().contains("coming soon"), "the corpus is announced as coming soon");
+    need(!a.corpus->isChecked() && a.corpus->isEnabled(), "the extra corpus is an option, off by default");
+    need(a.corpus->text().contains("Extra corpus") && a.corpus->accessibleName().contains("Extra corpus"), "the corpus says what it is");
     need(a.next->text() == "Continue as Full Node", "the main button names the choice");
     need(!a.shown(a.back), "no Back on the first page");
     need(pgn::ui::first_run::pageCount == 4 && a.dots->current() == 0 && a.dots->accessibleName() == "Page 1 of 4", "four dots, first one current");
@@ -337,7 +337,7 @@ void data()
         nothing.find<QPushButton>("pgn-first-run-corpus-pick")->click();
         need(nothing.card->answers().extraCorpusFolder == "E:/corpus", "a chosen corpus folder is kept");
         nothing.toPage(3);
-        need(nothing.text("pgn-first-run-recap-mode") == "Full Node\n+ extra corpus wish", "the recap mentions the wish");
+        need(nothing.text("pgn-first-run-recap-mode") == "Full Node\n+ extra corpus", "the recap mentions the wish");
     }
     {
         pgn::app::FirstRunFindings found;

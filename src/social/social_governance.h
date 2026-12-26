@@ -68,7 +68,7 @@ inline const QVector<Permission>& catalog(){
         {perm::Channels,"Manage channels","Create, rename, order and delete channels and categories, and choose who may write and who may react in each.","Community"},
         {perm::Ban,"Ban members","Ban a member of a lower rank, and delete their messages when banning.","Moderation"},
         {perm::Timeout,"Time out members","Silence a member of a lower rank for a chosen time, 28 days at most.","Moderation"},
-        {perm::Messages,"Manage messages","Remove the messages, the reactions and the profile picture of members of a lower rank.","Moderation"},
+        {perm::Messages,"Manage messages","Remove the messages and reactions of members of a lower rank, and the profile picture of members up to the same rank.","Moderation"},
         {perm::Pin,"Pin messages","Pin and unpin messages in a channel.","Moderation"},
     };
     return list;

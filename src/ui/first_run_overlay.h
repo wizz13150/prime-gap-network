@@ -866,15 +866,15 @@ private:
         auto* optionHead = new QHBoxLayout;
         optionHead->setSpacing(10);
         optionHead->addWidget(new FirstRunGlyph(FirstRunGlyph::Corpus, 26, corpusOption_, first_run::amberSoft));
-        corpus_ = new QCheckBox(QStringLiteral("Extra corpus: I want it when it is ready"), corpusOption_);
+        corpus_ = new QCheckBox(QStringLiteral("Extra corpus: keep and share the large gaps"), corpusOption_);
         corpus_->setObjectName("pgn-first-run-corpus");
         corpus_->setCursor(Qt::PointingHandCursor);
-        corpus_->setAccessibleName(QStringLiteral("Extra corpus, coming soon: I want it when it is ready"));
+        corpus_->setAccessibleName(QStringLiteral("Extra corpus: keep and share the large gaps"));
         optionHead->addWidget(corpus_, 1);
-        optionHead->addWidget(first_run::label(QStringLiteral("COMING SOON"), "pillAmber", corpusOption_, false));
+        optionHead->addWidget(first_run::label(QStringLiteral("OPTIONAL"), "pillAmber", corpusOption_, false));
         option->addLayout(optionHead);
-        const auto corpusText = QStringLiteral("The research data behind Number Lens, much larger than the chain. "
-                                               "Nothing is downloaded today: Horizon only remembers your wish.");
+        const auto corpusText = QStringLiteral("The exact place and size of every large gap of the audited tickets, checked and shared between full nodes. "
+                                               "You can change this at any time in Wallet, Network, Recovery.");
         option->addWidget(first_run::label(corpusText, "hint", corpusOption_));
         corpus_->setAccessibleDescription(corpusText);
         main->addWidget(corpusOption_);
@@ -930,7 +930,7 @@ private:
         QPushButton* corpusPick{};
         corpusRow_ = row(page, FirstRunGlyph::Corpus, corpusTitle, corpusText_, nullptr, &corpusPick);
         corpusRow_->setObjectName("pgn-first-run-corpus-row");
-        corpusTitle->setText(QStringLiteral("Extra corpus folder · used when the corpus is ready"));
+        corpusTitle->setText(QStringLiteral("Extra corpus folder"));
         corpusPick->setText(QStringLiteral("Change…"));
         corpusPick->setObjectName("pgn-first-run-corpus-pick");
         corpusPick->setAccessibleName(QStringLiteral("Change the extra corpus folder"));
@@ -1354,7 +1354,7 @@ private:
                                : lightMiner ? QStringLiteral("Mining begins a few seconds after you press Start.")
                                             : QStringLiteral("Mining begins by itself when the first sync is done."));
         autoMine_->setAccessibleDescription(autoMineText_->text());
-        recapMode_->setText(roleLabel + (corpusWanted ? QStringLiteral("\n+ extra corpus wish") : QString{}));
+        recapMode_->setText(roleLabel + (corpusWanted ? QStringLiteral("\n+ extra corpus") : QString{}));
         recapWallet_->setText(lightMiner ? QStringLiteral("New, automatic")
                               : !coreFolder_.isEmpty() ? QStringLiteral("From your folder")
                               : !found.walletFolder.isEmpty() ? QStringLiteral("Existing, reused") : QStringLiteral("New, automatic"));

@@ -236,7 +236,7 @@ int main(int argc, char** argv)
     int starts = 0, stops = 0, refreshes = 0, resumes = 0;
     RecoverySelection requested;
     RecoveryView view({preview, [&](const auto& selection) { ++starts; requested = selection; },
-        [&] { ++stops; }, [&] { ++refreshes; }, [&] { ++resumes; }});
+        [&] { ++stops; }, [&] { ++refreshes; }, [&] { ++resumes; }, [] {}});
     view.resize(1160, 730);
     view.show();
     QCoreApplication::processEvents();
@@ -464,6 +464,24 @@ int main(int argc, char** argv)
         .arg(proof.count()).arg(mount / 1e6, 0, 'f', 2).arg(total / 30e6, 0, 'f', 2)
         .arg(worst / 1e6, 0, 'f', 2).arg(submit / 30e6, 0, 'f', 2) << Qt::endl;
     check(mount < 2'000'000'000 && total / 30 < 33'000'000, "20,000 tickets retain an interactive update budget");
+
+    int chosen = 0, turnedOn = 0;
+    RecoverySetupView setup([&] { ++chosen; }, [&] { ++turnedOn; });
+    const auto shot = [&](const QString& name, int width, int height) {
+        setup.resize(width, height);
+        setup.show();
+        QCoreApplication::processEvents();
+        check(setup.grab().save(output.filePath(name)), "write PNG");
+    };
+    setup.present(QStringLiteral("C:\\Users\\you\\AppData\\Local\\PGN\\extra-corpus"), 212'000'000'000, {});
+    shot(QStringLiteral("17-turn-on.png"), 1376, 730);
+    shot(QStringLiteral("18-turn-on-small.png"), 1000, 560);
+    setup.findChild<QPushButton*>("recoveryChooseFolder")->click();
+    setup.findChild<QPushButton*>("recoveryTurnOn")->click();
+    check(chosen == 1 && turnedOn == 1, "the extra corpus is turned on by its button");
+    setup.present(QStringLiteral("C:\\"), {}, QStringLiteral("Choose a dedicated folder for the extra corpus, not a whole disk or your user folder."));
+    shot(QStringLiteral("19-turn-on-refused.png"), 1376, 730);
+    check(!setup.findChild<QPushButton*>("recoveryTurnOn")->isEnabled(), "a folder that cannot be used keeps it off");
     QTextStream(stdout) << "PASS recovery-view" << Qt::endl;
     return 0;
 }

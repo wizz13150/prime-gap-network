@@ -5,6 +5,10 @@
 #include <QWidget>
 #include <functional>
 #include <memory>
+#include <optional>
+
+class QLabel;
+class QPushButton;
 
 namespace pgn::ui {
 
@@ -18,6 +22,7 @@ public:
         std::function<void()> stop;
         std::function<void()> refresh;
         std::function<void()> resume; // Continue the saved job independently of the current draft.
+        std::function<void()> turnOff;
     };
 
     explicit RecoveryView(Actions actions = {}, QWidget* parent = nullptr);
@@ -37,5 +42,17 @@ protected:
 private:
     struct Display;
     std::unique_ptr<Display> display_;
+};
+
+// Shown in the place of Recovery while this full node does not keep the extra corpus.
+class RecoverySetupView final : public QWidget {
+public:
+    RecoverySetupView(std::function<void()> chooseFolder, std::function<void()> turnOn, QWidget* parent = nullptr);
+    // `problem`: why this folder cannot be used; empty when it can.
+    void present(const QString& folder, std::optional<std::uint64_t> freeBytes, const QString& problem);
+
+private:
+    QLabel *folder_, *space_, *problem_;
+    QPushButton* turnOn_;
 };
 }

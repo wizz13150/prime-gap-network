@@ -161,6 +161,8 @@ public:
         schedule();
     }
 
+    void corpus(bool kept) { corpus_ = kept; } // the extra corpus, on this node
+
     // A graphics card this person manages, on this computer or on a linked one.
     struct Card {
         QString id, name;
@@ -174,7 +176,7 @@ public:
     void mining(const QVector<Card>& cards, const QString& chosen, bool asked)
     {
         QJsonArray rows;
-        const Card* told = nullptr;
+        int told = 0;
         QHash<QString, Best> best;
         for (const auto& card : cards.mid(0, MostCards)) {
             const auto number = card.frame.value("ticket_number");
@@ -192,13 +194,13 @@ public:
             if (found.tier != ui::MeritTier::Ordinary) row["tier"] = names[int(found.tier)];
             best.insert(card.id, found);
             rows.append(row);
-            if (!told || card.id.compare(chosen, Qt::CaseInsensitive) == 0) told = &card;
+            if (card.id.compare(chosen, Qt::CaseInsensitive) == 0) told = int(rows.size()) - 1;
         }
         best_ = std::move(best);
         const bool on = asked || std::any_of(cards.cbegin(), cards.cend(), [](const auto& card) { return card.on && !card.late; });
         mining_ = {{"running", on}, {"cards", rows}};
         state_.mining = on;
-        const auto shown = told ? rows.at(int(told - cards.constData())).toObject() : QJsonObject{};
+        const auto shown = rows.isEmpty() ? QJsonObject{} : rows.at(told).toObject();
         state_.ticket = shown.value("ticket").toString();
         state_.progress = shown.contains("progress") ? std::optional(shown.value("progress").toDouble()) : std::nullopt;
     }
@@ -331,6 +333,7 @@ public:
         const auto height = std::max(state_.height.value_or(-1), chain_.value("height").toInteger(-1));
         QJsonObject node{{"full", fullNode}, {"chain", state_.chain}, {"sync", sync_}, {"light", light_}};
         if (state_.peers) node["peers"] = *state_.peers;
+        if (corpus_) node["extra"] = true;
         QJsonObject wallet{{"hidden", hidden_}};
         QJsonArray payments;
         if (!hidden_ && balance_) {
@@ -370,6 +373,7 @@ private:
         }
         return out;
     }
+    bool corpus_{};
     QHash<QString, Best> best_; // kept while the card computes the audits of the same ticket
     static constexpr qint64 Recent = 50 * 3600; // what the balance curve needs
 
