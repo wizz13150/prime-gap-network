@@ -15,6 +15,26 @@ import stage_component_bundle as stage
 from horizon_component_install import inventory, _write
 from horizon_lifecycle import DrainDeadlineError, ProcessAbsentError
 
+
+def await_accepted_close(ui, ipc, seconds):
+    """Wait for the real exit of a UI that accepted the update close.
+
+    Nothing is killed. True once the exact process has exited. False when
+    the UI reports that it abandoned its close and stays open. At the
+    deadline an unconfirmed close must retain the recovery transaction.
+    """
+    deadline=time.monotonic()+seconds
+    while time.monotonic()<deadline:
+        if ui.exited():return True
+        try:state=ipc(ui,'--inspect-owned')
+        except (RuntimeError,OSError,ValueError):state={}
+        if state.get('pgn_update_shutdown_error'):return False
+        time.sleep(.5)
+    if not ui.exited():
+        raise DrainDeadlineError('Horizon is still closing. Retry recovery after it stops.')
+    return True
+
+
 class NativeCohortLifecycle:
     @staticmethod
     def validate_data_scope(store, base, root, data):
@@ -128,22 +148,7 @@ class NativeCohortLifecycle:
     still_closing=False
 
     def await_accepted_close(self):
-        """Wait for the real exit of a UI that accepted the update close.
-
-        Nothing is killed. True once the exact process has exited. False when
-        the UI reports that it abandoned its close and stays open. At the
-        deadline an unconfirmed close must retain the recovery transaction.
-        """
-        deadline=time.monotonic()+self.closing_wait
-        while time.monotonic()<deadline:
-            if self.ui.exited():return True
-            try:state=self.ipc(self.ui,'--inspect-owned')
-            except (RuntimeError,OSError,ValueError):state={}
-            if state.get('pgn_update_shutdown_error'):return False
-            time.sleep(.5)
-        if not self.ui.exited():
-            raise DrainDeadlineError('Horizon is still closing. Retry recovery after it stops.')
-        return True
+        return await_accepted_close(self.ui,self.ipc,self.closing_wait)
 
     def fixed_core(self):
         # The UI runs Core from one fixed verified copy beside its profile (src/wallet/stable_core_program.h,

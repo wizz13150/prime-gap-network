@@ -8,6 +8,7 @@ import json,os,sys,unittest
 from unittest.mock import patch
 P=Path(__file__).resolve().parents[1]
 sys.path[:0]=[str(P/'tools'),str(P/'src/update')]
+import horizon_cohort_recovery as recovery_base
 import horizon_windows_recovery as recovery
 from horizon_component_install import _write,inventory
 from test_component_install import InstallTests
@@ -61,7 +62,7 @@ class WindowsRecoveryTests(unittest.TestCase):
   result=self.call();self.assertEqual(result['cohort'],str(self.previous));self.assertEqual(self.profile.read_bytes(),self.original)
   self.assertEqual(self.launches,[self.previous]);self.assertEqual(path.read_bytes(),original_frame)
   self.assertEqual(self.call(),result);self.assertEqual(len(self.launches),1)
- def reopened(self,code):
+ def reopened(self,code,close=None):
   """Horizon 400 and its Core 401, opened from the given folder after the cut."""
   self.fixture.store.context['protected_roots']=[str(code),str(self.fixture.user)]
   owner=json.loads(self.owner.read_bytes());owner.update(pid='401',birth='999',executable=str(code/'Core/pgn-core.exe'),
@@ -71,7 +72,7 @@ class WindowsRecoveryTests(unittest.TestCase):
   state=dict(pgn_update_genesis='5'*64,pgn_update_data_root=self.fixture.user.as_posix())
   activation=dict(schema='PGN_WINDOWS_UPDATE_ACTIVATION_V1',ui_pid=400,ui_birth='998',application_root=str(self.fixture.root),data_root=str(self.fixture.user))
   adapter=recovery.WindowsRecovery(self.fixture.store,activation)
-  with patch.object(recovery,'graceful_update_drain',drain),patch.object(recovery,'owned_ipc',return_value=state):
+  with patch.object(recovery,'graceful_update_drain',close or drain),patch.object(recovery,'owned_ipc',return_value=state):
    try:return self.fixture.store.recover_previous(adapter,lifecycle_journal='windows-lifecycle.json')
    finally:adapter.close()
  def restored_after_reopening(self,code):
@@ -82,6 +83,17 @@ class WindowsRecoveryTests(unittest.TestCase):
   self.restored_after_reopening(self.previous)
  def test_new_horizon_opened_after_the_cut_is_closed_in_order_then_the_previous_restored(self):
   self.restored_after_reopening(self.failed)
+ def test_a_reopened_horizon_that_closes_slowly_is_awaited_then_restored(self):
+  def late(ui,core):self.drained.append((ui.pid,core.pid));raise recovery_base.DrainDeadlineError('Graceful shutdown deadline exceeded; no process was killed')
+  def closed(ui,ipc,seconds):self.assertEqual((ui.pid,seconds),(400,900));self.live-={400,401};return True
+  with patch.object(recovery_base,'await_accepted_close',closed):
+   self.assertEqual(self.reopened(self.previous,late)['cohort'],str(self.previous))
+  self.assertEqual(self.launches,[self.previous]);self.assertEqual(self.profile.read_bytes(),self.original)
+ def test_a_reopened_horizon_that_abandons_its_close_stays_open(self):
+  def late(ui,core):raise recovery_base.DrainDeadlineError('Graceful shutdown deadline exceeded; no process was killed')
+  with patch.object(recovery_base,'await_accepted_close',return_value=False),self.assertRaises(recovery_base.DrainDeadlineError):
+   self.reopened(self.previous,late)
+  self.assertFalse(self.launches);self.assertEqual(self.live&{400,401},{400,401})
  def test_another_copy_of_horizon_is_neither_closed_nor_used(self):
   other=self.fixture.root/'other-copy';other.mkdir()
   import shutil;shutil.copytree(self.previous,other,dirs_exist_ok=True)

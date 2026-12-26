@@ -7,7 +7,8 @@ from pathlib import Path
 import hashlib
 import stage_component_bundle as stage
 from horizon_component_install import inventory
-from horizon_lifecycle import ProcessAbsentError
+from horizon_cohort_lifecycle import await_accepted_close
+from horizon_lifecycle import DrainDeadlineError, ProcessAbsentError
 
 
 class AbsentProcess:
@@ -134,6 +135,12 @@ class NativeRecovery:
                       state.get('pgn_update_data_root')==self.data.as_posix(),'Running Horizon uses another network or data folder')
         return running
 
+    def _close(self,ui,core):
+        try:self.graceful_drain(ui,core)
+        except DrainDeadlineError:
+            # A mining round or a Core stop can outlast this deadline, and an accepted close cannot be cancelled.
+            if not await_accepted_close(ui,self.ipc,self.lifecycle_class.closing_wait):raise
+
     def __call__(self,previous,failed):
         frame=self.frame;old=self.store.source_inventory(previous)[1];new=inventory(failed)[1]
         external=self._external_core(previous,failed)
@@ -186,7 +193,7 @@ class NativeRecovery:
             stage.require(type(digest)is str and digest in permitted.get(program,()),'Current Core is outside the recorded code scope')
             core=self._process(dict(pid=int(owner['pid']),birth=str(owner['birth']),executable=owner['executable']),owner['executable_sha256'])
             cores.append(core)
-        if live:self.graceful_drain(live[0],core if core and not core.exited()else None)
+        if live:self._close(live[0],core if core and not core.exited()else None)
         stage.require(all(p.exited()for p in cores),'Close the owned Core before offline recovery; no foreign process was stopped')
         with self.scope_lease(self.data,self.store.context['genesis_hash']):
             stage.require(stage._read_plain(self.store.root/self.lifecycle_class.journal_name,stage.MAX_MANIFEST)==self.frame_raw,'Recovery frame changed')
