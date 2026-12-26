@@ -587,6 +587,16 @@ void setGpuLoad(QJsonObject& sample, double percent)
     sample["hardware"] = hardware;
 }
 
+void setGpuLimit(QJsonObject& sample, const QString& limit)
+{
+    auto hardware = sample.value("hardware").toObject();
+    auto gpu = hardware.value("devices").toArray()[0].toObject();
+    gpu["throttle_authoritative"] = true;
+    gpu["throttle_class"] = limit;
+    hardware["devices"] = QJsonArray{gpu};
+    sample["hardware"] = hardware;
+}
+
 void setTicket(QJsonObject& sample, const QString& phase, const QString& role, const QString& number)
 {
     auto ticket = sample.value("ticket").toObject();
@@ -630,6 +640,15 @@ void observing()
     setGpuLoad(sample, 99);
     observer.observe(sample, now += 5000);
     CHECK(countKind(recorder.history().events, "gpu") == 2);
+    // A working card touches its power limit all day: one line, and heat still shows.
+    for (int index = 0; index < 60; ++index) {
+        setGpuLimit(sample, index % 2 ? "NONE" : "POWER/CURRENT");
+        observer.observe(sample, now += 5000);
+    }
+    CHECK(countKind(recorder.history().events, "gpu_limit") == 1);
+    setGpuLimit(sample, "THERMAL");
+    observer.observe(sample, now += 5000);
+    CHECK(countKind(recorder.history().events, "gpu_limit") == 2 && lastOf(recorder.history().events, "gpu_limit").value("limit") == "THERMAL");
     // The miner's own packets and process, then the nodes.
     const QJsonObject packet{{"phase", "computing"}, {"message", "Computing"}, {"result_scope", QJsonObject{{"best", "GAPS"}}}};
     for (int index = 0; index < 10; ++index) observer.miner("packet", packet, now);

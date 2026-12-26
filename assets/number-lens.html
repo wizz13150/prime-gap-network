@@ -479,7 +479,7 @@ button.ctx-refresh[aria-busy="true"]{background:#1b2420;border-color:transparent
 .scene-chips{display:flex;flex-wrap:wrap;gap:5px;margin:0 0 10px}.scene-side .scene-chips button{min-height:25px;padding:2px 9px;font-variant-numeric:tabular-nums}
 .scene-count{display:flex;gap:18px;margin:0 0 8px}.scene-count b{display:block;font:600 24px/1.1 "Segoe UI",system-ui,sans-serif;color:#f1fffc;font-variant-numeric:tabular-nums}
 .scene-wait{position:absolute;inset:0;z-index:3;display:grid;place-items:center;border-radius:8px;background:#03131ab8}.scene-wait[hidden]{display:none}.scene-wait>p{max-width:520px;margin:0;padding:12px 18px;border:1px solid #27525b;border-radius:8px;background:#082228;color:#e8fffb;font:14px/1.45 "Segoe UI",system-ui,sans-serif;text-align:center}
-.pane:has(.scene)>.truth{display:none}
+.pane.with-scene>.truth{display:none}
 .scene.map .scene-main{grid-template-rows:minmax(0,1fr)}
 .scene.lives .scene-main{grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-rows:minmax(0,3fr) minmax(0,2fr)}.scene.lives .cloud{grid-row:1/3}
 .scene.cube .scene-main{grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto}
@@ -3303,6 +3303,7 @@ show(location.hash.slice(1));
   };
   // The scene ends where the window ends, whatever stands above it.
   window.pgnSceneRoom = scene => {
+    scene.closest(".pane")?.classList.add("with-scene");
     const fit = () => {
       if (!scene.offsetParent) return;
       const room = Math.max(380, Math.floor(innerHeight - scene.getBoundingClientRect().top - scrollY - 14)) + "px";

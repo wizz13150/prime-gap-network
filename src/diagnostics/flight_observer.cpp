@@ -142,8 +142,11 @@ void FlightObserver::observeGpus(const QJsonObject& hardware, qint64 nowMs)
         const auto name = device.value("name").toString();
         names.append(name);
         const auto id = device.value("id").toString();
-        if (device.value("throttle_authoritative").toBool())
-            recorder_.transition("throttle:" + id, {{"device", name}, {"limit", device.value("throttle_class")}}, "gpu_limit");
+        if (device.value("throttle_authoritative").toBool()) {
+            // A working card touches its power limit at every other reading: only heat and hardware are worth a line.
+            const auto limit = device.value("throttle_class").toString();
+            recorder_.transition("throttle:" + id, {{"device", name}, {"limit", limit == "POWER/CURRENT" ? QStringLiteral("NONE") : limit}}, "gpu_limit");
+        }
         if (!device.value("utilization_percent").isDouble()) continue;
         const auto load = device.value("utilization_percent").toDouble();
         auto& gpu = gpus_[id];
