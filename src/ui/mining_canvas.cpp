@@ -1481,6 +1481,7 @@ public:
         const bool waiting=property("pgn_light_worker_frame").isValid()&&!managed.isEmpty()&&
             (phase=="Starting"||phase=="Reconnecting"||phase=="Waiting for current telemetry");
         for(const auto& card:miningLaneCards()){
+            if(card.kind=="CPU"&&property("pgn_gpu_only_control").toBool())continue; // it verifies audits: not a graphics card
             const bool active=card.snapshot.raw.contains("legacy_miner_bound")
                 ?card.snapshot.raw.value("legacy_miner_bound").toBool():minerLaneLive(card.snapshot);
             auto state=MiningCardState(card.stableId,card.snapshot.gpuName.isEmpty()?card.label:card.snapshot.gpuName,active);

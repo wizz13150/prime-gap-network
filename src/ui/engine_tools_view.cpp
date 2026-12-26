@@ -8,6 +8,7 @@
 #include "ui/benchmark_speed_chart.h"
 #include "ui/memory_benchmark_view.h"
 #include "ui/panel_style.h"
+#include "ui/refresh_button.h"
 #include "ui/render/chart_chip.h"
 #include "ui/wallet_style.h"
 #include "ui/position_formats.h"
@@ -131,7 +132,7 @@ public:
    measure_=new QPushButton("Measure 30 seconds");measure_->setObjectName("pgn-benchmark-measure");measure_->setProperty("pgn_primary",true);measure_->setEnabled(false);measure_->setToolTip("Reads the counters of the running GPU for 30 seconds. Mining goes on.");actions->addWidget(measure_);
    cancel_=new QPushButton("Cancel");cancel_->setObjectName("pgn-benchmark-cancel");cancel_->setEnabled(false);cancel_->hide();actions->addWidget(cancel_);actions->addStretch();
    connect(measure_,&QPushButton::clicked,this,[this]{begin();});connect(cancel_,&QPushButton::clicked,this,[this]{finishError("Measurement cancelled. Mining is unchanged.");});
-   auto* refresh=new QPushButton("Reload");refresh->setObjectName("pgn-benchmark-refresh");refresh->setToolTip("Read the measurements saved on this computer again");actions->addWidget(refresh);connect(refresh,&QPushButton::clicked,this,[this]{history();});new LoadingOutline(refresh,[]{return QString{};});  // read at once: the click alone is answered
+   auto* refresh=new QPushButton("Refresh");refresh->setObjectName("pgn-benchmark-refresh");dressRefreshButton(refresh);refresh->setToolTip("Read the measurements saved on this computer again");actions->addWidget(refresh);connect(refresh,&QPushButton::clicked,this,[this]{history();});new LoadingOutline(refresh,[]{return QString{};});  // read at once: the click alone is answered
   }else{
    auto* load=new QPushButton("Import profile…");load->setObjectName("pgn-engine-import");actions->addWidget(load);
    connect(load,&QPushButton::clicked,this,[this]{auto path=QFileDialog::getOpenFileName(this,"Import PGN source profile",{},"PGN profile(*.json)");if(!path.isEmpty())import(path);});
