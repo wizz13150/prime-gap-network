@@ -5,7 +5,7 @@ from binascii import Error as Base64Error
 from contextlib import contextmanager
 import re
 from threading import Thread, local
-from time import monotonic
+from time import monotonic, time
 
 from horizon_core_rpc import CoreRpcError
 
@@ -29,7 +29,7 @@ REPORT_PROPOSAL_FIELDS = frozenset({
 })
 SWEEP_HEAD_SECONDS = 0.5  # see LightGateway.sweep_head
 HEAD_WAIT_MS = 500  # see LightGateway.watch_head
-OPENING_SECONDS = 20.0  # see LightGateway._caught_up
+OPENING_SECONDS, ASLEEP_SECONDS = 20.0, 60.0  # see LightGateway._caught_up
 HEAD_MEMORY_SECONDS = 1.0
 GENESIS_CHECK_SECONDS = 60.0
 ENVELOPE = re.compile(r"(?:[0-9a-f]{2}){1,4096}")
@@ -336,25 +336,31 @@ class LightGateway:
         ticket drawn before the first neighbour answers can be one the network finished while this computer was off.
         What a neighbour announces is only its word: more of them must be level than ahead, and blocks announced that
         do not come within OPENING_SECONDS of the last one are not waited for (the network's own come minutes apart).
-        Then it is open for good, later blocks being the network's ordinary delay, unless Core itself goes back: one
-        that crashed reopens without its last blocks. A node nobody answers works alone after OPENING_SECONDS, but
-        still listens: a computer often opens Horizon before its network."""
+        Then it is open, later blocks being the network's ordinary delay, until Core itself goes back (one that
+        crashed reopens without its last blocks) or the computer slept: the head is read twice a second, so a minute
+        without a reading is a sleep, and only what neighbours say after it counts. A node nobody answers works alone
+        after OPENING_SECONDS, but still listens: a computer often opens Horizon before its network."""
         if not self.opens_with_neighbours:
             return True
-        opened, now = self.__dict__.get("_opened"), monotonic()
+        now, clock = monotonic(), time()
+        opened, seen, awake = self.__dict__.get("_open_state", (None, clock, 0))
+        if abs(clock - seen) >= ASLEEP_SECONDS:
+            opened, awake, self._opening = None, int(clock), None
         if opened is not None and height >= opened:
-            self._opened = height
+            self._open_state = height, clock, awake
             return True
-        self._opened = None
+        self._open_state = None, clock, awake
         announced = [peer["pgn_announced_height"] for peer in self._call("getpeerinfo")
-                     if type(peer.get("pgn_announced_height")) is int and peer["pgn_announced_height"] >= 0]
-        waiting_for = height if announced else None
+                     if type(peer.get("pgn_announced_height")) is int and peer["pgn_announced_height"] >= 0
+                     and peer.get("lastrecv", awake) >= awake]
         opening = self.__dict__.get("_opening")
+        # The first announcement starts the wait again; a neighbour that leaves does not.
+        waiting_for = height if announced or opening is not None and opening[0] is not None else None
         if opening is None or opening[0] != waiting_for:
             opening = self._opening = waiting_for, now
         waited = now - opening[1] >= OPENING_SECONDS
         if announced and (waited or 2 * sum(blocks > height + 1 for blocks in announced) < len(announced)):
-            self._opened, self._opening = height, None
+            self._open_state, self._opening = (height, clock, awake), None
             return True
         return waited
 

@@ -10,12 +10,13 @@ GENESIS = "5" * 64
 
 class Node:
     def __init__(self, height, neighbours):
-        self.height, self.neighbours, self.asked = height, neighbours, 0
+        self.height, self.neighbours, self.asked, self.heard = height, neighbours, 0, 1000
 
     def call(self, method, args=None):
         if method == "getpeerinfo":
             self.asked += 1
-            return [{"id": 1} if blocks is None else {"id": 1, "pgn_announced_height": blocks} for blocks in self.neighbours]
+            return [{"id": 1} if blocks is None else {"id": 1, "pgn_announced_height": blocks, "lastrecv": self.heard}
+                    for blocks in self.neighbours]
         assert method == "getblockchaininfo"
         return dict(bestblockhash=f"{self.height:064x}", blocks=self.height, headers=self.height, initialblockdownload=False)
 
@@ -26,6 +27,10 @@ class Opening(unittest.TestCase):
         clock = patch.object(light_gateway, "monotonic", lambda: self.now)
         clock.start()
         self.addCleanup(clock.stop)
+        self.date = 1000.0
+        date = patch.object(light_gateway, "time", lambda: self.date)
+        date.start()
+        self.addCleanup(date.stop)
 
     def gateway(self, node, neighbours=True):
         gateway = LightGateway(node, GENESIS)
@@ -90,6 +95,29 @@ class Opening(unittest.TestCase):
         self.assertFalse(self.ready(gateway))
         node.height = 1000
         self.assertTrue(self.ready(gateway))
+
+    def test_a_computer_that_slept_asks_again_and_believes_no_old_word(self):
+        node = Node(965, [965, 965])
+        gateway = self.gateway(node)
+        self.assertTrue(self.ready(gateway))
+        self.date += 8 * 3600                   # the night, its programs asleep with it
+        self.assertFalse(self.ready(gateway))   # what its neighbours said last evening
+        self.date += 1
+        node.heard, node.neighbours = self.date, [1000, 1000]
+        self.assertFalse(self.ready(gateway))
+        node.height = 1000
+        self.assertTrue(self.ready(gateway))
+
+    def test_a_neighbour_ahead_that_comes_and_goes_holds_nobody(self):
+        node = Node(1000, [1200])
+        gateway = self.gateway(node)
+        answers = []
+        for second in range(0, 60, 5):
+            node.neighbours = [1200] if second // 10 % 2 == 0 else []
+            answers.append(self.ready(gateway))
+            self.now += 5
+        self.assertFalse(answers[0])
+        self.assertTrue(all(answers[4:]), answers)
 
     def test_one_liar_among_honest_neighbours_holds_nobody(self):
         self.assertTrue(self.ready(self.gateway(Node(1000, [4000, 1000, 1000]))))
