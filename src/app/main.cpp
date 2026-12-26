@@ -2318,7 +2318,10 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    const auto work=works.value(card.id.toLower());
    cards.append({card.id,card.name,card.on,card.ending,card.late,work.frame,work.progress,work.eta,work.audits});
   }
-  homeFeed->corpus(canvas->window()->property("pgn_extra_corpus").toString());
+  auto corpus=canvas->window()->property("pgn_extra_corpus").toString();
+  if(corpus.isEmpty())for(const auto& other:pgn::app::linkedCorpora(canvas->window()))
+   if(other.kept&&other.online){corpus="On "+other.name;break;}
+  homeFeed->corpus(corpus);
   homeFeed->mining(cards,canvas->property("pgn_selected_mining_card").toString(),canvas->property("pgn_network_desired_on").toBool());
  };
  const auto scheduleHome=[homeFeed]{homeFeed->schedule();};

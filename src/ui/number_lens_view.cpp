@@ -82,6 +82,11 @@ public:
     void setCorpusState(const QString& state) {
         if (std::exchange(corpusState_, state) != state) tellCorpus();
     }
+    void setLinkedCorpora(const std::vector<LinkedCorpus>& computers) {
+        if (linkedCorpora_ == computers) return;
+        linkedCorpora_ = computers;
+        tellCorpus();
+    }
     void openCorpus() {
         corpusAsked_ = true;
         tellCorpus();
@@ -96,7 +101,14 @@ protected:
     }
     void tellCorpus() {
         if (!ready_ || !corpusPage_) return;
-        present({{"channel", "extra-corpus"}, {"state", corpusState_}, {"open", std::exchange(corpusAsked_, false)}});
+        present({{"channel", "extra-corpus"}, {"state", corpusState_}, {"linked", linkedRows()}, {"open", std::exchange(corpusAsked_, false)}});
+    }
+    QJsonArray linkedRows() const {
+        QJsonArray rows;
+        const auto count = [](const std::optional<std::uint64_t>& value) { return value ? QJsonValue(qint64(*value)) : QJsonValue(); };
+        for (const auto& computer : linkedCorpora_)
+            if (computer.kept) rows.append(QJsonObject{{"name", computer.name}, {"online", computer.online}, {"lists", count(computer.lists)}, {"audited", count(computer.audited)}});
+        return rows;
     }
     void tellIdentity() {
         if (!sources_.identity) return;
@@ -1175,6 +1187,7 @@ private:
     static constexpr auto ExportFolder = "numberLens/exportFolder";
     QPointer<QWidget> corpusPage_;
     QString corpusState_;
+    std::vector<LinkedCorpus> linkedCorpora_;
     double corpusEdge_{};
     bool corpusAsked_{};  // asked before the page was ready
     NumberLensSources sources_;
@@ -1212,6 +1225,7 @@ private:
 
 void setNumberLensCorpus(QWidget* lens, QWidget* page) { static_cast<LensHost*>(lens)->setCorpus(page); }
 void setNumberLensCorpusState(QWidget* lens, const QString& state) { static_cast<LensHost*>(lens)->setCorpusState(state); }
+void setNumberLensLinkedCorpora(QWidget* lens, const std::vector<LinkedCorpus>& computers) { static_cast<LensHost*>(lens)->setLinkedCorpora(computers); }
 void openNumberLensCorpus(QWidget* lens) { static_cast<LensHost*>(lens)->openCorpus(); }
 }
 #endif

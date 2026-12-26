@@ -1,6 +1,7 @@
 #pragma once
 
 #include "science/published_gaps.h"
+#include "ui/recovery_view.h"
 
 #include <QJsonObject>
 #include <QString>
@@ -37,5 +38,7 @@ QWidget* createNumberLensViews(NumberLensSources sources, QWidget* parent = null
 // The extra corpus of a full node: a line of the menu, with its state, opens this page in the place of the views.
 void setNumberLensCorpus(QWidget* lens, QWidget* page);
 void setNumberLensCorpusState(QWidget* lens, const QString& state);
+// The extra corpus kept by the other computers of this person: said beside the state of this one.
+void setNumberLensLinkedCorpora(QWidget* lens, const std::vector<LinkedCorpus>& computers);
 void openNumberLensCorpus(QWidget* lens);
 }

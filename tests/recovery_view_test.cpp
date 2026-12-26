@@ -9,6 +9,7 @@
 #include <QElapsedTimer>
 #include <QImage>
 #include <QLineEdit>
+#include <QFrame>
 #include <QPushButton>
 #include <QSlider>
 #include <QTextStream>
@@ -484,6 +485,15 @@ int main(int argc, char** argv)
     setup.present(QStringLiteral("C:\\Users\\you\\AppData\\Local\\PGN\\extra-corpus"), 212'000'000'000, {});
     shot(QStringLiteral("17-turn-on.png"), 1376, 730);
     shot(QStringLiteral("18-turn-on-small.png"), 1000, 560);
+    const std::vector<pgn::ui::LinkedCorpus> others{{"WIZZ", true, true, 4102, 4131}, {"ATTIC", true, false, {}, {}}};
+    setup.presentLinked(others);
+    shot(QStringLiteral("21-kept-elsewhere.png"), 1376, 730);
+    shot(QStringLiteral("22-kept-elsewhere-small.png"), 1000, 560);
+    check(setup.findChildren<QFrame*>("recoveryLinked").size() == 1, "only the computers that keep the extra corpus are shown");
+    setup.presentLinked({{"WIZZ", false, true, 4102, 4131}});
+    shot(QStringLiteral("23-kept-elsewhere-away.png"), 1376, 730);
+    setup.presentLinked({});
+    check(setup.findChildren<QFrame*>("recoveryLinked").isEmpty(), "a computer removed from the links leaves the page");
     setup.findChild<QPushButton*>("recoveryChooseFolder")->click();
     setup.findChild<QPushButton*>("recoveryTurnOn")->click();
     check(chosen == 1 && turnedOn == 1, "the extra corpus is turned on by its button");

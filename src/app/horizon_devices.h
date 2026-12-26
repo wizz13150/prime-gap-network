@@ -143,7 +143,7 @@ private:
         if (worker_.state() == QProcess::NotRunning) {
             if (QDateTime::currentMSecsSinceEpoch() < again_) return;
             again_ = QDateTime::currentMSecsSinceEpoch() + 5000;
-            told_ = {};
+            told_ = toldCorpus_ = {};
             watching_.reset();
             refusalSaid_ = false;
             heard_.clear();
@@ -158,6 +158,8 @@ private:
         if (!refusalSaid_) return;
         const QJsonObject me{{"op", "me"}, {"name", QSysInfo::machineHostName()}, {"subject", social_ ? social_->ownSubject() : QString{}}};
         if (me != told_ && say(me)) told_ = me;
+        const auto corpus = window_->property("pgn_extra_corpus_summary").toJsonObject();
+        if (!corpus.isEmpty() && corpus != toldCorpus_ && say({{"op", "corpus"}, {"corpus", corpus}})) toldCorpus_ = corpus;
         QJsonArray cards;
         const auto scopes = results_ ? ui::miningScopesOfThisComputer(results_) : QJsonObject{};
         for (const auto& value : ui::miningCardsOfThisComputer(canvas_)) {
@@ -188,6 +190,7 @@ private:
             const auto event = line.value("event").toString();
             if (event == "state") {
                 state_ = line;
+                window_->setProperty("pgn_linked_corpora", line.value("computers").toArray());
                 show();
                 settle();
             } else if (event == "cards") present(line);
@@ -396,7 +399,7 @@ private:
     QProcess worker_;
     QTimer clock_;
     QByteArray heard_;
-    QJsonObject state_, told_;
+    QJsonObject state_, told_, toldCorpus_;
     std::optional<bool> watching_;
     bool forbidden_{}, refusalSaid_{};
     QHash<QString, QString> asked_;       // request of tab 01 -> card of the other computer

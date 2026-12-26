@@ -6,9 +6,11 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <vector>
 
 class QLabel;
 class QPushButton;
+class QVBoxLayout;
 
 namespace pgn::ui {
 
@@ -44,14 +46,27 @@ private:
     std::unique_ptr<Display> display_;
 };
 
+// The extra corpus of another computer of this person, as that computer says it.
+struct LinkedCorpus {
+    QString name;
+    bool online{};
+    bool kept{};  // that computer keeps the lists
+    std::optional<std::uint64_t> lists, audited;
+    bool operator==(const LinkedCorpus&) const = default;
+};
+
 // Shown in the place of Recovery while this full node does not keep the extra corpus.
 class RecoverySetupView final : public QWidget {
 public:
     RecoverySetupView(std::function<void()> chooseFolder, std::function<void()> turnOn, QWidget* parent = nullptr);
     // `problem`: why this folder cannot be used; empty when it can.
     void present(const QString& folder, std::optional<std::uint64_t> freeBytes, const QString& problem);
+    // The other computers of this person that keep it: nobody should think it is lost because it is off here.
+    void presentLinked(const std::vector<LinkedCorpus>& computers);
 
 private:
+    std::vector<LinkedCorpus> linked_;
+    QVBoxLayout* others_;
     QLabel *folder_, *space_, *problem_;
     QPushButton* turnOn_;
 };

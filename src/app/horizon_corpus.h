@@ -27,6 +27,8 @@
 #include <QVariant>
 #include <QtConcurrent/QtConcurrentRun>
 
+#include <algorithm>
+
 namespace pgn::app {
 
 inline QString corpusHost(const QString& installation){
@@ -213,6 +215,25 @@ private:
  bool m_asked{};
 };
 
+// What the other computers of this person said of their extra corpus (HorizonDevices writes the property).
+inline std::vector<ui::LinkedCorpus> linkedCorpora(const QObject* owner){
+ std::vector<ui::LinkedCorpus> out;
+ for(const auto& value:owner->property("pgn_linked_corpora").toJsonArray()){
+  const auto row=value.toObject(),corpus=row.value("corpus").toObject();
+  const auto state=corpus.value("state").toString();
+  if(row.value("here").toBool()||state.isEmpty())continue;
+  out.push_back({row.value("name").toString(),row.value("online").toBool(),state=="on"||state=="starting",
+                 recoveryUnsigned(corpus.value("lists")),recoveryUnsigned(corpus.value("audited"))});
+ }
+ return out;
+}
+
+// What this computer says of its own: a state and two counts, never a folder.
+inline void tellCorpus(QObject* owner,const char* state,std::optional<std::uint64_t> lists={},std::optional<std::uint64_t> audited={}){
+ const auto count=[](const auto& value){return value?QJsonValue(qint64(*value)):QJsonValue();};
+ owner->setProperty("pgn_extra_corpus_summary",QJsonObject{{"state",state},{"lists",count(lists)},{"audited",count(audited)}});
+}
+
 inline constexpr qint64 RecoveryStateBytes=64*1024*1024; // some 90,000 tickets, as in extra_corpus_runtime.py
 
 inline void startLocalCorpus(QObject* owner,wallet::CoreRuntime* core,QWidget* lens,QWidget* canvas,const QString& installation,
@@ -233,6 +254,7 @@ inline void startLocalCorpus(QObject* owner,wallet::CoreRuntime* core,QWidget* l
   qint64 size{-1};
   qint64 retryAfter{};
   ui::RecoveryState snapshot;
+  std::optional<std::uint64_t> lists,audited; // of the snapshot: what a linked computer is told
   RecoveryReservations reservations;
   CorpusFolder* folder{};
  };
@@ -292,7 +314,11 @@ inline void startLocalCorpus(QObject* owner,wallet::CoreRuntime* core,QWidget* l
   QSettings settings(horizonSettingsFile(),QSettings::IniFormat);
   const bool closing=servicesHeld(owner);
   const bool wanted=settings.value(first_run_key::extraCorpusWanted,false).toBool();
+  const auto linked=linkedCorpora(owner);
+  if(local->setup)local->setup->presentLinked(linked);
+  if(lens)ui::setNumberLensLinkedCorpora(lens,linked);
   if(closing||!wanted){
+   tellCorpus(owner,"off");
    if(!local->stateFile.isEmpty())writeRecoveryDevices(local->stateFile,{},{},{});
    if(worker->state()!=QProcess::NotRunning)worker->kill();
    if(!closing&&local->pages){
@@ -316,6 +342,8 @@ inline void startLocalCorpus(QObject* owner,wallet::CoreRuntime* core,QWidget* l
    local->modified={};
    local->size=-1;
    local->snapshot={};
+   local->lists.reset();
+   local->audited.reset();
    local->reservations.clear();
    local->snapshot.canStart=false;
    if(local->view)local->view->present(local->snapshot);
@@ -335,11 +363,16 @@ inline void startLocalCorpus(QObject* owner,wallet::CoreRuntime* core,QWidget* l
     if(json.isObject()){
      local->snapshot=readRecoveryState(json.object(),&local->reservations);
      local->view->present(local->snapshot);
+     if(const auto& tickets=local->snapshot.tickets){
+      local->audited=tickets->size();
+      local->lists=std::ranges::count_if(*tickets,[](const auto& ticket){return ticket.local.value_or(false);});
+     }
      local->modified=snapshotFile.lastModified();
      local->size=snapshotFile.size();
     }
    }
   }
+  tellCorpus(owner,facts&&!usable?"no_folder":worker->state()==QProcess::Running?"on":"starting",local->lists,local->audited);
   const auto connection=core?core->localCorpusConnection():QJsonObject{};
   if(connection.value("genesis").toString()!=genesis){
    if(worker->state()!=QProcess::NotRunning)worker->kill();

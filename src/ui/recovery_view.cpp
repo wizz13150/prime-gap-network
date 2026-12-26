@@ -1719,6 +1719,10 @@ RecoverySetupView::RecoverySetupView(std::function<void()> chooseFolder, std::fu
     layout->addLayout(steps);
     layout->addSpacing(16);
 
+    others_ = new QVBoxLayout;
+    others_->setSpacing(10);
+    layout->addLayout(others_);
+
     auto* own = card("recoverySetup");
     auto* row = new QHBoxLayout(own);
     row->setContentsMargins(18, 16, 18, 16);
@@ -1759,6 +1763,51 @@ void RecoverySetupView::present(const QString& folder, std::optional<std::uint64
     problem_->setText(problem);
     problem_->setVisible(!problem.isEmpty());
     turnOn_->setEnabled(problem.isEmpty());
+}
+
+void RecoverySetupView::presentLinked(const std::vector<LinkedCorpus>& computers)
+{
+    if (computers == linked_) return;
+    linked_ = computers;
+    while (auto* item = others_->takeAt(0)) {
+        delete item->widget();
+        delete item;
+    }
+    for (const auto& computer : computers) {
+        if (!computer.kept) continue;
+        const auto tone = computer.online ? mint : dim;
+        auto* frame = card("recoveryLinked");
+        auto* row = new QHBoxLayout(frame);
+        row->setContentsMargins(18, 14, 18, 14);
+        row->setSpacing(12);
+        auto* what = new QVBoxLayout;
+        what->setSpacing(4);
+        what->addWidget(label(QStringLiteral("On your other computer"), 12, false, dim));
+        what->addWidget(label(computer.name, 15, true));
+        const auto counts = !computer.lists ? QStringLiteral("Counting its lists")
+            : computer.audited && *computer.audited ? number(*computer.lists) + QStringLiteral(" of ") + number(*computer.audited) + QStringLiteral(" lists kept")
+            : number(*computer.lists) + QStringLiteral(" lists kept");
+        what->addWidget(label(computer.online ? counts : counts + QStringLiteral(" when last connected"), 13, false, dim));
+        row->addLayout(what, 2);
+        const double part = computer.lists && computer.audited && *computer.audited
+            ? std::min(1., double(*computer.lists) / double(*computer.audited)) : 0;
+        auto* bar = new Canvas([part, tone](QPainter& p, const QRectF& r) {
+            const QRectF track(r.left(), r.center().y() - 3, r.width(), 6);
+            p.setPen(Qt::NoPen);
+            p.setBrush(border);
+            p.drawRoundedRect(track, 3, 3);
+            p.setBrush(tone);
+            if (part > 0) p.drawRoundedRect(QRectF(track.left(), track.top(), std::max(6., track.width() * part), 6), 3, 3);
+        });
+        bar->setFixedHeight(24);
+        row->addWidget(bar, 3, Qt::AlignVCenter);
+        auto* state = label(computer.online ? QStringLiteral("On") : QStringLiteral("Not connected"), 13, true, tone);
+        state->setMinimumWidth(116);
+        state->setAlignment(Qt::AlignCenter);
+        row->addWidget(state, 0, Qt::AlignVCenter);
+        others_->addWidget(frame);
+    }
+    others_->setContentsMargins(0, 0, 0, others_->count() ? 10 : 0);
 }
 
 } // namespace pgn::ui
