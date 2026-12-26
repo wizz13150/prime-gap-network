@@ -7,5 +7,5 @@
 <file alias="chevron-up@2x.png">chevron-up@2x.png</file>
 <file alias="checkbox-tick.png">checkbox-tick.png</file>
 <file alias="checkbox-tick@2x.png">checkbox-tick@2x.png</file>
-<file alias="release-notes.json">../data/release-notes/release-notes-150-168.json</file>
+<file alias="release-notes.json">../data/release-notes/release-notes-151-169.json</file>
 </qresource></RCC>

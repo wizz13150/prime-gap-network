@@ -1529,7 +1529,7 @@ add_executable(pgn-component-release-notes-dialog-test tests/component_release_n
 target_link_libraries(pgn-component-release-notes-dialog-test PRIVATE pgn-wallet-view)
 target_compile_features(pgn-component-release-notes-dialog-test PRIVATE cxx_std_20)
 add_test(NAME component-release-notes-dialog COMMAND pgn-component-release-notes-dialog-test
-    "${CMAKE_CURRENT_SOURCE_DIR}/data/release-notes/release-notes-150-168.json" -platform offscreen)
+    "${CMAKE_CURRENT_SOURCE_DIR}/data/release-notes/release-notes-151-169.json" -platform offscreen)
 set_tests_properties(component-catalog PROPERTIES TIMEOUT 15 LABELS "components;synthetic")
 
 find_package(Python3 QUIET COMPONENTS Interpreter)

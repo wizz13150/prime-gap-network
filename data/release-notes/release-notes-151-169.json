@@ -1,5 +1,36 @@
 [
   {
+    "version": "151",
+    "title": "PGN Horizon Beta 151 · Gold Testnet",
+    "date": "2026-12-26",
+    "added": [
+      "Your computers · The extra corpus kept by another of your computers is shown in the Number Lens, in Recovery and on Home, with its number of lists. Both computers need Beta 151.",
+      "Mining (tab 01) · A card slowed by heat says so, with its temperature and its clocks, on this computer and on your linked ones.",
+      "Ubuntu · RTX 40 cards have their own mining program on Ubuntu. It carries the same card code as the Windows one and still needs a first report from an owner of such a card.",
+      "Full node · When a node has no room for a request, its log names what held the places."
+    ],
+    "improved": [
+      "Number Lens (tab 03) · Every view fills the tab at your window size, in one frame, and keeps its place while data loads.",
+      "Number Lens (tab 03) · Map of ranges, Persistence diagram and Three gaps in a row are drawn again: they fill the window, zoom under the mouse and answer to a click.",
+      "Number Lens (tab 03) · Map of ranges shows 1,024 ranges instead of 256, each named by its number on the chain.",
+      "Number Lens (tab 03) · The delays between two blocks are told in time.",
+      "Full node · Audits are written to disk in one pass, so a busy node waits less."
+    ],
+    "fixed": [
+      "Number Lens (tab 03) · A click no longer draws a green frame around the whole view.",
+      "Your computers · after an update made from the app, the link between your computers and the extra corpus stayed stopped until Horizon was opened again. They now start by themselves.",
+      "Your computers · Home keeps two cards whole in a small window.",
+      "Mining (tab 01) · The bars of Statistics start from the left edge, the counts have their own column and a session has its colors again.",
+      "Benchmark · Benchmark said that nothing was mining while a card was at work.",
+      "Windows and updates · Ticks and arrows are drawn everywhere, and scroll bars are plain."
+    ],
+    "impact": {
+      "miner": "Read every view of the Number Lens at the size of your window, and see at once a card slowed by heat.",
+      "node": "After an update, the link between your computers and the extra corpus start by themselves. The rules of the chain do not change.",
+      "light_miner": "Beta 146 to 151 work together. Your tickets, audits and payments work as before."
+    }
+  },
+  {
     "version": "150",
     "title": "PGN Horizon Beta 150 · Gold Testnet",
     "date": "2026-12-26",
