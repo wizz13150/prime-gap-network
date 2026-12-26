@@ -136,7 +136,7 @@ public:
     // same line where there is room. The miners and the Top 100 alike (Alex 20 Dec 2026, 23:35: one look).
     QStringList captions{"Miner","Positions","Reported","Validated","Audits","Last block","Largest gap"},groups{"","VALIDATED","TICKETS","TICKETS","VALIDATED","",""};
     explicit LeaderboardHeader(QWidget* parent):QHeaderView(Qt::Horizontal,parent){
-        setFocusPolicy(Qt::StrongFocus);setSectionsClickable(true);setSortIndicatorShown(true);setHighlightSections(false);setMouseTracking(true);setFixedHeight(LeaderboardHeaderHeight);setDefaultAlignment(Qt::AlignRight|Qt::AlignVCenter);
+        setFocusPolicy(Qt::TabFocus);setSectionsClickable(true);setSortIndicatorShown(true);setHighlightSections(false);setMouseTracking(true);setFixedHeight(LeaderboardHeaderHeight);setDefaultAlignment(Qt::AlignRight|Qt::AlignVCenter);
         setObjectName("pgn-social-miner-sort-header");setAccessibleName("Sort leaderboard. Left and Right choose a metric. Enter or Space changes order.");
         connect(this,&QHeaderView::sectionClicked,this,[this](int col){if(!leaderboardAwardColumn(col)){focused_=col;if(onSort)onSort(col);}});
     }
