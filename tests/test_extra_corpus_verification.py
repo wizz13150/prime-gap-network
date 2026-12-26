@@ -1,7 +1,6 @@
 """Local A2 verifier and retained-index/archive import acceptance tests."""
 
 from contextlib import closing
-from dataclasses import replace
 import gzip
 from hashlib import sha256
 import json
@@ -24,7 +23,6 @@ from gap_witness import INDEX, centile_bounds, trace
 from gold_chain_rules import rules_for
 from horizon_gold_proof import push
 import horizon_ticket_archive as archive
-from payable_gaps import encode_payable_gaps
 from pgn_retention_rule import minimum_gap
 from self_reservations import SelfReservation, native_ticket_id
 import witness_curve as curve
@@ -58,15 +56,14 @@ class LocalCore:
         raise AssertionError((method, parameters))
 
 
-def specimen(rows, *, generation='ab' * 16, block_hash=BLOCK, paid=False):
+def specimen(rows, *, generation='ab' * 16, block_hash=BLOCK):
     rules = rules_for(GENESIS)
     lease = SelfReservation(GENESIS, OWNER, NUMBER, REQUEST, ISSUED + 3600, generation, DUMMY_SIGNATURE)
     samples = [trace(*centile_bounds(START, END, index), gaps) for index, gaps in enumerate(rows)]
-    scripted = encode_payable_gaps(START, END, rows[0][:1]) if paid else b''
     sign = lambda *_: DUMMY_SIGNATURE
     accepts_signature = lambda actor, signature, _: actor == OWNER and signature == DUMMY_SIGNATURE
     sent = prepare_report(curve, rules, HEIGHT, lease, 0, sha256(bytes.fromhex(generation)).hexdigest(),
-                          samples, sign, parent=PARENT, gaps=scripted)
+                          samples, sign, parent=PARENT)
     claim, batch, scripts = template_reports(curve, rules, HEIGHT, GENESIS, PARENT, (sent,),
                                              accepts_signature, lambda *_: True)
     from autonomous_deposit import Deposit
@@ -169,17 +166,6 @@ class CentileVerification(unittest.TestCase):
         self.assertEqual(len(self.rows[7]), 125)
         self.assertTrue(verify_centile(self.reference, 7, self.rows[7]))
         self.assertFalse(verify_centile(self.reference, 7, self.rows[7][:100]))
-
-    def test_both_deposit_formats_under_their_rules(self):
-        self.assertEqual(len(self.reference.deposit.data), 3200)
-        active = replace(rules_for(GENESIS), payable_gaps_from=ISSUED)
-        with patch('gold_chain_rules.RULE_TABLE', ((GENESIS, active),)):
-            current, rpc = specimen(self.rows, paid=True)
-            reference = read_reference(rpc, current)
-            self.assertIsNotNone(reference)
-            self.assertGreater(len(reference.deposit.data), 3200)
-            self.assertTrue(verify_centile(reference, 0, self.rows[0]))
-        self.assertIsNone(read_reference(rpc, current))
 
     def test_prior_generation_requires_its_own_reference(self):
         previous, older_core = specimen(self.rows, generation='aa' * 16, block_hash='77' * 32)

@@ -10,15 +10,14 @@ from extra_corpus_store import ReportIdentity
 from gold_chain_rules import rules_for
 from horizon_gold_publications import Reader
 from horizon_range_awards import (
-    AWARD_COLOURS, DUE_GOLD, coinbase_outputs, gold_gap, in_report, rosette,
-    rosette_proofs, tagged,
+    BRONZE, RED, SILVER, coinbase_outputs, gold_gap, in_report, rosette, rosette_proofs, tagged,
 )
 
 
 _HASH = re.compile(r"[0-9a-f]{64}")
 _SCRIPT = re.compile(r"(?:[0-9a-f]{2})+")
 _DECIMAL = re.compile(r"0|[1-9][0-9]{0,38}")
-_COLOUR = {colour: name for name, colour in AWARD_COLOURS.items()}
+_COLOUR = {SILVER: "silver", BRONZE: "bronze", RED: "red"}
 
 
 class ScanIncomplete(RuntimeError):
@@ -222,27 +221,13 @@ def _read_awards(rpc, genesis, tip, height, entries, previous):
         parent = _hash(block["previousblockhash"])
         outputs = coinbase_outputs(bytes.fromhex(rpc.call("getrawtransaction", [block["tx"][0], False, block_hash])))
         proof = tagged(outputs, b"PGNPROOF-UNAPPROVED-1")
-        deferred = rpc.call("getpgnduepayments", [block_hash]) if rules.payable_gaps_from else ()
-        _require(isinstance(deferred, (list, tuple)), "Deferred award view is unavailable")
-        for due in deferred:
-            colour, request = due["award"], _hash(due["request_id"])
-            owner, lower, gap = _script(due["owner"]), _decimal(due["lower_prime"]), _decimal(due["gap"])
-            _require(colour == "gold" or colour in AWARD_COLOURS, "Unknown deferred award")
-            target = _one(row for row in by_request[request] if row[0].identity.owner == owner
-                          and row[1]["height"] < at and row[0].start <= lower < row[0].end)
-            _require(target is not None, "Deferred award has no audited report")
-            _append_award(target[1], colour, lower, gap, at, block_hash, "deferred")
-        if proof is not None and not proof.startswith(DUE_GOLD):
+        if proof is not None:
             request, root = _winning(proof)
             winner = next((script.hex() for _, script in outputs if not script.startswith(b"\x6a")), None)
             target = _one(row for row in by_request[request] if row[2]["details_root"] == root
                           and row[0].identity.owner == winner and row[1]["gold"] and row[2]["earliest"] <= at)
             if target is not None:
                 _append_award(target[1], "gold", *gold_gap(proof), at, block_hash, "proof")
-        elif proof is not None:
-            gold = [due for due in deferred if due["award"] == "gold"]
-            _require(len(gold) == 1 and gold_gap(proof) ==
-                     (_decimal(gold[0]["lower_prime"]), _decimal(gold[0]["gap"])), "Deferred Gold differs from block")
         data = tagged(outputs, b"PGN-GOLD-ROSETTE-CLAIMS-1")
         for request, lower, gap, proof in rosette_proofs(data) if data is not None else ():
             eligible = [row for row in by_request[request]

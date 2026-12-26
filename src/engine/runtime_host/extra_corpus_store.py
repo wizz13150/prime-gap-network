@@ -340,13 +340,13 @@ class CorpusStore:
 
     def write_centile(self, report, index, gaps, verify, *, check_tip=None):
         """Return saved, present, conflict, invalid, or unavailable after verification."""
-        return self._write_centile(report, index, gaps, verify, retain_invalid=True)
+        return self._write_centile(report, index, gaps, verify, retain_invalid=True, check_tip=check_tip)
 
     def write_received_centile(self, report, index, gaps, verify):
         """Accept only independently verified network data, without retaining bad payloads."""
         return self._write_centile(report, index, gaps, verify, retain_invalid=False)
 
-    def _write_centile(self, report, index, gaps, verify, *, retain_invalid):
+    def _write_centile(self, report, index, gaps, verify, *, retain_invalid, check_tip=None):
         # The writer already owns an open connection. Check its exact file ID
         # here and recheck the full volume binding at scan and deletion boundaries.
         if _file_id(_plain(self.path)) != self._database_id:

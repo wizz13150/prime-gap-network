@@ -73,7 +73,7 @@ class BackgroundCore:
 
 
 def scan_local(role, enabled, root, genesis, state_file, rpc, local_roots=(), *,
-               create_default=False, unavailable_location=False, publish=None):
+               create_default=False, unavailable_location=False, publish=None, replication=None):
     if role != 'full_node' or not enabled:
         return None
 
@@ -263,7 +263,7 @@ def _background_priority():
 
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=('scan', 'serve', 'confirm-delete', 'delete'))
+    parser.add_argument('action', choices=('scan', 'serve', 'watch', 'confirm-delete', 'delete'))
     parser.add_argument('--root', required=True, type=Path)
     parser.add_argument('--genesis', required=True)
     parser.add_argument('--role', choices=('full_node', 'light_miner'))
@@ -277,7 +277,7 @@ def main(argv):
     parser.add_argument('--confirmation')
     parser.add_argument('--bundle', type=Path)
     args = parser.parse_args(argv)
-    if args.action in ('scan', 'serve'):
+    if args.action in ('scan', 'serve', 'watch'):
         if args.role != 'full_node' or not args.enabled:
             return 0
         if args.port is None or args.cookie is None or args.state is None:

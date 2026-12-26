@@ -2,19 +2,15 @@ import struct
 import sys
 import time
 import unittest
-from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
-from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src/engine" / folder) for folder in ("runtime_host", "gold")]
 
 from extra_corpus_chain import ScanIncomplete, read_inventory
-from gold_chain_rules import COLOUR_RULES
 from horizon_gold_proof import compact, push
-from horizon_range_awards import DUE_GOLD
 
 
 GENESIS = "551f12d3bf09cd5a48522b80be1846b2df42713422ef93602ceaf86aaa7437bd"
@@ -79,11 +75,10 @@ def report(number, *, settled=1, key=None, physical=None, a2=None, owner="51", i
 
 
 class FixtureRpc:
-    def __init__(self, rows=(), height=1, *, outputs=None, due=None):
+    def __init__(self, rows=(), height=1, *, outputs=None):
         self.rows = rows
         self.height = height
         self.outputs = outputs or {}
-        self.due = due or {}
         self.calls = []
         self.mutate = None
 
@@ -109,8 +104,6 @@ class FixtureRpc:
                         merit_target_q16=24 * 65536, time=1_700_000_000 + height * 86_400)
         if method == "getrawtransaction":
             return coinbase(self.outputs.get(height, [(0, b"\x51")])).hex()
-        if method == "getpgnduepayments":
-            return self.due.get(height, [])
         if method == "getblockheader":
             return dict(merit_target_q16=24 * 65536)
         raise AssertionError(method)
@@ -175,24 +168,6 @@ class ExtraCorpusChainTests(unittest.TestCase):
         self.assertEqual(inventory.events[0][1]["golds"][0]["height"], 1)
         self.assertEqual(inventory.events[2][1]["rosettes"][0]["award"], "silver")
         self.assertFalse(inventory.events[1][1]["rosettes"])
-
-    def test_deferred_awards_and_extension(self):
-        row = report(1)
-        request = row[0]["request_id"]
-        lower = 1_000_003
-        due = {2: [dict(award=colour, request_id=request, owner="51", lower_prime=str(lower), gap=str(gap))
-                   for colour, gap in (("gold", 340), ("red", 300))]}
-        proof = DUE_GOLD + bytes.fromhex(request)[::-1] + integer(lower) + integer(340)
-        outputs = {2: [(0, b"\x51"), (0, envelope(b"PGNPROOF-UNAPPROVED-1", proof))]}
-        with patch("extra_corpus_chain.rules_for", return_value=replace(COLOUR_RULES, payable_gaps_from=1)):
-            previous = read_inventory(FixtureRpc([row], 2, outputs=outputs, due=due), GENESIS)
-            rpc = FixtureRpc([row], 3, outputs=outputs, due=due)
-            next_inventory = read_inventory(rpc, GENESIS, previous=previous)
-        event = next_inventory.events[0][1]
-        self.assertEqual([award["award"] for award in event["golds"] + event["rosettes"]], ["gold", "red"])
-        self.assertEqual(event["audit_date"], "2023-11-15")
-        self.assertNotIn(("getblock", [numbered_block(2), 1]), rpc.calls)
-        self.assertTrue(previous.is_current(rpc))
 
     def test_chain_reorganization_after_complete_pages(self):
         class Fork(FixtureRpc):
