@@ -1511,6 +1511,7 @@ def main(argv=None):
         # Core refuses native reservations while the node is in initial download,
         # including at genesis. Report the same readiness to the worker.
         gateway.genesis_work = False
+        gateway.opens_with_neighbours = True
         ticket_assignments.accepted_work_time = gateway.work_mtp
     if config.owned and config.state_root.is_absolute():
         gateway.gold_settlement.lease_handover = FirstGoldLeaseHandover(

@@ -29,6 +29,7 @@ REPORT_PROPOSAL_FIELDS = frozenset({
 })
 SWEEP_HEAD_SECONDS = 0.5  # see LightGateway.sweep_head
 HEAD_WAIT_MS = 500  # see LightGateway.watch_head
+OPENING_SECONDS = 20.0  # see LightGateway._caught_up
 HEAD_MEMORY_SECONDS = 1.0
 GENESIS_CHECK_SECONDS = 60.0
 ENVELOPE = re.compile(r"(?:[0-9a-f]{2}){1,4096}")
@@ -327,6 +328,26 @@ class LightGateway:
             sweep.known = self, now, head
         return dict(head)
 
+    opens_with_neighbours = False  # True on the gateway of a full node of the network
+
+    def _caught_up(self, height):
+        """Whether a node that opens has the blocks its neighbours have. Core cannot tell by itself: it indexes a block
+        with its body only, and leaves its initial download at once when its last block is less than a day old. A
+        ticket drawn before the first neighbour answers can be one the network finished while this computer was off.
+        What a neighbour announces is only its word: Horizon's own rule (chain_observation.h), more of them ahead than
+        level. A node alone, or whose neighbours announce blocks that never come, opens after OPENING_SECONDS without a new
+        block. Asked until the first yes only: later blocks are the network's ordinary delay."""
+        if not self.opens_with_neighbours or self.__dict__.get("_opened"):
+            return True
+        opening, now = self.__dict__.get("_opening"), monotonic()
+        if opening is None or opening[0] != height:
+            opening = self._opening = height, now
+        announced = [peer["pgn_announced_height"] for peer in self._call("getpeerinfo")
+                     if type(peer.get("pgn_announced_height")) is int]
+        ahead = sum(blocks > height + 1 for blocks in announced)
+        self._opened = bool(announced) and 2 * ahead <= len(announced) or now - opening[1] >= OPENING_SECONDS
+        return self._opened
+
     def _read_head(self):
         info = self._call("getblockchaininfo")
         _wire(type(info) is dict, "chain info")
@@ -339,7 +360,8 @@ class LightGateway:
             "head_hash": info["bestblockhash"],
             "head_height": blocks,
             "ready": headers == blocks and (not info["initialblockdownload"] or
-                (self.genesis_work and blocks == 0 and info["bestblockhash"] == self.genesis)),
+                (self.genesis_work and blocks == 0 and info["bestblockhash"] == self.genesis))
+                and self._caught_up(blocks),
         }
 
     def status(self):
