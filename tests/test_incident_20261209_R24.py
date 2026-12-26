@@ -22,8 +22,8 @@ class PublicNames(unittest.TestCase):
         self.assertTrue(reader['visible'])
         chat, ranks = reader['chat'], reader['ranking']
         self.assertEqual(set(chat), {'0014' + c*40 for c in '123'})
-        self.assertTrue(chat['0014' + '1'*40].startswith('IrisTest · '))
-        self.assertTrue(chat['0014' + '2'*40].startswith('CedarTest · '))
+        self.assertEqual(chat['0014' + '1'*40], 'IrisTest')  # a chat line shows the name alone; its key stays on the item
+        self.assertEqual(chat['0014' + '2'*40], 'CedarTest')
         self.assertEqual(chat['0014' + '3'*40], 'Miner 3333…3333')
         self.assertEqual(set(ranks), {'1'*64, '3'*64})
         self.assertTrue(ranks['1'*64]['text'].startswith('IrisTest · '))

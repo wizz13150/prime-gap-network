@@ -19,6 +19,8 @@
 #include <optional>
 #include <functional>
 #include <iostream>
+// Recovery on a card has its own tests: here it holds none.
+namespace pgn::app{struct CorpusMiningPriority{template<class Canvas> CorpusMiningPriority(Canvas*,const QString&,bool){}bool released()const{return true;}};}
 
 class QWidget : public QObject{};
 namespace pgn::app {
@@ -44,6 +46,7 @@ void resolveDeviceControl(QObject *canvas,QString,QString,bool ok,QString reason
  canvas->setProperty("ok",ok);
  canvas->setProperty("reason",reason);
 }
+bool obeyingRemoteOrder(QObject*){return false;} // every click here is made on this computer
 void presentMiningStartup(QObject *canvas,int,QString kind,QString){
  canvas->setProperty("startup",kind);
 }

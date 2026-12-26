@@ -4,6 +4,7 @@
 #include "ui/render/horizon_notification_dot.h"
 #include "ui/render/primary_tab_light.h"
 #include "ui/render/mining_status_button.h"
+#include "ui/render/horizon_tab_icons.h"
 #include <QApplication>
 #include <QDir>
 #include <QHBoxLayout>
@@ -51,7 +52,7 @@ QJsonArray tabs(){
         socialButton->setText(text);
         const auto width=socialButton->fontMetrics().horizontalAdvance(text.section('\n',1));
         rows.append(QJsonObject{{"label",text},{"scale",socialButton->devicePixelRatioF()},
-                    {"visibleE",full!=shortened},{"edge",19+width},{"dot",rect(socialNotification)},
+                    {"visibleE",full!=shortened},{"edge",19+17+4+width},{"dot",rect(socialNotification)},
                     {"before",before},{"mining",rect(pgn)},{"wallet",rect(walletButton)},{"social",rect(socialButton)},
                     {"need",pgn->neededWidth()},{"states",pgn->property("miningCardStates").toList().size()}});
         socialButton->setChecked(false);

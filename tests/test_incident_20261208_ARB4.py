@@ -4,8 +4,7 @@ import subprocess
 import tempfile
 import unittest
 
-from incident_mode_view import wallet_linker_inputs
-from incident_native import TESTS, build
+from incident_native import CORE, ROOT, TESTS, build
 
 HEADERS = r'''
 #include <QtWidgets/QtWidgets>
@@ -119,9 +118,6 @@ def probe_source():
 
 class HistoryDuringReading(unittest.TestCase):
     def test_interrupted_then_replaced(self):
-        fixture = (TESTS / "light_wallet_reading_test.cpp").read_text(encoding="utf-8")
-        provider, marker, _ = fixture.partition("int main(")
-        self.assertTrue(marker)
         wallet_pages = [ROOT / "src/ui" / name for name in (
             "wallet_account_panel.cpp", "wallet_contacts.cpp", "wallet_payees.cpp",
             "wallet_send_page.cpp", "wallet_speed_up.cpp", "wallet_flow.cpp", "wallet_earnings.cpp",
@@ -133,7 +129,7 @@ class HistoryDuringReading(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)
             source = directory / "ARB4.cpp"
-            source.write_text(provider + HEADERS + PROBE, encoding="utf-8")
+            source.write_text(probe_source(), encoding="utf-8")
             exe, env = build(source, directory, includes=[CORE / "univalue/include", lib],
                              extra=[*wallet_pages, *wallet_state, *money, "-lsqlite3"])
             result = subprocess.run([exe], cwd=directory, env=env, capture_output=True,

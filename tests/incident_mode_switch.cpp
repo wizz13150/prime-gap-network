@@ -1,9 +1,11 @@
 // AZM2/AZM3. Two synthetic identities, two GPU intents and a real role selector.
 // The restart request and the mining command both terminate in inert counters.
 #include "app/horizon_user_paths.h"
+#include "app/horizon_corpus.h"
 #include "app/horizon_local_worker_profile.h"
 #include "social/social_configured_mining_identity.h"
 #include "ui/horizon_role_selector.h"
+#include "ui/horizon_tray.h"
 #include "ui/mining_worker_close_attempt.h"
 #include "ui/mining_update_abort_resume.h"
 #include "ui/public_profile_button.h"

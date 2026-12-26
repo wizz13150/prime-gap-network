@@ -30,7 +30,7 @@ def _source():
             .replace('/* HEAD */', _section(light, 'void refreshHead()', 'void refreshAuditBacklog()'))
             .replace('/* METRICS */', _section(light, 'void refreshMetrics()', 'struct Endpoint {'))
             .replace('/* STATUS */', _section(light, 'struct HeadStatus {', 'QNetworkAccessManager m_network;'))
-            .replace('/* SUBSCRIBE */', _section(app, 'lightStatus->onHead=[miningResults,installedGenesis]',
+            .replace('/* SUBSCRIBE */', _section(app, 'lightStatus->onHead=[miningResults,installedGenesis,homeFeed',
                                                '\n  }\n  // In a short window'))
             .replace('/* ADDRESS */', _section(app, 'else if(!lightWorker->running()&&!firstRunWallet())',
                                              '\n      }else{')))

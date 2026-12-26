@@ -23,6 +23,7 @@ PROBE = r"""
 #include <QVBoxLayout>
 #include <iostream>
 #include <memory>
+#include <optional>
 
 namespace pgn::ui {
 @delegate@
@@ -36,6 +37,7 @@ struct Fixture : public QWidget {
     QString countedScope_;
     QString end_;
     quint32 minimum_ = 0;
+    std::optional<double> target_, networkTarget_;
     @fit@
     @present@
     Fixture() {
@@ -49,14 +51,14 @@ struct Fixture : public QWidget {
     }
 };
 
-// Count the pixels painted on the centre line of a transparent, text-free cell.
+// Count the pixels painted on the centre line of a transparent, text-free cell: the bar is behind the label, the count in its own column.
 int widthFor(double share)
 {
     QTableWidget table;
     CounterMotion counts(table.viewport());
-    QStandardItemModel model(1, 1);
+    QStandardItemModel model(1, 2);
     auto index = model.index(0, 0);
-    model.setData(index, share, StatisticBarRole);
+    model.setData(model.index(0, 1), share, StatisticBarRole);
     QImage image(500, 24, QImage::Format_ARGB32_Premultiplied);
     image.fill(Qt::transparent);
     QStyleOptionViewItem option;
@@ -89,7 +91,9 @@ int main(int argc, char **argv)
     auto correct = [](QTableWidget *table, int row, qint64 count, qint64 maximum) {
         auto *cell = table->item(row, 1);
         const auto share = cell->data(StatisticBarRole);
-        const auto expected = maximum ? std::log1p(double(count)) / std::log1p(double(maximum)) : 0.;
+        // The scale steps when the largest count doubles, not at every count.
+        const auto scale = maximum ? std::exp2(std::ceil(std::log2(double(maximum) + 1))) - 1 : 0.;
+        const auto expected = maximum ? std::log1p(double(count)) / std::log1p(scale) : 0.;
         return share.isValid() && cell->text() == QString::number(count)
             && cell->data(StatisticCountRole).toLongLong() == count
             && std::abs(share.toDouble() - expected) < 1e-12

@@ -23,7 +23,7 @@ def observe(view=None):
         folder = Path(tmp).resolve()
         src = folder / 'a29.cpp'
         src.write_text(source, encoding='utf-8')
-        if shutil.disk_usage(folder).free <= 10 * 1024**3:
+        if shutil.disk_usage(folder).free <= 1024**3:
             raise RuntimeError("Insufficient free space for the Qt probe")
         exe, env = native.build(src, folder, extra=(native.ROOT / 'src/wallet/core_profile.cpp',))
         env.update(HOME=str(folder), USERPROFILE=str(folder), APPDATA=str(folder),
@@ -62,6 +62,7 @@ class A29(unittest.TestCase):
 
 
 CPP = r"""
+#include "app/horizon_first_run.h"
 #include "app/horizon_gold_host_config.h"
 #include "app/horizon_user_paths.h"
 #include "wallet/setup_deployment.h"
@@ -86,6 +87,7 @@ static QByteArray saved(const Folder& config) {
     return f.readAll();
 }
 static QStringList argsOf(const CoreProfile& profile_,const QString& root_) {
+    const bool corpusSupported_=false;bool corpusMayBeEnabled_=false; // no Extra corpus in this case
     /* ARGS */
     return args;
 }

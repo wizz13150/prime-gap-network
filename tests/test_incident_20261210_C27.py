@@ -9,9 +9,11 @@ from incident_native import ROOT, build
 
 PROBE = r"""
 #include "ui/network_series_chart.h"
+#include "wallet/network_metrics_snapshot.h"
 #include <QMouseEvent>
 #include <QApplication>
 #include <QPixmap>
+#include <QTimeZone>
 #include <iostream>
 
 using namespace pgn::ui;

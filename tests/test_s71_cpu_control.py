@@ -24,10 +24,9 @@ class CpuControl(unittest.TestCase):
         # Same QObject property probe as incident_gpu_compatibility, no QWidget or event loop.
         controls = controls[controls.index("namespace pgn::ui"):].replace("QWidget*", "QObject*")
         setup = part(app, 'canvas->setProperty("pgn_source_only_control",true);', 'const auto resumeWindow=').split('if(lightWorker->configured())', 1)[0]
-        decision = part(canvas, 'const bool managedDevice = pgn::ui::miningSourceManaged(',
-                        'const bool controlConnected =') + 'const bool controlConnected ='
-        decision += part(canvas, ' static_cast<bool>(m_deviceControlHandler) && managedDevice;', '\n')
-        self.assertEqual(canvas.count(decision), 2)
+        # A card of this computer: the two lanes of the canvas ask the same question.
+        decision = part(canvas, 'return m_deviceControlHandler && pgn::ui::miningSourceManaged(', '\n')
+        self.assertEqual(canvas.count('const bool controlConnected = commandable(stableDeviceId,lane.raw);'), 2)
         code = """
 #include <QObject>
 #include <QStringList>
@@ -35,11 +34,10 @@ class CpuControl(unittest.TestCase):
 #include <cstdio>
 """ + controls + """
 static bool active(QObject* canvas, const QString& stableDeviceId, bool connectedCpu){
-    struct { QJsonObject raw; } lane;
-    lane.raw.insert("pgn_cpu_control", connectedCpu);
+    const auto& id=stableDeviceId;
+    const QJsonObject raw{{"pgn_cpu_control", connectedCpu}};
     const bool m_deviceControlHandler=true;
     """ + decision.replace("(this,", "(canvas,") + """
-    return controlConnected;
 }
 int main(){
     QObject gold, legacy;

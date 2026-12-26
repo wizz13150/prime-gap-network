@@ -21,7 +21,7 @@ class C10(Update):
         self.original = tree(f.base)
         self.pointer = (self.store.root / 'current.json').read_bytes()
         self.user = tree(f.user)
-        self.extra = (f.base / install.PRIMARY['gpu']).with_name('timeout status 503.txt')
+        self.extra = (f.base / install.primary_programs('windows-x86_64')['gpu']).with_name('timeout status 503.txt')
         self.extra.write_bytes(b'private local notes')
         self.addCleanup(self.extra.unlink, missing_ok=True)
         self.blocked = tree(f.base)

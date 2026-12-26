@@ -106,12 +106,12 @@ def retry_without_side_data(genesis, read):
     # Exercise the actual nested template submission code without starting a gateway.
     unit = ast.parse(read(GOLD/'planned_gold_settlement.py'))
     cls = next(c for c in unit.body if isinstance(c,ast.ClassDef) and c.name=='PlannedGoldSettlement')
-    submit = next(f for f in cls.body if isinstance(f,ast.FunctionDef) and f.name=='submit')
+    submit = next(f for f in cls.body if isinstance(f,ast.FunctionDef) and f.name=='_submit')
     template = next(f for f in submit.body if isinstance(f,ast.FunctionDef) and f.name=='_gold_template')
     if not any(isinstance(c,ast.Call) and getattr(c.func,'id','')=='_gold_template' for c in ast.walk(submit)):
         return False
     helpers = [f for f in unit.body if isinstance(f,ast.FunctionDef) and f.name=='gold_template_attempts']
-    ns = dict(CoreObservationError=CoreObservationError,json=json)
+    ns = dict(CoreObservationError=CoreObservationError,json=json,Path=Path)
     exec(compile(ast.Module(helpers+[template], type_ignores=[]),'planned_gold_settlement.py','exec'),ns)
     parent = '3'*64
     params = ['proof',None,None,None,'claim','root','receipts','a','b','rosettes','witness',None,7]

@@ -58,6 +58,7 @@ struct View : QObject {
  Toggle animation;
  Impl context;
  Impl* impl_=&context;
+ std::function<void(const QJsonObject&)> onConfirmedActivity;
  int renders=0;
  bool visible=false;
  bool isVisible()const{return visible;}

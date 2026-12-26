@@ -46,7 +46,7 @@ def run(main=None, headers=None):
             path = folder / filename
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(content, encoding='utf-8')
-        if shutil.disk_usage(folder).free <= 10 * 1024**3:
+        if shutil.disk_usage(folder).free <= 1024**3:
             raise RuntimeError("Insufficient free space for the Qt probe")
         exe, env = native.build(src, folder, includes=(folder,))
         env.update(HOME=str(folder), USERPROFILE=str(folder), APPDATA=str(folder),
@@ -67,6 +67,7 @@ def readings():
 CPP = r"""
 #include "ui/first_run_overlay.h"
 #include "ui/public_profile_button.h"
+#include "ui/horizon_tray.h"
 #include "app/horizon_user_paths.h"
 #include "app/horizon_light_public_name.h"
 #include "app/horizon_local_worker_profile.h"
@@ -223,7 +224,8 @@ static bool projection(const Gateway& g, const social::NameLinkPacket& packet, c
         }
         need(method=="getsocialdisplaylinks","display-only call");
         const bool ranking=args.size()==2;
-        need(args.first().toArray()==QJsonArray{ranking?packet.operatorId:packet.socialScript},"stable subject");
+        // The chat also asks for the reader's own name.
+        need(args.first().toArray()==(ranking?QJsonArray{packet.operatorId}:QJsonArray{subject,packet.socialScript}),"stable subject");
         if(ranking)need(args.last()==anchor,"exact tip");
         QJsonObject row{{"operator_id",packet.operatorId},{"display_name",g.display}};
         if(!ranking){

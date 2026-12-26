@@ -78,6 +78,10 @@ int main(int argc,char** argv){
                 {"phase",phase->text()},{"calls",requests},{"workload",page->property("pgn_benchmark_cpu_workload").toString()},
                 {"rows",history->rowCount()},{"record",QJsonArray::fromStringList(row)}};
         };
+        // Benchmark opens on its overview; the CPU score is one tab away.
+        if(internal->tabText(internal->currentIndex())!="Overview")return 7;
+        for(int n=0;n<internal->count();++n)if(internal->tabText(n)=="CPU score")internal->setCurrentIndex(n);
+        app.processEvents();
         result.insert(pass?"reopened":"fresh",capture());
         if(pass)break;
         button->click();

@@ -6,10 +6,12 @@
 #include "ui/mining_startup_status.h"
 #include "ui/horizon_light_mining_view.h"
 #include "ui/network_power.h"
+#include "wallet/network_metrics_snapshot.h"
 #include <QApplication>
 #include <QNetworkReply>
 #include <QBuffer>
 #include <iostream>
+#include <optional>
 #include <stdexcept>
 
 using namespace pgn;
@@ -149,6 +151,12 @@ QJsonObject connection() {
     InMemoryFeed feed;
     auto* lightStatus=&feed;
     const auto installedGenesis=genesis;
+    // Home listens to the same head and metrics; it has its own test (home-feed).
+    struct Home {
+        void head(const QString&,qint64,const QDateTime&,std::optional<qint64>,const QString&) {}
+        void metrics(const QJsonObject&) {}
+    } home;
+    auto* homeFeed=&home;
     /* SUBSCRIBE */
     observeMiningNetworkTip(miningResults,genesis,hashA,42);
     presentMiningNetworkPower(miningResults,2e12);

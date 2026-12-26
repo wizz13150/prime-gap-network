@@ -81,7 +81,7 @@ def aux_source():
                          'const auto field=[guard]', 'auto consume=[guard,id,generation]'),
         'range': region(workview, 'const auto first=lease.value("start").toString(),last=',
                         '{const auto issued=guard->issuedFor(', 'const auto field=[guard]'),
-        'update': region(service, 'bool componentUpdateNeedsRecovery(', 'std::optional<QString> componentUpdatePreviousVersion('),
+        'update': region(service, 'bool componentUpdateNeedsRecovery(', 'std::optional<qint64> componentUpdateInstalledSequence('),
         'dialog': region(dialog, 'const auto genesis=context_.genesisHash.isEmpty()', 'previousVersion_=recoveryNeeded_', 'void ComponentVersionsDialog::updateRecovery()'),
         'notice': region('app/main.cpp', 'const auto print=pgn::update::componentUpdateRollbackFingerprint(', '\n });'),
         'live': region(canvas, 'static constexpr qint64 kLiveValueMaxAgeMs', 'void setTargetCurve('),
