@@ -39,7 +39,8 @@ MAX_RESERVATIONS = 256
 MAX_PER_PEER = 10
 SIZE = Struct('!I')
 COMPRESSED = 1 << 31
-ALPN = 'pgn-dev/2'
+# Both ends speak the newest one they share: version 3 adds the state of the extra corpus, Beta 150 speaks version 2.
+ALPN = {'pgn-dev/3': 3, 'pgn-dev/2': 2}
 JSON_MARKS = re.compile(rb'\\.|["{}\[\],:]')
 
 
@@ -343,12 +344,13 @@ class PinnedTLS:
         context.options |= ssl.OP_NO_TICKET
         if server:
             context.num_tickets = 0
-        context.set_alpn_protocols([ALPN])
+        context.set_alpn_protocols(list(ALPN))
         context.load_verify_locations(cadata=peer_pem.decode('ascii'))
         context.load_cert_chain(credential.path, password=credential.password)
         self.incoming, self.outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
         self.session = context.wrap_bio(self.incoming, self.outgoing, server_side=server)
         self.authenticated = False
+        self.version = None
         self.buffer = bytearray()
         self.length = None
         self.compressed = False
@@ -361,8 +363,9 @@ class PinnedTLS:
         except ssl.SSLWantReadError:
             return False
         cert = self.session.getpeercert(binary_form=True)
+        self.version = ALPN.get(self.session.selected_alpn_protocol())
         if (not cert or sha256(cert).hexdigest() != self.expected_peer or self.session.session_reused
-                or self.session.version() != 'TLSv1.3' or self.session.selected_alpn_protocol() != ALPN):
+                or self.session.version() != 'TLSv1.3' or self.version is None):
             raise ssl.SSLError('Unexpected device TLS peer')
         self.authenticated = True
         return True

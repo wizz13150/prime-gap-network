@@ -163,6 +163,70 @@ class RemoteDevices(unittest.TestCase):
         world.run(seconds)
         return [each for each in world.wizz.events if each['event'] == 'order']
 
+    # ---- The extra corpus of the other computer ----------------------------------------------------------------------
+    @staticmethod
+    def corpus_seen(node):
+        return {row['name']: row['corpus'] for row in last(node, 'state')['computers']}
+
+    def test_a_linked_computer_says_whether_it_keeps_the_extra_corpus(self):
+        world = self.world()
+        self.pair(world)
+        self.look(world)
+        self.assertIsNone(self.corpus_seen(world.alex)['WIZZ'])  # Horizon has not said it yet: unknown, never "off"
+        kept = dict(state='on', lists=1200, audited=1500)
+        world.wizz.service.command(dict(op='corpus', corpus=kept))
+        world.run(2)
+        self.assertEqual(self.corpus_seen(world.alex), dict(ALEX=None, WIZZ=kept))
+        self.assertIsNone(self.corpus_seen(world.wizz)['ALEX'])
+        sent = []
+        write = world.wizz.service._write
+        world.wizz.service._write = lambda exchange, value: (sent.append(value), write(exchange, value))
+        for lists in range(1201, 1221):  # one more list a second
+            world.wizz.service.command(dict(op='corpus', corpus=dict(kept, lists=lists)))
+            world.run(1)
+        said = [each for each in sent if type(each) is dict and each['kind'] == 'corpus']
+        self.assertLessEqual(len(said), 5)
+        world.run(5)
+        self.assertEqual(self.corpus_seen(world.alex)['WIZZ']['lists'], 1220)
+        world.wizz.service.command(dict(op='remove', device=world.alex.service.me))
+        world.run(4)
+        self.assertNotIn('WIZZ', self.corpus_seen(world.alex))
+        self.assertEqual(world.alex.service.corpora, {})
+
+    def test_a_computer_still_in_beta_150_keeps_its_link_and_says_nothing_of_the_corpus(self):
+        for behind in ('ALEX', 'WIZZ'):
+            world = self.world()
+            older = world.nodes[behind].service.credential
+
+            def spoken(credential, pem, *, server):
+                with patch.dict('remote_device_wire.ALPN', {'pgn-dev/2': 2} if credential is older else {}, clear=credential is older):
+                    return PinnedTLS(credential, pem, server=server)
+
+            with patch.object(service, 'PinnedTLS', spoken):
+                self.pair(world)
+                world.wizz.service.command(dict(op='corpus', corpus=dict(state='on', lists=1, audited=2)))
+                self.assertEqual(self.look(world, 40)[A_CARD]['view'], dict(speed=42))
+                self.assertEqual({tls.version for tls in streams(world.alex, world.wizz.service.me).values()}, {2})
+                self.assertIsNone(self.corpus_seen(world.alex)['WIZZ'])
+                self.assertEqual(len(self.ask(world, 'start')), 1)
+
+    def test_an_extra_corpus_that_says_more_than_its_state_closes_the_exchange(self):
+        good = dict(state='on', lists=1, audited=None)
+        self.assertEqual(service.corpus_row(good), good)
+        for bad in (None, [], dict(good, folder='D:/corpus'), dict(good, state='gone'), dict(good, lists=-1), dict(good, lists=True),
+                    dict(good, audited=2**60), dict(good, lists='5')):
+            with self.assertRaises(ValueError, msg=str(bad)):
+                service.corpus_row(bad)
+        world = self.world()
+        self.pair(world)
+        self.look(world)
+        before = set(streams(world.alex, world.wizz.service.me))
+        exchange = next(each for each in world.wizz.service.exchanges.values() if each.device == world.alex.service.me)
+        exchange.tls.write(dict(kind='corpus', corpus=dict(good, folder='D:/corpus')))
+        world.run(0.5)
+        self.assertTrue(before - set(streams(world.alex, world.wizz.service.me)))
+        self.assertIsNone(self.corpus_seen(world.alex)['WIZZ'])
+
     # ---- Meeting -----------------------------------------------------------------------------------------------------
     def test_a_code_and_a_compared_number_link_two_computers_through_a_stranger(self):
         world = self.world()

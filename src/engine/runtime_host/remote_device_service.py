@@ -34,6 +34,8 @@ MAX_OFFERS = 4          # by one neighbour at a time: it never takes the place o
 REGISTER_INTERVAL, MEETING_REGISTER = 20, 2
 IDLE_INTERVAL, MEETING_INTERVAL = 20, 1
 UPDATE_SECONDS, PULSE_SECONDS, SILENCE_SECONDS = 1, 5, 11
+CORPUS_SECONDS = 5      # its counts move with each list: often enough to follow, never a stream
+CORPUS_STATES = ('on', 'starting', 'no_folder', 'off')
 HANDSHAKE_SECONDS, ROTATE_SECONDS, ROUTE_WAIT = 8, 12, 0.3
 MAX_PENDING, MESSAGE_BURST, MESSAGE_RATE = 16, 32, 4
 SAMPLE_BURST = 12       # a network that stalled for a few seconds delivers them all at once
@@ -114,6 +116,8 @@ class Exchange:
     quiet: bool = False
     sent_cards: dict | None = None
     seen_cards: dict | None = None
+    sent_corpus: dict | None = None
+    next_corpus: float = 0
     sent_base: int = 0
     seen_base: int = 0
     seq: int = 0
@@ -148,6 +152,15 @@ def card_row(row):
             or not (row['view'] is None or type(row['view']) is dict)):
         raise ValueError('Invalid card')
     return dict(row, name=plain_name(row['name']))
+
+
+def corpus_row(row):
+    """The extra corpus of a computer: whether it is kept there and two counts. No folder, no list, no name."""
+    if (not exact_fields(row, 'state lists audited') or row['state'] not in CORPUS_STATES
+            or any(row[key] is not None and (type(row[key]) is not int or not 0 <= row[key] <= LATEST_DATE)
+                   for key in ('lists', 'audited'))):
+        raise ValueError('Invalid extra corpus')
+    return dict(row)
 
 
 def difference(before, after, descend):
@@ -222,6 +235,8 @@ class DeviceService:
         self.cards_at = 0              # when it said so: a Horizon that no longer answers must not look alive elsewhere
         self.cards_frame = 0
         self.revisions = {}
+        self.corpus = None             # what Horizon says of the extra corpus here
+        self.corpora = {}              # and what the other computers said of theirs
         self.watching = False
         self.forbidden = False         # the refusal said by Horizon, beside its file: it holds even on a disk that is full
         self.next_open, self.failures, self.home_relay = {}, {}, {}
@@ -248,6 +263,8 @@ class DeviceService:
             self.subject = line['subject'] if hex_token(line.get('subject'), 22) else ''
         elif op == 'cards':
             self._cards(line['cards'])
+        elif op == 'corpus':
+            self.corpus = corpus_row(line.get('corpus'))
         elif op == 'watch':
             was_watching = self.watching
             self.watching = line.get('on') is True
@@ -349,7 +366,7 @@ class DeviceService:
         for link, exchange in tuple(self.exchanges.items()):
             if exchange.device == device and exchange is not answering:
                 self._close(link)
-        for known in (self.remote, self.presented, self.heard_at, self.outgoing, self.next_open, self.failures, self.home_relay,
+        for known in (self.remote, self.corpora, self.presented, self.heard_at, self.outgoing, self.next_open, self.failures, self.home_relay,
                       self.offers, self.confirm_until):
             known.pop(device, None)
         self.register_due = self.scan_due = 0
@@ -890,6 +907,7 @@ class DeviceService:
         if now >= exchange.checked:
             exchange.checked = now + 0.25
             self._publish(exchange, now)
+            self._publish_corpus(exchange, now)
         if exchange.ready_at is None:
             return
         if selected and not exchange.healthy and now - exchange.ready_at >= 2 * PULSE_SECONDS:
@@ -949,6 +967,8 @@ class DeviceService:
             exchange.quiet = True
         elif kind == 'order' and exchange.seen_cards is not None:
             self._receive_orders(exchange, value, now)
+        elif kind == 'corpus' and exchange.tls.version >= 3 and exact_fields(value, 'kind corpus'):
+            self.corpora[exchange.device] = corpus_row(value['corpus'])
         elif kind == 'receipt':
             self._receipt(exchange, value)
         else:
@@ -1009,6 +1029,12 @@ class DeviceService:
         exchange.sent_cards, exchange.updated = cards, now
         exchange.sample_age = age
         self._lease(exchange, now)
+
+    def _publish_corpus(self, exchange, now):
+        if (exchange.tls.version >= 3 and self._peer_watching(exchange) and self.corpus is not None
+                and self.corpus != exchange.sent_corpus and now >= exchange.next_corpus and not self._buffered(exchange)):
+            self._write(exchange, dict(kind='corpus', corpus=self.corpus))
+            exchange.sent_corpus, exchange.next_corpus = self.corpus, now + CORPUS_SECONDS
 
     def _write_state(self, exchange, value):
         self.state_seq += 1
@@ -1269,7 +1295,7 @@ class DeviceService:
     def report(self):
         now = self.elapsed()
         mine = [dict(id=card, name=row['name']) for card, row in self.cards.items()]
-        computers = [dict(id=self.me, name=self.name, here=True, subject=self.subject, online=True, seen=0,
+        computers = [dict(id=self.me, name=self.name, here=True, subject=self.subject, online=True, seen=0, corpus=self.corpus,
                           cards=[row['name'] for row in mine], allowed=[], asked=None)]
         for each in self.store.links().values():
             if not each.confirmed:
@@ -1279,7 +1305,7 @@ class DeviceService:
             seen = max(each.seen, self.wall() - elapsed) if each.device in self.heard_at else each.seen
             computers.append(dict(id=each.device, name=each.name, here=False, subject=each.subject, seen=int(seen),
                                   asked=self.store.last_order(each.device),
-                                  online=elapsed < ONLINE_SECONDS,
+                                  online=elapsed < ONLINE_SECONDS, corpus=self.corpora.get(each.device),
                                   cards=[row['name'] for row in shown.values()],
                                   allowed=[dict(row, see=row['id'] in rights, command=rights.get(row['id'], False)) for row in mine]))
         meeting = self.meeting
