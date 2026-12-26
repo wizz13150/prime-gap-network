@@ -125,23 +125,23 @@ public:
         auto* box = new QVBoxLayout(this);
         box->setContentsMargins(0, 8, 0, 0);
         box->setSpacing(8);
-        auto* title = new QLabel("MEASURE THIS PROCESSOR · PGN MARK W1");
-        title->setStyleSheet("font:700 15px 'Segoe UI';color:#e9fffb");
+        auto* title = new QLabel("YOUR PROCESSOR");
+        title->setStyleSheet("font:700 12px 'Segoe UI';color:#9fd8cf");
         box->addWidget(title);
         auto* intro = new QLabel(
-            "The benchmark mines 5 fixed test slices, the same for every computer. Each slice holds a real prime gap "
-            "found by the network, so every answer is checked: one wrong answer, no result. It uses the same CPU engine "
-            "and the same settings as CPU mining, takes about half a minute on a recent laptop, and nothing is sent "
-            "to the network.");
+            "Five short searches, the same on every computer, in about half a minute. Each one holds a prime gap found by "
+            "the network, so every answer is checked: one wrong answer, no result.");
         intro->setWordWrap(true);
         box->addWidget(intro);
 
         auto* actions = new QHBoxLayout;
         run_ = new QPushButton("Measure the processor");
         run_->setObjectName("pgn-benchmark-cpu-run");
+        run_->setProperty("pgn_primary", true);
         stop_ = new QPushButton("Stop");
         stop_->setObjectName("pgn-benchmark-cpu-stop");
         stop_->setEnabled(false);
+        stop_->hide();
         actions->addWidget(run_);
         actions->addWidget(stop_);
         actions->addStretch();
@@ -164,7 +164,7 @@ public:
 
         rate_ = new QLabel;
         rate_->setObjectName("pgn-benchmark-cpu-rate");
-        rate_->setStyleSheet("font:700 22px 'Segoe UI';color:#e9fffb");
+        rate_->setStyleSheet("font:700 28px 'Segoe UI';color:#69efc5");
         rate_->setWordWrap(true);
         box->addWidget(rate_);
         steadiness_ = new QLabel;
@@ -178,7 +178,6 @@ public:
 
         passes_ = table(this, {"Pass", "Seconds", "Rate", "Answer"}, "pgn-benchmark-cpu-passes");
         box->addWidget(passes_, 1);
-        new EmptyHint(passes_, "Press Measure the processor: each pass and its checked answer appear here, one after the other.");
         auto* historyTitle = new QLabel("EARLIER RESULTS ON THIS COMPUTER");
         historyTitle->setStyleSheet("font:700 12px 'Segoe UI';color:#9fd8cf");
         box->addWidget(historyTitle);
@@ -216,7 +215,11 @@ private:
     {
         const bool running = runner_ && runner_->running();
         run_->setEnabled(workload_ && !running && !busy());
+        // Only what has something to say takes room.
+        for (auto* words : {rate_, steadiness_, meaning_}) words->setVisible(!words->text().isEmpty());
+        passes_->setVisible(passes_->rowCount() > 0);
         stop_->setEnabled(running);
+        stop_->setVisible(running);
         setProperty("pgn_benchmark_cpu_busy", busy());
         // After a yield, its sentence (why, and that nothing was saved) stays until the next run.
         if (!running && !yielding_ && workload_ && busy() && property("pgn_benchmark_cpu_outcome").toString() != "yielded")
@@ -255,6 +258,7 @@ private:
     {
         addRow(passes_, {p.index == 0 ? QStringLiteral("Warm-up (not counted)") : QStringLiteral("Pass %1").arg(p.index),
                          QString::number(p.seconds, 'f', 2), positionsPerSecondText(p.rate), "Right"});
+        passes_->show();
         progress_->setMaximum(std::max(progress_->maximum(), p.index + 1));
         progress_->setValue(p.index + 1);
         steps_->add(p.rate, positionsPerSecondText(p.rate));

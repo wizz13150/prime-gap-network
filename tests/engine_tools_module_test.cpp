@@ -118,7 +118,7 @@ int main(int argc,char** argv){
  REQUIRE(file.open(QIODevice::WriteOnly|QIODevice::Truncate));file.write(QJsonDocument(QJsonObject{{"schema","pgn-source-profile-v1"},{"profile",QJsonObject{{"number_bits",QJsonValue()},{"version",false},{"start","0"}}}}).toJson());file.close();
  REQUIRE(pgn::ui::importEngineProfile(config.get(),path));REQUIRE(!pgn::ui::importEngineProfile(bench.get(),path));
  const auto tables=config->findChildren<QTableWidget*>();QTableWidget* imported=nullptr;for(auto* t:tables)if(t!=module&&t->horizontalHeaderItem(1)->text()=="Imported local profile")imported=t;
- REQUIRE(imported);REQUIRE(cell(imported,"number_bits")=="Unavailable");REQUIRE(cell(imported,"version")=="false");REQUIRE(cell(imported,"start")=="0\n0\n0e0\n0");
+ REQUIRE(imported);REQUIRE(cell(imported,"Size of the numbers (bits)")=="Unavailable");REQUIRE(cell(imported,"Version")=="false");REQUIRE(cell(imported,"Range start")=="0\n0\n0e0\n0");
  REQUIRE(config->property("pgn_engine_imported_profile").toJsonObject().value("start")=="0");
  auto* measure=bench->findChild<QPushButton*>("pgn-benchmark-measure");
  v.observedUtc=QDateTime::currentDateTimeUtc().addSecs(1);pgn::ui::presentEngineTools(bench.get(),v);REQUIRE(!measure->isEnabled());
@@ -137,7 +137,7 @@ int main(int argc,char** argv){
  QFile incomplete(temp.path()+"/data/runtime/benchmarks/incomplete.json");REQUIRE(incomplete.open(QIODevice::WriteOnly));incomplete.write(QJsonDocument(QJsonObject{{"schema","pgn-source-window-benchmark-v1"}}).toJson());incomplete.close();
  bench->findChild<QPushButton*>("pgn-benchmark-refresh")->click();auto* history=bench->findChild<QTableWidget*>("pgn-benchmark-history");bool missing=false;
  for(int r=0;r<history->rowCount();++r)if(history->item(r,0)->text()=="Unavailable"){
-  missing=true;for(const auto& name:QStringList{"Searched positions","Positions/s","Tests/s","Retained gaps","Source seconds"}){
+  missing=true;for(const auto& name:QStringList{"Positions searched","Speed","Primality tests","Gaps kept","Length"}){
    int column=-1;for(int c=0;c<history->columnCount();++c)if(history->horizontalHeaderItem(c)->text()==name)column=c;
    REQUIRE(column>=0);REQUIRE(history->item(r,column)->text()=="Unavailable");
   }

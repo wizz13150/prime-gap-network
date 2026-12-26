@@ -34,6 +34,57 @@ inline QString positionsPerSecondText(double rate)
     return QString::number(rate, 'g', 3) + " positions per second";
 }
 
+// "2.625T pos/s", as tab 01 writes the speed of a card.
+inline QString benchmarkSpeedText(double rate, bool unit = true)
+{
+    if (!(rate >= 0) || !std::isfinite(rate)) return QStringLiteral("unknown");
+    static const struct { double scale; const char* letter; } units[] = {{1e12, "T"}, {1e9, "G"}, {1e6, "M"}, {1e3, "k"}, {1, ""}};
+    for (const auto& u : units)
+        if (rate >= u.scale || u.scale == 1)
+            return QString::number(rate / u.scale, 'f', u.scale == 1 ? 0 : 3) + u.letter + (unit ? " pos/s" : "");
+    return {};
+}
+
+// The saved measurements, card by card, the oldest first in each.
+struct BenchmarkRun { QDateTime at; double rate{}; QString engine, artifact; };
+struct BenchmarkCard {
+    QString id, name;          // "RTX 3090"; two identical cards are told apart by a number
+    QList<BenchmarkRun> runs;
+    double usual{};            // the middle of the measurements made with the engine of the latest one
+};
+inline QList<BenchmarkCard> benchmarkCards(const QJsonArray& receipts)
+{
+    QMap<QString, BenchmarkCard> cards;
+    for (const auto& value : receipts) {
+        const auto r = value.toObject();
+        const double rate = r.value("positions_per_second").toDouble(-1);
+        const auto at = QDateTime::fromString(r.value("observed_utc").toString(), Qt::ISODateWithMs);
+        if (r.value("schema").toString() != QLatin1String("pgn-source-window-benchmark-v1") || !(rate > 0) || !std::isfinite(rate) || !at.isValid()) continue;
+        const auto profile = r.value("profile").toObject();
+        auto name = profile.value("gpu_name").toString().simplified();
+        name.remove(QStringLiteral("NVIDIA ")).remove(QStringLiteral("GeForce "));
+        if (name.isEmpty()) name = QStringLiteral("Unknown card");
+        const auto uuid = profile.value("gpu_uuid").toString();
+        auto& card = cards[uuid.isEmpty() ? name : uuid];
+        card.id = uuid.isEmpty() ? name : uuid;
+        card.name = name;
+        card.runs.append({at, rate, profile.value("version").toString(), profile.value("engine_artifact_sha256").toString()});
+    }
+    QList<BenchmarkCard> out;
+    QMap<QString, int> same;
+    for (auto& card : cards) {
+        std::stable_sort(card.runs.begin(), card.runs.end(), [](const BenchmarkRun& a, const BenchmarkRun& b) { return a.at < b.at; });
+        const auto& last = card.runs.back();
+        std::vector<double> rates;
+        for (const auto& run : card.runs) if (run.engine == last.engine && run.artifact == last.artifact) rates.push_back(run.rate);
+        card.usual = pgn::mining::bench::median(rates);
+        if (const int n = ++same[card.name]; n > 1) card.name += QStringLiteral(" (%1)").arg(n);
+        out.append(card);
+    }
+    std::stable_sort(out.begin(), out.end(), [](const BenchmarkCard& a, const BenchmarkCard& b) { return a.runs.back().at > b.runs.back().at; });
+    return out;
+}
+
 // Rows: hardware, engine, measurements, typical rate, steadiness, latest UTC. Receipts in any order.
 inline QList<QStringList> benchmarkOverview(const QJsonArray& receipts)
 {
@@ -47,7 +98,10 @@ inline QList<QStringList> benchmarkOverview(const QJsonArray& receipts)
         if (!(rate > 0) || !std::isfinite(rate)) continue;
         const auto profile = r.value("profile").toObject();
         const auto card = pgn::mining::bench::normalizeGpu(profile.value("gpu_name").toString());
-        const auto hardware = card.vendor == QLatin1String("other") ? card.model : card.vendor + ' ' + card.model;
+        // The words of the maker's own name, not the normalised ones that serve to compare.
+        auto hardware = profile.value("gpu_name").toString().simplified();
+        hardware.remove(QStringLiteral("NVIDIA ")).remove(QStringLiteral("GeForce "));
+        if (hardware.isEmpty()) hardware = card.model;
         auto engine = profile.value("version").toString();
         const auto artifact = profile.value("engine_artifact_sha256").toString();
         if (engine.isEmpty()) engine = QStringLiteral("unknown engine");
@@ -72,7 +126,7 @@ inline QList<QStringList> benchmarkOverview(const QJsonArray& receipts)
             steadiness = QStringLiteral("Steady: measurements agree within ± %1 %").arg(spread, 0, 'f', 1);
         else
             steadiness = QStringLiteral("Varies by ± %1 %: close other applications, let the card cool, measure again").arg(spread, 0, 'f', 1);
-        const auto latest = points.back().at.isValid() ? utcDateText(points.back().at.toSecsSinceEpoch()) : QStringLiteral("unknown");
+        const auto latest = points.back().at.isValid() ? localDateText(points.back().at.toSecsSinceEpoch()) : QStringLiteral("unknown");
         rows.append({names[it.key()].first, names[it.key()].second, QString::number(n), positionsPerSecondText(typical), steadiness, latest});
     }
     return rows;
@@ -130,7 +184,7 @@ inline BenchmarkNote benchmarkNote(const QJsonArray& receipts)
     }
     for (auto it = others.begin(); it != others.end(); ++it) {
         const double times = last.rate / pgn::mining::bench::median(it.value());
-        note.details.append(QStringLiteral("%1 times the speed of the %2 of this computer").arg(times, 0, 'f', 2).arg(names[it.key()]));
+        note.details.append(QStringLiteral("%1 times the speed of the %2 of this computer").arg(times, 0, 'f', 2).arg(QString(names[it.key()]).remove(QStringLiteral("NVIDIA ")).remove(QStringLiteral("GeForce "))));
     }
     return note;
 }

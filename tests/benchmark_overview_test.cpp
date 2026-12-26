@@ -49,16 +49,24 @@ int main(int argc, char** argv)
         bool steady = false, varies = false, few = false;
         for (const auto& row : rows) {
             need(row.size() == 6, "six columns");
-            if (row[0] == "nvidia rtx 3080" && row[1].startsWith("beta73")) {
+            if (row[0] == "RTX 3080" && row[1].startsWith("beta73")) {
                 steady = row[2] == "3" && row[3] == "1.84 billion positions per second" && row[4].startsWith("Steady") &&
-                         row[5] == "2026-12-09 01:00 UTC";
+                         row[5] == pgn::ui::localDateText(QDateTime::fromString("2026-12-09T01:00:00Z", Qt::ISODate).toSecsSinceEpoch());
             }
-            if (row[0] == "nvidia rtx 3060 laptop") varies = row[4].startsWith("Varies by ± 20.0 %");
+            if (row[0] == "RTX 3060 Laptop GPU") varies = row[4].startsWith("Varies by ± 20.0 %");
             if (row[1].startsWith("beta72")) few = row[4] == "Measure 2 more times to judge steadiness";
         }
         need(steady, "the RTX 3080 on beta73 is steady, typical 1.84 billion, latest 01:00");
         need(varies, "the laptop card varies by 20 %");
         need(few, "a single measurement asks for two more");
+
+        // The cards of the chart: the one measured last first, each with its runs in order and what is usual for its engine.
+        using pgn::ui::benchmarkSpeedText;
+        need(benchmarkSpeedText(2.625e12) == "2.625T pos/s" && benchmarkSpeedText(4.1e9, false) == "4.100G" && benchmarkSpeedText(200) == "200 pos/s" && benchmarkSpeedText(-1) == "unknown", "speeds in short");
+        const auto cards = pgn::ui::benchmarkCards(saved);
+        need(cards.size() == 2 && cards[0].name == "RTX 3060 Laptop GPU" && cards[1].name == "RTX 3080" && cards[1].runs.size() == 4, "one entry for each card");
+        need(cards[1].runs.front().rate == 1.70e9 && cards[1].runs.back().rate == 1.83e9 && cards[1].usual == 1.84e9, "in order, and the usual speed is the one of the present engine");
+        need(pgn::ui::benchmarkCards({}).isEmpty(), "no card without a measurement");
 
         // One mark: the card against itself, and nothing invented.
         using pgn::ui::benchmarkNote;

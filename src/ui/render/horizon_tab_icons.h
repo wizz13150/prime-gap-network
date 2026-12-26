@@ -10,7 +10,7 @@
 // The small drawings of the tabs and of their pages: one line, one weight, on a square of 24, in the ink of the tab
 // that carries them (mint when it is shown). The house of Home set the hand; every other one follows it.
 namespace pgn::ui {
-enum class TabIcon { None, Home, Pgn, Wallet, Social, Mining, Tickets, Lens, Benchmark, Diagnostics, Coins, Network, Vanity, Chat, Leaderboard, News, Links };
+enum class TabIcon { None, Home, Pgn, Wallet, Social, Mining, Tickets, Lens, Benchmark, Diagnostics, Coins, Network, Vanity, Chat, Leaderboard, News, Links, Processor, Engine, Card, List, Memory };
 
 inline void drawTabIcon(QPainter& p, TabIcon icon)
 {
@@ -116,6 +116,28 @@ inline void drawTabIcon(QPainter& p, TabIcon icon)
         path.moveTo(10, 14); path.cubicTo(11.8, 16.2, 14.6, 16.2, 16.4, 14.4); path.lineTo(19.8, 11); path.cubicTo(23.4, 7, 17.4, 1, 13.4, 4.6); path.lineTo(11.8, 6.2);
         path.moveTo(14, 10); path.cubicTo(12.2, 7.8, 9.4, 7.8, 7.6, 9.6); path.lineTo(4.2, 13); path.cubicTo(.6, 17, 6.6, 23, 10.6, 19.4); path.lineTo(12.2, 17.8);
         p.drawPath(path);
+        break;
+    case TabIcon::Processor:
+        p.drawRoundedRect(QRectF(6, 6, 12, 12), 2, 2);
+        p.drawRect(QRectF(10, 10, 4, 4));
+        for (const double at : {9., 15.}) { line({{at, 2.6}, {at, 6}}); line({{at, 18}, {at, 21.4}}); line({{2.6, at}, {6, at}}); line({{18, at}, {21.4, at}}); }
+        break;
+    case TabIcon::Engine:  // what runs, and with which settings
+        line({{3, 7}, {11, 7}}); ring(13.6, 7, 2.5); line({{16.2, 7}, {21, 7}});
+        line({{3, 17}, {6, 17}}); ring(8.6, 17, 2.5); line({{11.2, 17}, {21, 17}});
+        break;
+    case TabIcon::Card:  // a graphics card and its two fans
+        line({{2.6, 4}, {2.6, 20}});
+        p.drawRoundedRect(QRectF(2.6, 6.4, 18.8, 10), 1.6, 1.6);
+        ring(8.4, 11.4, 2.5); ring(15.6, 11.4, 2.5);
+        line({{7, 16.4}, {7, 19.4}, {14, 19.4}, {14, 16.4}});
+        break;
+    case TabIcon::List:
+        for (const double at : {6., 12., 18.}) { dot(4.4, at, 1.3); line({{8.6, at}, {20.6, at}}); }
+        break;
+    case TabIcon::Memory:  // a memory strip
+        line({{2.6, 16.4}, {2.6, 7}, {21.4, 7}, {21.4, 16.4}, {13.6, 16.4}, {12.6, 14.8}, {11.4, 14.8}, {10.4, 16.4}, {2.6, 16.4}});
+        for (const double at : {6.4, 12., 17.6}) line({{at, 9.8}, {at, 12.4}});
         break;
     }
 }

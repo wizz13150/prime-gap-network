@@ -29,6 +29,8 @@ inline QString dataPanelStyle(){return QStringLiteral(
  "QPushButton:disabled{color:#658387;border-color:#244248;}"
  "QTableWidget{background:#031820;alternate-background-color:#08242b;gridline-color:#163b46;border:1px solid #28616d;border-radius:7px;}"
  "QTableWidget::item{border:0;padding:3px;} QTableWidget::item:selected{background:%4;color:#e6fffa;}"
+ // Without this the groove of a scroll bar is filled with Qt's grey dots.
+ "QScrollBar::add-page,QScrollBar::sub-page{background:transparent;}"
  "QHeaderView::section{background:#0a2933;color:#a8dfdb;border:0;padding:6px;} QSplitter::handle{background:#15363e;}"
  ).arg(panelColor::Surface, panelColor::Hover, panelColor::Accent, panelColor::Selected);
 }

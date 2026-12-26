@@ -2,6 +2,7 @@
 // MIT. Genuine local Core key custody and explicitly selected public-only workers.
 #include "ui/vanity_view.h"
 #include "ui/vanity_runtime.h"
+#include "ui/loading_outline.h"
 #include "ui/panel_style.h"
 #include <QDirIterator>
 #include <QStyledItemDelegate>
@@ -207,6 +208,8 @@ public:
   if(QFileInfo::exists(vaultRoot()+"/index/addresses.sqlite")){ensureStore();loadResults();}
 
   patternValidation_=new QTimer(this);patternValidation_->setSingleShot(true);patternValidation_->setInterval(140);connect(patternValidation_,&QTimer::timeout,this,[this]{validatePattern();});connect(prefix_,&QLineEdit::textChanged,this,[this]{patternInputChanged();});connect(suffix_,&QLineEdit::textChanged,this,[this]{patternInputChanged();});connect(patternModes_,&QButtonGroup::idClicked,this,[this](int){patternInputChanged();});patternInputChanged();
+  // The button says the step under way before the search; the search itself has its own bar.
+  new LoadingOutline(generate_,[this]{return !busy_?QString{}:startCheck_?QStringLiteral("Checking the generator\u2026"):cancelled_?QStringLiteral("Stopping\u2026"):preparingToken_?QStringLiteral("Preparing\u2026"):QString{};});
   connect(generate_,&QPushButton::clicked,this,[this]{begin();});connect(cancel_,&QPushButton::clicked,this,[this]{if(startCheck_){startCheck_=0;cancelled_=true;state_->setText("Search cancelled before it started.");busy(false);return;}batch_.stop();cancelled_=true;state_->setText("Cancelling selected workers safely…");stopWorkers();if(workers_.isEmpty()&&!polling_&&!preparingToken_)finish();});
   auto* cancellationClock=new QTimer(this);cancellationClock->setInterval(1500);connect(cancellationClock,&QTimer::timeout,this,[this]{if(busy_&&(cancelled_||!winner_.isEmpty()))stopWorkers();});cancellationClock->start();
   QTimer::singleShot(0,this,[this,accepted=callbacksAlive_]{if(*accepted){inventory();updateKeyActions();}});auto* keyClock=new QTimer(this);keyClock->setInterval(1000);connect(keyClock,&QTimer::timeout,this,[this]{updateKeyActions();});keyClock->start();

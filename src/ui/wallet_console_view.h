@@ -1,4 +1,5 @@
 #pragma once
+#include "ui/loading_outline.h"
 #include "ui/open_part.h"
 #include "wallet/core_console_rpc.h"
 #include "ui/wallet_motion.h"
@@ -353,6 +354,7 @@ public:
         execute_->setObjectName("pgn-console-execute");
         execute_->setProperty("pgn_primary", true);
         execute_->setToolTip("Run the command (Enter)");
+        new LoadingOutline(execute_, [this] { return busy_ ? QStringLiteral("Running\u2026") : QString{}; });
         row->addWidget(execute_);
         copy_ = new QPushButton("Copy result");
         copy_->setObjectName("pgn-console-copy");

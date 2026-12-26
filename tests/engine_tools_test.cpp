@@ -26,10 +26,11 @@ int main(int argc,char** argv){
  pgn::ui::presentEngineTools(bench.get(),source);pgn::ui::presentEngineTools(config.get(),source);
  auto* sourceTable=bench->findChild<QTableWidget*>("pgn-engine-source");auto* sourceCell=sourceTable->item(0,0);sourceTable->setCurrentCell(0,0);sourceTable->selectRow(0);pgn::ui::presentEngineTools(bench.get(),source);
  if(sourceCell!=sourceTable->item(0,0)||sourceTable->currentRow()!=0)return 15;
- const auto profileValue=[&](const QString& key){for(int i=0;i<sourceTable->rowCount();++i)if(sourceTable->item(i,0)->text()==key)return sourceTable->item(i,1)->text();return QString{};};
+ const auto fieldLabel=[](const QString& key){return QHash<QString,QString>{{"start","Range start"},{"end","Range end"},{"version","Version"},{"number_bits","Size of the numbers (bits)"},{"engine_artifact_sha256","Engine file (SHA-256)"}}.value(key);};
+ const auto profileValue=[&](const QString& key){for(int i=0;i<sourceTable->rowCount();++i)if(sourceTable->item(i,0)->text()==fieldLabel(key))return sourceTable->item(i,1)->text();return QString{};};
  const auto startText=profileValue("start"),endText=profileValue("end");
  if(!startText.startsWith(source.domainStart+"\n")||!startText.contains("e20")||!startText.contains("2^")||startText==endText)return 24;
- for(int row=0;row<sourceTable->rowCount();++row)if(sourceTable->item(row,0)->text()=="start"&&sourceTable->rowHeight(row)<4*sourceTable->fontMetrics().lineSpacing())return 25;
+ for(int row=0;row<sourceTable->rowCount();++row)if(sourceTable->item(row,0)->text()=="Range start"&&sourceTable->rowHeight(row)<4*sourceTable->fontMetrics().lineSpacing())return 25;
  const auto originalStart=source.domainStart,originalEnd=source.domainEnd;
  source.domainStart="39614081257132168796771971072";source.domainEnd="39614081257132168796771975168";
  pgn::ui::presentEngineTools(bench.get(),source);const auto exact=bench->property("pgn_engine_profile").toJsonObject();
@@ -49,7 +50,7 @@ int main(int argc,char** argv){
  if(receipt["positions"].toString()!="6000"||receipt["tests"].toString()!="6000"||receipt["retained_gaps"].toString()!="12"||receipt["positions_per_second"].toDouble()!=200||receipt["source_seconds"].toDouble()!=30||receipt["network_published"].toBool()||receipt["controlled_comparison"].toBool())return 5;
  if(bench->property("pgn_benchmark_saved_count").toInt()!=1||!measure->isEnabled()||cancel->isEnabled())return 6;
  auto* measured=bench->findChild<QTableWidget*>("pgn-benchmark-history");
- if(measured->columnCount()!=8||measured->item(0,2)->text().split('\n').value(0)!="6000"||!measured->item(0,2)->text().contains("6.0000e3")||!measured->item(0,2)->text().contains("2^")||measured->rowHeight(0)<4*measured->fontMetrics().lineSpacing())return 27;
+ if(measured->columnCount()!=8||measured->item(0,2)->text()!="200 pos/s"||measured->item(0,6)->text()!="30.0 s"||measured->item(0,5)->text()!="12"||!measured->item(0,4)->toolTip().contains("6000\n")||!measured->item(0,4)->toolTip().contains("6.0000e3")||!measured->item(0,4)->toolTip().contains("2^"))return 27;
  // The Overview says the saved measurement in plain words, and asks for two more before judging steadiness.
  if(overview->rowCount()!=1||overview->item(0,2)->text()!="1"||overview->item(0,3)->text()!="200 positions per second"||!overview->item(0,4)->text().startsWith("Measure 2 more"))return 92;
  // The mark of the card: none for a first measurement, then 1000 for the middle of the earlier ones.
@@ -75,7 +76,7 @@ int main(int argc,char** argv){
  if(!pgn::ui::importEngineProfile(config.get(),path))return 11;const auto imported=config->property("pgn_engine_imported_profile").toJsonObject();
  if(imported.contains("ssh_key")||imported.contains("command")||config->property("pgn_engine_actual_run").toString()!="actual-run")return 12;
  auto* importedTable=config->findChild<QTableWidget*>("pgn-engine-imported-profile");bool found=false;
- for(int row=0;row<importedTable->rowCount();++row)if(importedTable->item(row,0)->text()=="start"){found=true;const auto text=importedTable->item(row,1)->text();if(!text.startsWith(source.domainStart+"\n")||!text.contains("2^"))return 28;}
+ for(int row=0;row<importedTable->rowCount();++row)if(importedTable->item(row,0)->text()=="Range start"){found=true;const auto text=importedTable->item(row,1)->text();if(!text.startsWith(source.domainStart+"\n")||!text.contains("2^"))return 28;}
  if(!found||imported.value("start").toString()!=source.domainStart||imported.value("end").toString()!=source.domainEnd)return 29;
 
  if(!file.open(QIODevice::WriteOnly|QIODevice::Truncate))return 13;file.write("{}");file.close();if(pgn::ui::importEngineProfile(config.get(),path))return 13;

@@ -3,6 +3,7 @@
 #include "ui/position_formats.h"
 #include "ui/empty_hint.h"
 #include "ui/screen_motion.h"
+#include "ui/loading_outline.h"
 #include "telemetry.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
@@ -40,29 +41,30 @@ public:
         minimum_->setObjectName("pgn-benchmark-memory-minimum");maximum_->setObjectName("pgn-benchmark-memory-maximum");count_->setObjectName("pgn-benchmark-memory-count");
         minimum_->setRange(4000,9250);maximum_->setRange(4000,9250);count_->setRange(2,12);
         minimum_->setValue(4000);maximum_->setValue(9250);count_->setValue(10);
-        range->addWidget(new QLabel("Minimum MHz"));range->addWidget(minimum_);range->addWidget(new QLabel("Maximum MHz"));range->addWidget(maximum_);range->addWidget(new QLabel("Points"));range->addWidget(count_);range->addStretch();
+        range->addWidget(new QLabel("From (MHz)"));range->addWidget(minimum_);range->addWidget(new QLabel("to"));range->addWidget(maximum_);range->addWidget(new QLabel("Speeds to try"));range->addWidget(count_);range->addStretch();
         auto* actions=new QHBoxLayout;box->addLayout(actions);
-        start_=new QPushButton("Search memory requests · core AUTO");start_->setObjectName("pgn-benchmark-memory-start");actions->addWidget(start_);
-        cancel_=new QPushButton("Cancel and restore original settings");cancel_->setObjectName("pgn-benchmark-memory-cancel");cancel_->setEnabled(false);actions->addWidget(cancel_);actions->addStretch();
+        start_=new QPushButton("Find the best memory speed");start_->setObjectName("pgn-benchmark-memory-start");start_->setProperty("pgn_primary",true);actions->addWidget(start_);
+        cancel_=new QPushButton("Stop and restore my settings");cancel_->setObjectName("pgn-benchmark-memory-cancel");cancel_->setEnabled(false);actions->addWidget(cancel_);actions->addStretch();
         status_=new QLabel;status_->setWordWrap(true);status_->setObjectName("pgn-benchmark-memory-status");box->addWidget(status_);
-        groupSummary_=new QLabel("No completed applied-frequency groups yet");groupSummary_->setObjectName("pgn-benchmark-memory-group-summary");groupSummary_->setWordWrap(true);box->addWidget(groupSummary_);
+        groupSummary_=new QLabel("BEST MEMORY SPEEDS");groupSummary_->setObjectName("pgn-benchmark-memory-group-summary");groupSummary_->setStyleSheet("font:700 12px 'Segoe UI';color:#9fd8cf");groupSummary_->setWordWrap(true);box->addWidget(groupSummary_);
         groups_=new QTableWidget(0,4,this);groups_->setObjectName("pgn-benchmark-memory-groups");groups_->setMaximumHeight(140);
-        groups_->setHorizontalHeaderLabels({"Applied MHz","Equivalent requests MHz","Median Native positions/s","Group qualification"});groups_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+        groups_->setHorizontalHeaderLabels({"Memory MHz","Asked for (MHz)","Positions per second (middle)","State"});groups_->setEditTriggers(QAbstractItemView::NoEditTriggers);
         groups_->verticalHeader()->hide();groups_->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);groups_->horizontalHeader()->setStretchLastSection(true);box->addWidget(groups_);
         new EmptyHint(groups_,"The best memory speeds appear here once a search is complete.");
         results_=new QTableWidget(0,8,this);results_->setObjectName("pgn-benchmark-memory-results");
-        results_->setHorizontalHeaderLabels({"Point","Policy / requested MHz","Actual memory MHz","Actual core MHz","Native positions/s","Source seconds","Observed UTC","Clock limits"});
+        results_->setHorizontalHeaderLabels({"Trial","Asked for (MHz)","Memory MHz","Core MHz","Positions per second","Seconds","Measured (UTC)","Clock limits"});
         results_->setEditTriggers(QAbstractItemView::NoEditTriggers);results_->verticalHeader()->hide();
         results_->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);results_->horizontalHeader()->setStretchLastSection(true);box->addWidget(results_,1);
         trial_=new screens::RowArrival(results_);
         new EmptyHint(results_,"Every trial appears here as it is measured.");
         timer_=new QTimer(this);timer_->setSingleShot(true);
         connect(timer_,&QTimer::timeout,this,[this]{
-            if(state_==Restoring) {error_="Original settings restoration is unconfirmed; the lease owner must finish recovery";publish(false);status_->setText(error_);return;}
+            if(state_==Restoring) {error_="Your memory setting is not confirmed as restored yet. Horizon keeps the card reserved until it is.";publish(false);status_->setText(error_);return;}
             finish("Controlled Native measurement timed out; restoring the captured original settings");
         });
         connect(start_,&QPushButton::clicked,this,[this]{begin();});
-        connect(cancel_,&QPushButton::clicked,this,[this]{finish("Cancelled by operator");});
+        connect(cancel_,&QPushButton::clicked,this,[this]{finish("Stopped");});
+        new LoadingOutline(start_,[this]{return state_==Acquiring?QStringLiteral("Reserving the card\u2026"):state_==Measuring?QStringLiteral("Measuring\u2026 trial %1").arg(results_->rowCount()+1):state_==Restoring?QStringLiteral("Restoring your settings\u2026"):QString{};});
         unavailable();
     }
     ~MemoryView() override {
@@ -86,7 +88,7 @@ public:
         if(!sources_.contains(value.gpuUuid)&&sources_.size()>=64)return;
         sources_.insert(value.gpuUuid,{fresh?MemoryBenchmarkTarget{value.gpuUuid,value.runId,image}:MemoryBenchmarkTarget{},value.observedUtc});
         if(fresh&&devices_->findData(value.gpuUuid)<0){
-            devices_->addItem(value.gpuName+" · "+value.gpuUuid,value.gpuUuid);
+            devices_->addItem(value.gpuName,value.gpuUuid);devices_->setItemData(devices_->count()-1,value.gpuUuid,Qt::ToolTipRole);
             if(devices_->currentIndex()<0)devices_->setCurrentIndex(0); // a list with a placeholder chooses nothing by itself
         }
         updateTarget();
@@ -96,7 +98,8 @@ public:
     void bind(std::shared_ptr<MemoryBenchmarkExecutor> executor) {
         if(state_!=Idle)return;executor_=std::move(executor);
         setProperty("pgn_benchmark_memory_available",bool(executor_));
-        if(executor_)status_->setText("Controlled Native executor connected. Acquisition will recheck the GPU, exact workload, regular memory requests, automatic core and exclusive lease.");else unavailable();
+        if(executor_){setProperty("pgn_benchmark_memory_error",QVariant());start_->setEnabled(true);}
+        if(executor_)status_->setText("Ready. The card is checked again and reserved before anything changes.");else unavailable();
     }
 private:
     enum State {Idle,Acquiring,Measuring,Restoring};
@@ -108,6 +111,7 @@ private:
     }
     void unavailable() {
         status_->setText("Memory search unavailable on this computer: Horizon cannot control the memory clock of a graphics card here. No setting was changed.");
+        setProperty("pgn_benchmark_memory_error",status_->text());start_->setEnabled(false);
         setProperty("pgn_benchmark_memory_available",false);
     }
     void begin() {
@@ -115,19 +119,19 @@ private:
         updateTarget();
         target_.minimumMemoryMhz=minimum_->value();target_.maximumMemoryMhz=maximum_->value();target_.pointCount=count_->value();
         target_.requestedMemoryMhz=mining::regularMemoryRequests(target_.minimumMemoryMhz,target_.maximumMemoryMhz,target_.pointCount);
-        if(target_.requestedMemoryMhz.isEmpty()){status_->setText("Invalid memory min/max/count; no search started");return;}
+        if(target_.requestedMemoryMhz.isEmpty()){status_->setText("These speeds cannot be tried. Check the range and the number of speeds.");return;}
         if(!executor_) {unavailable();setProperty("pgn_benchmark_memory_error",status_->text());return;}
         if(target_.gpuUuid.isEmpty()||target_.sourceRun.isEmpty()) {
-            status_->setText("Memory search unavailable: fresh authoritative GPU/run identity is required. The executor must acquire the actual image identity. No setting was changed.");
+            status_->setText("Memory search unavailable: start mining on this card first. No setting was changed.");
             setProperty("pgn_benchmark_memory_error",status_->text());return;
         }
-        session_=QUuid::createUuid().toString(QUuid::WithoutBraces);sessionTarget_=target_;search_={};error_.clear();saveError_.clear();results_->setRowCount(0);groups_->setRowCount(0);groupSummary_->setText("Waiting for completed applied-frequency groups");
+        session_=QUuid::createUuid().toString(QUuid::WithoutBraces);sessionTarget_=target_;search_={};error_.clear();saveError_.clear();results_->setRowCount(0);groups_->setRowCount(0);groupSummary_->setText("BEST MEMORY SPEEDS");
         setProperty("pgn_benchmark_memory_error",QVariant());setProperty("pgn_benchmark_memory_receipt",QVariant());
         state_=Acquiring;start_->setEnabled(false);devices_->setEnabled(false);rangeEnabled(false);cancel_->setEnabled(true);timer_->start(15000);setProperty("pgn_benchmark_memory_running",true);
         // Durable bounded intent BEFORE any acquisition/probe can mutate clocks.
         publish(false);
-        if(!saveError_.isEmpty()) {timer_->stop();state_=Idle;start_->setEnabled(true);devices_->setEnabled(true);rangeEnabled(true);cancel_->setEnabled(false);setProperty("pgn_benchmark_memory_running",false);status_->setText("Search not started: cannot save session intent: "+saveError_);return;}
-        status_->setText("Acquiring exclusive memory lease and exact Native workload identity…");
+        if(!saveError_.isEmpty()) {timer_->stop();state_=Idle;start_->setEnabled(true);devices_->setEnabled(true);rangeEnabled(true);cancel_->setEnabled(false);setProperty("pgn_benchmark_memory_running",false);status_->setText("The search did not start: it could not be saved on this computer: "+saveError_);return;}
+        status_->setText("Reserving the card and checking what it runs…");
         const auto session=session_;const auto target=sessionTarget_;QPointer<MemoryView> guard(this);
         executor_->acquire(session,target,[guard,session,target](mining::MemoryBenchmarkCapabilities caps,QString error){
             if(!guard||guard->session_!=session||guard->state_!=Acquiring)return;
@@ -141,7 +145,7 @@ private:
     }
     void step() {
         const auto point=search_.next();if(!point){finish({});return;}
-        timer_->start(90000);status_->setText(QString("%1 · point %2 · %3 · fixed work %4 positions + warmup %5").arg(point->phase==mining::MemoryBenchmarkPhase::Probe?"SHORT NATIVE PROBE":"NATIVE A-B-B-A CONFIRMATION").arg(point->sequence+1).arg(point->control?"original-policy control":QString::number(point->memoryMhz)+" MHz").arg(positionFormats(QString::number(point->measuredPositions)).inlineText()).arg(positionFormats(QString::number(point->warmupPositions)).inlineText()));
+        timer_->start(90000);status_->setText(QString("%1 · trial %2 · %3 · %4 positions + warmup %5").arg(point->phase==mining::MemoryBenchmarkPhase::Probe?"Short trial":"Longer trial of the best speeds").arg(point->sequence+1).arg(point->control?"your own setting, to compare":QString::number(point->memoryMhz)+" MHz").arg(positionFormats(QString::number(point->measuredPositions)).inlineText()).arg(positionFormats(QString::number(point->warmupPositions)).inlineText()));
         const auto session=session_;const int sequence=point->sequence;QPointer<MemoryView> guard(this);
         executor_->measure(session,*point,[guard,session,sequence](mining::MemoryBenchmarkSample sample,QString error){
             if(!guard||guard->session_!=session||guard->state_!=Measuring)return;
@@ -178,21 +182,21 @@ private:
             const QStringList cells{QString::number(group.value("actual_memory_mhz").toInt()),labels.join(", "),rate.isNull()?"Awaiting confirmation":QString::number(rate.toDouble(),'g',10),group.value("qualification_state").toString()};
             for(int column=0;column<cells.size();++column)groups_->setItem(row,column,new QTableWidgetItem(cells[column]));
         }
-        const auto receipt=search_.receipt();groupSummary_->setText(QString("%1 probes completed · %2/%3 requested targets achieved · %4 eligible physical groups. Equivalent requests share one group; rejected/out-of-range clocks stay diagnostic.").arg(receipt.value("completed_probe_count").toInt()).arg(receipt.value("requested_targets_achieved").toInt()).arg(receipt.value("requested_point_count").toInt()).arg(groups.size()));
+        const auto receipt=search_.receipt();groupSummary_->setText(QString("BEST MEMORY SPEEDS · %1 trials done · %2 of %3 speeds reached · %4 compared").arg(receipt.value("completed_probe_count").toInt()).arg(receipt.value("requested_targets_achieved").toInt()).arg(receipt.value("requested_point_count").toInt()).arg(groups.size()));
     }
     void finish(const QString& error) {
         if(state_==Idle||state_==Restoring)return;
         if(!error.isEmpty()){error_=error;search_.cancel(error);}
-        state_=Restoring;timer_->start(15000);cancel_->setEnabled(false);status_->setText("Restoring captured original memory policy and releasing this session's lease…");
+        state_=Restoring;timer_->start(15000);cancel_->setEnabled(false);status_->setText("Restoring your memory setting and freeing the card…");
         const auto session=session_;QPointer<MemoryView> guard(this);
         executor_->cancelAndRestore(session,[guard,session](bool restored,QString detail){
             if(!guard||guard->session_!=session||guard->state_!=Restoring)return;
-            guard->timer_->stop();if(!restored){guard->error_="Original settings restoration unconfirmed: "+detail;guard->publish(false);guard->status_->setText(guard->error_);return;}
+            guard->timer_->stop();if(!restored){guard->error_="Your memory setting is not confirmed as restored: "+detail;guard->publish(false);guard->status_->setText(guard->error_);return;}
             guard->publish(true);guard->state_=Idle;guard->start_->setEnabled(true);guard->devices_->setEnabled(true);guard->rangeEnabled(true);guard->setProperty("pgn_benchmark_memory_running",false);
-            if(!guard->saveError_.isEmpty())guard->status_->setText("Original settings restored. Evidence save failed: "+guard->saveError_);
-            else if(!guard->error_.isEmpty())guard->status_->setText(guard->error_+" · original settings restored; partial evidence saved locally");
-            else if(guard->search_.receipt().value("best_observed_memory_mhz").isNull())guard->status_->setText("Search complete · no stable distinct winner · original settings restored · local evidence saved");
-            else guard->status_->setText(QString("Search complete · best observed actual memory %1 MHz · core AUTO measured · original settings restored · local evidence saved; no global optimum or memory-only causality claimed").arg(guard->search_.bestMemoryMhz()));
+            if(!guard->saveError_.isEmpty())guard->status_->setText("Your settings are back. The trials could not be saved: "+guard->saveError_);
+            else if(!guard->error_.isEmpty())guard->status_->setText(guard->error_+" · your settings are back; the trials made are saved on this computer");
+            else if(guard->search_.receipt().value("best_observed_memory_mhz").isNull())guard->status_->setText("Done: no speed was clearly better. Your settings are back; the trials are saved on this computer.");
+            else guard->status_->setText(QString("Done: the best of the speeds tried is %1 MHz. Your settings are back; the trials are saved on this computer.").arg(guard->search_.bestMemoryMhz()));
         });
     }
     void publish(bool restored) {
