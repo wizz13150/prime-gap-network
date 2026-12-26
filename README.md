@@ -5,9 +5,12 @@ A prime gap is the distance between two consecutive prime numbers. Prime Gap Net
 
 PGN was conceived by **Rob Smith**, known as **robert44444uk** in the prime-gap community. Robert decides the scientific and network rules. Wizz writes the software.
 
-[Download](https://github.com/wizz13150/prime-gap-network/releases) · [Tester guide](docs/TESTING.md) · [Discord](https://discord.gg/qZ2DerDMXQ) · [Community website](https://wizz13150.github.io/prime-gap-network.github.io/)
+[Download](https://github.com/wizz13150/prime-gap-network/releases) · [Wiki](https://github.com/wizz13150/prime-gap-network/wiki) · [Tester guide](docs/TESTING.md) · [Discord](https://discord.gg/qZ2DerDMXQ) · [Community website](https://wizz13150.github.io/prime-gap-network.github.io/)
 
 **This is a test network.** Its coins, tPGN, have no value.
+
+![PGN Horizon, Home: the last 24 hours, the cards at work, the wallet and the chain headlines](docs/images/home.png)
+*PGN Horizon opens on Home. Names and amounts are examples.*
 
 ## PGN Horizon
 
@@ -22,6 +25,21 @@ Horizon runs in one of two modes:
 - **Full Node** keeps and checks its own copy of the chain. It can mine, or run without mining.
 - **Light Miner** mines without a copy of the chain. It finds full nodes on the network by itself.
 
+![Mining: one tile for each card, and the search moving through its ticket](docs/images/mining.png)
+*Mining. Each card has its own tile; the line below follows the search through its ticket.*
+
+| Tickets and audits | Block explorer |
+| --- | --- |
+| [![Network work: the pace of the network, every ticket and its two audits](docs/images/network-work.png)](docs/images/network-work.png) | [![Block explorer: a Gold block, its merit and its payments](docs/images/explorer.png)](docs/images/explorer.png) |
+| Every ticket of the network, with its two audits. | Every Gold block, its merit, and who it paid. One miner name is an example. |
+
+| Number Lens | Chat |
+| --- | --- |
+| [![Number Lens: questions about the gaps, answered with the data of the chain](docs/images/number-lens.png)](docs/images/number-lens.png) | [![Chat: channels, messages and members](docs/images/chat.png)](docs/images/chat.png) |
+| Questions about prime gaps, answered with the real gaps of the chain. | Talk with the other miners. People, messages and link are examples. |
+
+The [wiki](https://github.com/wizz13150/prime-gap-network/wiki) explains every screen.
+
 ## Download
 
 Get the latest version from the [releases page](https://github.com/wizz13150/prime-gap-network/releases):
@@ -33,7 +51,7 @@ Get the latest version from the [releases page](https://github.com/wizz13150/pri
 
 `PGN-Horizon-<version>-SHA256SUMS.txt` holds the checksums. The files named `components` are for the built-in updater: do not download them by hand.
 
-The [tester guide](docs/TESTING.md) explains the installation and the first start.
+The wiki guides you through the [installation and the first start](https://github.com/wizz13150/prime-gap-network/wiki/Getting-Started). The [tester guide](docs/TESTING.md) adds what to check and how to report a problem.
 
 ## Graphics cards
 
