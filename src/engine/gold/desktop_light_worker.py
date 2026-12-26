@@ -180,7 +180,6 @@ def wait_for_work_network(client, stopping):
     delay = 1.0
     previous_reason = None
     while not stopping.is_set():
-        failure = None
         try:
             observation = client.status()
             if observation["ready"]:
@@ -189,12 +188,11 @@ def wait_for_work_network(client, stopping):
         except WorkHeadChanged:
             reason = "relay head changed"
         except WorkServiceUnavailable as error:
-            failure = error
             reason = work_service_reason(error)
         if reason != previous_reason:
             status(f"Waiting for Gold Work · {reason} · retrying automatically")
             previous_reason = reason
-        longest = client.longest_wait(failure)
+        longest = client.longest_wait()
         stopping.wait(min(delay, longest) * uniform(0.85, 1.15))
         delay = min(longest, delay * 2)
     raise WorkerInterrupted

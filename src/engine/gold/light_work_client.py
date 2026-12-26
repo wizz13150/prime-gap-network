@@ -853,6 +853,7 @@ class LightWorkClient:
         self._owned_work = primary if owned_work else None
         self._peer_tls = {}
         self._verified_bootstrap = ()
+        self._others_asked = False  # see longest_wait
         if verified_bootstrap is not None:
             required = {"origin", "pin", "ca", "fallbacks"}
             if not owned_work or type(verified_bootstrap) is not dict or set(verified_bootstrap) != required:
@@ -1006,10 +1007,17 @@ class LightWorkClient:
             status = self._pushed_status(endpoint)
             if status is not None:
                 return status
+        others = endpoint != self._owned_work  # a gateway of this computer passes the question on to a node
         try:
-            response = self._exchange_once(endpoint, method, route, schema, payload, True)
-        except _StaleConnection:
-            response = self._exchange_once(endpoint, method, route, schema, payload, False)
+            try:
+                response = self._exchange_once(endpoint, method, route, schema, payload, True)
+            except _StaleConnection:
+                response = self._exchange_once(endpoint, method, route, schema, payload, False)
+        except _WorkTransportUnavailable as error:
+            others = others and (error.request_started or endpoint[0] != "127.0.0.1")
+            raise
+        finally:
+            self._others_asked = self._others_asked or others
         if pushed and response.get("status_next") is True:
             self._watch_head(endpoint, response)
         return response
@@ -1414,13 +1422,13 @@ class LightWorkClient:
                 return status, endpoint
         return None
 
-    def longest_wait(self, error=None):
-        """Seconds between two questions while the network is not ready. Ever longer waits spare a node that serves
-        others. Asking this computer's own node, or a gateway of this computer that does not listen yet, costs
-        nobody anything: the card starts as soon as it is there (WIZZ, 26 Dec 2026: up to 16 s lost at each start)."""
-        starting = (isinstance(error, _WorkTransportUnavailable) and not error.request_started
-                    and self.preferred_gateway[0] == "127.0.0.1")
-        return 1.0 if starting or self._owned_work is not None else 30.0
+    def longest_wait(self):
+        """Seconds between two questions while the network is not ready. Ever longer waits spare the nodes of others.
+        When the last question reached none of them (this computer's own node, or its gateway that does not listen
+        yet), it cost nobody anything: the card starts as soon as they are there (WIZZ, 26 Dec 2026: up to 16 s lost
+        at each start)."""
+        others, self._others_asked = self._others_asked, False
+        return 30.0 if others else 1.0
 
     def status(self, *, gateway=None, prefer_native_work=True):
         status, _ = self._status_observation(gateway=gateway, prefer_native_work=prefer_native_work)
