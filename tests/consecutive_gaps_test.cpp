@@ -132,6 +132,8 @@ int main(int argc, char** argv)
     }
     need(packet.value("status") == "ready" && packet.value("schema") == "PGN_NUMBER_LENS_CONSECUTIVE_V1", "packet");
     need(packet.value("pairs").toArray().size() == cg::Bins && packet.value("transitions").toArray().size() == 3, "packet arrays");
+    need(low.firstTriples.size() == low.triples.size() && low.firstTriples.at({4, 2, 4}) == 7 && low.firstTriples.at({6, 6, 6}) == 251,
+         "the first of each triplet: 7, 11, 13, 17 and 251, 257, 263, 269");
     need(packet.value("start") == "1000000000" && packet.value("pairs_forbidden").toDouble() == 0, "packet values");
     need(consecutiveFor("2").value("status") == "unavailable", "only the offered heights");
 

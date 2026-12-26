@@ -82,6 +82,7 @@ struct Result {
     double pairTotal = 0, pairsForbidden = 0, pairsForbiddenShuffled = 0;
     double triplesTotal = 0, triplesForbidden = 0, triplesForbiddenShuffled = 0;
     std::map<std::array<int, 3>, double> triples;  // (g1, g2, g3), each <= MaxTripleGap
+    std::map<std::array<int, 3>, std::uint64_t> firstTriples;  // the prime before the first of each
     double lag1 = std::nan(""), sameGap = std::nan(""), sameGapShuffled = std::nan("");
     Verdict lag1Verdict, sameGapVerdict, forbiddenPairs, forbiddenTriples;
     QString error;
@@ -196,6 +197,7 @@ inline Result analyse(std::uint64_t start, std::uint64_t width = DefaultWidth, i
             const int c = gaps[i + 1];
             if (a <= MaxTripleGap && b <= MaxTripleGap && c <= MaxTripleGap) {
                 r.triples[{a, b, c}] += 1;
+                r.firstTriples.try_emplace({a, b, c}, primes[i - 1]);
                 r.triplesTotal += 1;
                 r.triplesForbidden += forbiddenTriple(a, b, c);
             }

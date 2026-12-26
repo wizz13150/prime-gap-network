@@ -24,11 +24,20 @@ inline QJsonObject verdict(const shapes::Verdict& v)
     c.insert("adjusted_zone", QString::fromLatin1(v.adjustedZone));
     return c;
 }
-inline QJsonArray diagram(const std::vector<shapes::Interval>& d)
+// Each feature: its dimension, the sizes at which it appears and is gone, then the ranges linked by it, two by two.
+inline QJsonArray diagram(const std::vector<shapes::Interval>& d, bool linked)
 {
     QJsonArray out;
-    for (const auto& v : d)
-        if (v.life() > 0) out.append(QJsonArray{v.dim, std::round(v.birth * 1e4) / 1e4, std::round(v.death * 1e4) / 1e4});
+    for (const auto& v : d) {
+        if (!(v.life() > 0)) continue;
+        QJsonArray row{v.dim, std::round(v.birth * 1e4) / 1e4, std::round(v.death * 1e4) / 1e4};
+        if (linked) {
+            QJsonArray links;
+            for (const auto& [i, j] : v.links) links.append(int(i)), links.append(int(j));
+            row.append(links);
+        }
+        out.append(row);
+    }
     return out;
 }
 }  // namespace shapes_detail
@@ -60,6 +69,12 @@ inline QJsonObject shapesPacket(const QString& source, const std::vector<extreme
         }
         points.append(p);
     }
+    QJsonArray shaped;
+    for (std::size_t m = 0; m < r.shaped.size(); ++m) {
+        QJsonArray gaps;
+        for (const double v : r.real.rows[r.shaped[m]]) gaps.append(std::round(v * lnX));
+        shaped.append(QJsonObject{{"order", tickets[r.real.tickets[r.shaped[m]]].order}, {"gaps", gaps}, {"x", round(r.shapedMap[m][0], 0.001)}, {"y", round(r.shapedMap[m][1], 0.001)}});
+    }
     QJsonArray ranks;
     for (const int k : r.real.ranks) ranks.append(k);
     std::vector<double> deaths;
@@ -73,9 +88,10 @@ inline QJsonObject shapesPacket(const QString& source, const std::vector<extreme
     packet.insert("mapped", int(r.mapped.size()));
     packet.insert("shaped", int(r.shaped.size()));
     packet.insert("points", points);
+    packet.insert("shape_points", shaped);
     packet.insert("isolated_above", finiteOrNull(r.isolatedAbove));
-    packet.insert("diagram", shapes_detail::diagram(r.diagram));
-    packet.insert("world_diagram", shapes_detail::diagram(r.worldDiagram));
+    packet.insert("diagram", shapes_detail::diagram(r.diagram, true));
+    packet.insert("world_diagram", shapes_detail::diagram(r.worldDiagram, false));
     packet.insert("typical", finiteOrNull(shapes::median(deaths)));
     packet.insert("stats", QJsonObject{{"clumpiness", shapes_detail::verdict(r.clumpiness)}, {"isolation", shapes_detail::verdict(r.isolation)},
                                        {"groups", shapes_detail::verdict(r.groups)}, {"loops", shapes_detail::verdict(r.loops)}});

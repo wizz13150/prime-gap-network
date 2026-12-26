@@ -70,7 +70,7 @@ inline QJsonObject consecutiveFor(const QString& height, int worlds = 199, std::
                                        {"stat", verdict(t.c, t.adjustedSigmas, t.adjustedZone)}});
     }
     QJsonArray triples;
-    for (const auto& [key, count] : r.triples) triples.append(QJsonArray{key[0], key[1], key[2], count});
+    for (const auto& [key, count] : r.triples) triples.append(QJsonArray{key[0], key[1], key[2], count, QString::number(r.firstTriples.at(key))});
     packet.insert("status", "ready");
     packet.insert("schema", "PGN_NUMBER_LENS_CONSECUTIVE_V1");
     packet.insert("first", QString::number(r.first));

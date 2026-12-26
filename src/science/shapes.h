@@ -216,6 +216,7 @@ inline Plane umap(const Cloud& cloud, std::uint64_t seed = DefaultSeed, int neig
 struct Interval {
     int dim = 0;
     double birth = 0, death = 0;
+    std::vector<std::array<std::uint32_t, 2>> links;  // the link that joins two clusters, or the links around the loop
     double life() const { return death - birth; }
 };
 inline std::vector<Interval> persistence(const Cloud& cloud)
@@ -250,7 +251,7 @@ inline std::vector<Interval> persistence(const Cloud& cloud)
         const auto a = root(e.i), b = root(e.j);
         if (a == b) continue;
         parent[std::max(a, b)] = std::min(a, b);
-        out.push_back({0, 0, e.length});
+        out.push_back({0, 0, e.length, {{e.i, e.j}}});
     }
     // H1: reduce the boundary columns of the triangles, in filtration order.
     struct Triangle {
@@ -290,7 +291,10 @@ inline std::vector<Interval> persistence(const Cloud& cloud)
             kept.push_back(column);
         }
         const double birth = edges[std::size_t(kept.back().front())].length, death = edges[std::size_t(t.edges[0])].length;
-        if (death > birth) out.push_back({1, birth, death});
+        if (death > birth) {
+            out.push_back({1, birth, death, {}});
+            for (const int e : kept.back()) out.back().links.push_back({edges[std::size_t(e)].i, edges[std::size_t(e)].j});
+        }
     }
     return out;
 }
@@ -404,6 +408,7 @@ struct Result {
     Plane map;                        // the real rows first, then the world's
     Density realDensity;
     std::vector<std::size_t> shaped;  // rows of `real` in the diagram (evenly spaced 80)
+    Plane shapedMap;                  // the same rows in the plane, to draw their links and loops
     std::vector<Interval> diagram, worldDiagram;
     std::vector<double> worldLoops, worldGroups;
     Verdict clumpiness, isolation, groups, loops;
@@ -453,6 +458,7 @@ inline Result analyse(const std::vector<extremes::Ticket>& tickets, double lnX, 
     Cloud shaped;
     for (const auto i : r.shaped) shaped.push_back(r.real.rows[i]);
     r.diagram = persistence(standardised(shaped));
+    r.shapedMap = umap(standardised(shaped), seed);
     const auto real = summarise(r.diagram);
     for (int w = 0; w < shapeWorlds && !extremes::stopping; ++w) {
         const auto diagram = persistence(standardised(cramer(shaped.size(), r.real.ranks, width, lnX, rng)));

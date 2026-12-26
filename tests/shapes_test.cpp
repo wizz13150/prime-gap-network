@@ -107,6 +107,12 @@ int main(int argc, char** argv)
         }
     }
     need(loops == 1 && clusters == 3, "a square: 3 finite clusters and 1 loop");
+    for (const auto& v : sq) {
+        need(v.links.size() == (v.dim ? 4u : 1u), "a cluster ends with one link, the square's loop has four");
+        std::array<int, 4> ends{};
+        for (const auto& [i, j] : v.links) ++ends[i], ++ends[j];
+        need(!v.dim || ends == std::array<int, 4>{2, 2, 2, 2}, "the loop is closed: two links at each corner");
+    }
 
     // Cramér tickets: the largest gap of n exponentials has mean H_n (times ln x), up to the even rounding.
     {
@@ -147,6 +153,12 @@ int main(int argc, char** argv)
     const auto packet = shapesPacket("sieve", tickets, lnX, 2e5, {}, {}, 19, 19);
     need(packet.value("status") == "ready" && packet.value("schema") == "PGN_NUMBER_LENS_SHAPES_V1", "packet");
     need(packet.value("points").toArray().size() == 400, "every point sent");
+    need(packet.value("shape_points").toArray().size() == 80, "the ranges of the diagram sent");
+    for (const auto& row : packet.value("diagram").toArray()) {
+        const auto links = row.toArray().at(3).toArray();
+        need(links.size() >= 2 && links.size() % 2 == 0, "every feature names its ranges");
+        for (const auto& link : links) need(link.toInt(-1) >= 0 && link.toInt() < 80, "a range of the diagram");
+    }
     if (argc == 3 && std::string(argv[1]) == "--json") {
         QFile out(QString::fromLocal8Bit(argv[2]));
         if (out.open(QIODevice::WriteOnly)) out.write(QJsonDocument(shapesSievePacket()).toJson(QJsonDocument::Compact));
