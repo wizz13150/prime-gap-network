@@ -87,10 +87,14 @@ class NewsReachTheLightMiner(doors.PeerCase):
         self.wait(lambda: light_frames.STATUS_NEXT in self.asked)
         sleep(.5)
         self.asked.clear()
+        looked = monotonic()
         for _ in range(200):
             for card in cards:
                 self.ask(card)
-        self.assertEqual(self.asked, [], "400 looks at the status, not one question to the full node")
+        # The one question that waits for the next block is asked again every HEAD_HOLD_SECONDS: on a slow computer that may fall here.
+        self.assertEqual([route for route in self.asked if route != light_frames.STATUS_NEXT], [],
+                         "400 looks at the status, not one question to the full node")
+        self.assertLessEqual(len(self.asked), (monotonic() - looked) / gs.HEAD_HOLD_SECONDS + 1)
         self.assertLessEqual(len(node.light_peers._heads), 1)
         node.head, began = NEW, monotonic()
         for wake in list(node.tip_listeners):
