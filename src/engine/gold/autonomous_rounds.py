@@ -1643,10 +1643,25 @@ class AutonomousRounds:
                                        [(self.service.genesis, *row) for row in rows])
                     else:
                         before, after = Counter(self._saved), Counter(rows)
-                        db.executemany(
-                            "DELETE FROM prior_audits WHERE rowid = (SELECT rowid FROM prior_audits WHERE chain=? AND "
-                            "request=? AND script=? AND state=? LIMIT 1)",
-                            [(self.service.genesis, *row) for row in (before - after).elements()])
+                        removed = before - after
+                        if removed:
+                            # Scan the snapshot once, then remove exact rows by their existing primary key.
+                            db.execute("BEGIN IMMEDIATE")
+                            requests = {request for request, _, _ in removed}
+                            remaining, ids = removed.total(), []
+                            with closing(db.execute("""SELECT rowid,request,script,state FROM prior_audits
+                                            WHERE chain=? AND request IN (SELECT value FROM json_each(?))
+                                            ORDER BY rowid""",
+                                                    (self.service.genesis, json.dumps(sorted(requests))))) as stored:
+                                for rowid, request, script, state in stored:
+                                    key = request, script, state
+                                    if removed[key]:
+                                        ids.append((rowid,))
+                                        removed[key] -= 1
+                                        remaining -= 1
+                                        if not remaining:
+                                            break
+                            db.executemany("DELETE FROM prior_audits WHERE rowid=?", ids)
                         db.executemany("INSERT INTO prior_audits VALUES (?,?,?,?)",
                                        [(self.service.genesis, *row) for row in (after - before).elements()])
                 self._saved = rows
@@ -1660,7 +1675,8 @@ class AutonomousRounds:
         try:
             with closing(sqlite3.connect(self.store, timeout=2)) as db:
                 found = db.execute("SELECT 1 FROM sqlite_master WHERE name='prior_audits'").fetchone()
-                rows = db.execute("SELECT script,state FROM prior_audits WHERE chain=?",
+                # Restart preserves insertion order for offers of the same age.
+                rows = db.execute("SELECT script,state FROM prior_audits WHERE chain=? ORDER BY rowid",
                                   (self.service.genesis,)).fetchall() if found else []
         except sqlite3.OperationalError:
             return  # busy: read at the next turn, and nothing is written over it meanwhile
