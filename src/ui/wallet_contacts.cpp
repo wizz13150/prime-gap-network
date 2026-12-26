@@ -63,7 +63,7 @@ ContactDialog::ContactDialog(AddressBook& book, const QString& edited, const Con
 {
     setObjectName("pgn-contact-dialog");
     setWindowTitle(edited.isEmpty() ? "Add a contact" : "Edit contact");
-    setStyleSheet("QDialog{background:#04161b;}" + WalletPanelStyle());
+    setStyleSheet(walletDialogStyle());
     setModal(true);
     setFixedWidth(560);
     auto* box = new QVBoxLayout(this);
@@ -73,8 +73,7 @@ ContactDialog::ContactDialog(AddressBook& book, const QString& edited, const Con
     head->setSpacing(12);
     badge_ = new QLabel;
     head->addWidget(badge_);
-    auto* title = walletLabel(windowTitle());
-    title->setStyleSheet("font:600 16px 'Segoe UI';color:#e8fffb;");
+    auto* title = walletDialogTitle(windowTitle());
     head->addWidget(title, 1);
     box->addLayout(head);
     box->addSpacing(6);
@@ -691,14 +690,13 @@ void WalletContactsPage::importFile()
     ask->setObjectName("pgn-contacts-import-review");
     ask->setAttribute(Qt::WA_DeleteOnClose);
     ask->setWindowTitle("Import contacts");
-    ask->setStyleSheet("QDialog{background:#04161b;}" + WalletPanelStyle());
+    ask->setStyleSheet(walletDialogStyle());
     ask->setFixedWidth(560);
     auto* box = new QVBoxLayout(ask);
     box->setContentsMargins(24, 20, 24, 18);
     box->setSpacing(10);
     const int fresh = int(found.fresh.size());
-    auto* title = walletLabel(!fresh ? QString("No new contact in this file") : fresh == 1 ? QString("1 new contact") : QString("%1 new contacts").arg(fresh));
-    title->setStyleSheet("font:600 16px 'Segoe UI';color:#e8fffb;");
+    auto* title = walletDialogTitle(!fresh ? QString("No new contact in this file") : fresh == 1 ? QString("1 new contact") : QString("%1 new contacts").arg(fresh));
     box->addWidget(title);
     if (fresh) {
         // All of them, each with its whole address: a file can come from anybody.

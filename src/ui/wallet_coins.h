@@ -37,7 +37,7 @@ public:
     {
         setObjectName("pgn-wallet-coins");
         setWindowTitle("Choose the coins that pay");
-        setStyleSheet("QDialog{background:#04161b;}" + WalletPanelStyle());
+        setStyleSheet(walletDialogStyle());
         setModal(true);
         resize(760, 480);
         auto* box = new QVBoxLayout(this);

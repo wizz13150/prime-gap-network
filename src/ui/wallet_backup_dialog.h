@@ -34,16 +34,14 @@ public:
         setModal(true);
         setFixedWidth(600);
         setWindowTitle("Back up wallet");
-        setStyleSheet("QDialog{background:#04161b;}" + WalletPanelStyle());
+        setStyleSheet(walletDialogStyle());
         auto* box = new QVBoxLayout(this);
         box->setContentsMargins(24, 20, 24, 18);
         box->setSpacing(10);
         box->setSizeConstraint(QLayout::SetFixedSize);
         const auto shown = wallet_.isEmpty() ? QStringLiteral("(default wallet)") : QFileInfo(wallet_).fileName();
-        title_ = walletLabel("Back up “" + shown + "”");
+        title_ = walletDialogTitle("Back up “" + shown + "”");
         title_->setObjectName("pgn-wallet-backup-title");
-        title_->setTextFormat(Qt::PlainText);
-        title_->setStyleSheet("font:600 16px 'Segoe UI';color:#e8fffb;");
         title_->setFixedWidth(552);
         box->addWidget(title_);
         picture_ = new WalletCopyPicture;

@@ -3575,12 +3575,13 @@ private:
         else if (throttleClass == QLatin1String("CLOCK/POLICY")) color = QColor(QStringLiteral("#c69cff"));
 
         QString label = pgn::ui::throttleBadgeLabel(throttleClass);
-        if (fresh) {
-            const auto clockText=[](const std::optional<double>& value){return value?QString::number(*value,'f',0):QString::fromUtf8("—");};
-            label += QStringLiteral(" · CORE %1 · MEM %2 MHz").arg(clockText(resource->smClockMhz),clockText(resource->memoryClockMhz));
-        }
         painter.save();
         painter.setFont(Font(7, QFont::DemiBold, true));
+        if (fresh) { // the clocks are said whole or not at all: their details are always under the mouse
+            const auto clockText=[](const std::optional<double>& value){return value?QString::number(*value,'f',0):QString::fromUtf8("—");};
+            const auto clocks = QStringLiteral(" · CORE %1 · MEM %2 MHz").arg(clockText(resource->smClockMhz),clockText(resource->memoryClockMhz));
+            if (QFontMetrics(painter.font()).horizontalAdvance(label + clocks) <= area.width()) label += clocks;
+        }
         painter.setPen(Alpha(color, 215));
         painter.drawText(area, Qt::AlignLeft | Qt::AlignVCenter,
                          QFontMetrics(painter.font()).elidedText(

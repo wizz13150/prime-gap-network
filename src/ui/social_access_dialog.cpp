@@ -1,3 +1,4 @@
+#include "ui/date_text.h"
 #include "ui/social_access_dialog.h"
 #include "social/social_members.h"
 #include "ui/social_face_moderation.h"
@@ -123,7 +124,7 @@ void fit(QTableWidget* table){for(int c=0;c+1<table->columnCount();++c)table->re
 // What people wrote is read as text in a tooltip too, never as markup.
 void put(QTableWidget* table,int row,int column,const QString& value,const QString& tip={}){auto* item=new QTableWidgetItem(value);item->setToolTip(plainTip(tip.isEmpty()?value:tip));table->setItem(row,column,item);}
 qint64 nowMs(){return QDateTime::currentMSecsSinceEpoch();}
-QString when(qint64 ms){return QDateTime::fromMSecsSinceEpoch(ms).toString("d MMM HH:mm");}
+QString when(qint64 ms){return localDateText(ms/1000);}
 QVBoxLayout* column(QWidget* parent,int margin=0,int spacing=8){auto* out=new QVBoxLayout(parent);out->setContentsMargins(margin,margin,margin,margin);out->setSpacing(spacing);return out;}
 }
 

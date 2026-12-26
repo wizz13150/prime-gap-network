@@ -11,14 +11,13 @@ WalletSpeedUpDialog::WalletSpeedUpDialog(const Payer& payer, const QString& txid
 {
     setObjectName("pgn-wallet-speed-up");
     setWindowTitle("Speed up payment");
-    setStyleSheet("QDialog{background:#04161b;}" + WalletPanelStyle());
+    setStyleSheet(walletDialogStyle());
     setModal(true);
     setFixedWidth(580);
     auto* box = new QVBoxLayout(this);
     box->setContentsMargins(24, 20, 24, 18);
     box->setSpacing(12);
-    auto* title = walletLabel("Speed up this payment?");
-    title->setStyleSheet("font:600 16px 'Segoe UI';color:#e8fffb;");
+    auto* title = walletDialogTitle("Speed up this payment?");
     box->addWidget(title);
     box->addWidget(walletLabel("The same payment, with a higher fee, takes the place of the one that waits. Both use the same coins, so only one of them can ever arrive: nobody is paid twice."));
     auto* people = new QWidget;

@@ -94,6 +94,9 @@ WalletAccountPanel::WalletAccountPanel(WalletAccountRequest request, std::functi
     unlock_->setObjectName("pgn-wallet-unlock");
     lock_ = new QPushButton("Lock wallet");
     lock_->setObjectName("pgn-wallet-lock");
+    passphrase_ = new QPushButton;
+    passphrase_->setObjectName("pgn-wallet-passphrase-open");
+    passphrase_->hide();
     backup_ = new QPushButton("Back up wallet…");
     backup_->setObjectName("pgn-wallet-back-up");
     backup_->setToolTip("Save a copy of this PGN Core wallet to a file.");
@@ -101,7 +104,7 @@ WalletAccountPanel::WalletAccountPanel(WalletAccountRequest request, std::functi
     refresh_->setObjectName("pgn-wallet-refresh");
     refresh_->setToolTip("Read this wallet again.");
     dressRefreshButton(refresh_);
-    for (auto* button : {unlock_, lock_, backup_, refresh_}) identity->addWidget(button, 0, Qt::AlignVCenter);
+    for (auto* button : {unlock_, lock_, passphrase_, backup_, refresh_}) identity->addWidget(button, 0, Qt::AlignVCenter);
     box->addLayout(identity);
 
     tabs_ = new QTabWidget;
@@ -155,6 +158,11 @@ WalletAccountPanel::WalletAccountPanel(WalletAccountRequest request, std::functi
         });
     });
     connect(backup_, &QPushButton::clicked, this, [this] { if (onBackup) onBackup(walletName_); });
+    connect(passphrase_, &QPushButton::clicked, this, [this] {
+        const QPointer<WalletAccountPanel> weak(this);
+        (new WalletPassphraseDialog(request_, walletTitle(), encrypted_, [weak] { if (weak) weak->refreshWallet(); },
+                                    [weak, wallet = walletName_] { if (weak && weak->onBackup) weak->onBackup(wallet); }, this))->open();
+    });
     hideAmounts(QSettings().value("wallet/hide_amounts", false).toBool());
     showAddress({}, {}, {});
     // A contact added, renamed or deleted shows at once in every page.
@@ -1574,6 +1582,7 @@ void WalletAccountPanel::updateProviderControls()
 {
     unlock_->hide();
     lock_->hide();
+    passphrase_->hide();
     count_->hide();
     protection_->hide();
     label_->setVisible(!light_);
@@ -1670,7 +1679,7 @@ void WalletAccountPanel::resetDisplayedWallet()
 }
 void WalletAccountPanel::presentInfo(const QJsonObject& data)
 {
-    const bool encrypted = data.contains("unlocked_until");
+    const bool encrypted = encrypted_ = data.contains("unlocked_until");
     locked_ = encrypted && data.value("unlocked_until").toInteger() == 0;
     const bool watching = data.contains("private_keys_enabled") && !data.value("private_keys_enabled").toBool();
     walletName_ = light_ ? QString{} : data.value("walletname").toString();
@@ -1692,6 +1701,9 @@ void WalletAccountPanel::presentInfo(const QJsonObject& data)
     count_->setVisible(!light_);
     unlock_->setVisible(!light_ && locked_);
     lock_->setVisible(!light_ && encrypted && !locked_);
+    passphrase_->setText(encrypted ? "Change passphrase…" : "Set a passphrase…");
+    passphrase_->setToolTip(encrypted ? "Replace the passphrase of this wallet." : "Ask for a passphrase before this wallet sends coins.");
+    passphrase_->setVisible(!light_ && !watching);
     setProperty("pgn_wallet_account_observed", true);
     sendPage_->setSavedPayment(data.value("payment_pending").toBool());
     presentIdentity();

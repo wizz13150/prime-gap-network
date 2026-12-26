@@ -19,7 +19,7 @@ public:
     {
         setObjectName("pgn-wallet-message");
         setWindowTitle("Sign or check a message");
-        setStyleSheet("QDialog{background:#04161b;}" + WalletPanelStyle());
+        setStyleSheet(walletDialogStyle());
         setModal(true);
         setMinimumWidth(620);
         auto* box = new QVBoxLayout(this);

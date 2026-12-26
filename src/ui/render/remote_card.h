@@ -25,7 +25,7 @@ struct RemoteCard {
     bool fresh() const { return ageMs() <= FreshMs; }
     QString ageCaption() const
     {
-        const auto seconds = ageMs() / 1000;
+        const auto seconds = (ageMs() + 999) / 1000;
         return seconds < 60 ? QString("%1 s ago").arg(seconds) : seconds < 3600 ? QString("%1 min ago").arg(seconds / 60)
             : seconds < 86400 ? QString("%1 h ago").arg(seconds / 3600) : QString("%1 d ago").arg(seconds / 86400);
     }

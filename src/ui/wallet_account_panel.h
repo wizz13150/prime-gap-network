@@ -8,6 +8,7 @@
 #include "ui/table_pager.h"
 #include "ui/wallet_history_index.h"
 #include "ui/wallet_history_tools.h"
+#include "ui/wallet_passphrase_dialog.h"
 #include "ui/wallet_protection_motion.h"
 #include "ui/wallet_request_motion.h"
 #include "ui/wallet_send_page.h"
@@ -146,7 +147,7 @@ private:
     // Which wallet this is.
     QLabel *title_{}, *account_{}, *about_{}, *count_{};
     WalletLockChip* protection_{};
-    QPushButton *refresh_{}, *unlock_{}, *lock_{}, *backup_{};
+    QPushButton *refresh_{}, *unlock_{}, *lock_{}, *passphrase_{}, *backup_{};
     QTabWidget* tabs_{};
     // Balances
     QLabel* balances_[3]{};
@@ -163,7 +164,7 @@ private:
     std::vector<LatestRow> latestRows_;
     WalletSendPage* sendPage_{};
     QString walletName_;
-    bool locked_{}, readOnly_{};
+    bool locked_{}, readOnly_{}, encrypted_{};
     // Receive
     QWidget* receivePage_{};
     QFrame* newAddress_{};

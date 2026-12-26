@@ -1,4 +1,5 @@
 #pragma once
+#include "ui/date_text.h"
 #include "social/social_channels.h"
 #include <QHash>
 #include <QJsonArray>
@@ -532,7 +533,7 @@ struct State {
         if(room==rooms.cend())return "This channel no longer exists.";
         if(room->feed)return "Only the chain writes in this channel.";
         if(banned(member))return "You are banned from the chat.";
-        if(muted(member,now))return "You are timed out until "+QDateTime::fromMSecsSinceEpoch(mutes.value(member).until).toString("d MMM HH:mm")+".";
+        if(muted(member,now))return "You are timed out until "+ui::localDateText(mutes.value(member).until/1000)+".";
         if(!allowedIn(member,roomId,perm::Send))return "Your roles do not let you write in this channel.";
         return {};}
     // Why this member cannot react here now; empty when they can.
@@ -541,7 +542,7 @@ struct State {
         if(room==rooms.cend())return "This channel no longer exists.";
         if(room->feed)return "Only the chain writes in this channel.";
         if(banned(member))return "You are banned from the chat.";
-        if(muted(member,now))return "You are timed out until "+QDateTime::fromMSecsSinceEpoch(mutes.value(member).until).toString("d MMM HH:mm")+".";
+        if(muted(member,now))return "You are timed out until "+ui::localDateText(mutes.value(member).until/1000)+".";
         if(!allowedIn(member,roomId,perm::React))return "Your roles do not let you react in this channel.";
         return {};}
     // Does this reaction count? Every Horizon answers the same from the same decisions: not the reaction of a member
@@ -717,7 +718,7 @@ inline QString describe(const State& s,const QJsonObject& op){
     if(type=="cat")return (s.categories.contains(op["id"].toString())?"edited the category ":"created the category ")+op["name"].toString();
     if(type=="cat-")return "deleted the category "+s.categories.value(op["id"].toString()).name;
     if(type=="ban")return "banned "+shortMember(op["m"].toString())+(op["why"].toString().isEmpty()?QString{}:" ("+op["why"].toString()+")");
-    if(type=="mute")return "timed out "+shortMember(op["m"].toString())+" until "+QDateTime::fromMSecsSinceEpoch(qint64(op["until"].toDouble())).toString("d MMM HH:mm");
+    if(type=="mute")return "timed out "+shortMember(op["m"].toString())+" until "+ui::localDateText(qint64(op["until"].toDouble())/1000);
     if(type=="free")return (op["what"].toString()=="ban"?"lifted the ban of ":"ended the timeout of ")+shortMember(op["m"].toString());
     if(type=="past")return "kept hidden what "+shortMember(op["m"].toString())+" wrote while silenced";
     if(type=="wipe")return "removed the messages of "+shortMember(op["m"].toString());

@@ -1,5 +1,6 @@
 #pragma once
 #include "ui/date_text.h"
+#include "ui/dialog_style.h"
 #include "ui/wallet_motion.h"
 #include "ui/wallet_style.h"
 #include "wallet/exact_rpc_money.h"
@@ -161,6 +162,24 @@ inline QLabel* walletLabel(const QString& text, const char* role = nullptr)
     if (role) label->setProperty("walletRole", role);
     return label;
 }
+// The windows of the wallet are the windows of Horizon; only what they show is the wallet's own.
+inline QString walletDialogStyle()
+{
+    return WalletPanelStyle() + dialogStyle() + QStringLiteral(
+        "QLabel{font:13px 'Segoe UI';color:%1;}"
+        "QLabel[horizonDialogText=\"title\"]{font:600 23px 'Segoe UI';color:%2;}"
+        "QPushButton[pgn_primary=\"true\"]{background:%3;color:%4;border-color:%3;padding:0 12px;}"
+        "QPushButton[pgn_primary=\"true\"]:hover{background:%5;border-color:%5;}"
+        "QPushButton[pgn_primary=\"true\"]:disabled{background:%6;color:%1;border-color:%7;}")
+        .arg(panelColor::Secondary, panelColor::Text, panelColor::Accent, panelColor::Surface, panelColor::AccentHover, panelColor::Raised, panelColor::Line);
+}
+inline QLabel* walletDialogTitle(const QString& text)
+{
+    auto* label = walletLabel(text);
+    label->setProperty("horizonDialogText", "title");
+    label->setTextFormat(Qt::PlainText);
+    return label;
+}
 inline QFrame* walletCard()
 {
     auto* card = new QFrame;
@@ -203,7 +222,7 @@ inline QString walletClockWords(qint64 seconds)
 {
     const auto at = QDateTime::fromSecsSinceEpoch(seconds).toLocalTime();
     const auto days = QDate::currentDate().daysTo(at.date());
-    return days == 0 ? QStringLiteral("about ") + at.toString("HH:mm") : days == 1 ? QStringLiteral("tomorrow about ") + at.toString("HH:mm") : QStringLiteral("about ") + QLocale(QLocale::English).toString(at, "d MMM HH:mm");
+    return days == 0 ? QStringLiteral("about ") + at.toString("HH:mm") : days == 1 ? QStringLiteral("tomorrow about ") + at.toString("HH:mm") : QStringLiteral("about ") + localDateText(seconds);
 }
 // A date shown as people say it and sorted as time.
 class WalletWhenItem final : public QTableWidgetItem {
@@ -347,7 +366,7 @@ public:
     {
         setObjectName("pgn-wallet-review");
         setWindowTitle("Review payment");
-        setStyleSheet("QDialog{background:#04161b;}" + WalletPanelStyle());
+        setStyleSheet(walletDialogStyle());
         setModal(true);
         setFixedWidth(580);
         const bool several = payment.outputs.size() > 1;
@@ -356,8 +375,7 @@ public:
         auto* box = new QVBoxLayout(this);
         box->setContentsMargins(24, 20, 24, 18);
         box->setSpacing(12);
-        auto* title = walletLabel(several ? QString("Send this payment to %1 recipients?").arg(payment.outputs.size()) : QString("Send this payment?"));
-        title->setStyleSheet("font:600 16px 'Segoe UI';color:#e8fffb;");
+        auto* title = walletDialogTitle(several ? QString("Send this payment to %1 recipients?").arg(payment.outputs.size()) : QString("Send this payment?"));
         box->addWidget(title);
         auto* amount = new QLabel(walletAmountHtml(sum, payment.unit, 30, 18));
         amount->setObjectName("pgn-wallet-review-amount");

@@ -960,13 +960,13 @@ void CoreRuntime::rpcWire(const QString& method,const QByteArray& params,std::fu
  });
 }
 void CoreRuntime::walletRequest(const QString& method,const QJsonArray& params,std::function<void(QJsonValue,QString)> consume){
- static const QStringList allowed{"signmessage","verifymessage","listunspent","getaddressinfo","getmempoolentry","getwalletinfo","getbalances","listtransactions","listreceivedbyaddress","getnewaddress","validateaddress","walletcreatefundedpsbt","walletprocesspsbt","decoderawtransaction","sendrawtransaction","gettransaction","getmempoolinfo","walletpassphrase","walletlock"};
+ static const QStringList allowed{"signmessage","verifymessage","listunspent","getaddressinfo","getmempoolentry","getwalletinfo","getbalances","listtransactions","listreceivedbyaddress","getnewaddress","validateaddress","walletcreatefundedpsbt","walletprocesspsbt","decoderawtransaction","sendrawtransaction","gettransaction","getmempoolinfo","walletpassphrase","walletlock","encryptwallet","walletpassphrasechange"};
  if(!allowed.contains(method)||!displayWalletReady()||!processAlive()){consume({},wallet::refusal::NotReady);return;}
  // Horizon's own statements start with this mark: a text typed by hand can never pass for one of them.
  if(method=="signmessage"&&wallet::reservedStatement(params.at(1).toString())){consume({},"This text is reserved for Horizon's own statements");return;}
  const auto owner=epoch();const auto display=walletManager_->displayGeneration();const auto name=walletManager_->displayWallet();
  if(walletManager_->selecting()){consume({},wallet::refusal::Selecting);return;}
- const bool mutating=QStringList{"signmessage","getnewaddress","walletprocesspsbt","sendrawtransaction","walletpassphrase","walletlock"}.contains(method);
+ const bool mutating=QStringList{"signmessage","getnewaddress","walletprocesspsbt","sendrawtransaction","walletpassphrase","walletlock","encryptwallet","walletpassphrasechange"}.contains(method);
  if(mutating&&!walletManager_->holdDisplayOperation()){consume({},wallet::refusal::Busy);return;}
  rpc(method,params,[this,owner,display,mutating,consume=std::move(consume)](QJsonValue value,QString error){
     if(mutating)walletManager_->finishDisplayOperation(display);
@@ -974,7 +974,7 @@ void CoreRuntime::walletRequest(const QString& method,const QJsonArray& params,s
    consume(value,error);
   // Choosing and signing coins, or opening an encrypted wallet, can take longer than a read: an answer given up too early
   // would show a payment as failed while Core sends it.
- },true,QStringList{"walletprocesspsbt","sendrawtransaction","walletcreatefundedpsbt","walletpassphrase"}.contains(method)?60000:3000,name.isNull()?QString(""):name);
+ },true,QStringList{"walletprocesspsbt","sendrawtransaction","walletcreatefundedpsbt","walletpassphrase","encryptwallet","walletpassphrasechange"}.contains(method)?60000:3000,name.isNull()?QString(""):name);
 }
 void CoreRuntime::readOpenWallet(const QString& name,WalletReply consume){
  if(!connected_||!processAlive()||!walletManager_->isLoaded(name)){consume({},"This wallet isn't open in PGN Core.");return;}

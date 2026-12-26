@@ -50,6 +50,7 @@ int main(int argc, char** argv)
     };
     std::unique_ptr<QWidget> canvas(pgn::ui::createMiningCanvas());
     pgn::ui::configureMiningDashboard(canvas.get());
+    canvas->setProperty("pgn_network_ticket_frame", QJsonObject{{"positions", "500000000000000"}});
     canvas->resize(1376, 170);
     const auto photo = [&](const char* name) { app.processEvents(); check(canvas->grab().save(out.filePath(QString(name) + ".png")), "picture"); };
 
