@@ -46,7 +46,7 @@ The [tester guide](docs/TESTING.md) explains the installation and the first star
 ## Known limits
 
 - **No mining on the processor.** Mining needs one of the graphics cards above. A computer without one can still run a Full Node.
-- **No card in another PC.** Horizon mines with the cards of the computer it runs on. Install Horizon on each computer that mines.
+- **One Horizon for each computer that mines.** Install it on each of them. **Your computers**, in the profile menu, then links them. Each computer decides, card by card, whether the others may see it, start it, or stop it after its ticket.
 - **No RTX 40 on Ubuntu.** Use Windows with these cards for now.
 - AMD and Intel cards, and NVIDIA cards older than the RTX 30 series, are not supported.
 

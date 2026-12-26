@@ -51,20 +51,30 @@ A Full Node uses TCP port **31569**. Opening it in your firewall or router lets 
 
 To export your own results, open the profile menu at the top right, then **Scientific archive** > **Native GPU observations** > **Export results (CSV)**.
 
-## 5. Update
+## 5. Use several computers
+
+Install Horizon on each computer and give each of them time to join the network. Then:
+
+1. On both computers, open the profile menu, at the top right, then **Your computers** > **Add another computer**.
+2. Type the code of one computer on the other. It works once, for 10 minutes.
+3. Check that both screens show the same number, then accept on each of them.
+
+Your computers then share one name. To see, start or stop a card from another computer, allow it first on the computer that owns the card: it then appears in tab **01**. **Stop all remote access** closes every link at once.
+
+## 6. Update
 
 Click **Updates** at the bottom of the window. Select the components, download them, then choose **Restart and install**. Your wallet is kept.
 
 Please stay on the latest version: an older one may stop following the chain when a rule changes.
 
-## 6. Known limits
+## 7. Known limits
 
 - **No mining on the processor.** Only the graphics cards listed above can mine.
-- **No card in another PC.** Horizon mines with the cards of the computer it runs on. Install it on each computer that mines.
+- **One Horizon for each computer that mines.** Install it on each of them, then link them: see section 5.
 - **No RTX 40 on Ubuntu.** These cards mine on Windows only.
 - AMD and Intel cards, and NVIDIA cards older than the RTX 30 series, are not supported.
 
-## 7. Report a problem
+## 8. Report a problem
 
 1. Open **05 DIAGNOSTICS** > **Advanced tools** and press **Save ZIP**. You do not need to record first.
 2. Post the file on [Discord](https://discord.gg/qZ2DerDMXQ) with your system, your card and the time of the problem.
