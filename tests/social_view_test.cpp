@@ -236,7 +236,7 @@ int main(int argc,char** argv){
         ui::SocialView local(temp.path()+"/local/drafts.json");local.resize(1280,677);local.show();app.processEvents();
         auto* tabs=find<QTabWidget>(local,"pgn-social-sections");
         check(tabs->widget(0)->findChildren<QScrollArea*>().isEmpty()&&tabs->widget(3)->findChildren<QScrollArea*>().isEmpty(),"Chat and Leaderboard have no whole-page scroll area");
-        check(tabs->count()==5&&tabs->isTabVisible(0)&&tabs->isTabVisible(3)&&!tabs->isTabVisible(1)&&!tabs->isTabVisible(2)&&!tabs->isTabVisible(4),"Chat/Leaderboard stay visible and News requires a verified role");
+        check(tabs->count()==6&&tabs->isTabVisible(0)&&tabs->isTabVisible(3)&&tabs->isTabVisible(4)&&!tabs->isTabVisible(1)&&!tabs->isTabVisible(2)&&!tabs->isTabVisible(5),"Chat, Leaderboard and Links stay visible and News requires a verified role");
         check(tabs->tabText(0)=="Chat"&&tabs->tabText(3)=="Leaderboard","Incorrect active subtab names");
         for(const auto hidden:{social::Section::Publications,social::Section::Forum}){local.selectSection(hidden);check(tabs->currentIndex()==0,"selectSection reopened a retired page");}
         for(auto* label:local.findChildren<QLabel*>())check(!label->text().contains("People, ideas")&&!label->text().contains("SOCIAL / COMMUNITY"),"Hero or marketing header remains");

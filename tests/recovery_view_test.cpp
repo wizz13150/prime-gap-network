@@ -68,6 +68,9 @@ RecoveryState audited()
     state.peers = std::vector<RecoveryPeer>{{"robert", "Robert’s node", 4117, {}},
         {"mart", "Mart’s node", 3902, {}}, {"dejan", "Dejan · miner", 40, {}}};
     state.measuredHundredthTime = 2500ms;
+    state.devices = {{"GPU-1f2e3d4c", "NVIDIA GeForce RTX 3090", true, 2500ms}, {"GPU-5a6b7c8d", "NVIDIA GeForce RTX 3060", true, 6100ms}};
+    state.deviceAdmissionKnown = true;
+    state.activeDevice = "GPU-1f2e3d4c";
     state.freeBytes = 84200000000;
     return state;
 }
@@ -183,7 +186,7 @@ void checkRuntimeProjection()
     check(previewRecovery(state, choice).startWithoutEstimate, "duration may start before a rate is measured");
     std::string startedDevice;
     int resumed = 0;
-    RecoveryView screen({previewRecovery, [&](const auto& selection) { startedDevice = selection.device; },
+    RecoveryView screen({[](const auto& now, const auto& chosen) { return previewRecovery(now, chosen); }, [&](const auto& selection) { startedDevice = selection.device; },
                          {}, {}, [&] { ++resumed; }});
     screen.present(state);
     const auto* holes = dynamic_cast<ExplorerTable*>(screen.findChild<QWidget*>("recoveryHoles"));
@@ -191,9 +194,8 @@ void checkRuntimeProjection()
     const auto firstLabel = holes->item(0, 0)->text();
     const auto secondLabel = holes->item(1, 0)->text();
     const auto thirdLabel = holes->item(2, 0)->text();
-    const auto space = QChar(0x202f);
-    check(firstLabel.startsWith(QString("4") + space + "103") && thirdLabel.startsWith(QString("4") + space + "131")
-          && firstLabel != secondLabel, "one grouping space and distinct duplicate captions");
+    check(firstLabel.startsWith("Ticket 4103") && thirdLabel.startsWith("Ticket 4131")
+          && firstLabel != secondLabel, "a ticket number stays whole and duplicates have distinct captions");
     check(holes->item(0, 1)->toolTip().contains(QStringLiteral("2–3")), "sparse holes remain inspectable");
 
     state.status.clear();
@@ -287,6 +289,8 @@ int main(int argc, char** argv)
     view.resize(950, 730);
     check(view.width() == 950, "dashboard fits its minimum width");
     proof.png(QStringLiteral("15-narrow"));
+    view.resize(1890, 960);
+    proof.png(QStringLiteral("16-wide"));
     view.resize(1160, 730);
 
     push("recoveryStop")->click();
@@ -365,7 +369,7 @@ int main(int argc, char** argv)
     proof.frames(QStringLiteral("50a-01-zone"), true);
     proof.png(QStringLiteral("10-plan-zone"));
 
-    edit("recoveryDurationValue")->setText(QStringLiteral("1200"));
+    edit("recoveryDurationValue")->setText(QStringLiteral("20"));
     push("recoveryDuration")->click();
     check(estimate().contains(QStringLiteral("Lists: 5.")) && estimate().contains(QStringLiteral("20 min")), "time budget includes a partial list");
     check(control<QSlider>(view, "recoveryDurationSlider")->isEnabled(), "duration slider follows measured work");

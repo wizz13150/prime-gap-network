@@ -27,6 +27,7 @@
 #include <cmath>
 #include <limits>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace pgn::ui {
 namespace {
@@ -34,6 +35,7 @@ namespace {
 const QColor background("#010b10"), panel("#061b22"), border("#17434d");
 const QColor ink("#e8fffb"), dim("#9fc4c4"), quiet("#789da0");
 const QColor mint("#69efc5"), amber("#ffad4a"), rust("#ff6474"), blue("#7fd0ff"), violet("#b7a3ff");
+const QColor searching("#2fd6d0");
 const QColor presentColor("#14695f"), unreadColor("#0a232a"), subduedHole("#6d5438");
 const QString unknown = QStringLiteral("—");
 constexpr int Rows = 8, Columns = 140, Cells = Rows * Columns;
@@ -86,7 +88,8 @@ QString estimatedTime(std::optional<std::uint64_t> hundredths,
 }
 
 QString text(const std::string& value) { return QString::fromStdString(value); }
-QString ticketName(RecoveryTicketId id) { return QStringLiteral("Ticket %1").arg(number(id)); }
+// A ticket number is a name: its digits stay together. Only amounts are grouped.
+QString ticketName(RecoveryTicketId id) { return QStringLiteral("Ticket %1").arg(id); }
 
 QString reportName(const RecoveryReportKey& key)
 {
@@ -221,7 +224,7 @@ private:
 };
 
 struct Bin {
-    int present{}, missing{}, unknown{}, selected{};
+    int present{}, missing{}, unknown{}, selected{}, recovered{};
 };
 
 struct HoleRow {
@@ -288,6 +291,7 @@ struct RecoveryView::Display {
     std::optional<std::pair<int, int>> zone, beforeZone;
     std::unordered_map<RecoveryReportKey, std::size_t, ReportHash> index;
     std::unordered_map<RecoveryTicketId, unsigned> numberUses;
+    std::unordered_set<RecoveryReportKey, ReportHash> recovered; // lists that came back while this screen was open
     std::vector<HoleRow> holes;
     std::unordered_map<RecoveryReportKey, std::size_t, ReportHash> holeIndex;
     std::array<QIcon, 4> holeIcons{holeIcon(amber), holeIcon(blue), holeIcon(mint), holeIcon(rust)};
@@ -320,6 +324,7 @@ struct RecoveryView::Display {
     ~Display() { delete loading; }
     void setState(RecoveryState next);
     void prepareTickets(const RecoveryState& previous, Changes& next);
+    QString cardName(const std::string& id) const;
     void showFacts();
     void showHoles();
     void updateWorkRows(const std::optional<RecoveryWork>& previous);
@@ -357,16 +362,21 @@ RecoveryView::Display::Display(RecoveryView* owner, Actions callbacks)
         QWidget#pgn-recovery { background:#010b10; color:#e8fffb; }
         QFrame[recoveryCard="true"] { background:#061b22; border:1px solid #17434d; border-radius:12px; }
         QLabel { border:0; background:transparent; color:#e8fffb; }
-        QPushButton, QLineEdit {
+        QPushButton, QLineEdit, QComboBox {
             background:#04161b; border:1px solid #256573; border-radius:7px;
             color:#e8fffb; padding:0 12px; min-height:30px;
         }
         QPushButton:hover { background:#0b3035; border-color:#4cb6ad; }
-        QPushButton:checked { color:#e8fffb; background:#0c3a34; border-color:#69efc5; }
-        QPushButton:focus, QLineEdit:focus { border-color:#e8fffb; }
+        QPushButton:checked { color:#e8fffb; background:#0c3a34; border-color:#69efc5; font-weight:600; }
+        QPushButton:focus, QLineEdit:focus, QComboBox:focus { border-color:#e8fffb; }
         QPushButton#recoveryStart:enabled { color:#05221e; background:#69efc5; border-color:#69efc5; font-weight:600; }
         QPushButton#recoveryStart:enabled:hover { background:#a0f7df; }
         QPushButton:disabled { background:#081d22; color:#789da0; border-color:#193941; }
+        QComboBox { padding-right:30px; }
+        QComboBox::drop-down { subcontrol-origin:padding; subcontrol-position:top right; border:0; width:28px; }
+        QComboBox::down-arrow { image:url(:/frontier/chevron-down.svg); width:11px; height:7px; }
+        QComboBox QAbstractItemView { background:#061b22; color:#e8fffb; border:1px solid #256573;
+            selection-background-color:#123a40; selection-color:#e8fffb; outline:0; padding:4px; }
         QLineEdit { padding:0 9px; selection-background-color:#14695f; }
         QTableWidget#recoveryHoles {
             background:#061b22; alternate-background-color:#082129; color:#e8fffb; border:0;
@@ -410,7 +420,8 @@ RecoveryView::Display::Display(RecoveryView* owner, Actions callbacks)
         auto* stack = new QVBoxLayout;
         stack->setSpacing(3);
         stack->addWidget(label(name, 12, false, dim));
-        auto* value = label(unknown, 16, true, ink, true);
+        auto* value = label(unknown, 15, true);
+        value->setMinimumWidth(134);
         value->setObjectName(id);
         stack->addWidget(value);
         hero->addLayout(stack);
@@ -445,9 +456,9 @@ RecoveryView::Display::Display(RecoveryView* owner, Actions callbacks)
     holesTable->setAccessibleName(QStringLiteral("Missing lists"));
     holesTable->horizontalHeader()->hide();
     holesTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
-    holesTable->setColumnWidth(0, 100);
+    holesTable->setColumnWidth(0, 118);
     holesTable->setIconSize(QSize(12, 12));
-    holesTable->setFixedHeight(9 * 27);
+    holesTable->setMinimumHeight(9 * 27);
     holesTable->setVerticalScrollMode(QAbstractItemView::ScrollPerItem);
     holesTable->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     holeStack = new QStackedWidget;
@@ -481,11 +492,11 @@ RecoveryView::Display::Display(RecoveryView* owner, Actions callbacks)
     auto* chart = new QHBoxLayout;
     chart->setSpacing(11);
     grid = new Canvas([this](auto& p, auto rect) { drawGrid(p, rect); });
-    grid->setFixedSize(168, 168);
+    grid->setFixedSize(180, 180);
     chart->addWidget(grid);
     stages = new Canvas([this](auto& p, auto rect) { drawStages(p, rect); });
-    stages->setFixedHeight(168);
-    stages->setMinimumWidth(127);
+    stages->setFixedHeight(180);
+    stages->setMinimumWidth(142);
     chart->addWidget(stages, 1);
     workBody->addLayout(chart);
     auto* hashes = new QGridLayout;
@@ -524,8 +535,8 @@ RecoveryView::Display::Display(RecoveryView* owner, Actions callbacks)
     peerScroll->setWidget(peerList);
     peerLayout->addWidget(peerScroll, 1);
     cards->addWidget(peerCard, 380);
-    for (auto* tile : {holeCard, workCard, peerCard}) tile->setFixedHeight(296);
-    layout->addLayout(cards);
+    for (auto* tile : {holeCard, workCard, peerCard}) tile->setMinimumHeight(296);
+    layout->addLayout(cards, 1);
     layout->addSpacing(9);
 
     auto* planCard = card("recoveryPlan");
@@ -534,10 +545,16 @@ RecoveryView::Display::Display(RecoveryView* owner, Actions callbacks)
     planLayout->setSpacing(4);
     auto* planHeader = new QHBoxLayout;
     planHeader->addWidget(label(QStringLiteral("What to rebuild"), 14, true), 1);
-    stop = button(QStringLiteral("Stop"), "recoveryStop");
+    stop = button(QStringLiteral("Pause"), "recoveryStop");
     start = button(QStringLiteral("Start"), "recoveryStart");
-    stop->setMinimumWidth(81);
-    start->setMinimumWidth(100);
+    stop->setMinimumWidth(124);
+    start->setMinimumWidth(124);
+    device = new QComboBox;
+    device->setObjectName("recoveryDevice");
+    device->setAccessibleName(QStringLiteral("GPU for Recovery"));
+    device->hide();
+    planHeader->addWidget(device);
+    planHeader->addSpacing(6);
     planHeader->addWidget(stop);
     newStart = button(QStringLiteral("Start selected plan"), "recoveryNewStart");
     newStart->hide();
@@ -569,6 +586,7 @@ RecoveryView::Display::Display(RecoveryView* owner, Actions callbacks)
         auto* choice = button(modeNames[i], modeIds[i]);
         choices[i] = choice;
         choice->setCheckable(true);
+        choice->setFixedWidth(QFontMetrics(type(13, true)).horizontalAdvance(modeNames[i]) + 28); // the chosen one is bold: nothing moves
         modes->addButton(choice, i);
         options->addWidget(choice);
     }
@@ -596,18 +614,13 @@ RecoveryView::Display::Display(RecoveryView* owner, Actions callbacks)
     inputRow({count});
     durationSlider = new QSlider(Qt::Horizontal);
     durationSlider->setObjectName("recoveryDurationSlider");
-    durationSlider->setAccessibleName(QStringLiteral("Duration in seconds"));
+    durationSlider->setAccessibleName(QStringLiteral("Duration in minutes"));
     durationSlider->setMinimumWidth(90);
-    duration = field(QStringLiteral("Seconds"), "recoveryDurationValue");
-    duration->setMaximumWidth(110);
-    inputRow({durationSlider, duration, label(QStringLiteral("s"), 12, false, dim)});
+    duration = field(QStringLiteral("Minutes"), "recoveryDurationValue");
+    duration->setFixedWidth(76);
+    inputRow({durationSlider, duration, label(QStringLiteral("min"), 12, false, dim)});
     options->addWidget(inputs, 1);
     planLayout->addLayout(options);
-    device = new QComboBox;
-    device->setObjectName("recoveryDevice");
-    device->setAccessibleName(QStringLiteral("GPU for Recovery"));
-    device->hide();
-    planLayout->addWidget(device, 0, Qt::AlignLeft);
     QObject::connect(device, &QComboBox::currentIndexChanged, view, [this] {
         selection.device = device->currentData().toString().toStdString();
         showPlan(true);
@@ -628,7 +641,6 @@ RecoveryView::Display::Display(RecoveryView* owner, Actions callbacks)
     estimates->setFixedHeight(48);
     planLayout->addWidget(estimates);
     layout->addWidget(planCard);
-    layout->addStretch();
 
     overlay = new Canvas([this](auto& p, auto) { drawOverlay(p); }, view);
     overlay->setAttribute(Qt::WA_TransparentForMouseEvents);
@@ -698,10 +710,14 @@ void RecoveryView::Display::prepareTickets(const RecoveryState& previous, Change
                 if (!*ticket.local) next.opened[cell] = true;
             } else if (*was != *ticket.local) {
                 next.closed[cell] |= *ticket.local;
+                if (*ticket.local) recovered.insert(ticket.id);
+                else recovered.erase(ticket.id);
                 next.opened[cell] |= !*ticket.local;
             }
         }
     }
+    for (const auto& id : recovered)
+        if (const auto at = current.find(id); at != current.end()) ++bins[at->second * Cells / current.size()].recovered;
     index = std::move(current);
 }
 
@@ -752,6 +768,7 @@ void RecoveryView::Display::setState(RecoveryState next)
     hasReading = true;
 
     if (ticketsChanged || phaseChanged || issueChanged || peersChanged || rateChanged
+        || previous.devices != state.devices || previous.activeDevice != state.activeDevice
         || previous.freeBytes != state.freeBytes || previous.refreshStep != state.refreshStep
         || previous.status != state.status || previous.workStatus != state.workStatus) showFacts();
     if (ticketsChanged) showHoles();
@@ -770,6 +787,13 @@ void RecoveryView::Display::setState(RecoveryState next)
         changes = std::move(event);
         dashboard.play(DashboardMs, QEasingCurve::Linear);
     }
+}
+
+QString RecoveryView::Display::cardName(const std::string& id) const
+{
+    const auto known = std::ranges::find(state.devices, id, &RecoveryDevice::id);
+    const auto* card = known != state.devices.end() ? &*known : id.empty() && state.devices.size() == 1 ? &state.devices.front() : nullptr;
+    return card && !card->name.empty() ? text(card->name).remove(QStringLiteral("NVIDIA GeForce ")) : QStringLiteral("card");
 }
 
 void RecoveryView::Display::showFacts()
@@ -800,13 +824,13 @@ void RecoveryView::Display::showFacts()
         message = text(state.workStatus);
         tone = amber;
     } else if (state.phase == RecoveryPhase::Stopped) {
-        message = QStringLiteral("Recovery stopped. Saved work is kept.");
+        message = QStringLiteral("Recovery is paused. Finished work is kept.");
         tone = amber;
     } else if (state.phase == RecoveryPhase::Resumed) {
         message = QStringLiteral("Recovery resumed.");
         tone = mint;
     } else if (running(state)) {
-        message = QStringLiteral("Rebuilding missing lists.");
+        message = QStringLiteral("Rebuilding on this %1.").arg(cardName(state.activeDevice));
         tone = mint;
     } else if (complete) {
         message = QStringLiteral("Every list is here.");
@@ -852,7 +876,7 @@ HoleRow RecoveryView::Display::holeRow(const RecoveryTicket& ticket) const
         row.active = true;
         row.status = !state.work->status.empty() ? text(state.work->status)
             : mismatch(state.work) ? QStringLiteral("Fingerprint differs")
-            : state.phase == RecoveryPhase::Stopped ? QStringLiteral("Stopped")
+            : state.phase == RecoveryPhase::Stopped ? QStringLiteral("Paused")
             : state.work->saved ? QStringLiteral("%1 of 100").arg(*state.work->saved) : unknown;
         row.shade = mismatch(state.work) ? rust : state.phase == RecoveryPhase::Stopped ? amber : mint;
     } else if (ticket.conflicts.any()) {
@@ -883,7 +907,7 @@ HoleRow RecoveryView::Display::holeRow(const RecoveryTicket& ticket) const
 void RecoveryView::Display::writeHole(std::size_t row, const HoleRow& value)
 {
     static const auto idFont = type(13, false, true);
-    auto* id = holesTable->cell(int(row), 0, number(value.id.number) + value.reportSuffix);
+    auto* id = holesTable->cell(int(row), 0, ticketName(value.id.number) + value.reportSuffix);
     id->setFont(idFont);
     id->setToolTip(reportName(value.id));
     const auto& iconTone = value.shade;
@@ -983,6 +1007,7 @@ void RecoveryView::Display::showPeers()
         const auto name = text(peer.name.empty() ? peer.id : peer.name);
         auto* block = new QWidget;
         block->setMinimumHeight(67);
+        block->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
         auto* row = new QHBoxLayout(block);
         row->setContentsMargins(0, 3, 0, 5);
         row->setSpacing(10);
@@ -1018,12 +1043,16 @@ void RecoveryView::Display::showPeers()
             meter->setFixedHeight(5);
             details->addWidget(meter);
         }
+        QString now = QStringLiteral("connected");
         if (peer.incoming) {
-            const auto detail = QStringLiteral("Receiving · %1 lists · %2").arg(number(peer.incoming->lists), bytes(peer.incoming->bytes));
-            auto* incoming = label(detail, 12, false, tone);
-            incoming->setWordWrap(true);
-            details->addWidget(incoming);
+            now = peer.incoming->lists == 1 ? QStringLiteral("sending 1 list") : QStringLiteral("sending %1 lists").arg(number(peer.incoming->lists));
+            if (peer.incoming->bytes) now += QStringLiteral(" · ") + bytes(peer.incoming->bytes);
+        } else if (peer.lists && state.tickets && !state.tickets->empty() && *peer.lists == state.tickets->size()) {
+            now = QStringLiteral("full copy");
         }
+        auto* doing = label(now, 12, false, peer.incoming ? tone : quiet);
+        doing->setWordWrap(true);
+        details->addWidget(doing);
         details->addStretch();
         row->addLayout(details, 1);
         peers->addWidget(block);
@@ -1034,7 +1063,7 @@ void RecoveryView::Display::showPeers()
 void RecoveryView::Display::showWork()
 {
     workStack->setCurrentWidget(state.work ? workDetails : workEmpty);
-    workTitle->setText(state.work ? QStringLiteral("Rebuilding ticket %1").arg(number(state.work->ticket.number)) : QStringLiteral("Rebuilding"));
+    workTitle->setText(state.work ? QStringLiteral("Rebuilding ticket %1").arg(state.work->ticket.number) : QStringLiteral("Rebuilding"));
     workTitle->setToolTip(state.work ? reportName(state.work->ticket) : QString{});
     saved->setText(state.work && state.work->saved ? QStringLiteral("%1 of 100").arg(*state.work->saved) : unknown);
     color(saved, mismatch(state.work) ? rust : mint);
@@ -1090,9 +1119,9 @@ void RecoveryView::Display::readSelection(RecoveryScope scope)
         draft.count = unsignedValue(count);
         break;
     case RecoveryScope::Duration: {
-        const auto seconds = unsignedValue(duration);
-        if (seconds && *seconds <= std::uint64_t(std::chrono::seconds::max().count()))
-            draft.duration = std::chrono::seconds(*seconds);
+        const auto minutes = unsignedValue(duration);
+        if (minutes && *minutes <= std::uint64_t(std::numeric_limits<int>::max()))
+            draft.duration = std::chrono::minutes(*minutes);
         break;
     }
     }
@@ -1112,7 +1141,8 @@ void RecoveryView::Display::showDevices()
     device->addItem(QStringLiteral("Any idle GPU"), QString{});
     for (const auto& candidate : state.devices) {
         const auto id = text(candidate.id);
-        auto name = candidate.name.empty() ? id : text(candidate.name) + QStringLiteral(" · ") + id.right(8);
+        auto name = candidate.name.empty() ? id : cardName(candidate.id);
+        if (std::ranges::count(state.devices, candidate.name, &RecoveryDevice::name) > 1) name += QStringLiteral(" · ") + id.right(8);
         if (!candidate.idle) name += QStringLiteral(" · busy");
         device->addItem(name, id);
     }
@@ -1161,14 +1191,13 @@ void RecoveryView::Display::showPlan(bool animate, std::optional<RecoveryScope> 
         RecoverySelection allSelection;
         allSelection.device = selection.device;
         const auto all = actions.preview ? actions.preview(state, allSelection) : RecoveryPlan{};
-        const auto fullSeconds = all.hundredths && measured
-            ? std::ceil(double(*all.hundredths) * double(measured->count()) / 1000.) : 0.;
-        const auto limit = std::clamp(fullSeconds, 0., double(std::numeric_limits<int>::max()));
+        const auto fullMinutes = all.hundredths && measured
+            ? std::ceil(double(*all.hundredths) * double(measured->count()) / 60000.) : 0.;
+        const auto limit = std::clamp(fullMinutes, 0., double(std::numeric_limits<int>::max()));
         const QSignalBlocker blocker(durationSlider);
         durationSlider->setRange(0, int(limit));
         durationSlider->setEnabled(limit > 0);
-        durationSlider->setValue(int(std::min(selection.duration.value_or(std::chrono::seconds{}).count(),
-                                              std::chrono::seconds::rep(limit))));
+        durationSlider->setValue(int(std::min<double>(double(selection.duration.value_or(std::chrono::seconds{}).count()) / 60., limit)));
     }
 
     const auto oldFigures = figures;
@@ -1209,6 +1238,8 @@ void RecoveryView::Display::updateActions()
     newStart->setVisible(stopped && state.deviceAdmissionKnown);
     newStart->setEnabled(!asked && canStart);
     stop->setEnabled(bool(actions.stop) && running(state));
+    stop->setVisible(running(state));
+    start->setVisible(!running(state));
 }
 
 void RecoveryView::Display::repaintDashboard()
@@ -1231,6 +1262,7 @@ void RecoveryView::Display::paintBandTiles(QPainter& p, const QRectF& rect, cons
     const auto line = ribbon(rect);
     const auto pitch = line.width() / Columns;
     const auto width = std::max(2., pitch - 1.4);
+    const bool complete = allCompared && here == state.tickets->size();
     p.setPen(Qt::NoPen);
     for (int i = 0; i < Cells; ++i) {
         const auto at = centerOfBin(line, i);
@@ -1241,6 +1273,10 @@ void RecoveryView::Display::paintBandTiles(QPainter& p, const QRectF& rect, cons
             fill = motion::between(unreadColor, green, double(bin.present) / (bin.present + bin.unknown));
         p.setBrush(fill);
         p.drawRect(tile);
+        if (bin.recovered && !bin.missing) {
+            p.setBrush(motion::between(mint, green, .27 * (complete ? 1 : 0)));
+            p.drawRoundedRect(tile.adjusted(-.6, -.6, .6, .6), 1.25, 1.25);
+        }
         if (bin.missing) {
             p.setBrush(background);
             p.setPen(QPen(amber, 1.25));
@@ -1292,7 +1328,7 @@ void RecoveryView::Display::drawBand(QPainter& p, const QRectF& rect) const
             p.setBrush(background);
             p.drawRoundedRect(tile, 1.25, 1.25);
             p.fillRect(QRectF(tile.left(), tile.bottom() - tile.height() * seal, tile.width(), tile.height() * seal),
-                       motion::between(mint, green, motion::part(u, .55, 1)));
+                       mint);
         }
         // Keep the visual cost and intensity bounded when a refresh finds a whole band of holes.
         const auto total = std::ranges::count(changes.opened, true) + std::ranges::count(changes.closed, true);
@@ -1315,14 +1351,15 @@ void RecoveryView::Display::drawBand(QPainter& p, const QRectF& rect) const
             const auto tone = mismatch(state.work) ? rust : state.phase == RecoveryPhase::Stopped ? amber : mint;
             p.setPen(QPen(tone, 1.45));
             p.setBrush(Qt::NoBrush);
-            p.drawRoundedRect(QRectF(at.x() - 6, at.y() - 6, 12, 12), 2.5, 2.5);
+            p.drawRoundedRect(QRectF(at.x() - width / 2 - 2.6, at.y() - 6, width + 5.2, 12), 2.5, 2.5);
         }
     }
 
-    const auto first = state.tickets && !state.tickets->empty() ? ticketName(state.tickets->front().id.number) : unknown;
-    const auto last = state.tickets && !state.tickets->empty() ? ticketName(state.tickets->back().id.number) : unknown;
+    const bool read = state.tickets && !state.tickets->empty();
+    const auto first = read ? ticketName(state.tickets->front().id.number) : QString{};
+    const auto last = read ? ticketName(state.tickets->back().id.number) : QString{};
     const QRectF captions(0, line.bottom() + 5, rect.width(), 19);
-    p.setFont(type(12, false, true));
+    p.setFont(type(12));
     p.setPen(quiet);
     p.drawText(captions, Qt::AlignLeft | Qt::AlignVCenter, first);
     p.drawText(captions, Qt::AlignRight | Qt::AlignVCenter, last);
@@ -1343,7 +1380,7 @@ void RecoveryView::Display::drawGrid(QPainter& p, const QRectF& rect) const
         auto tone = border;
         if (active) {
             tone = mismatch(state.work) ? rust : work.step == RecoveryStep::Check ? violet
-                : work.step == RecoveryStep::SaveAndShare ? mint : blue;
+                : work.step == RecoveryStep::SaveAndShare ? mint : searching;
         }
         const bool justSaved = kept && u < 1 && changes.newlySaved.test(i);
         auto fill = kept ? QColor("#29947e") : active ? motion::between(panel, tone, .27) : QColor("#0a2830");
@@ -1370,17 +1407,17 @@ void RecoveryView::Display::drawGrid(QPainter& p, const QRectF& rect) const
 void RecoveryView::Display::drawStages(QPainter& p, const QRectF& rect) const
 {
     if (!state.work) return;
-    const std::array names{QStringLiteral("Compute"), QStringLiteral("Check fingerprint"), QStringLiteral("Saved locally")};
-    const std::array tones{blue, mismatch(state.work) ? rust : violet, mint};
+    const std::array names{QStringLiteral("Compute"), QStringLiteral("Check the fingerprint"), QStringLiteral("Save, then share")};
+    const std::array tones{searching, mismatch(state.work) ? rust : violet, mint};
     for (int i = 0; i < 3; ++i) {
-        const auto y = 16. + i * 31;
+        const auto y = 12. + i * 28;
         const bool active = state.work->step == RecoveryStep(i) && state.phase != RecoveryPhase::Stopped;
         p.setPen(QPen(active ? tones[i] : border, 1.4));
         p.setBrush(active ? QBrush(tones[i]) : Qt::NoBrush);
         p.drawEllipse(QPointF(6, y), 4.5, 4.5);
         if (i < 2) {
             p.setPen(QPen(border, 1));
-            p.drawLine(QPointF(6, y + 7), QPointF(6, y + 24));
+            p.drawLine(QPointF(6, y + 7), QPointF(6, y + 21));
         }
         p.setFont(type(13, active));
         p.setPen(active ? ink : dim);
@@ -1389,7 +1426,7 @@ void RecoveryView::Display::drawStages(QPainter& p, const QRectF& rect) const
     if (const auto rate = state.measuredHundredthTime; rate && rate->count() > 0) {
         p.setFont(type(12));
         p.setPen(quiet);
-        p.drawText(QRectF(19, 112, rect.width() - 19, 30), Qt::TextWordWrap,
+        p.drawText(QRectF(19, 96, rect.width() - 19, 30), Qt::TextWordWrap,
                    QStringLiteral("%1 each").arg(wallTime(double(rate->count()))));
     }
 }
@@ -1490,7 +1527,7 @@ void RecoveryView::Display::drawPreview(QPainter& p, const QRectF& rect) const
 
 void RecoveryView::Display::drawEstimates(QPainter& p, const QRectF& rect) const
 {
-    const std::array titles{QStringLiteral("Lists"), QStringLiteral("Time on this card"), QStringLiteral("Space for the lists")};
+    const std::array titles{QStringLiteral("Lists"), QStringLiteral("Time on this %1").arg(cardName(selection.device)), QStringLiteral("Space for the lists")};
     const auto width = rect.width() / 3;
     const auto u = motion::part(choosing.at(), .12, .95);
     for (int i = 0; i < 3; ++i) {
@@ -1502,8 +1539,15 @@ void RecoveryView::Display::drawEstimates(QPainter& p, const QRectF& rect) const
         p.setFont(type(12));
         p.setPen(dim);
         p.drawText(QRectF(x, 1, width, 17), Qt::AlignVCenter, titles[i]);
-        p.setFont(type(22, true, true));
-        motion::rollText(p, QRectF(x, 20, width - 16, 26), beforeFigures[i], figures[i], u, ink);
+        // The amount rolls; its unit stays small beside it.
+        const auto split = [](const QString& figure) { return figure.lastIndexOf(u' ') < 0 ? figure.size() : figure.lastIndexOf(u' '); };
+        const auto amount = figures[i].left(split(figures[i])), unit = figures[i].mid(split(figures[i])).trimmed();
+        p.setFont(type(20, true, true));
+        const auto end = x + p.fontMetrics().horizontalAdvance(amount);
+        motion::rollText(p, QRectF(x, 20, width - 16, 26), beforeFigures[i].left(split(beforeFigures[i])), amount, u, ink);
+        p.setFont(type(13));
+        p.setPen(dim);
+        p.drawText(QRectF(end + 6, 22, width, 24), Qt::AlignVCenter, unit);
     }
 }
 
@@ -1540,7 +1584,12 @@ void RecoveryView::holdSelection(int milliseconds) { display_->choosing.hold(mil
 void RecoveryView::resizeEvent(QResizeEvent* event)
 {
     QWidget::resizeEvent(event);
-    if (display_) display_->overlay->setGeometry(rect());
+    if (!display_) return;
+    display_->overlay->setGeometry(rect());
+    // The hundredths take the height a larger window gives, and never less than their size in a small one.
+    const int side = std::clamp(180 + (height() - 730), 180, std::max(180, std::min(330, width() * 364 / 1084 - 200)));
+    display_->grid->setFixedSize(side, side);
+    display_->stages->setFixedHeight(side);
 }
 
 } // namespace pgn::ui

@@ -226,7 +226,6 @@ inline void startLocalCorpus(QObject* owner,wallet::CoreRuntime* core,QWidget* w
    actions.resume=[issue]{issue("resume");};
    actions.refresh=[issue]{issue("refresh");};
    local->view=new ui::RecoveryView(std::move(actions),tabs);
-   local->view->setObjectName("pgn-wallet-recovery");
    tabs->addTab(local->view,"Recovery");
   }
   if(tabs&&local->view)tabs->setTabVisible(tabs->indexOf(local->view),true);

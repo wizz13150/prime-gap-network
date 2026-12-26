@@ -133,11 +133,12 @@ inline void widgets(QApplication& app,const QString& temp){
     const QJsonObject content{{"title","The search is back at 1.48 × 10²⁰."},{"kind","Page"},{"value","Updates"},{"start",0},{"end",double(at+7*day)}};
     {
         auto* page=new Page;
-        ui::SocialView window(file,services);window.setPages(page,new Page);window.resize(1540,1080);window.setIdentity(identity);window.show();
+        auto* links=new Page;
+        ui::SocialView window(file,services);window.setPages(page,links);window.resize(1540,1080);window.setIdentity(identity);window.show();
         require(page->starts==0,"the page starts when News is opened");
         window.selectSection(Section::News);app.processEvents();
         auto* tabs=window.findChild<QTabWidget*>("pgn-social-sections");
-        require(tabs->currentIndex()==4&&page->starts==1&&page->packets.isEmpty(),"News reached by normal navigation");
+        require(tabs->currentIndex()==5&&page->starts==1&&page->packets.isEmpty(),"News reached by normal navigation");
         page->onReady();
         auto view=page->last("view");
         require(page->packets.first().value("identity")==identity.subject&&view.value("rank")==3&&view.value("writable")==true,"the page knows who writes");
@@ -177,13 +178,23 @@ inline void widgets(QApplication& app,const QString& temp){
         require(page->last("refreshed").value("token")==7&&page->last("view").value("rows").toArray().size()==3,"Refresh reads again, then answers");
 
         online=false;window.refresh();require(page->last("view").value("writable")==false&&page->last("view").value("reason")=="Offline","offline is told");
-        online=true;rank=0;window.refresh();require(!tabs->isTabVisible(4)&&tabs->currentIndex()==0,"role loss hides News");
-        rank=3;window.refresh();require(tabs->isTabVisible(4),"role recovery shows News");
+        online=true;rank=0;window.refresh();require(!tabs->isTabVisible(5)&&tabs->isTabVisible(4)&&tabs->currentIndex()==0,"role loss hides News");
+        rank=3;window.refresh();require(tabs->isTabVisible(5),"role recovery shows News");
         rows.clear();for(int i=0;i<1000;++i)rows.append(make(i,3));
         QElapsedTimer clock;clock.start();window.refresh();
         const auto bytes=QJsonDocument(page->packets.last()).toJson(QJsonDocument::Compact).size();
         std::printf("News, 1,000 announcements: %lld ms, %lld kB\n",static_cast<long long>(clock.elapsed()),static_cast<long long>(bytes/1000));
         require(clock.elapsed()<250&&page->last("view").value("rows").toArray().size()==1000,"a thousand announcements");
+        require(links->starts==0,"Links starts when it is opened");
+        window.selectSection(Section::Links);app.processEvents();
+        require(tabs->currentIndex()==4&&links->starts==1,"Links reached by normal navigation");
+        auto* clipboard=QGuiApplication::clipboard();clipboard->setText("kept");
+        for(const auto* refused:{"http://example.test/","file:///etc/passwd","https://user@example.test/","https:///nowhere","PGN"})links->ask({{"action","copy"},{"value",refused}});
+        require(clipboard->text()=="kept","only a plain https address is taken from the page");
+        links->ask({{"action","copy"},{"value","https://riecoin.xyz"}});require(clipboard->text()=="https://riecoin.xyz","the address is copied");
+        links->ask({{"action","section"},{"value",2}});require(tabs->currentIndex()==3,"Alt+2 leaves the page for the ranking");
+        links->ask({{"action","section"},{"value",9}});require(tabs->currentIndex()==3,"no ninth section");
+        rank=0;window.refresh();window.selectSection(Section::Links);require(tabs->currentIndex()==4&&!tabs->isTabVisible(5),"everybody sees Links");
         page->onError("late");require(page->isVisibleTo(page->parentWidget()),"a late error keeps the page");
     }
     auto* page=new Page;ui::SocialView reopened(file,services);reopened.setPages(page,new Page);reopened.setIdentity(identity);page->onReady();
