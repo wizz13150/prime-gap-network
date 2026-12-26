@@ -162,6 +162,7 @@ def scan_local(role, enabled, root, genesis, state_file, rpc, local_roots=(), *,
                     unavailable.update(range(100))
                 state_tickets.append(_ticket_state(report, coverage, unavailable))
 
+            state_tickets.sort(key=lambda row: (row['id'], row['report']))
             store.assert_available()
             free_bytes = shutil.disk_usage(root).free
             store.save_inventory(inventory.tip,

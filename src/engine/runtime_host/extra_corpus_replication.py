@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from itertools import chain, islice
 import secrets
 import struct
-from time import monotonic
+from time import monotonic, time
 
 from extra_corpus_verification import read_reference, verify_centile
 from extra_corpus_wire import (
@@ -16,7 +16,9 @@ from extra_corpus_wire import (
 
 
 ALL = frozenset(range(100))
+WHOLE = (1 << 100) - 1  # the mask of a list whose hundred parts are all there
 TIMEOUT = 15
+SHOWN = 5  # seconds during which a list just received still counts as being sent
 PAIR_BYTES = 24
 
 
@@ -73,6 +75,7 @@ class Replication:
         self.urgent = {}
         self.changed = set()
         self.received = {}
+        self.names, self.moved, self.serial = {}, deque(maxlen=16), 0
         self.retry_after = {}
         self.next_peers = self.next_branch = 0
         self.next_advertisement = 0
@@ -112,7 +115,7 @@ class Replication:
         if self.next_peers > now:
             return
         self.next_peers = now + 3
-        roles = self.get_roles(self.rpc)
+        roles = self.get_roles(self.rpc, self.names)
         gone = {peer for peer, role in self.roles.items() if roles.get(peer) != role}
         for peer in gone:
             request = self.pending.pop(peer, None)
@@ -178,6 +181,8 @@ class Replication:
                     continue
                 self.committed(identity, index, announce=False)
                 self.received.setdefault(identity, set()).add(index)
+                if self.local[identity] == ALL:
+                    self._move(peer, identity, now)
             if request is not None:
                 request.missing.discard(index)
                 request.expires = now + TIMEOUT
@@ -329,6 +334,8 @@ class Replication:
         if current is None and not indices:
             current = next(miner_frames, None)
             if current is None:
+                if frames is not None:
+                    self._move(peer, identity, self.clock(), outgoing=True)
                 return
         self.replies[peer] = (identity, token, indices, frames, current, miner_frames)
         if current is not None and self._send(peer, current):
@@ -397,6 +404,34 @@ class Replication:
     def _known(self, peer, now):
         _, pages, seen = self.pages.get(peer, (0, 0, ()))
         return (pages > 0 and len(seen) == pages) or now - self.page_at.get(peer, self.joined[peer]) >= TIMEOUT
+
+    def _move(self, peer, identity, now, *, outgoing=False):
+        # Greater than any serial of an earlier run: the page never takes a new list for one it has already shown.
+        self.serial = max(self.serial + 1, int(time() * 1000))
+        self.moved.append((self.serial, peer, identity, outgoing, now))
+
+    def nodes(self):
+        """The other nodes that keep the extra corpus: their whole lists, and what they have just sent."""
+        now, rows = self.clock(), []
+        for peer, role in sorted(self.roles.items()):
+            if role != NODE_SERVICE:
+                continue
+            _, pages, seen = self.pages.get(peer, (0, 0, ()))
+            told = pages > 0 and len(seen) == pages
+            offers = self.have.get(peer, {})
+            request = self.pending.get(peer)
+            sending = {identity for _, sender, identity, outgoing, at in self.moved
+                       if sender == peer and not outgoing and now - at < SHOWN}
+            if request is not None and request.receiving:
+                sending.add(request.report)
+            rows.append(dict(id=str(peer), name=self.names.get(peer, ''),
+                             lists=sum(value == WHOLE for value in offers.values()) if told else None,
+                             incoming=dict(lists=len(sending), bytes=None) if sending else None))
+        return rows
+
+    def transfers(self):
+        return [dict(serial=serial, peer=str(peer), ticket=identity, outgoing=outgoing)
+                for serial, peer, identity, outgoing, _ in self.moved if peer in self.roles]
 
     def source(self, identity, *, discovery=False):
         if not self.available or self.inventory is None:

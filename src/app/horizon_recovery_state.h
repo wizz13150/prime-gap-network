@@ -128,6 +128,23 @@ inline ui::RecoveryState readRecoveryState(const QJsonObject& snapshot, Recovery
             state.tickets->push_back(std::move(ticket));
         }
     }
+    if (const auto nodes = snapshot.value("peers"); nodes.isArray()) {
+        state.peers.emplace();
+        for (const auto& value : nodes.toArray()) {
+            const auto row = value.toObject();
+            RecoveryPeer peer{row.value("id").toString().toStdString(), row.value("name").toString().toStdString(),
+                              recoveryUnsigned(row.value("lists")), {}};
+            if (const auto incoming = row.value("incoming").toObject(); !incoming.isEmpty())
+                peer.incoming = RecoveryIncoming{recoveryUnsigned(incoming.value("lists")), recoveryUnsigned(incoming.value("bytes"))};
+            state.peers->push_back(std::move(peer));
+        }
+    }
+    for (const auto& value : snapshot.value("transfers").toArray()) {
+        const auto row = value.toObject();
+        const auto serial = recoveryUnsigned(row.value("serial"));
+        if (const auto key = recoveryReport(row, "ticket"); key && serial)
+            state.transfers.push_back({*serial, row.value("peer").toString().toStdString(), *key, row.value("outgoing").toBool()});
+    }
     const auto work = snapshot.value("work").toObject();
     const auto phase = snapshot.value("phase").toString(work.value("phase").toString()).toLower();
     if (phase == "running") state.phase = RecoveryPhase::Running;

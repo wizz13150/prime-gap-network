@@ -162,6 +162,15 @@ void checkRuntimeProjection()
     const auto first = row("4103", "aaaaaaaaa", {1, 4, 98});
     const auto second = row("4103", "bbbbbbbbb", {2});
     const auto third = row("4131", "ccccccccc", {});
+    const auto shared = readRecoveryState(QJsonObject{
+        {"tickets", QJsonArray{first}},
+        {"peers", QJsonArray{QJsonObject{{"id", "7"}, {"name", "192.0.2.7"}, {"lists", 41}, {"incoming", QJsonObject{{"lists", 2}, {"bytes", QJsonValue()}}}},
+                             QJsonObject{{"id", "9"}, {"name", ""}, {"lists", QJsonValue()}, {"incoming", QJsonValue()}}}},
+        {"transfers", QJsonArray{QJsonObject{{"serial", 1798262270123.0}, {"peer", "7"}, {"ticket", 4103}, {"report", first.value("report")}, {"outgoing", true}}}}});
+    check(shared.peers && *shared.peers == std::vector<RecoveryPeer>{{"7", "192.0.2.7", 41, RecoveryIncoming{2, {}}}, {"9", "", {}, {}}},
+          "JSON names the other nodes, their lists and what they send");
+    check(shared.transfers.size() == 1 && shared.transfers[0] == RecoveryTransfer{1798262270123ULL, "7", (*shared.tickets)[0].id, true},
+          "JSON ties a transfer to its report");
     const auto payload = QJsonObject{
         {"tickets", QJsonArray{first, second, third}}, {"status", "Scan incomplete"}, {"phase", "idle"},
         {"devices", QJsonArray{QJsonObject{{"id", "GPU-a"}, {"idle", true}}, QJsonObject{{"id", "GPU-b"}, {"idle", true}}}},

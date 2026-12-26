@@ -84,7 +84,7 @@ class Bench:
 
         store = Store(initial)
         node = Replication(Core(), self.genesis, clock=lambda: self.now, reference=lambda rpc, report: report,
-                           verify=check, peers=lambda rpc: {p: role for p, role in self.live.items() if p != sender})
+                           verify=check, peers=lambda rpc, names: {p: role for p, role in self.live.items() if p != sender})
         node.bind(self.inventory, store)
         self.nodes.append((sender, node, store))
         return node, store
@@ -107,6 +107,32 @@ class ReplicationTests(unittest.TestCase):
                         dict(id=4, services='0', pgncorpus=2)]
 
         self.assertEqual(peer_roles(Core()), {2: NODE_SERVICE, 3: MINER_SERVICE, 4: MINER_SERVICE})
+
+    def test_each_node_says_what_the_other_holds_and_what_moved(self):
+        first, second = key(1), key(2)
+        bench = Bench([first, second])
+        giver, _ = bench.node(1, [first])
+        taker, store = bench.node(2)
+        self.assertEqual(taker.nodes(), [])
+        bench.advance(200)
+        self.assertEqual(store.saved, {first: ALL})
+        self.assertEqual([(row['id'], row['lists']) for row in taker.nodes()], [('1', 1)])
+        self.assertEqual([(row['peer'], row['ticket'], row['outgoing']) for row in taker.transfers()], [('1', first, False)])
+        self.assertEqual([(row['peer'], row['ticket'], row['outgoing']) for row in giver.transfers()], [('2', first, True)])
+        self.assertIsNone(taker.nodes()[0]['incoming'])  # it arrived more than five seconds ago
+        bench.live.pop(1)
+        bench.advance(100)
+        self.assertEqual((taker.nodes(), taker.transfers()), ([], []))
+
+    def test_the_address_of_a_connection_is_kept_without_its_port(self):
+        class Core:
+            def call(self, *_):
+                return [dict(id=1, services='0', pgncorpus=1, addr='192.0.2.7:31569'),
+                        dict(id=2, services='0', pgncorpus=1, addr='[2001:db8::1]:31569')]
+
+        names = {9: 'left'}
+        peer_roles(Core(), names)
+        self.assertEqual(names, {1: '192.0.2.7', 2: '2001:db8::1'})
 
     def test_loss_then_duplicates(self):
         report = key(1)

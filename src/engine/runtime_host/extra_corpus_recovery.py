@@ -163,6 +163,7 @@ class RecoveryService:
         self.rate_path = self.path.with_name('state-rates.json')
         self.commands = self.path.with_name(self.path.stem + '.commands')
         self.state = _optional_object(self.path) or _snapshot(None)
+        self.state.update(peers=None, transfers=[])  # those of the last run have left
         self.job = _saved_job(self.job_path)
         self.rates = {device: millis for device, millis in (_optional_object(self.rate_path) or {}).items()
                       if _GPU_ID.fullmatch(device) and type(millis) is int and millis > 0}
@@ -183,7 +184,23 @@ class RecoveryService:
         self._discovery = None
         self._encoded_rows = {}
         self._ticket_bytes = self._last_header = None
-        self._command_check_at = 0
+        self._command_check_at = self._nodes_at = 0
+
+    def show_nodes(self):
+        """What the other nodes hold and send, read once a second at most."""
+        now = self.clock()
+        if self.replication is None or now < self._nodes_at:
+            return
+        self._nodes_at = now + 1
+        peers, transfers = self.replication.nodes(), []
+        for transfer in self.replication.transfers():
+            identity = transfer['ticket']
+            row = self.rows.get((identity.physical_request, identity.owner, identity.a2))
+            if row is not None:
+                transfers.append(dict(transfer, ticket=row['id'], report=row['report']))
+        if self.state.get('peers') != peers or self.state.get('transfers') != transfers:
+            self.state.update(peers=peers, transfers=transfers)
+            self.publish()
 
     def publish(self):
         devices = available_devices(self.device_path)
@@ -219,6 +236,8 @@ class RecoveryService:
 
     def scanned(self, state, inventory):
         previous = self.state['tickets']
+        # A new comparison changes the lists, not what the other nodes said.
+        state = dict(state, peers=self.state.get('peers'), transfers=self.state.get('transfers') or [])
         self.state, self.inventory = state, inventory
         self.rows = {_key(row): row for row in state['tickets'] or ()}
         if previous != state['tickets']:
@@ -428,6 +447,7 @@ class RecoveryService:
                 cancel.set()
         if self._ticket_bytes is None:
             self.publish()
+        self.show_nodes()
 
     def _open_store(self):
         binding = _optional_object(self.path.with_name('corpus-binding.json'))
@@ -574,10 +594,11 @@ class RecoveryService:
             now = self.clock()
             scan_due = now >= next_scan and (not exchanges or now >= next_scan + 15)
             if self.active is None and (self.refresh_requested or (self.phase not in _RUNNING and scan_due)):
-                self.refresh_requested = False
+                asked, self.refresh_requested = self.refresh_requested, False
                 self.close_store()
-                self.state['refreshStep'] = 'Comparing lists'
-                self.publish()
+                if asked:  # the comparison made every minute stays silent
+                    self.state['refreshStep'] = 'Comparing lists'
+                    self.publish()
                 try:
                     self.scan(self.scanned, self.replication)
                 finally:

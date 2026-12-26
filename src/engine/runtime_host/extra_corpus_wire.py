@@ -130,12 +130,17 @@ def chunks(kind, identity, centiles, token=None):
         yield encode(dict(base, v=rows))
 
 
-def peer_roles(rpc):
+def peer_roles(rpc, names=None):
+    """Which connections exchange the corpus. The address of each one goes in names, for the page."""
     roles = {}
+    if names is not None:
+        names.clear()
     for row in rpc.call('getpeerinfo', []):
         peer = row.get('id')
         if type(peer) is not int:
             continue
+        if names is not None and type(row.get('addr')) is str:
+            names[peer] = row['addr'].rsplit(':', 1)[0].strip('[]')
         if 'pgncorpus' in row:
             native_role = row['pgncorpus']
             if type(native_role) is int and native_role in (1, 2):

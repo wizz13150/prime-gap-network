@@ -995,8 +995,9 @@ void RecoveryView::Display::showPeers()
         delete item;
     }
     if (!state.peers || state.peers->empty()) {
-        auto* empty = label(state.peers ? QStringLiteral("No sources reported.") : unknown, 14, false, quiet);
+        auto* empty = label(state.peers ? QStringLiteral("No other node keeps the extra corpus right now.") : unknown, 14, false, quiet);
         empty->setAlignment(Qt::AlignCenter);
+        empty->setWordWrap(true);
         peers->addWidget(empty, 1);
         return;
     }
@@ -1071,7 +1072,11 @@ void RecoveryView::Display::showWork()
         const bool complete = allCompared && here == state.tickets->size();
         workEmpty->setText(complete ? QStringLiteral("Nothing to rebuild.")
             : state.phase == RecoveryPhase::Complete ? QStringLiteral("Plan complete.")
-            : running(state) ? unknown : QStringLiteral("Nothing starts before you press Start."));
+            : running(state) ? unknown
+            : !state.deviceAdmissionKnown || std::ranges::any_of(state.devices, &RecoveryDevice::idle)
+                ? QStringLiteral("Nothing starts before you press Start.")
+            : state.devices.empty() ? QStringLiteral("This computer has no graphics card able to rebuild lists.\nThe other nodes send you theirs by themselves.")
+                                    : QStringLiteral("Your graphics cards are busy.\nStart is possible as soon as one is free."));
         return;
     }
     fingerprint(expected, state.work->expected);
@@ -1138,7 +1143,7 @@ void RecoveryView::Display::showDevices()
     device->setVisible(state.deviceAdmissionKnown);
     device->setEnabled(!running(state));
     device->clear();
-    device->addItem(QStringLiteral("Any idle GPU"), QString{});
+    device->addItem(state.devices.empty() ? QStringLiteral("No card") : QStringLiteral("Any idle GPU"), QString{});
     for (const auto& candidate : state.devices) {
         const auto id = text(candidate.id);
         auto name = candidate.name.empty() ? id : cardName(candidate.id);
