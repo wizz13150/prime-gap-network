@@ -307,9 +307,11 @@ int main(int argc,char** argv){qputenv("QT_QPA_PLATFORM","offscreen");QApplicati
      const auto two=store.settled(2);require(two.size()==1&&two[0].report.ticketNumber=="9"&&two[0].report.auditors==QStringList{"bb","aa"}&&two[0].paid==QList<int>{2,0,1,0},"a settled ticket lost its auditors or what it was paid");
      require(store.ticketSettled("8").size()==1&&store.ticketSettled("8")[0].report.auditors==QStringList{"aa","aa"}&&store.ticketSettled("").isEmpty(),"the report of a ticket is not found by its number");
      const auto who=store.miners(3);require(who.size()==2&&who[0].owner=="aa"&&who[0].last100==2&&who[0].golds==2&&who[0].first==1&&who[0].last==3&&who[0].rosettes==2&&who[0].coins==250&&who[1].last1000==1,"the shares of the miners are wrong");
+     {const auto one=store.miners(3,{"bb","aa"});const auto all=store.figures({"bb","aa"},3);require(one.size()==1&&one[0].owner=="aa"&&one[0].addresses==2&&one[0].golds==who[0].golds+who[1].golds&&one[0].last100==3&&one[0].last1000==3&&one[0].rosettes==who[0].rosettes+who[1].rosettes&&one[0].coins==who[0].coins+who[1].coins&&one[0].first==1&&one[0].last==3,"two computers of one person make two lines");
+      require(all.miner.golds==3&&all.golds.size()==3&&all.streak==3,"the comparison forgets a computer of the person");}
      // The sheet of a miner says what the ranking of the chain says, whichever way its key is given.
      {const auto id=QString::fromLatin1(QCryptographicHash::hash(QByteArray::fromHex("aa"),QCryptographicHash::Sha256).toHex());
-      const auto known=store.career(id,{}),named=store.career("none",{"aa"}),stranger=store.career("none",{});const auto figures=store.figures("aa",3);
+      const auto known=store.career(id,{}),named=store.career("none",{"aa"}),stranger=store.career("none",{});const auto figures=store.figures({"aa"},3);
       require(known&&named&&stranger&&stranger->golds==0&&stranger->days.isEmpty(),"a miner the chain never paid was given Golds");
       require(known->golds==2&&named->golds==2&&known->last100==2&&known->golds==figures.golds.size()&&known->longest==figures.streak&&known->tip==3,"the sheet of a miner and the ranking count two different things");
       int counted=0;for(const auto& day:known->days)counted+=day.second;require(counted==2,"the graph of a miner lost a Gold");

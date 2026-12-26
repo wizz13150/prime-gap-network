@@ -208,7 +208,7 @@ private:
         }
         QJsonArray hours;
         for (const auto value : span.hours) hours.append(value);
-        QJsonObject out{{"ranges", ranges}, {"miners", span.ranges.size()}, {"issued", cents(span.issued)},
+        QJsonObject out{{"ranges", ranges}, {"miners", people(ask, span.ranges)}, {"issued", cents(span.issued)},
             {"blocks", span.blocks}, {"proofs", span.proofs}, {"hours", hours}};
         if (!ask.own.isEmpty()) { out["mine"] = mine; out["earned"] = cents(span.earned); }
         if (span.gap.gap) out["gap"] = span.gap.row;
@@ -280,6 +280,12 @@ private:
         payments(base, ask, height, out);
         return out;
     }
+    // The computers of the person count as one miner.
+    static qsizetype people(const Ask& ask, const auto& byOwner)
+    {
+        const auto mine = std::count_if(ask.own.cbegin(), ask.own.cend(), [&](const QString& owner) { return byOwner.contains(owner); });
+        return byOwner.size() - std::max<qsizetype>(0, mine - 1);
+    }
     // The ranges of the last seven days, as the Leaderboard orders them, then the Golds.
     QJsonArray ranks(const rewards::SqlBase& base, const Ask& ask, int from, int end) const
     {
@@ -292,6 +298,13 @@ private:
         q.prepare("SELECT owner,COUNT(*) FROM report WHERE height>=? AND height<? GROUP BY owner");
         q.addBindValue(from); q.addBindValue(end);
         if (q.exec()) while (q.next()) rows[q.value(0).toString()].ranges = q.value(1).toLongLong();
+        QString main;  // the address of the person that mined the most carries what all of them did
+        for (const auto& owner : ask.own) if (rows.contains(owner) && (main.isEmpty() || rows[owner].ranges > rows[main].ranges)) main = owner;
+        for (const auto& owner : ask.own) if (owner != main && rows.contains(owner)) {
+            const auto other = rows.take(owner);
+            rows[main].golds += other.golds;
+            rows[main].ranges += other.ranges;
+        }
         QVector<Row> sorted;
         for (auto it = rows.cbegin(); it != rows.cend(); ++it) { auto row = it.value(); row.owner = it.key(); sorted.append(row); }
         std::sort(sorted.begin(), sorted.end(), [](const Row& a, const Row& b) {

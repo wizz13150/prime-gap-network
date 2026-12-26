@@ -101,6 +101,12 @@ try {
     check(span(0).value("mine") == 3 && span(2).value("mine") == 4, "the tickets of this person");
     check(span(0).value("earned") == 1700 && span(2).value("issued") == 5400, "amounts in hundredths of a coin");
     check(span(0).value("miners") == 2 && span(1).value("miners") == 1, "miners of each period");
+    {   // Two computers of one person: one miner in the count and in the ranking, under the address that mined the most.
+        const auto both = reader.read({file, {other, me}, {me}, {{me, "Wizz"}, {other, "Wizz"}}, now});
+        const auto ranks = both.value("ranks").toArray();
+        check(both.value("spans").toArray().at(0).toObject().value("miners") == 1, "two computers of one person counted as two miners");
+        check(ranks.size() == 1 && ranks.at(0).toObject().value("ranges") == 6 && ranks.at(0).toObject().value("golds") == 3, "two computers of one person on two lines of the ranking");
+    }
     check(reader.read(question) == chain, "an identical reading");
     // Alex, 26 Dec 2026: at midnight UTC the page was empty. Its window slides hour by hour instead.
     const auto hours = [&](int i) { return span(i).value("hours").toArray(); };

@@ -46,7 +46,7 @@ public:
         double power()const{return searched/double(PowerSeconds);} };
     static constexpr qint64 PowerSeconds=3*3600;
     struct Settled { Report report;QList<int> paid{0,0,0,0}; };   // Gold, Silver, Bronze, Rust paid to it so far
-    struct Miner { QString owner;qint64 last100{},last1000{},golds{},rosettes{},coins{};int first{},last{}; };
+    struct Miner { QString owner;qint64 last100{},last1000{},golds{},rosettes{},coins{};int first{},last{},addresses{}; };
     RewardStore()=default;
     ~RewardStore(){close();}
     RewardStore(const RewardStore&)=delete;RewardStore& operator=(const RewardStore&)=delete;
@@ -334,13 +334,18 @@ public:
     // Every miner of a Gold or of a rosette, the most Golds of the last 100 blocks first.
     // Everybody who was ever paid: their names are looked up before a list is written.
     QStringList owners()const{QStringList out;if(!open_)return out;SqlQuery q(base());q.setForwardOnly(true);if(q.exec("SELECT DISTINCT owner FROM total WHERE owner<>''"))while(q.next())out<<q.value(0).toString();return out;}
-    QVector<Miner> miners(int tip)const{
-        QVector<Miner> out;if(!open_)return out;QHash<QString,int> at;SqlQuery q(base());q.setForwardOnly(true);
+    // person: the addresses of one person, all their computers together (Alex, 26 Dec 2026). They make one line, under the
+    // address that found the most Golds.
+    QVector<Miner> miners(int tip,const QStringList& person={})const{
+        QVector<Miner> out;if(!open_)return out;QHash<QString,int> at;qint64 most=-1;SqlQuery q(base());q.setForwardOnly(true);
+        const auto place=[&](const QString& owner){if(const auto known=at.constFind(owner);known!=at.cend())return *known;int row=-1;if(person.contains(owner))for(const auto& each:person)if(at.contains(each))row=at[each];
+            if(row<0){row=int(out.size());Miner m;m.owner=owner;out.append(m);}++out[row].addresses;at.insert(owner,row);return row;};
         if(!q.exec("SELECT owner,grp,rows,coin FROM total WHERE owner<>''"))return out;
-        while(q.next()){const auto owner=q.value(0).toString();if(!at.contains(owner)){at.insert(owner,int(out.size()));Miner m;m.owner=owner;out.append(m);}
-            auto& m=out[at[owner]];const auto rows=q.value(2).toLongLong();m.coins+=q.value(3).toLongLong();if(Group(q.value(1).toInt())==Group::Golds)m.golds=rows;else if(Group(q.value(1).toInt())==Group::Rosettes)m.rosettes=rows;}
-        for(const int span:{100,1000}){q.prepare("SELECT owner,COUNT(*) FROM award WHERE grp=0 AND height>? GROUP BY owner");q.addBindValue(tip-span);if(q.exec())while(q.next())if(at.contains(q.value(0).toString()))(span==100?out[at[q.value(0).toString()]].last100:out[at[q.value(0).toString()]].last1000)=q.value(1).toLongLong();}
-        for(auto& m:out)if(m.golds)for(const bool newest:{false,true}){q.prepare(QString("SELECT height FROM award WHERE owner=? AND grp=0 ORDER BY height%1 LIMIT 1").arg(newest?" DESC":""));q.addBindValue(m.owner);if(q.exec()&&q.next())(newest?m.last:m.first)=q.value(0).toInt();q.finish();}
+        while(q.next()){const auto owner=q.value(0).toString();auto& m=out[place(owner)];const auto rows=q.value(2).toLongLong();m.coins+=q.value(3).toLongLong();
+            if(Group(q.value(1).toInt())==Group::Golds){m.golds+=rows;if(person.contains(owner)&&rows>most){most=rows;m.owner=owner;}}else if(Group(q.value(1).toInt())==Group::Rosettes)m.rosettes+=rows;}
+        for(const int span:{100,1000}){q.prepare("SELECT owner,COUNT(*) FROM award WHERE grp=0 AND height>? GROUP BY owner");q.addBindValue(tip-span);if(q.exec())while(q.next())if(at.contains(q.value(0).toString()))(span==100?out[at[q.value(0).toString()]].last100:out[at[q.value(0).toString()]].last1000)+=q.value(1).toLongLong();}
+        for(auto owner=at.cbegin();owner!=at.cend();++owner)if(auto& m=out[owner.value()];m.golds)for(const bool newest:{false,true}){q.prepare(QString("SELECT height FROM award WHERE owner=? AND grp=0 ORDER BY height%1 LIMIT 1").arg(newest?" DESC":""));q.addBindValue(owner.key());
+            if(q.exec()&&q.next()){const int height=q.value(0).toInt();if(newest)m.last=std::max(m.last,height);else if(!m.first||height<m.first)m.first=height;}q.finish();}
         std::sort(out.begin(),out.end(),[](const Miner& a,const Miner& b){return a.last100!=b.last100?a.last100>b.last100:a.golds!=b.golds?a.golds>b.golds:a.rosettes!=b.rosettes?a.rosettes>b.rosettes:a.owner<b.owner;});return out;
     }
     // The best Golds of the chain by merit, best first, with the best merit before each of them.
@@ -372,8 +377,8 @@ public:
     }
     // What two miners are compared on.
     struct Figures { Miner miner;double best{std::nan("")};quint64 bestGap{};int streak{};QVector<qint64> golds; };
-    Figures figures(const QString& owner,int tip)const{
-        Figures f;if(!open_||owner.isEmpty())return f;for(const auto& m:miners(tip))if(m.owner==owner)f.miner=m;SqlQuery q(base());q.setForwardOnly(true);q.prepare("SELECT height,time,merit,gap FROM award WHERE grp=0 AND owner=? GROUP BY height ORDER BY height");q.addBindValue(text(owner));
+    Figures figures(const QStringList& owners,int tip)const{
+        Figures f;if(!open_||owners.isEmpty())return f;for(const auto& m:miners(tip,owners))if(owners.contains(m.owner))f.miner=m;SqlQuery q(base());q.setForwardOnly(true);q.prepare("SELECT height,time,merit,gap FROM award WHERE grp=0 AND "+among(owners)+" GROUP BY height ORDER BY height");for(const auto& owner:owners)q.addBindValue(text(owner));
         int run=0,before=-1;if(q.exec())while(q.next()){const int h=q.value(0).toInt();run=h==before+1?run+1:1;before=h;f.streak=std::max(f.streak,run);f.golds.append(q.value(1).toLongLong());if(!q.value(2).isNull()&&!(q.value(2).toDouble()<=f.best)){f.best=q.value(2).toDouble();f.bestGap=q.value(3).toULongLong();}}
         std::sort(f.golds.begin(),f.golds.end());return f;
     }
