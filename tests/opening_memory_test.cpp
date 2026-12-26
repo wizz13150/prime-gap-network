@@ -112,7 +112,11 @@ void lifeOfTheBlock(){
         check(scene->life().height==height&&scene->moving(),what+": it does not play at the click");
         check(payees->isVisible()&&payees->viewport()->height()>=payees->verticalHeader()->defaultSectionSize(),what+": the table lost its richest miner");
         if(payees->viewport()->height()<paid*payees->verticalHeader()->defaultSectionSize())check(payees->verticalScrollBar()->maximum()>0,what+": the miners cut off cannot be reached");
+        check(payees->verticalScrollBar()->maximum()==0||payees->verticalHeader()->length()-payees->viewport()->height()>=payees->verticalHeader()->defaultSectionSize()/2,what+": a scroll bar for a few pixels");
         shoot(window,QString("bloc-%1-mineurs").arg(paid));}
+    // The coins of the rosettes show on every line that has some, whatever the number of rosettes.
+    {const auto option=[&]{QStyleOptionViewItem o;o.initFrom(list);o.font=list->font();return o;}();for(int row=0;row<list->rowCount();++row){const auto index=list->model()->index(row,3);
+        check(list->columnWidth(3)>=list->itemDelegateForColumn(3)->sizeHint(option,index).width(),QString("block %1: its rosettes hide their coins").arg(list->item(row,0)->text()));}}
     // Every coin, one line each: the same animation is one click away, on the same line.
     const auto chipOf=[&]{return view->findChild<QPushButton*>("pgn-explorer-paid-life");};
     auto* coins=view->findChild<QPushButton*>("pgn-explorer-paid-every-coin");coins->click();play();

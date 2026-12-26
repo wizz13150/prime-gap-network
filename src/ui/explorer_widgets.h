@@ -31,6 +31,7 @@
 namespace pgn::ui {
 // What a cell opens: "b" block hash, "h" height, "m" miner script, "t" ticket number, "x" transaction, "a" address.
 inline constexpr int ExplorerLinkRole=Qt::UserRole+40;
+inline constexpr int ExplorerRosettesRole=Qt::UserRole+1; // the counts of the three rosettes, then the coins they received
 inline constexpr int ExplorerMinerRole=Qt::UserRole+41;   // the script whose name or address the cell shows
 inline constexpr int ExplorerShareRole=Qt::UserRole+42;   // 0 to 1, drawn as a bar after its text
 
@@ -109,7 +110,7 @@ public:
     void fitValues(int names=-1){
         for(int c=0;c<columnCount();++c){int& need=needs_[c];need=std::max(need,horizontalHeader()->sectionSizeHint(c));if(c==names||stretches(c))continue;
             for(int row=0;row<rowCount();++row){
-                const auto* it=item(row,c);if(!it)continue;auto& known=measured_[c];const auto key=it->text()+QLatin1Char(it->icon().isNull()?'0':'1');if(known.contains(key))continue; // its width is already in need
+                const auto* it=item(row,c);if(!it)continue;auto& known=measured_[c];const auto key=it->text()+QLatin1Char(it->icon().isNull()?'0':'1')+it->data(ExplorerRosettesRole).toStringList().join(' ');if(known.contains(key))continue; // its width is already in need
                 if(known.size()>2000)known.clear();known.insert(key);need=std::max(need,sizeHintForIndex(model()->index(row,c)).width()+2);}}
         place();
     }
@@ -172,14 +173,19 @@ private:
     QString empty_;int lit_{},slide_{};bool gold_{true},fresh_{};QPixmap before_,after_;motion::Motion light_{viewport()};
 };
 
+inline constexpr int RosetteCountIcon=17,RosetteCountGap=10;
 // Silver, Bronze and Rust: one small coloured rosette and a count each. Returns where the drawing ends.
 inline int paintRosetteCounts(QPainter* p,const QRect& rect,const QVariantList& counts){
     const MeritTier tiers[]{MeritTier::Silver,MeritTier::Bronze,MeritTier::NearMiss};int x=rect.left();const int y=rect.center().y();
     for(int i=0;i<3&&i<counts.size();++i){const int n=counts[i].toInt();if(n<=0)continue;
-        gapRosetteIcon(tiers[i],false).paint(p,QRect(x,y-9,15,18));x+=17;const auto text=QString::number(n);
+        gapRosetteIcon(tiers[i],false).paint(p,QRect(x,y-9,RosetteCountIcon-2,18));x+=RosetteCountIcon;const auto text=QString::number(n);
         p->setPen(QColor("#e8fffb"));p->drawText(QRect(x,rect.top(),40,rect.height()),Qt::AlignVCenter|Qt::AlignLeft,text);
-        x+=QFontMetrics(p->font()).horizontalAdvance(text)+10;}
+        x+=QFontMetrics(p->font()).horizontalAdvance(text)+RosetteCountGap;}
     return x;
+}
+// The room the same drawing takes, for a column that fits its longest line.
+inline int rosetteCountsWidth(const QFontMetrics& font,const QVariantList& counts){
+    int width=0;for(int i=0;i<3&&i<counts.size();++i)if(const int n=counts[i].toInt();n>0)width+=RosetteCountIcon+font.horizontalAdvance(QString::number(n))+RosetteCountGap;return width;
 }
 class RosetteCountDelegate final:public QStyledItemDelegate {
 public:
@@ -188,15 +194,23 @@ public:
         QStyleOptionViewItem plain(option);initStyleOption(&plain,index);plain.text.clear();plain.icon={};
         // The table's own style, so its cell rules (column separator, chosen row) also hold in this column.
         (option.widget?option.widget->style():QApplication::style())->drawControl(QStyle::CE_ItemViewItem,&plain,p,option.widget);
-        const auto counts=index.data(Qt::UserRole+1).toList();
+        const auto counts=index.data(ExplorerRosettesRole).toList();
         if(counts.size()<3){QStyledItemDelegate::paint(p,option,index);return;}
-        p->save();p->setRenderHint(QPainter::Antialiasing);p->setFont(option.font);p->setClipRect(option.rect);const auto area=option.rect.adjusted(8,0,-6,0);
+        p->save();p->setRenderHint(QPainter::Antialiasing);p->setFont(option.font);p->setClipRect(option.rect);const auto area=option.rect.adjusted(Left,0,-Right,0);
         const int end=paintRosetteCounts(p,area,counts);
         if(end==area.left()){p->setPen(QColor("#6f9296"));p->drawText(area,Qt::AlignVCenter|Qt::AlignLeft,QStringLiteral("—"));}
         // Robert 20 Dec 2026: the coins the rosettes received, after their counts. Whole or not at all: a cut sum is a wrong sum.
         else if(counts.size()>3){const auto coins=counts[3].toString();if(!coins.isEmpty()&&end+QFontMetrics(p->font()).horizontalAdvance(coins)<=area.right()){p->setPen(QColor("#9fc5c8"));p->drawText(area,Qt::AlignVCenter|Qt::AlignRight,coins);}}
         p->restore();
     }
+    // The column makes room for the coins of its longest line (Alex, 26 Dec 2026: some lines had lost their sum).
+    QSize sizeHint(const QStyleOptionViewItem& option,const QModelIndex& index)const override{
+        auto size=QStyledItemDelegate::sizeHint(option,index);const auto counts=index.data(ExplorerRosettesRole).toList();if(counts.size()<3)return size;
+        const QFontMetrics font(option.font);const auto coins=counts.size()>3?counts[3].toString():QString{};
+        size.setWidth(Left+rosetteCountsWidth(font,counts)+(coins.isEmpty()?0:font.horizontalAdvance(coins)+2)+Right);return size;
+    }
+private:
+    static constexpr int Left=8,Right=6;
 };
 
 // A share of the Golds: its figure, then a bar.

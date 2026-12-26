@@ -160,6 +160,28 @@ int main(int argc,char** argv){
     require(canvas->sourceRect().left()>centered.left(),"Keyboard movement did not reposition the image.");
     app.processEvents();
     waitFor(app,[&]{return menu->rect().contains(QRect(apply->mapTo(menu,QPoint{}),apply->size()));});
+    // Closed from the picture page, then opened again: the whole profile shows, down to its last tool.
+    const auto whole=[&](const char* when){
+        auto* panel=menu->findChild<QWidget*>("pgn-profile-panel");
+        require(panel&&panel->isVisible()&&panel->height()>=panel->sizeHint().height()
+                &&menu->rect().contains(QRect(tool->mapTo(menu,QPoint{}),tool->size())),when);
+    };
+    menu->hide();
+    app.processEvents();
+    menu->popup(button->mapToGlobal(QPoint(0,button->height())));
+    app.processEvents();
+    whole("The profile keeps the height of the picture page.");
+    ui::addProfileTool(button,"Another tool",[]{});
+    ui::addProfileTool(button,"One more tool",[]{});
+    menu->hide();
+    app.processEvents();
+    menu->popup(button->mapToGlobal(QPoint(0,button->height())));
+    app.processEvents();
+    whole("A tool added later is cut off.");
+    tool->click();
+    app.processEvents();
+    page->importFile(path);
+    waitFor(app,[&]{return apply->isVisible()&&apply->isEnabled();});
     if(!capture.isEmpty())require(menu->grab().save(capture+"/sol11-profile-picture.png"),"Could not save the photo capture.");
     apply->click();
     app.processEvents();

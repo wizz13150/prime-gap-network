@@ -344,7 +344,7 @@ class BlockExplorerView final:public QWidget {
         settled_->setRowCount(int(f.settled.size()));
         for(int row=0;row<f.settled.size();++row){const auto& s=f.settled[row];ticketCell(settled_,row,0,s.report.ticketNumber);settled_->cell(row,1,explorerScientific(s.report.start))->setToolTip("Range "+s.report.start+" to "+s.report.end);minerCell(settled_,row,2,s.report.owner);
             for(int slot=0;slot<2;++slot)minerCell(settled_,row,3+slot,slot<s.report.auditors.size()?s.report.auditors[slot]:QString());
-            auto* found=settled_->cell(row,5,s.paid[0]?QString::number(s.paid[0]):QString("—"));found->setIcon(s.paid[0]?rewardIcon(Kind::Gold):QIcon{});settled_->cell(row,6,{})->setData(Qt::UserRole+1,QVariantList{s.paid[1],s.paid[2],s.paid[3]});}
+            auto* found=settled_->cell(row,5,s.paid[0]?QString::number(s.paid[0]):QString("—"));found->setIcon(s.paid[0]?rewardIcon(Kind::Gold):QIcon{});settled_->cell(row,6,{})->setData(ExplorerRosettesRole,QVariantList{s.paid[1],s.paid[2],s.paid[3]});}
         settled_->setEmptyText(known?QString("This block settled no ticket."):nothing);settled_->fitValues();const bool auditors=std::all_of(f.settled.begin(),f.settled.end(),[](const auto& s){return s.report.auditors.size()==2;});
         settledNote_->setText(f.settled.isEmpty()?QString():auditors?QString("The report and both audits of these tickets are in this block. Later blocks pay their rosettes."):QString("Reading who audited these tickets from your node…"));
     }
@@ -567,8 +567,10 @@ class BlockExplorerView final:public QWidget {
         {bool audits=false;for(int row=0;row<payees_->rowCount();++row)if(auto* cell=payees_->item(row,3))audits|=!cell->text().isEmpty()&&cell->text()!=QStringLiteral("—");payees_->setColumnHidden(3,!audits);const bool tight=details_->width()<640;payees_->setColumnWidth(2,tight?138:170);payees_->setColumnWidth(4,tight?140:170);}
         // The animation keeps its room and the table gives way first: down to its richest miner and the edge of the next one, the
         // others by scrolling (Alex, 24 Dec 2026: in his window it had vanished without a word, whatever the number of miners paid).
-        const int head=payees_->horizontalHeader()->sizeHint().height(),line=payees_->verticalHeader()->defaultSectionSize(),chips=byMiner_->sizeHint().height()+6,room=details_->height()-chips,scene=BlockLifeView::LeastHeight+chips+8;
-        const int need=head+std::max(1,payees_->rowCount())*line+4,least=std::min(need,head+line+line/3+4),table=std::clamp(room*2/5,least,std::max(least,std::min(need,room-scene)));
+        const int head=payees_->horizontalHeader()->sizeHint().height()+2*payees_->frameWidth(),line=payees_->verticalHeader()->defaultSectionSize(),chips=byMiner_->sizeHint().height()+6,room=details_->height()-chips,scene=BlockLifeView::LeastHeight+chips+8;
+        const int need=head+std::max(line,payees_->verticalHeader()->length()),least=std::min(need,head+line+line/3);int table=std::clamp(room*2/5,least,std::max(least,std::min(need,room-scene)));
+        // A few pixels short is no reason to scroll: the table is whole, or it hides at least most of a row (Alex, 26 Dec 2026).
+        if(need-table<line*2/3)table=room-need>=scene?need:std::max(least,std::min(table,need-line*2/3));
         const bool lives=life_->life().height>0,alone=lives&&blockLife_->isChecked(),below=lives&&byMiner_->isChecked()&&room-table>=scene;
         blockLife_->setVisible(lives);paidStack_->setVisible(!alone);paidStack_->setMinimumHeight(below?table:0);paidStack_->setMaximumHeight(below?table:QWIDGETSIZE_MAX);lifeBox_->setVisible(alone||below);
         foldAbove(alone&&details_->currentIndex()==2,scene+chips+8);
@@ -601,7 +603,7 @@ class BlockExplorerView final:public QWidget {
             if(a.kind==rewards::Kind::Audit)s.audit+=a.coin;else if(rewards::RewardStore::groupOf(a.kind)==rewards::RewardStore::Group::Golds)++s.golds;else ++s.rosettes[int(a.kind)-int(rewards::Kind::Silver)];}
         std::stable_sort(sums.begin(),sums.end(),[](const Sum& a,const Sum& b){return a.coins>b.coins;});payees_->setRowCount(int(sums.size()));
         for(int row=0;row<sums.size();++row){const auto& s=sums[row];minerCell(payees_,row,0,s.owner);auto* gold=payees_->cell(row,1,s.golds?QString("Gold"):QString("—"));gold->setIcon(s.golds?rewardIcon(rewards::Kind::Gold):QIcon{});gold->setForeground(QColor(s.golds?"#ffd700":"#6f9296"));
-            payees_->cell(row,2,{})->setData(Qt::UserRole+1,QVariantList{s.rosettes[0],s.rosettes[1],s.rosettes[2]});if(s.audit)coinCell(payees_,row,3,s.audit);else payees_->cell(row,3,"—",true)->setToolTip({});coinCell(payees_,row,4,s.coins);}
+            payees_->cell(row,2,{})->setData(ExplorerRosettesRole,QVariantList{s.rosettes[0],s.rosettes[1],s.rosettes[2]});if(s.audit)coinCell(payees_,row,3,s.audit);else payees_->cell(row,3,"—",true)->setToolTip({});coinCell(payees_,row,4,s.coins);}
         payees_->fitValues();
     }
     void presentBlock(QJsonObject block,QString error){
@@ -1114,7 +1116,7 @@ class BlockExplorerView final:public QWidget {
     void lineCells(int row,const rewards::RewardStore::Summary& s){
         minerCell(blocks_,row,2,s.owner);blocks_->item(row,2)->setData(ExplorerLinkRole,QVariant{});blocks_->item(row,2)->setData(Qt::ForegroundRole,QVariant{});
         blocks_->cell(row,6,std::isfinite(s.merit)?QString::number(s.merit,'f',2):QString("—"),true)->setToolTip(QString("Gap of %1").arg(s.gap));
-        const auto paid=s.rosetteCoins>0?money(s.rosetteCoins):QString{};auto* item=blocks_->cell(row,3,{});item->setData(Qt::UserRole+1,QVariantList{s.rosettes[0],s.rosettes[1],s.rosettes[2],paid});
+        const auto paid=s.rosetteCoins>0?money(s.rosetteCoins):QString{};auto* item=blocks_->cell(row,3,{});item->setData(ExplorerRosettesRole,QVariantList{s.rosettes[0],s.rosettes[1],s.rosettes[2],paid});
         item->setToolTip(QString("Rosettes paid by this block: %1 Silver, %2 Bronze, %3 Rust").arg(s.rosettes[0]).arg(s.rosettes[1]).arg(s.rosettes[2])+(paid.isEmpty()?QString{}:QString(" · %1 to the rosettes").arg(exactly(s.rosetteCoins))));
     }
     void emitGoldMerits(){
