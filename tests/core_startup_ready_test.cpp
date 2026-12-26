@@ -147,7 +147,8 @@ int main(int argc,char** argv){
     std::cout<<"getblockhash 232 "<<mode.toStdString()<<" : Ready en "<<r.readyMs<<" ms, lectures 232 en 5 s apres Ready : "<<r.reads232
              <<", invalidateblock : "<<r.invalidations<<", toujours Ready : "<<r.readyAfter<<"\n";
     need(r.readyMs>=0&&r.readyMs<=real[real.size()/2]+4000,"Ready delayed more than a few seconds when block 232 cannot be read ("+mode.toStdString()+")");
-    need(r.invalidations==0&&r.reads232==1&&r.readyAfter,"failed read caused an action, a retry storm or lost Ready ("+mode.toStdString()+")");
+    // Qt sends a request once more by itself when the connection it was using is cut: two reads, never a third.
+    need(r.invalidations==0&&r.reads232>=1&&r.reads232<=(mode=="cut"?2:1)&&r.readyAfter,"failed read caused an action, a retry storm or lost Ready ("+mode.toStdString()+")");
    }
    const auto fork=T::run("fork",30161,2000);
    std::cout<<"fourche : Ready en "<<fork.readyMs<<" ms, invalidateblock : "<<fork.invalidations<<"\n";
