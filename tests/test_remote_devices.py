@@ -703,10 +703,11 @@ class RemoteDevices(unittest.TestCase):
         old, = streams(world.alex, wizz)
         (world.wizz.directory / ACCESS_OFF).touch()  # Horizon writes it itself, whatever the state of this service
         world.run(0.9)
+        self.assertEqual(last(world.alex, 'cards')['cards'], [])  # its last word
         self.assertNotIn(old, streams(world.alex, wizz))
         heard = len(world.alex.card_times)
         world.run(5)
-        self.assertEqual(len(world.alex.card_times), heard)  # nothing more is told: what was seen last grows old there
+        self.assertEqual(len(world.alex.card_times), heard)
         self.assertEqual(self.ask(world, 'stop'), [])
         world.wizz = world.restart('WIZZ')
         world.alex.events.clear()
@@ -906,6 +907,35 @@ class RemoteDevices(unittest.TestCase):
         self.assertEqual(last(world.alex, 'cards')['cards'][0]['view'], world.wizz.cards[0]['view'])
         self.assertTrue(all(row['cards'] for row in world.alex.events if row['event'] == 'cards'))
 
+    def test_an_order_never_leaves_after_the_view_that_was_clicked_is_grey(self):
+        for cut, arrives in ((4, True), (20, False)):
+            world = self.world()
+            self.pair(world)
+            self.assertTrue(self.look(world))
+            wire = world.wire
+            world.wizz.events.clear()
+            world.wire = lambda source, target, raw: None
+            world.alex.service.command(dict(op='order', device=next(iter(world.alex.service.store.links())), card=A_CARD, action='stop', id='late'))
+            world.run(cut)
+            world.wire = wire
+            world.run(40)
+            self.assertEqual(any(row['event'] == 'order' for row in world.wizz.events), arrives, cut)
+
+    def test_stop_all_remote_access_ends_every_session_whatever_the_node_does(self):
+        world = self.world()
+        self.pair(world)
+        self.assertTrue(self.look(world))
+        here = world.wizz.service
+        (here.directory / service.ACCESS_OFF).touch()
+        with patch.object(here, 'core_send', side_effect=service.CoreRpcUnavailable('silent')):
+            for _ in range(3):
+                try:
+                    here.tick(here.peers[1:])
+                except service.CoreRpcUnavailable:
+                    pass
+        self.assertFalse(here.exchanges)
+        self.assertFalse(here.sessions)
+
     def test_a_stolen_private_profile_gives_nothing(self):
         """Somebody else types the private profile code of this person: the same public identity, on a computer of theirs."""
         world = self.world()
@@ -1036,6 +1066,9 @@ class RemoteDevices(unittest.TestCase):
         self.assertNotIn((9, b'x' * 16), here.exchanges)
         here.receive(8, frame(OFFER, b'x' * 16, other))
         self.assertIn((8, b'x' * 16), here.exchanges)
+        # The same computer, offered without end by one neighbour, is still met through another one.
+        here.receive(8, frame(OFFER, b'y' * 16, tag))
+        self.assertIn((8, b'y' * 16), here.exchanges)
 
     def test_the_code_is_known_by_a_relay_before_everything_else(self):
         world = self.world()

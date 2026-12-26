@@ -422,6 +422,24 @@ class DeviceService:
         if notify:
             self._send(link[0], frame(CLOSE, link[1]))
 
+    def _stop(self, link, exchange):
+        """Remote access is off here. Whatever happens to the last word, the session ends now."""
+        try:
+            self._withdraw(link, exchange)
+        except Exception:
+            pass
+        self._close(link)
+
+    def _withdraw(self, link, exchange):
+        """The last word of a session that the person here stops: nothing is shown there any more. Nothing else leaves."""
+        if exchange.device is not None and exchange.sent_cards and not exchange.leaving and not self._buffered(exchange):
+            exchange.tls.write(dict(kind='revoke', base=exchange.sent_base, drop=sorted(exchange.sent_cards), revoke=[],
+                                    seq=self.state_seq + 1))
+            self.state_seq += 1
+            while exchange.tls.outgoing.pending and self._send(
+                    link[0], frame(DATA, link[1], exchange.tls.outgoing.read(FRAGMENT), exchange.sent)):
+                exchange.sent += 1
+
     def off(self):
         return self.forbidden or (self.directory / ACCESS_OFF).exists()
 
@@ -438,7 +456,10 @@ class DeviceService:
         for link, exchange in tuple(self.exchanges.items()):
             if link not in self.exchanges:
                 continue
-            if link[0] not in peers or disabled or self._expired(exchange, now):
+            if disabled:
+                self._stop(link, exchange)
+                continue
+            if link[0] not in peers or self._expired(exchange, now):
                 self._close(link)
                 continue
             try:
@@ -469,6 +490,9 @@ class DeviceService:
         for known in (self.offers, self.next_open, self.failures, self.home_relay):
             for device in known.keys() - devices.keys() - {None}:
                 del known[device]
+        for attempts in self.offers.values():
+            for peer in attempts.keys() - set(self.peers):
+                del attempts[peer]
         self.inbound = {inbound_tag(secret, self.me): device for device, secret in devices.items()}
         if now >= self.register_due:
             self.register_due = now + (MEETING_REGISTER if meeting else REGISTER_INTERVAL)
@@ -503,7 +527,7 @@ class DeviceService:
                 self._remove(each.device, self.wall())
         for device, orders in tuple(self.outgoing.items()):
             for identity, order in tuple(orders.items()):
-                if now - order['since'] >= ORDER_SECONDS:
+                if now - order['since'] >= (ORDER_SECONDS if order['sent'] else SILENCE_SECONDS):
                     del orders[identity]
                     for exchange in self.exchanges.values():
                         if exchange.device == device:
@@ -632,7 +656,10 @@ class DeviceService:
             if kind == CLOSE:
                 self._close(link, notify=False)
                 return
-            if self.off() or self._expired(exchange, now):
+            if self.off():
+                self._stop(link, exchange)
+                return
+            if self._expired(exchange, now):
                 raise ValueError('Device session expired')
             if exchange.device is not None:
                 self._access(exchange)
@@ -680,7 +707,8 @@ class DeviceService:
             if device is None:
                 return
             pem, farewell = self._known(device)
-            attempts = self.offers.setdefault(device, deque(maxlen=MAX_OFFERS))
+            # Counted neighbour by neighbour: one that offers and never answers takes no place of the others.
+            attempts = self.offers.setdefault(device, {}).setdefault(link[0], deque(maxlen=MAX_OFFERS))
             if pem is None or (len(attempts) >= MAX_OFFERS and now - attempts[0] < HANDSHAKE_SECONDS):
                 return
             attempts.append(now)
@@ -1133,7 +1161,7 @@ class DeviceService:
     def _send_orders(self, exchange, now):
         awaiting = self.outgoing.get(exchange.device, {})
         orders = [row['order'] for identity, row in awaiting.items() if identity not in exchange.asks
-                  and now - row['since'] < ORDER_SECONDS - SILENCE_SECONDS][:4]
+                  and now - row['since'] < SILENCE_SECONDS][:4]  # later, the view that was clicked is grey
         if not orders:
             return
         self._write(exchange, dict(kind='order', lease=exchange.samples_in, orders=orders))
@@ -1306,7 +1334,8 @@ def serve(rpc, directory, network, source, emit):
                 pass
             try:
                 if now >= next_peers:
-                    peers = tuple(row['id'] for row in rpc.call('getpeerinfo')
+                    # Those this node chose come first: a crowd that connects to it does not become its only relays.
+                    peers = tuple(row['id'] for row in sorted(rpc.call('getpeerinfo'), key=lambda each: bool(each.get('inbound')))
                                   if type(row.get('id')) is int and int(row.get('services', '0'), 16) & SERVICE_BIT)
                     next_peers = now + 2
                 if busy or now >= next_tick:
@@ -1323,7 +1352,7 @@ def serve(rpc, directory, network, source, emit):
                 next_peers = 0
                 service.register_due = 0
                 time.sleep(1)
-            except sqlite3.Error as error:  # a disk that is full or slow: this register is read again, the service stays
+            except (sqlite3.Error, ValueError) as error:  # a disk that is full or slow, a value nobody foresaw: the service stays
                 emit(dict(event='problem', text=str(error)[:200]))
                 time.sleep(1)
             time.sleep(0.02 if service.fast() else 0.1 if service.active() else 0.15)
