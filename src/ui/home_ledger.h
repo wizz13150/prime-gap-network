@@ -71,6 +71,15 @@ public:
             {"rosettes", numbers("SELECT COUNT(*) FROM award WHERE grp=1 AND ").at(0)}};
         if (const auto row = oneFact(base, ask, "grp<2 AND " + mine + " ORDER BY gap DESC,merit DESC", own)) out["longest"] = *row;
         if (const auto row = oneFact(base, ask, "grp<2 AND " + mine + " ORDER BY merit DESC,gap DESC", own)) out["best"] = *row;
+        // The time of each block, by height: the Lens says a delay in minutes, never in blocks.
+        QJsonArray times;
+        Query q(base);
+        if (q.exec("SELECT height,time FROM block ORDER BY height"))
+            while (q.next()) {
+                while (times.size() < q.value(0).toLongLong()) times.append(QJsonValue());
+                times.append(q.value(1).toLongLong());
+            }
+        out["times"] = times;
         base.rollback();
         return out;
     }
