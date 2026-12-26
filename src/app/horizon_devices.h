@@ -269,8 +269,8 @@ private:
     {
         const auto id = line.value("id").toString(), card = cardUuid(line.value("card").toString()), from = line.value("name").toString();
         const bool start = line.value("action") == "start";
-        const auto settled = [weak = QPointer<HorizonDevices>(this), id, card, start](bool done, const QString& reason) {
-            diagnostics::recordEvent("remote_order", {{"device", card}, {"action", start ? "start" : "stop after the ticket"}, {"done", done}, {"reason", reason}});
+        const auto settled = [weak = QPointer<HorizonDevices>(this), id, card, from, start](bool done, const QString& reason) {
+            diagnostics::recordEvent("remote_order", {{"device", card}, {"from", from}, {"action", start ? "start" : "stop after the ticket"}, {"done", done}, {"reason", reason}});
             if (weak) weak->say({{"op", "order_result"}, {"id", id}, {"done", done}, {"reason", reason}});
         };
         // The click is as old as the time this order waited here: a card never starts long after it.

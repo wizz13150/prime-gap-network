@@ -4,6 +4,7 @@
 #include "ui/empty_hint.h"
 #include "ui/panel_style.h"
 #include "ui/screen_motion.h"
+#include "ui/wallet_style.h"
 
 #include <QComboBox>
 #include <QDateTime>
@@ -237,7 +238,7 @@ public:
     explicit Timeline(QWidget* parent) : QWidget(parent), zoomMove(this)
     {
         setObjectName("pgn-timeline");
-        setStyleSheet(dataPanelStyle() + "QLabel#pgn-timeline-caption{color:#8fb9bd;font-size:11px;font-weight:700;letter-spacing:1px;}");
+        setStyleSheet(dataPanelStyle() + WalletAccountStyle() + "QLabel#pgn-timeline-caption{color:#8fb9bd;font-size:11px;font-weight:700;letter-spacing:1px;}");
         auto* box = new QVBoxLayout(this);
         box->setContentsMargins(14, 14, 14, 14);
         box->setSpacing(8);
@@ -277,6 +278,7 @@ public:
         auto* bar = new QHBoxLayout;
         filter = new QComboBox;
         filter->setObjectName("pgn-timeline-filter");
+        filter->setFixedHeight(34);
         filter->addItem("All events", -1);
         filter->addItem("Problems and points to watch", -2);
         for (const auto group : {CheckGroup::System, CheckGroup::Network, CheckGroup::Chain, CheckGroup::Engine, CheckGroup::Tickets,
@@ -290,6 +292,7 @@ public:
         search->setPlaceholderText("Find an event");
         search->setClearButtonEnabled(true);
         search->setMaximumWidth(280);
+        search->setFixedHeight(34);
         moment = new QPushButton;
         moment->setObjectName("pgn-timeline-moment");
         moment->setToolTip("Show every moment again");
@@ -306,6 +309,7 @@ public:
         table = new QTableWidget(0, 3);
         table->setObjectName("pgn-timeline-list");
         table->setHorizontalHeaderLabels({"Time", "Group", "What happened"});
+        table->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
         table->verticalHeader()->hide();
         table->setEditTriggers(QAbstractItemView::NoEditTriggers);
         table->setSelectionBehavior(QAbstractItemView::SelectRows);

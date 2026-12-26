@@ -224,7 +224,46 @@ Said say(const QString& kind, const QJsonObject& d)
         return {G::System, problems ? Tone::Problem : watch ? Tone::Watch : Tone::Normal,
                 QStringLiteral("Checks: %1 problem(s), %2 to watch, %3 OK").arg(problems).arg(watch).arg(d.value("ok").toInt())};
     }
-    return {G::System, Tone::Normal, kind};
+
+    // A card is named by the start of its serial number: enough to tell two cards apart, and the line stays short.
+    const auto card = [](QString id) { return QStringLiteral("card ") + (id.startsWith("GPU-") ? id.mid(4, 8) : id); };
+    if (kind == "remote_order") {
+        const auto from = text(d, "from"), reason = text(d, "reason");
+        const auto order = QStringLiteral("%1 asked %2 to %3").arg(from.isEmpty() ? QStringLiteral("Another of your computers") : from,
+                                                                  card(text(d, "device")), text(d, "action"));
+        return d.value("done").toBool() ? Said{G::Engine, Tone::Normal, order + QStringLiteral(": done")}
+                                        : Said{G::Engine, Tone::Watch, with(order + QStringLiteral(": not done"), reason)};
+    }
+    if (kind == "remote_devices_problem")
+        return {G::System, Tone::Watch, with(QStringLiteral("Your other computers could not be read"), text(d, "reason"))};
+    if (kind == "mining_card_stopped") return {G::Engine, Tone::Normal, QStringLiteral("Mining stopped on ") + card(text(d, "device"))};
+    if (kind == "mining_drain_requested")
+        return {G::Engine, Tone::Normal, QStringLiteral("Stop asked on %1: it finishes its ticket first").arg(card(text(d, "device")))};
+    if (kind == "mining_card_resumed") {
+        const auto reason = text(d, "reason");
+        return reason.isEmpty() ? Said{G::Engine, Tone::Normal, QStringLiteral("Mining started again on ") + card(text(d, "device"))}
+                                : Said{G::Engine, Tone::Watch, with(QStringLiteral("Mining could not start again on ") + card(text(d, "device")), reason)};
+    }
+    if (kind == "mining_gpu_switch")
+        return {G::Engine, Tone::Normal, QStringLiteral("Mining moves from %1 to %2").arg(card(text(d, "from")), card(text(d, "to")))};
+    if (kind == "mining_gpu_switch_cancelled")
+        return {G::Engine, Tone::Normal, QStringLiteral("The move to %1 was cancelled").arg(card(text(d, "to")))};
+    if (kind == "mining_gpu_switch_refused")
+        return {G::Engine, Tone::Watch, QStringLiteral("The move to %1 was refused: back to %2").arg(card(text(d, "to")), card(text(d, "back_to")))};
+    if (kind == "mining_resume_at_opening") return {G::Engine, Tone::Normal, QStringLiteral("Mining starts again as it was before Horizon closed")};
+    if (kind == "mining_opening_state_error")
+        return {G::Engine, Tone::Watch, with(QStringLiteral("What was mining before could not be read"), text(d, "error"))};
+    if (kind == "miner_card_process") return {G::Engine, Tone::Normal, QStringLiteral("The program of a card reported its state")};
+    if (kind == "public_name" || kind == "profile_binding") {
+        const auto state = text(d, "state"), detail = text(d, "detail");
+        const auto subject = kind == "public_name" ? QStringLiteral("Public name") : QStringLiteral("Link between your profile and your miner");
+        if (state == "unnamed") return {G::System, Tone::Normal, QStringLiteral("No public name chosen yet")};
+        if (state == "name_taken") return {G::System, Tone::Watch, with(QStringLiteral("This public name is already taken"), detail)};
+        return {G::System, Tone::Normal, subject + QStringLiteral(": ") + QString(state).replace('_', ' ')};
+    }
+    auto words = QString(kind).replace('_', ' ');  // never the name a program gives it
+    if (!words.isEmpty()) words[0] = words[0].toUpper();
+    return {G::System, Tone::Normal, words};
 }
 
 // Each fact is shortened on its own: a record cut anywhere is no record any more, and the Timeline showed it as raw code.

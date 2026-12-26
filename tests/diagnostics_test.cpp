@@ -1393,6 +1393,13 @@ void timelineText()
     CHECK(e.tone == TimelineTone::Problem && e.group == CheckGroup::Engine && e.detail.contains("no receiving address"));
     e = timelineEntry(at("2026-12-09T05:00:00.000Z", "resumed_from_sleep", {{"slept_s", 1320}}));
     CHECK(e.sentence == "The computer woke up after sleeping 22 min" && e.group == CheckGroup::System);
+    // Who commanded a card is written in plain words, and no event shows the name a program gives it.
+    e = timelineEntry(at("2026-12-26T05:00:00.000Z", "remote_order", {{"device", "GPU-9b4a9af7-c0e9"}, {"from", "Office"}, {"action", "stop after the ticket"}, {"done", true}}));
+    CHECK(e.sentence == "Office asked card 9b4a9af7 to stop after the ticket: done" && e.tone == TimelineTone::Normal);
+    e = timelineEntry(at("2026-12-26T05:00:00.000Z", "remote_order", {{"device", "GPU-9b4a9af7-c0e9"}, {"from", "Office"}, {"action", "start"}, {"done", false}, {"reason", "Remote access is off on that computer."}}));
+    CHECK(e.sentence == "Office asked card 9b4a9af7 to start: not done \u00b7 Remote access is off on that computer." && e.tone == TimelineTone::Watch);
+    CHECK(timelineEntry(at("2026-12-26T05:00:00.000Z", "public_name", {{"state", "unnamed"}})).sentence == "No public name chosen yet");
+    CHECK(timelineEntry(at("2026-12-26T05:00:00.000Z", "some_new_event", {})).sentence == "Some new event");
     e = timelineEntry(at("2026-12-09T05:00:00.000Z", "chain_height", {{"height", 18430}, {"went_back_from", 18432}}));
     CHECK(e.sentence == "The chain went back from 18 432 to 18 430" && e.tone == TimelineTone::Watch);
     e = timelineEntry(at("2026-12-09T05:00:00.000Z", "chain_height", {{"height", 18433}, {"after_s", 150}}));
