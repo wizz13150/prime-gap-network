@@ -89,7 +89,7 @@ const stale = /27,?637|2,455|previous test chain|synthetic|simulated coverage|te
         const disorder = tiles.some(t => t.nextElementSibling?.matches("p.live, p.truth")) ? "tiles before the verdict" :
           !tiles.some(t => !t.closest(".plate")) && plates[0]?.querySelector(".viz-scroll") && plates[0].querySelector(":scope > h3 + .tokens") && !plates.some((b, i) => i && b.querySelector(".tokens")) ? "tiles inside the figure" :
           new Set(tiles.map(t => t.closest(".plate")?.querySelector("h3")?.innerText + "|" + t.innerText)).size < tiles.length ? "a block of tiles twice" : "";
-        return {disorder, frames: pane.querySelectorAll("iframe").length, images: pane.querySelectorAll("img").length, text: pane.innerText, title: h?.innerText, left: [box(pane.querySelector(".line-thread"))], font: s && s.fontSize + " " + s.fontWeight, first: h?.nextElementSibling === lead,
+        return {disorder, frames: pane.querySelectorAll("iframe").length, images: pane.querySelectorAll("img").length, text: pane.innerText, title: h?.innerText, left: pane.querySelector(".line-thread")?.offsetParent ? [box(pane.querySelector(".line-thread"))] : null, font: s && s.fontSize + " " + s.fontWeight, first: h?.nextElementSibling === lead,
           lead: lead?.innerText || "", inside, tools: [...pane.querySelectorAll(":scope > .tools button, :scope > .tools select")].filter(e => e.offsetParent).map(e => Math.round(e.getBoundingClientRect().height))};
       })()`);
       if (!seen) { check(false, `${key}: no view`); continue; }
@@ -103,7 +103,7 @@ const stale = /27,?637|2,455|previous test chain|synthetic|simulated coverage|te
       check(!seen.disorder, `${key}: ${seen.disorder}`);
       check(seen.inside, `${key}: wider than the tab`);
       check(seen.tools.every(h => h === 30), `${key}: controls of ${[...new Set(seen.tools)]} px`);
-      const layout = `${seen.left} · ${seen.font}`; layouts.set(layout, [...(layouts.get(layout) || []), key]);
+      const layout = `${seen.left} · ${seen.font}`; if (seen.left) layouts.set(layout, [...(layouts.get(layout) || []), key]);  // Start here and All tools have no step line
       if (shots) {
         await sleep(400);  // the verdict banner of the older views is placed a moment after their figures
         if (!(await run('!!document.querySelector("#native-' + key + ' > .vb")'))) console.log("no verdict banner yet: " + key); else console.log("VERDICT " + key + ": " + await run('document.querySelector("#native-' + key + ' > .vb .vb-head").innerText'));
@@ -200,11 +200,13 @@ const stale = /27,?637|2,455|previous test chain|synthetic|simulated coverage|te
     // Alex, 25 Dec 2026: the wheel scrolls the page until a click gives it to the picture; the only button is Reset view.
     const shown = sel => run(`[...document.querySelectorAll(${JSON.stringify(sel)})].filter(e => getComputedStyle(e).display !== "none").map(e => e.textContent)`);
     check(JSON.stringify(await shown("#native-range-atlas .svg-tools > *")) === "[]", "range-atlas: zoom buttons are shown while nothing is zoomed");
+    await run(`document.dispatchEvent(new KeyboardEvent("keydown", {bubbles: true, key: "Escape"}))`);  // the drag above held the picture
     await run(`(() => { const svg = document.querySelector('#native-range-atlas svg[data-chart]'), r = svg.getBoundingClientRect(); svg.dispatchEvent(new WheelEvent("wheel", {bubbles: true, cancelable: true, deltaY: -120, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2})); })()`);
     check(!(await view()).zoomed, "range-atlas: the wheel zooms before any click");
     await run(`document.querySelector('#native-range-atlas svg[data-chart]').dispatchEvent(new PointerEvent("pointerdown", {bubbles: true, button: 0}));document.dispatchEvent(new PointerEvent("pointerup", {bubbles: true, button: 0}))`);
     await run(`(() => { const svg = document.querySelector('#native-range-atlas svg[data-chart]'), r = svg.getBoundingClientRect(); svg.dispatchEvent(new WheelEvent("wheel", {bubbles: true, cancelable: true, deltaY: -120, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2})); })()`);
     check((await view()).zoomed, "range-atlas: after a click the wheel does not zoom");
+    await sleep(400);  // the wheel draws once its turns are over
     check(JSON.stringify(await shown("#native-range-atlas .svg-tools > *")) === '["Reset view"]', "range-atlas: once zoomed, Reset view is not the only button: " + JSON.stringify(await shown("#native-range-atlas .svg-tools > *")));
     await run(`document.querySelector('#native-range-atlas [data-zoom="all"]').click()`);
     check(!(await view()).zoomed, "range-atlas: Reset view does not bring the whole range back");
@@ -270,7 +272,10 @@ const stale = /27,?637|2,455|previous test chain|synthetic|simulated coverage|te
       check(await until(`!!document.querySelector("#native-${key} > .vb .vb-head")`, 30000), key + ": no verdict at the head of the view");
       const head = await run(`document.querySelector("#native-${key} > .vb .vb-head")?.innerText || ""`);
       check(head.length >= 25 && head.length <= 170 && !/undefined|NaN|\[object/.test(head), key + ": the verdict sentence reads " + JSON.stringify(head));
-      check(await run(`(() => { const b = document.querySelector("#native-${key} > .vb"); return b.querySelector(".vb-head").getBoundingClientRect().width >= 300 && b.getBoundingClientRect().height < 330 && !!b.querySelector(".vb-mark"); })()`), key + ": the verdict is squeezed by its figures (the sentence is under 300 px wide)");
+      // The line above the picture says it, on one row.
+      check(await until(`document.querySelector("#line-verdict span").textContent === document.querySelector("#native-${key} > .vb .vb-head").textContent`, 3000), key + ": the line does not say the verdict of the view");
+      const said = await run(`(() => { const r = document.getElementById("line-verdict").getBoundingClientRect(); return {w: Math.round(r.width), h: Math.round(r.height)}; })()`);
+      check(said.w >= 220 && said.h <= 34, `${key}: the verdict is squeezed in its line (${said.w} × ${said.h} px)`);
     }
     // Range atlas: the listed tickets are selected (each holds a Gold gap) and only some revealed tickets do, so the chance band must
     // be the one of a listed ticket. Against the band of a whole random range, 25 of the 48 tickets fell "below chance": a model error.

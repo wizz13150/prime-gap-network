@@ -300,6 +300,8 @@ svg[data-lens]:focus-visible{outline:2px solid #63dfb3;outline-offset:2px}
 /* Lecons guidees. */
 .lesson{margin:0 0 12px;padding:12px 14px;border:1px solid #27525b;border-left:3px solid #63dfb3;border-radius:6px;background:#0b252c;color:#d8f3ee;font-size:13px}
 .lesson[hidden]{display:none}
+/* The list of lessons is for whoever chose Lessons, not for a view that lessons use too. A lesson in progress stays. */
+.shell:not(.via-lessons) #lesson-card:not(.running){display:none}
 .lesson>header{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 14px;margin:0 0 8px}
 .lesson>header b{font-size:14px;color:#e8fffb}.lesson>header .steps{color:#a7c8d1;font-size:12px}
 .lesson>header button{margin-left:auto}
@@ -4463,6 +4465,7 @@ show(location.hash.slice(1));
   const set = (el, key, value) => { if (el[key] !== value) el[key] = value; };
   function mark() {
     const id = corpusOpen() ? "" : current?.view[0], f = familyOf(id), active = corpusOpen() ? "corpus" : plain.has(id) ? (id === "start" ? "start" : catalogueFamily || "all") : viaLessons ? "lessons" : f;
+    shell.classList.toggle("via-lessons", viaLessons);
     for (const b of document.querySelectorAll("#lens-rail-list [data-key]")) b.setAttribute("aria-current", String(b.dataset.key === active));
     for (const b of document.querySelectorAll(".rail-view")) b.setAttribute("aria-current", b.dataset.view === id ? "page" : "false");
     for (const g of list.querySelectorAll(".rail-group")) g.classList.toggle("open", !!own[g.dataset.group] || g.dataset.group === f);
@@ -7309,6 +7312,7 @@ show(location.hash.slice(1));
   let lastSignature = "";
   function render() {
     const inLessons = document.getElementById("tab-lessons")?.getAttribute("aria-selected") === "true";
+    card.classList.toggle("running", !!st.lesson);
     if (!st.lesson) {
       card.hidden = !inLessons;
       if (!inLessons) return;
