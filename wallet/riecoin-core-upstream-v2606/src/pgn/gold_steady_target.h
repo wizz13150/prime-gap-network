@@ -21,6 +21,7 @@ namespace pgn::core::steady_gold {
 using discussion::Integer;
 
 inline constexpr int64_t Window{3600}, Spacing{600}; // The last hour; one Gold every ten minutes.
+inline constexpr int64_t AuditTime{120};             // What the two audits of a ticket take.
 inline constexpr unsigned ObservedGaps{15400}, ObservedTickets{2557};
 inline constexpr unsigned Reference{2500};   // Merit 25, in hundredths.
 inline constexpr unsigned P{120};
@@ -44,6 +45,19 @@ inline Integer RobertPower(unsigned k)
     return (table[k % 100] * discussion::Power(61, k / 100)) / discussion::Power(20, k / 100);
 }
 
+/** The nearest hundredth of merit to `rate`, the gaps of merit 25 every ten minutes in Q60: the greatest M whose lower
+ *  half step, M - 0.005, the rate still reaches. */
+inline unsigned Nearest(Integer rate, unsigned minimum, unsigned maximum)
+{
+    rate *= rate;
+    unsigned low = minimum, high = maximum;
+    while (low < high) {
+        const auto middle = low + (high - low + 1) / 2;
+        if (RobertPower(2 * (middle - Reference) - 1) <= rate) low = middle; else high = middle - 1;
+    }
+    return low;
+}
+
 /** Hundredths of merit after the newest of `steps` (newest first, contiguous). */
 inline unsigned Hundredths(std::span<const Step> steps, unsigned minimum, unsigned maximum)
 {
@@ -59,35 +73,61 @@ inline unsigned Hundredths(std::span<const Step> steps, unsigned minimum, unsign
     }
     // A chain younger than the window is read over what it has, ten minutes at least.
     const auto known = std::max(Spacing, std::min(Window, now - oldest));
-    // Gaps of merit 25 every ten minutes, squared: Q120.
-    Integer rate = tickets * ObservedGaps * Spacing / (Integer{ObservedTickets} * known);
-    rate *= rate;
-    // The nearest hundredth: the greatest M whose lower half step, M - 0.005, the rate still reaches.
-    unsigned low = minimum, high = maximum;
-    while (low < high) {
-        const auto middle = low + (high - low + 1) / 2;
-        if (RobertPower(2 * (middle - Reference) - 1) <= rate) low = middle; else high = middle - 1;
+    return Nearest(tickets * ObservedGaps * Spacing / (Integer{ObservedTickets} * known), minimum, maximum);
+}
+
+/** Hundredths of merit on top of `parent`, each ticket counted over the time it was computed in (25 Dec 2026).
+ *  An audit starts on a block that came after the ticket. Every ticket a block takes was therefore finished before the
+ *  last block that is older than it by the time of the audits: its mark. After a long wait the first block takes a few
+ *  tickets only and the next ones the others; divided by the time of the blocks that take them, the rate falls by half
+ *  and jumps back (27.61 instead of 28.35 at block 998). Divided by the time between two marks, it does not move. */
+template <typename Index, typename Tickets>
+std::optional<unsigned> SettledHundredths(const Index& parent, unsigned minimum, unsigned maximum, Tickets&& tickets)
+{
+    const Index* mark = &parent;
+    const auto marked = [&](const Index& block) { // From the newest block down: the mark only goes back.
+        if (block.pprev && mark->nHeight >= block.nHeight) mark = block.pprev;
+        while (mark->pprev && mark->GetBlockTime() > block.GetBlockTime() - AuditTime) mark = mark->pprev;
+        return mark->GetBlockTime();
+    };
+    const auto until = marked(parent);
+    Integer counted{};
+    int64_t seconds{};
+    for (const auto* block = &parent; block->pprev; block = block->pprev) {
+        const std::optional<uint64_t> count = tickets(*block);
+        if (!count) return {};
+        counted += *count;
+        seconds = until - marked(*block->pprev);
+        if (seconds >= Window) break;
     }
-    return low;
+    return Nearest((counted * ObservedGaps * Spacing << (P / 2)) / (Integer{ObservedTickets} * std::max(Spacing, seconds)), minimum, maximum);
 }
 
 /** Target of every block on top of `parent`. `tickets` counts the audited tickets of one block and may have no
- *  answer: the block is then held, never refused. */
+ *  answer: the block is then held, never refused. `settled`: SettledHundredths. */
 template <typename Index, typename Tickets>
-std::optional<discussion::HourlyTargetQuote> Quote(const Index& parent, uint32_t minimum_q16, uint32_t maximum_q16, Tickets&& tickets)
+std::optional<discussion::HourlyTargetQuote> Quote(const Index& parent, uint32_t minimum_q16, uint32_t maximum_q16, Tickets&& tickets,
+    bool settled = false)
 {
     const auto minimum = unsigned((uint64_t(minimum_q16) * 100 + 65535) / 65536);
     const auto maximum = unsigned(uint64_t(maximum_q16) * 100 / 65536);
     if (minimum <= Reference || maximum < minimum) return {};
-    std::vector<Step> steps;
-    const int64_t start = parent.GetBlockTime() - Window;
-    for (const auto* block = &parent; block->nHeight > 0 && block->GetBlockTime() > start; block = block->pprev) {
-        if (!block->pprev) return {};
-        const std::optional<uint64_t> count = tickets(*block);
-        if (!count) return {};
-        steps.push_back({block->pprev->GetBlockTime(), block->GetBlockTime(), *count});
+    unsigned merit{};
+    if (settled) {
+        const auto found = SettledHundredths(parent, minimum, maximum, tickets);
+        if (!found) return {};
+        merit = *found;
+    } else {
+        std::vector<Step> steps;
+        const int64_t start = parent.GetBlockTime() - Window;
+        for (const auto* block = &parent; block->nHeight > 0 && block->GetBlockTime() > start; block = block->pprev) {
+            if (!block->pprev) return {};
+            const std::optional<uint64_t> count = tickets(*block);
+            if (!count) return {};
+            steps.push_back({block->pprev->GetBlockTime(), block->GetBlockTime(), *count});
+        }
+        merit = Hundredths(steps, minimum, maximum);
     }
-    const auto merit = Hundredths(steps, minimum, maximum);
     // The header and the proof carry the same Q16 threshold.
     const auto q16 = std::min(maximum_q16, uint32_t((uint64_t(merit) * 65536 + 99) / 100));
     const auto divisor = std::gcd(q16, 65536U);
