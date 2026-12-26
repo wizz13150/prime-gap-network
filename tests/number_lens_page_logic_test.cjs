@@ -6,7 +6,15 @@
 const vm = require("vm"), fs = require("fs"), path = require("path");
 const failures = [];
 const check = (ok, text) => { if (!ok) failures.push(text); };
-const page = name => fs.readFileSync(path.join(__dirname, "..", "tools", "number-lens-page", name), "utf8");
+// The four scripts that draw and drive the views, taken from the page Horizon ships and known by their first words.
+const shipped = fs.readFileSync(path.join(__dirname, "..", "assets", "number-lens.html"), "utf8");
+const scripts = [...shipped.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1]);
+const FIRST_WORDS = {
+  views: "// Views drawn from the gaps published in the blocks",
+  order: "// Un seul agencement pour toutes les vues",
+  hand: "// Une seule couche de manipulation pour toutes les vues",
+  lessons: "// Lecons guidees",
+};
 const listed = fs.readFileSync(path.join(__dirname, "data", "number-lens-views.txt"), "utf8").split(/\r?\n/).map(l => l.trim()).filter(l => l && !l.startsWith("#"));
 
 const store = new Map(), bodies = {}, svgs = {}, parts = {};
@@ -37,8 +45,16 @@ vm.createContext(context);
   check(win.pgnNumber.format(250000000000000n) === "2.5e14" && win.pgnNumber.format(2.5e14) === "2.5e14" && win.pgnNumber.format(23312) === "23,312", "a count is not written as expected");
   check(!/\.length > 23 \?|\.length>23 \?/.test(html), "a view still writes a place in full");
 }
-for (const file of ["vues.js", "arrange.js", "interaction.js", "lessons.js"]) {
-  try { vm.runInContext(page(file), context, {filename: file}); } catch (error) { check(false, `${file} does not load: ${error.message}`); }
+// What the page carries with it: its files to export are named and counted by the views.
+{
+  const carried = shipped.split("\n").find(line => line.replace(/^<script[^>]*>/, "").startsWith('{"groups":'));
+  context.publishedBlocks = new Set();  // the blocks this miner published, told by Horizon
+  context.exports = JSON.parse(carried.slice(carried.indexOf("{"), carried.lastIndexOf("}") + 1)).exports;
+}
+for (const [name, words] of Object.entries(FIRST_WORDS)) {
+  const found = scripts.filter(text => text.replace('"use strict";', "").trimStart().startsWith(words));
+  check(found.length === 1, `${found.length} script(s) of the page for "${name}"`);
+  try { vm.runInContext(found[0] ?? "", context, {filename: name}); } catch (error) { check(false, `${name} does not load: ${error.message}`); }
 }
 
 // Every script of the page parses: a broken block silently empties the view it draws.
