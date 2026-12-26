@@ -220,6 +220,17 @@ int main(int argc,char** argv){QApplication app(argc,argv);QCoreApplication::set
  QMouseEvent press(QEvent::MouseButtonPress,QPointF(5,5),QPointF(5,5),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);QApplication::sendEvent(&secret,&press);check(requests==1);
  QKeyEvent space(QEvent::KeyPress,Qt::Key_Space,Qt::NoModifier);QApplication::sendEvent(&secret,&space);check(requests==2);
  QKeyEvent letter(QEvent::KeyPress,Qt::Key_A,Qt::NoModifier,"a");QApplication::sendEvent(&secret,&letter);check(requests==2);
+ // Alex, 26 Dec 2026: a click inside a window held by a menu closed it when the mouse moved while the button was down.
+ const auto dragClosesMenu=[](bool held){
+  QMenu menu;auto* content=new QWidget;content->setFixedSize(200,120);auto* note=new QLabel("text",content);note->setGeometry(20,20,120,60);
+  if(held)pgn::ui::MenuContent::hold(content);
+  auto* action=new QWidgetAction(&menu);action->setDefaultWidget(content);menu.addAction(action);menu.popup({100,100});QApplication::processEvents();
+  const auto send=[&](QEvent::Type type,QPointF at,Qt::MouseButton button,Qt::MouseButtons down){QMouseEvent event(type,at,note->mapToGlobal(at),button,down,Qt::NoModifier);QApplication::sendEvent(note,&event);QApplication::processEvents();};
+  send(QEvent::MouseMove,{5,5},Qt::NoButton,Qt::NoButton);send(QEvent::MouseButtonPress,{5,5},Qt::LeftButton,Qt::LeftButton);
+  for(int x=10;x<60;x+=10)send(QEvent::MouseMove,{double(x),12},Qt::NoButton,Qt::LeftButton);
+  send(QEvent::MouseButtonRelease,{60,12},Qt::LeftButton,Qt::NoButton);
+  return !menu.isVisible();};
+ check(dragClosesMenu(false));check(!dragClosesMenu(true));
  // The application's tools: a window opener and an on/off switch, both inside the TOOLS section.
  {bool opened=false;pgn::ui::addProfileTool(button,"Retry held local proof worker",[&opened]{opened=true;});
   auto* toggle=pgn::ui::addProfileToggle(button,"Independent CPU audit",false);check(toggle&&toggle->isCheckable()&&!toggle->isChecked());

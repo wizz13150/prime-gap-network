@@ -309,6 +309,21 @@ int main(int argc,char** argv){
     const auto rawBounds=bounds();
     home->findChild<QPushButton*>("pgn-wallet-network-chart-smooth")->click();
     const auto smoothedImage=draw(home);
+    {
+        // The legend's switches (Alex, 26 Dec 2026): a hidden tier leaves its height, and the last curve stays.
+        const auto curve=[&](const char* name){return home->findChild<QPushButton*>(QString("pgn-wallet-network-chart-")+name);};
+        const auto tall=[&](const char* band){return drawnPoints()[band].toObject()["height"].toDouble();};
+        const auto rate=tall("rate_band"),merit=tall("merit_band");
+        curve("difficulty")->click();draw(home);
+        require(tall("rate_band")>rate+merit&&tall("merit_band")==0,"The network power does not take the room of the hidden difficulty");
+        require(!hoverText().contains("Difficulty"),"A hidden curve is still read");
+        curve("smooth")->click();curve("power")->click();draw(home);
+        require(curve("power")->isChecked(),"The last curve can be hidden");
+        curve("difficulty")->click();curve("power")->click();draw(home);
+        require(tall("merit_band")>rate&&tall("rate_band")==0,"The difficulty does not take the whole height");
+        curve("power")->click();curve("smooth")->click();draw(home);
+        require(tall("rate_band")==rate&&tall("merit_band")==merit,"The curves do not come back as they were");
+    }
     mouse(QEvent::MouseMove,plotFor().center(),Qt::NoButton,Qt::NoButton);
     const auto filtered=walletChart->property("pgn_network_chart_hover").toJsonObject();
     require(filtered["visible_rate"].toDouble()==2e12&&filtered["smoothed_rate"].toDouble()>1.0e12&&filtered["smoothed_rate"].toDouble()<1.1e12,

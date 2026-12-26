@@ -32,6 +32,8 @@ public:
         friend bool operator==(const Ask&, const Ask&) = default;
     };
     static constexpr int Maturity = 100;
+    // Home counts the last 24 hours, the one in progress included: at midnight nothing falls back to zero.
+    static constexpr qint64 windowStart(qint64 now) { return now / 3600 * 3600 - 23 * 3600; }
 
     // Amounts are in hundredths of a coin, exact in a page's numbers for the whole life of the chain.
     static qint64 cents(qint64 atomic) { return atomic / (wallet::AtomicUnitsPerCoin / 100); }
@@ -138,8 +140,8 @@ private:
         return q.exec() && q.next() ? std::optional(fact(base, ask, q)) : std::nullopt;
     }
 
-    // The blocks from `from`, included, to `to`, excluded.
-    Span span(const rewards::SqlBase& base, const Ask& ask, int from, int to) const
+    // The blocks from `from`, included, to `to`, excluded; their hours are told from `start`, a whole hour.
+    Span span(const rewards::SqlBase& base, const Ask& ask, int from, int to, qint64 start = 0) const
     {
         Span out;
         if (to <= from) return out;
@@ -147,8 +149,8 @@ private:
         out.issued = number(base, "SELECT SUM(coin) FROM summary WHERE height>=? AND height<?", {from, to});
         out.proofs = number(base, "SELECT COUNT(*) FROM report r JOIN audited a ON a.request=r.request WHERE r.height>=? AND r.height<?", {from, to});
         Query q(base);
-        q.prepare("SELECT r.owner,(b.time/3600)%24,COUNT(*) FROM report r JOIN block b ON b.height=r.height WHERE r.height>=? AND r.height<? GROUP BY 1,2");
-        q.addBindValue(from); q.addBindValue(to);
+        q.prepare("SELECT r.owner,((b.time-?)/3600)%24,COUNT(*) FROM report r JOIN block b ON b.height=r.height WHERE r.height>=? AND r.height<? GROUP BY 1,2");
+        q.addBindValue(start); q.addBindValue(from); q.addBindValue(to);
         if (q.exec()) while (q.next()) {
             const auto n = q.value(2).toLongLong();
             out.ranges[q.value(0).toString()] += n;
@@ -201,24 +203,32 @@ private:
         if (!tip.exec("SELECT height,time,target FROM block ORDER BY height DESC LIMIT 1") || !tip.next()) return {};
         const int height = tip.value(0).toInt(), end = height + 1;
         QJsonObject out{{"height", height}, {"tipTime", tip.value(1).toLongLong()}, {"difficulty", tip.value(2).toLongLong() / 65536.}};
-        const qint64 today = ask.now / 86400 * 86400;
-        const int dayStart = firstSince(base, today, end), yesterdayStart = std::min(firstSince(base, today - 86400, dayStart), dayStart);
+        const qint64 since = windowStart(ask.now);
+        const int start = firstSince(base, since, end), startBefore = std::min(firstSince(base, since - 86400, start), start);
 
-        // The days before yesterday no longer change: they are counted once, and again if another chain replaced them.
-        Query mark(base);
-        mark.prepare("SELECT hash FROM block WHERE height=?");
-        mark.addBindValue(yesterdayStart - 1);
-        const auto seal = mark.exec() && mark.next() ? mark.value(0).toString() : QString{};
-        if (pastFile_ != ask.file || pastOwn_ != ask.own || pastNames_ != ask.names || pastEnd_ != yesterdayStart || pastSeal_ != seal) {
-            past_ = span(base, ask, 0, yesterdayStart);
-            pastFile_ = ask.file; pastOwn_ = ask.own; pastNames_ = ask.names; pastEnd_ = yesterdayStart; pastSeal_ = seal;
+        // What is older no longer changes: it is counted once, then only what leaves the two windows is added to it.
+        // Another chain that replaced it is counted anew.
+        const auto seal = [&](int height) {
+            Query mark(base);
+            mark.prepare("SELECT hash FROM block WHERE height=?");
+            mark.addBindValue(height);
+            return mark.exec() && mark.next() ? mark.value(0).toString() : QString{};
+        };
+        const bool same = pastFile_ == ask.file && pastOwn_ == ask.own && pastNames_ == ask.names && pastEnd_ >= 0 && pastEnd_ <= startBefore && pastSeal_ == seal(pastEnd_ - 1);
+        if (!same) { past_ = {}; pastEnd_ = 0; }
+        if (!same || pastEnd_ != startBefore) {
+            past_.add(span(base, ask, pastEnd_, startBefore));
+            pastFile_ = ask.file; pastOwn_ = ask.own; pastNames_ = ask.names; pastEnd_ = startBefore; pastSeal_ = seal(startBefore - 1);
         }
         for (const auto& owner : ask.own)
             if (const auto name = ask.names.value(owner).toString(); !name.isEmpty()) { out["name"] = name; break; }
-        const auto now = span(base, ask, dayStart, end), before = span(base, ask, yesterdayStart, dayStart);
+        const auto now = span(base, ask, start, end, since), before = span(base, ask, startBefore, start, since - 86400);
+        // All days are told by hour of the day, UTC.
+        const auto byClock = [&](Span span) { std::rotate(span.hours.begin(), span.hours.end() - since / 3600 % 24, span.hours.end()); return span; };
         auto all = past_;
-        all.add(before);
-        all.add(now);
+        all.add(byClock(before));
+        all.add(byClock(now));
+        out["from"] = since;
         out["spans"] = QJsonArray{json(now, ask), json(before, ask), json(all, ask)};
 
         out["ranks"] = ranks(base, ask, firstSince(base, ask.now - 7 * 86400, end), end);

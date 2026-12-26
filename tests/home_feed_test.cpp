@@ -39,7 +39,7 @@ void run(sqlite3* base, const QString& sql)
 
 QString coins(qint64 value) { return QString::number(value * pgn::wallet::AtomicUnitsPerCoin); }
 
-// Three blocks: one of yesterday, two of today. The tables are those of reward_store.h.
+// Three blocks: one of the 24 hours before, two of the last 24 hours. The tables are those of reward_store.h.
 void ledger(const QString& file, qint64 midnight, int blocks)
 {
     sqlite3* base{};
@@ -63,7 +63,7 @@ void ledger(const QString& file, qint64 midnight, int blocks)
         sqlite3_finalize(info);
         run(base, "INSERT INTO " + name + "(" + columns.join(',') + ") VALUES(" + cells.join(',') + ")");
     };
-    const qint64 times[]{midnight - 3600, midnight + 600, midnight + 4200};
+    const qint64 times[]{midnight - 80000, midnight + 600, midnight + 4200};
     for (int height = 1; height <= blocks; ++height) {
         const auto h = QString::number(height), time = QString::number(times[height - 1]);
         const auto owner = height == 2 ? other : me;
@@ -93,7 +93,7 @@ try {
     const auto chain = reader.read(question);
     check(chain.value("height") == 3 && chain.value("difficulty").toDouble() == 28, "tip and difficulty");
     const auto spans = chain.value("spans").toArray();
-    check(spans.size() == 3, "today, yesterday, all days");
+    check(spans.size() == 3, "the last 24 hours, the 24 before, all days");
     const auto span = [&](int i) { return spans.at(i).toObject(); };
     check(span(0).value("ranges") == 5 && span(1).value("ranges") == 1 && span(2).value("ranges") == 6, "tickets of each period");
     check(span(0).value("blocks") == 2 && span(2).value("blocks") == 3, "blocks of each period");
@@ -101,6 +101,14 @@ try {
     check(span(0).value("earned") == 1700 && span(2).value("issued") == 5400, "amounts in hundredths of a coin");
     check(span(0).value("miners") == 2 && span(1).value("miners") == 1, "miners of each period");
     check(reader.read(question) == chain, "an identical reading");
+    // Alex, 26 Dec 2026: at midnight UTC the page was empty. Its window slides hour by hour instead.
+    const auto hours = [&](int i) { return span(i).value("hours").toArray(); };
+    check(chain.value("from").toInteger() == midnight - 75600 && hours(0).at(21) == 2 && hours(0).at(22) == 3 && hours(1).at(22) == 1, "each window from its first hour");
+    check(hours(2).at(0) == 2 && hours(2).at(1) == 4, "all days by hour of the day");
+    auto justAfter = question;
+    justAfter.now = midnight + 60;
+    check(reader.read(justAfter).value("spans").toArray().at(0).toObject().value("ranges") == 6, "midnight empties nothing");
+    check(reader.read(question) == chain, "the older blocks are counted once");
     check(HomeLedger::blockHash(file, 2) == QString(64, '2') && HomeLedger::blockHash(file, 9).isEmpty(), "the block of a height");
     check(reader.read({folder.filePath("absent.sqlite"), {me}, {me}, {}, now}).isEmpty(), "no file, no figure");
 
@@ -125,7 +133,7 @@ try {
         && packet.value("node").toObject().value("sync") == "Up to date", "a newer head than the ledger");
     const auto card = feed.summary(at);
     check(card.blockAge == 30, "age of the block");
-    check(card.tickets == 5 && card.blocks == 2 && card.hours.size() == 24 && card.hours[0] == 2 && card.hours[1] == 3
+    check(card.tickets == 5 && card.blocks == 2 && card.hours.size() == 24 && card.hours[21] == 2 && card.hours[22] == 3 && card.firstHour == 3
         && card.gold.contains("merit 31.00") && card.gold.endsWith("Wizz") && !card.light, "the day in the tray card");
 
     feed.mining({{{"phase", "Searching"}, {"ticket_id", "a"}, {"ticket_number", 5253}},

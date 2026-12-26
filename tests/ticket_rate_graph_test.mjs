@@ -206,6 +206,17 @@ for(const hertz of [60,100,144,240]){
     console.log(hertz+' Hz:',images,'images of the screen,',wipes,'drawings, none empty');
     performance.now=clock;context.clearRect=wipe;
 }
+// The legend's switches (Alex, 26 Dec 2026): what is off is neither drawn, nor read, nor counted by the scale.
+{
+    const blocks=Array.from({length:12},(_,i)=>[1700000000+i*600,2]).reverse();
+    graph.receive({action:'blocks',tip:'curves',height:12,extend:false,offset:0,blocks,done:true});
+    graph.receive({action:'period',seconds:0});canvas.onpointerleave();
+    const see=hidden=>{graph.receive({action:'curves',hidden});dots.length=0;frames.splice(0).forEach(f=>f());return dots.filter(d=>d.fill==='#ffd700').length;};
+    assert.ok(see([])>0);assert.match(info.textContent,/Settled, 4 h average/);
+    assert.equal(see(['blocks']),0,'hidden blocks are drawn');
+    see(['average']);assert.doesNotMatch(info.textContent,/Settled/,'a hidden curve is still read');
+    assert.ok(see([])>0);assert.match(info.textContent,/Settled, 4 h average/);
+}
 graph.receive({action:'unavailable'});
 paint();
 assert.match(info.textContent,/unavailable/);

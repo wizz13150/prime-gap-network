@@ -29,6 +29,7 @@
 #include <QTextStream>
 #include <QCalendarWidget>
 #include <QWidgetAction>
+#include "ui/menu_content.h"
 #include <QTextCharFormat>
 #include "ui/explorer_life.h"
 #include "ui/kept_explorer.h"
@@ -1243,7 +1244,7 @@ class BlockExplorerView final:public QWidget {
     void chooseDay(QWidget* under){
         auto& menu=openMenu("pgn-explorer-days");auto* action=new QWidgetAction(&menu);auto* days=new QCalendarWidget;days->setObjectName("pgn-explorer-calendar");days->setLocale(QLocale(QLocale::English));days->setGridVisible(false);days->setVerticalHeaderFormat(QCalendarWidget::NoVerticalHeader);days->setFirstDayOfWeek(Qt::Monday);days->setMaximumDate(QDate::currentDate());if(began_>0)days->setMinimumDate(QDateTime::fromSecsSinceEpoch(began_,localZone()).date());
         QTextCharFormat plain;plain.setForeground(QColor("#e8fffb"));{QTextCharFormat head;head.setForeground(QColor("#9fc4c4"));head.setBackground(QColor("#0a2830"));days->setHeaderTextFormat(head);}days->setWeekdayTextFormat(Qt::Saturday,plain);days->setWeekdayTextFormat(Qt::Sunday,plain);if(!selected_.isEmpty())days->setSelectedDate(QDateTime::fromSecsSinceEpoch(selected_.value("time").toInteger(),localZone()).date());
-        action->setDefaultWidget(days);menu.addAction(action);connect(days,&QCalendarWidget::clicked,this,[this,open=QPointer<QMenu>(&menu)](const QDate& day){if(!open||!open->isVisible())return;open->close();goTo(day.startOfDay(localZone()));});connect(days,&QCalendarWidget::activated,this,[this,open=QPointer<QMenu>(&menu)](const QDate& day){if(!open||!open->isVisible())return;open->close();goTo(day.startOfDay(localZone()));});
+        MenuContent::hold(days);action->setDefaultWidget(days);menu.addAction(action);connect(days,&QCalendarWidget::clicked,this,[this,open=QPointer<QMenu>(&menu)](const QDate& day){if(!open||!open->isVisible())return;open->close();goTo(day.startOfDay(localZone()));});connect(days,&QCalendarWidget::activated,this,[this,open=QPointer<QMenu>(&menu)](const QDate& day){if(!open||!open->isVisible())return;open->close();goTo(day.startOfDay(localZone()));});
         QTimer::singleShot(0,days,[days]{days->setFocus();});menu.popup(under->mapToGlobal(QPoint(0,under->height()+4)));
     }
     qint64 began_{};ChartChip* toDate_{};

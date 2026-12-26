@@ -28,15 +28,11 @@
 namespace pgn::ui {
 namespace {
 const double Absent = std::numeric_limits<double>::quiet_NaN();
-QColor rateColor() { return QColor("#69efc5"); }
-QColor meritColor() { return QColor("#ffd166"); }
-QColor smoothColor() { return QColor("#e8fffb"); }
 QColor surface() { return QColor("#061b22"); }
 QColor gridColor() { return QColor("#12343d"); }
 QColor frameColor() { return QColor("#256573"); }
 QColor textColor() { return QColor("#9fc4c4"); }
 QColor quietColor() { return QColor("#6f9296"); }
-QColor railColor() { return QColor("#9fb3b6"); }
 
 QDateTime chartDate(double timeMs, bool utc)
 {
@@ -283,6 +279,15 @@ void NetworkSeriesChart::setSmoothed(bool value)
     update();
 }
 
+void NetworkSeriesChart::setHidden(const QSet<QString>& hidden)
+{
+    power_ = !hidden.contains("power");
+    difficulty_ = !hidden.contains("difficulty");
+    rail_ = !hidden.contains("blocks");
+    arrival_.finish();
+    setSmoothed(!hidden.contains("smooth"));
+}
+
 // A sample of the search rate ends at a block: it is placed at that block's time, like the block itself.
 void NetworkSeriesChart::retime()
 {
@@ -346,6 +351,18 @@ NetworkSeriesChart::Layout NetworkSeriesChart::layout() const
     const double left = std::round(out.card.left() + 62.), right = std::round(out.card.right() - 46.);
     const double top = std::round(out.card.top() + InfoRowPx + 10.);
     const double bottom = std::round(out.card.bottom() - RailPx - AxisPx);
+    // A tier whose curves are all hidden leaves its height to the other one (Alex, 26 Dec 2026).
+    const double wide = std::max(1., right - left);
+    if (!difficulty_) {
+        out.rate = QRectF(left, top, wide, std::max(1., bottom - top));
+        out.merit = QRectF(left, out.rate.bottom(), wide, 0.);
+        return out;
+    }
+    if (!upper()) {
+        out.merit = QRectF(left, top, wide, std::max(1., bottom - top));
+        out.rate = QRectF(left, top, wide, 0.);
+        return out;
+    }
     const double free = std::max(2., bottom - top - TierGapPx);
     const double lower = std::clamp(std::round(free * .27), 1., 120.);
     out.rate = QRectF(left, top, std::max(1., right - left), std::max(1., free - lower));
@@ -488,7 +505,7 @@ NetworkSeriesChart::Axis NetworkSeriesChart::rateAxis(double pixels) const
     // From zero, over the whole period: the scale stays put while panning.
     double rate = 0.;
     for (const auto& reading : readings_)
-        if (reading.rate) rate = std::max(rate, *reading.rate);
+        if (reading.rate) rate = std::max(rate, power_ ? *reading.rate : reading.smoothed.value_or(0.));
     const int intervals = std::clamp(int(pixels / 26.), 2, 8);
     const double top = rate > 0. ? rate * 1.08 : 1.;
     const double step = FrontierNiceNumericStep(top / intervals);
@@ -700,7 +717,7 @@ void NetworkSeriesChart::paintEvent(QPaintEvent* event)
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing);
     if (compact_) return paintCompact(painter);
-    if (arrival_.moving() && !view_ && !hover_ && hasData() && layout().merit.height() >= 8.) return paintArrival(painter, event->region());
+    if (arrival_.moving() && !view_ && !hover_ && hasData() && layout().bands().height() >= 8.) return paintArrival(painter, event->region());
     whole_ = withoutNew_ = asBefore_ = {};
     paintChart(painter, Layer::Whole);
 }
@@ -765,8 +782,8 @@ void NetworkSeriesChart::paintArrival(QPainter& painter, const QRegion& region)
         painter.setRenderHint(QPainter::Antialiasing, false);
         painter.setPen(frameColor());
         painter.setBrush(Qt::NoBrush);
-        painter.drawRect(area.merit);
-        painter.drawRect(area.rate);
+        if (difficulty_) painter.drawRect(area.merit);
+        if (upper()) painter.drawRect(area.rate);
         painter.restore();
     }
     // The new piece of the curves is uncovered.
@@ -789,13 +806,13 @@ void NetworkSeriesChart::paintArrival(QPainter& painter, const QRegion& region)
             material::ripple(painter, at, 4., 18., color, motion::part(since, OpensMs - 60., ArrivalMs - 80.), 1.8);
             motion::drawGlow(painter, at, 5., QColor("#ffffff"), .9 * motion::bump(since, SlideMs, OpensMs + 420.));
         };
-        if (newest.block && !std::isnan(blocks_[*newest.block].value))
+        if (difficulty_ && newest.block && !std::isnan(blocks_[*newest.block].value))
             lands(area.merit, meritAxis(time, area.merit.height()), blocks_[*newest.block].timeMs, blocks_[*newest.block].value, meritColor());
-        if (newest.reading && readings_[*newest.reading].rate && readings_[*newest.reading].timeMs > before_.last)
+        if (power_ && newest.reading && readings_[*newest.reading].rate && readings_[*newest.reading].timeMs > before_.last)
             lands(area.rate, rateAxis(area.rate.height()), readings_[*newest.reading].timeMs, *readings_[*newest.reading].rate, rateColor());
     }
     // The dot of the block opens where it falls, with one ring.
-    if (since >= OpensMs && before_.height > 0) {
+    if (rail_ && since >= OpensMs && before_.height > 0) {
         const double opens = motion::soft(motion::part(since, OpensMs, OpensMs + 350)), ring = motion::part(since, OpensMs, ArrivalMs);
         for (auto block = blocks_.rbegin(); block != blocks_.rend() && block->height > before_.height; ++block) {
             const QPointF at(mapX(block->timeMs), area.merit.bottom() + RailPx / 2. + 1.);
@@ -821,7 +838,7 @@ void NetworkSeriesChart::paintChart(QPainter& painter, Layer layer)
     painter.drawRoundedRect(area.card, 8, 8);
     const auto bands = area.bands();
     setProperty("pgn_network_chart_info", QString{});
-    if (bands.width() < 8. || area.merit.height() < 8.) return;
+    if (bands.width() < 8. || bands.height() < 8.) return;
     // What this frame shows: the values under the pointer, or the newest ones. The pointer itself is left as it is.
     const bool atRest = !hover_ && drag_ == Drag::None;
     if (atRest) {
@@ -874,16 +891,22 @@ void NetworkSeriesChart::paintChart(QPainter& painter, Layer layer)
                 parts.push_back({row.value, row.color, true});
             }
         } else {
-            parts.push_back({"●", rateColor(), true});
-            parts.push_back({QString(" Network power · %1 readings   ").arg(QLocale::c().toString(qulonglong(rateShown))), quietColor(), false});
+            if (power_) {
+                parts.push_back({"●", rateColor(), true});
+                parts.push_back({QString(" Network power · %1 readings   ").arg(QLocale::c().toString(qulonglong(rateShown))), quietColor(), false});
+            }
             if (smooth_) {
                 parts.push_back({"━", smoothColor(), true});
                 parts.push_back({" 1 h rolling average   ", quietColor(), false});
             }
-            parts.push_back({"━", meritColor(), true});
-            parts.push_back({QString(" Difficulty · %1 blocks in view   ").arg(QLocale::c().toString(qulonglong(meritShown))), quietColor(), false});
-            parts.push_back({"●", railColor(), true});
-            parts.push_back({" Blocks · point at one to read it", quietColor(), false});
+            if (difficulty_) {
+                parts.push_back({"━", meritColor(), true});
+                parts.push_back({QString(" Difficulty · %1 blocks in view   ").arg(QLocale::c().toString(qulonglong(meritShown))), quietColor(), false});
+            }
+            if (rail_) {
+                parts.push_back({"●", railColor(), true});
+                parts.push_back({" Blocks · point at one to read it", quietColor(), false});
+            }
         }
         const QFont info = ChartTextFont(TextPx + 1), infoStrong = ChartTextFont(TextPx + 1, true);
         double x = line.left() + 10.;
@@ -940,9 +963,9 @@ void NetworkSeriesChart::paintChart(QPainter& painter, Layer layer)
     }
     setProperty("pgn_network_chart_time_labels", labelBoxes);
 
-    paintBand(painter, area.merit, time, merit, meritData, meritColor(), true,
+    if (difficulty_) paintBand(painter, area.merit, time, merit, meritData, meritColor(), true,
               [this](std::size_t index) { return meritTime(index); }, false);
-    paintBand(painter, area.rate, time, rate, rateData, rateColor(), false,
+    if (upper()) paintBand(painter, area.rate, time, rate, power_ ? rateData : std::vector<SeriesColumn>{}, rateColor(), false,
               [this](std::size_t index) { return readings_[index].timeMs; }, true);
 
     qint64 measured = 0, estimated = 0;
@@ -971,7 +994,8 @@ void NetworkSeriesChart::paintChart(QPainter& painter, Layer layer)
         painter.restore();
     }
     const auto firstRead = std::find_if(readings_.cbegin(), readings_.cend(), [](const Reading& reading) { return reading.rate.has_value(); });
-    if (firstRead == readings_.cend()) {
+    if (!upper()) {
+    } else if (firstRead == readings_.cend()) {
         painter.setPen(quietColor());
         painter.drawText(area.rate.adjusted(8, 0, -8, 0), Qt::AlignCenter | Qt::TextWordWrap,
                          "Network power: no reading.\nIt comes with the list of tickets.");
@@ -989,12 +1013,12 @@ void NetworkSeriesChart::paintChart(QPainter& painter, Layer layer)
     painter.setRenderHint(QPainter::Antialiasing, false);
     painter.setPen(frameColor());
     painter.setBrush(Qt::NoBrush);
-    painter.drawRect(area.merit);
-    painter.drawRect(area.rate);
+    if (difficulty_) painter.drawRect(area.merit);
+    if (upper()) painter.drawRect(area.rate);
     painter.setRenderHint(QPainter::Antialiasing);
 
     // The block rail (mockup v5): every block found in view, under the difficulty; point at one to read it.
-    {
+    if (rail_) {
         const double y = area.merit.bottom() + RailPx / 2. + 1.;
         painter.setPen(Qt::NoPen);
         auto dot = railColor();
@@ -1099,7 +1123,7 @@ NetworkSeriesChart::Hover NetworkSeriesChart::hoverAt(const Layout& area, const 
 {
     Hover found;
     const auto bands = area.bands();
-    const bool onRail = position.y() > area.merit.bottom() && position.y() <= area.merit.bottom() + RailPx
+    const bool onRail = rail_ && position.y() > area.merit.bottom() && position.y() <= area.merit.bottom() + RailPx
                         && position.x() >= bands.left() && position.x() <= bands.right();
     if (!hasData() || (!bands.contains(position) && !onRail)) return found;
     const auto visible = visibleView();
@@ -1210,28 +1234,28 @@ std::vector<ChartBubbleRow> NetworkSeriesChart::hoverRows(QString& title) const
         const auto& block = blocks_[*hover_->block];
         title = QString("Block %1 · %2").arg(QLocale::c().toString(block.height),
                     dateText(utc_, block.blockTime >= 0 ? double(block.blockTime) * 1000. : block.timeMs));
-        rows.push_back({"Difficulty", block.meritQ16 > 0 ? meritTargetText(block.meritQ16) : exactMerit(block.meritQ16, block.value), meritColor()});
-        if (block.meritQ16 >= 0) rows.push_back({"Exact target", QString("%1 / 65536").arg(block.meritQ16)});
+        if (difficulty_) rows.push_back({"Difficulty", block.meritQ16 > 0 ? meritTargetText(block.meritQ16) : exactMerit(block.meritQ16, block.value), meritColor()});
+        if (difficulty_ && block.meritQ16 >= 0) rows.push_back({"Exact target", QString("%1 / 65536").arg(block.meritQ16)});
         // What else shares this pixel column, so nothing hides behind the block named above.
         for (const auto& column : meritColumns(visibleView(), std::max(1, int(layout().bands().width())), false)) {
-            if (column.firstIndex > *hover_->block || column.lastIndex < *hover_->block || column.count < 2) continue;
+            if (!difficulty_ || column.firstIndex > *hover_->block || column.lastIndex < *hover_->block || column.count < 2) continue;
             rows.push_back({"In this pixel", QString("%1 blocks · %2 to %3").arg(column.count)
                                 .arg(column.low, 0, 'f', 6).arg(column.high, 0, 'f', 6)});
             break;
         }
     } else if (sample) {
         title = QString("%1 · ledger %2").arg(dateText(utc_, sample->timeMs)).arg(sample->source.value("height").toInteger());
-        rows.push_back({"Difficulty", meritTargetText(sample->source.value("merit_target_q16").toInteger()), meritColor()});
-        rows.push_back({"Exact target", QString("%1 / 65536").arg(sample->source.value("merit_target_q16").toInteger())});
+        if (difficulty_) rows.push_back({"Difficulty", meritTargetText(sample->source.value("merit_target_q16").toInteger()), meritColor()});
+        if (difficulty_) rows.push_back({"Exact target", QString("%1 / 65536").arg(sample->source.value("merit_target_q16").toInteger())});
     }
     if (hover_->reading) {
         const auto& reading = readings_[*hover_->reading];
         if (title.isEmpty()) title = dateText(utc_, reading.timeMs);
-        rows.push_back({"Network power", networkPowerText(reading.rate), reading.rate ? rateColor() : quietColor()});
+        if (power_) rows.push_back({"Network power", networkPowerText(reading.rate), reading.rate ? rateColor() : quietColor()});
         if (smooth_ && reading.smoothed)
             rows.push_back({"Average", QString("%1 over %2").arg(networkPowerText(reading.smoothed), averageSpanText(reading.averageSeconds)), smoothColor()});
     }
-    if (sample) {
+    if (sample && power_) {
         // Audits are paid by blocks: their count over the last blocks is not a power.
         const auto window = sample->source.value("window_seconds").toInteger();
         if (sample->source.value("audited_positions").isString() && window > 0)
@@ -1265,14 +1289,15 @@ void NetworkSeriesChart::paintHover(QPainter& painter, const Layout& area, const
     if (hover_->block) {
         const auto& block = blocks_[*hover_->block];
         anchor = QPointF(mapX(block.timeMs), mapY(area.merit, merit, block.value));
-        marker(area.merit, anchor, meritColor());
+        if (difficulty_) marker(area.merit, anchor, meritColor());
     } else if (sample) {
         anchor = QPointF(mapX(sample->timeMs), mapY(area.merit, merit, sample->target));
-        marker(area.merit, anchor, meritColor());
+        if (difficulty_) marker(area.merit, anchor, meritColor());
     }
     if (const Reading* reading = hover_->reading ? &readings_[*hover_->reading] : nullptr; reading && reading->rate) {
-        const QPointF at(mapX(reading->timeMs), mapY(area.rate, rate, *reading->rate));
-        marker(area.rate, at, rateColor());
+        const auto value = power_ ? reading->rate : smooth_ ? reading->smoothed : std::nullopt;
+        const QPointF at(mapX(reading->timeMs), mapY(area.rate, rate, value.value_or(0.)));
+        if (value) marker(area.rate, at, power_ ? rateColor() : smoothColor());
         if (!hover_->block) anchor.setY((anchor.y() + at.y()) / 2.);
     }
     // The values themselves are written in the info line above the chart (no bubble over the curves).

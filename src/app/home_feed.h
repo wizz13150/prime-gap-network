@@ -268,22 +268,23 @@ public:
     {
         if (fullNode) return;
         series_ = rows;
-        chain_ = {{"spans", spans(rows, QDateTime::currentSecsSinceEpoch())}};
+        const auto now = QDateTime::currentSecsSinceEpoch();
+        chain_ = {{"spans", spans(rows, now)}, {"from", ui::HomeLedger::windowStart(now)}};
         schedule();
     }
     static QJsonArray spans(const QJsonArray& rows, qint64 now)
     {
         struct Span { std::array<qint64, 24> hours{}; qint64 ranges{}, blocks{}; };
         std::array<Span, 3> found;
-        const auto today = now / 86400;
+        const auto since = ui::HomeLedger::windowStart(now);
         for (const auto& item : rows) {
             const auto row = item.toArray();
             const auto time = row.at(0).toInteger(-1), settled = row.at(1).toInteger(-1);
             if (time <= 0 || settled < 0) return {};
-            const auto add = [&](Span& span) { span.hours[size_t(time / 3600 % 24)] += settled; span.ranges += settled; ++span.blocks; };
-            add(found[2]);
-            if (time / 86400 == today) add(found[0]);
-            if (time / 86400 == today - 1) add(found[1]);
+            const auto add = [&](Span& span, qint64 start) { span.hours[size_t(std::max<qint64>(0, time - start) / 3600 % 24)] += settled; span.ranges += settled; ++span.blocks; };
+            add(found[2], 0);
+            if (time >= since) add(found[0], since);
+            else if (time >= since - 86400) add(found[1], since - 86400);
         }
         QJsonArray out;
         for (const auto& span : found) {
@@ -300,10 +301,11 @@ public:
         const auto time = blockTime_.isValid() ? blockTime_ : QDateTime{};
         if (time.isValid() && time <= now) out.blockAge = time.secsTo(now);
         if (light_.isDouble()) out.light = light_.toInteger();
-        if (const auto today = chain_.value("spans").toArray().at(0).toObject(); !today.isEmpty()) {
-            out.tickets = today.value("ranges").toInteger();
-            out.blocks = today.value("blocks").toInteger();
-            for (const auto& value : today.value("hours").toArray()) out.hours.append(value.toInteger());
+        if (const auto last24 = chain_.value("spans").toArray().at(0).toObject(); !last24.isEmpty()) {
+            out.tickets = last24.value("ranges").toInteger();
+            out.blocks = last24.value("blocks").toInteger();
+            for (const auto& value : last24.value("hours").toArray()) out.hours.append(value.toInteger());
+            out.firstHour = int(chain_.value("from").toInteger() / 3600 % 24);
         }
         if (const auto last = chain_.value("golds").toArray().at(0).toObject(); !last.isEmpty()) {
             QStringList words{QStringLiteral("Gap %L1").arg(last.value("gap").toInteger())};
@@ -317,9 +319,9 @@ public:
     QJsonObject packet(const QDateTime& at)
     {
         const auto now = at.toSecsSinceEpoch();
-        // A new day has begun: the figures of today are of another day.
-        if (ledgerDay_ > 0 && ledgerDay_ != now / 86400) {
-            ledgerDay_ = now / 86400;
+        // A new hour has begun: the last 24 hours start one hour later.
+        if (ledgerHour_ > 0 && ledgerHour_ != now / 3600) {
+            ledgerHour_ = now / 3600;
             fullNode ? readLedger() : receiveTickets(series_);
         }
         const auto height = std::max(state_.height.value_or(-1), chain_.value("height").toInteger(-1));
@@ -368,7 +370,7 @@ private:
         // A ledger being rebuilt has nothing to say yet: the last figures stay.
         if (!reading.isEmpty()) {
             chain_ = reading;
-            ledgerDay_ = QDateTime::currentSecsSinceEpoch() / 86400;
+            ledgerHour_ = QDateTime::currentSecsSinceEpoch() / 3600;
         }
         if (std::exchange(ledgerAgain_, false)) return readLedger();
         answered(QStringLiteral("ledger"));
@@ -403,7 +405,7 @@ private:
     QString tip_, sync_, unit_;
     QDateTime blockTime_;
     double difficulty_{};
-    qint64 ledgerDay_{};
+    qint64 ledgerHour_{};
     bool hidden_{}, homeVisible_{}, summaryVisible_{}, ledgerAgain_{}, ledgerAnswered_{}, refreshed_{};
     const std::shared_ptr<ui::HomeLedger> ledger_ = std::make_shared<ui::HomeLedger>();
     QFutureWatcher<QJsonObject> ledgerRead_;

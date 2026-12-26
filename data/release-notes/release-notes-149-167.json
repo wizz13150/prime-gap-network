@@ -13,7 +13,8 @@
       "Social · Merit records are split into three threads: all time, this week and today.",
       "Social · A click on a miner of the leaderboard opens its sheet: its Golds day by day over 7 days, 30 days or all time, its last Golds and its best one.",
       "Social · A miner can change its public name in PROFILE and keep its history, its Golds and its payments.",
-      "Windows and updates · The Changelog button is always there: what changed in the version you run and in the ones before it. When an update is offered, What's new gathers every version still to come."
+      "Windows and updates · The Changelog button is always there: what changed in the version you run and in the ones before it. When an update is offered, What's new gathers every version still to come.",
+      "Network work and Wallet · The legend of each graph is made of switches: show one curve or all of them, and the graph takes the room."
     ],
     "improved": [
       "Home · The loading screen follows each real step of the launch and stays alive while the window is being built.",
@@ -43,7 +44,8 @@
       "Social · Members are listed once, under their highest role.",
       "Wallet · A late answer of the node is said in plain words, no longer shown as a refusal.",
       "Explorer · Several movements of Beta 147 were incomplete and now play to the end, with the result visible after they stop.",
-      "Windows and updates · A Gold proof that could not be built is no longer blamed on the gateway."
+      "Windows and updates · A Gold proof that could not be built is no longer blamed on the gateway.",
+      "Profile · Moving the mouse while clicking inside the profile window no longer closes it."
     ],
     "impact": {
       "miner": "See your day on Home, your cards in tab 01, and change your public name without losing history or payments.",

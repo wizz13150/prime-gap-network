@@ -6,6 +6,7 @@
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <QWidgetAction>
+#include "ui/menu_content.h"
 #include <QStringList>
 #include <algorithm>
 #include <functional>
@@ -27,7 +28,7 @@ public:
   viewport_=new QScrollArea;viewport_->setWidgetResizable(true);viewport_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);viewport_->setFrameShape(QFrame::NoFrame);
   auto* content=new QWidget;content->setStyleSheet("QWidget{background:#061b22;color:#e8fffb;}QCheckBox{padding:5px;background:transparent;}QCheckBox::indicator{width:14px;height:14px;border:1px solid #65828d;border-radius:3px;background:#07111b;}QCheckBox::indicator:checked{background:#70caa4;border-color:#b2f1d4;}QCheckBox:disabled{color:#627782;}");
   rows_=new QVBoxLayout(content);rows_->setContentsMargins(8,6,8,6);rows_->setSpacing(2);rows_->setAlignment(Qt::AlignTop);viewport_->setWidget(content);
-  auto* action=new QWidgetAction(popup_);action->setDefaultWidget(viewport_);popup_->addAction(action);setMenu(popup_);
+  auto* action=new QWidgetAction(popup_);MenuContent::hold(viewport_);action->setDefaultWidget(viewport_);popup_->addAction(action);setMenu(popup_);
   connect(popup_,&QMenu::aboutToShow,this,[this]{
    const int available=window()?window()->width()-48:420;viewport_->setFixedWidth(std::clamp(available,260,480));
    const int screenHeight=screen()?screen()->availableGeometry().height():600;

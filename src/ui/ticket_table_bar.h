@@ -4,6 +4,7 @@
 #include "ui/refresh_button.h"
 #include "ui/audit_status_presentation.h"
 #include "ui/table_pager.h"
+#include "ui/legend_switches.h"
 #include <QAbstractItemView>
 #include <QButtonGroup>
 #include <QHBoxLayout>
@@ -99,42 +100,11 @@ private:
 };
 
 // One switch per stage: a click hides or shows its tickets (Alex, 16 Dec 2026). It is also the table's legend.
-class StageSwitches final:public QWidget {
+class StageSwitches final:public LegendSwitches {
 public:
-    std::function<void(const QString&)> onToggle;
-    explicit StageSwitches(QWidget* parent=nullptr):QWidget(parent){
+    explicit StageSwitches(QWidget* parent=nullptr):LegendSwitches("pgn-work-stage-","Show","Click to hide or show these tickets",[]{
+        QList<Entry> out;for(const auto& entry:ticketStageLegend())out.append({entry.key,entry.text,entry.color});return out;}(),false,parent){
         setObjectName("pgn-network-state-legend");
-        show_=new QLabel("Show",this);show_->setStyleSheet("color:#8fb3b6;font:12px 'Segoe UI';background:transparent;");
-        for(const auto& entry:ticketStageLegend()){
-            auto* button=new QPushButton(this);button->setObjectName("pgn-work-stage-"+entry.key);button->setCheckable(true);button->setChecked(true);
-            button->setCursor(Qt::PointingHandCursor);button->setFixedHeight(High);
-            button->setAccessibleName(entry.text);button->setToolTip("Click to hide or show these tickets");
-            const auto tint=[&](int alpha){return QString("rgba(%1,%2,%3,%4)").arg(entry.color.red()).arg(entry.color.green()).arg(entry.color.blue()).arg(alpha);};
-            button->setStyleSheet(QString("QPushButton{min-height:0;min-width:0;border-radius:12px;padding:0 11px;font:12px 'Segoe UI';background:transparent;border:1px solid #1d4046;color:#6f9296;}"
-                "QPushButton:checked{background:%1;border-color:%2;color:%4;} QPushButton:hover{border-color:%3;}").arg(tint(34),tint(120),tint(220),entry.color.lighter(112).name()));
-            connect(button,&QPushButton::clicked,this,[this,key=entry.key]{if(onToggle)onToggle(key);});
-            switches_.append({entry.key,entry.text,button});
-        }
-        present({});
-    }
-    void present(const QSet<QString>& hidden){
-        for(const auto& s:switches_){const bool on=!hidden.contains(s.key);s.button->setChecked(on);s.button->setText((on?QStringLiteral("●  "):QStringLiteral("○  "))+s.text);}
-        arrange();
-    }
-protected:
-    void resizeEvent(QResizeEvent* event)override{QWidget::resizeEvent(event);arrange();}
-    void showEvent(QShowEvent* event)override{QWidget::showEvent(event);arrange();}
-private:
-    static constexpr int High=24,Gap=6;
-    struct Switch{QString key,text;QPushButton* button;};
-    QList<Switch> switches_;QLabel* show_{};
-    // As many lines as the width needs: a switch is never cut.
-    void arrange(){
-        show_->adjustSize();show_->move(0,(High-show_->height())/2);int x=show_->width()+Gap+4,y=0;
-        for(const auto& s:switches_){const int wide=s.button->sizeHint().width();
-            if(x>0&&x+wide>width()){x=0;y+=High+Gap;}
-            s.button->setGeometry(x,y,wide,High);x+=wide+Gap;}
-        if(minimumHeight()!=y+High)setFixedHeight(y+High);
     }
 };
 

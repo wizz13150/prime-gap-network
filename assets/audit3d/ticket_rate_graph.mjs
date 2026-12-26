@@ -101,6 +101,8 @@ export function mountTicketGraph(requestWinner, choosePeriod, tell) {
     let period=7*86400, local=false, from=0, to=1, first=0, last=1;
     let message='Waiting for the verified chain…', hover=null, dragging=null, frame=0;
     let winnerTimer=0, selectedBlock=0;
+    // What the legend's switches hide: computed, average, blocks. The scale follows what is shown.
+    let hidden=new Set();
     const winners=new Map();
     // Blocks whose Gold beat the best merit of the chain when it was found: height -> merit as shown and its colour
     // in the ranking. The tab sends the whole list; a light node sends none and every block stays gold.
@@ -187,6 +189,7 @@ export function mountTicketGraph(requestWinner, choosePeriod, tell) {
         // The period and time-zone buttons are the wallet's, on the tab's line.
         case 'period': preset(m.seconds);return;
         case 'zone': local=!!m.local;repaint();return;
+        case 'curves': hidden=new Set(m.hidden);repaint();return;
         case 'loading': message='Reading confirmed blocks…';break;
         case 'unavailable': message='Ticket history unavailable at this chain head';break;
         case 'cached': complete();return;
@@ -230,12 +233,12 @@ export function mountTicketGraph(requestWinner, choosePeriod, tell) {
         const slid=soft(part(age,[0,Slide])), pts=series.points;
         const [from,to]=arrival?arrival.before.map((t,i)=>t+(view()[i]-t)*slid):view();
         const start=lower(pts,from), end=lower(pts,Math.floor(view()[1])+1);
-        const rail=h-20, bottom=rail-12, top=8, width=w-left-right, duration=to-from;
+        const shown=name=>!hidden.has(name), rail=h-20, bottom=shown('blocks')?rail-12:rail, top=8, width=w-left-right, duration=to-from;
         const x=t=>left+width*(t-from)/duration;
         let max=0;
-        for(let i=start;i<end;i++)max=Math.max(max,pts[i].average);
+        if(shown('average'))for(let i=start;i<end;i++)max=Math.max(max,pts[i].average);
         // One reading on each side of the view, so that the curve reaches both edges.
-        const seen=work.slice(Math.max(0,lower(work,from)-1),lower(work,to)+1);
+        const seen=shown('computed')?work.slice(Math.max(0,lower(work,from)-1),lower(work,to)+1):[];
         for(const p of seen)max=Math.max(max,p.rate??0);
         const step=Math.max(1,tickSize(max,Math.floor((bottom-top)/17)));  // whole tickets
         const ceiling=Math.max(step,Math.ceil(max/step)*step);
@@ -296,21 +299,23 @@ export function mountTicketGraph(requestWinner, choosePeriod, tell) {
         }
         ctx.stroke();ctx.restore();
         let lastDot=-Infinity;
-        for(let i=start;i<end;i++){
+        if(shown('blocks'))for(let i=start;i<end;i++){
             const p=pts[i],px=x(p.time);
             if(px-lastDot<3)continue;
             if(!fresh(p))dot(px,rail,2.6,'#ffd700');// The app's Gold: a block is a Gold's (Alex, 22 Dec 2026), never the grey of a ticket being searched (Robert).
             lastDot=px;
         }
         // The records over the ordinary blocks, each one drawn whatever its neighbours.
-        if(records.size)for(let i=start;i<end;i++){
+        if(records.size&&shown('blocks'))for(let i=start;i<end;i++){
             const record=records.get(pts[i].height);
             if(record&&!fresh(pts[i]))dot(x(pts[i].time),rail,3.2,record.color);
         }
-        curve('average','#06161b',4.5);
-        curve('average','#fff',2.2);
+        if(shown('average')){
+            curve('average','#06161b',4.5);
+            curve('average','#fff',2.2);
+        }
         ctx.restore();
-        if(arrival&&opened>0)for(let i=start;i<end;i++)if(fresh(pts[i])){
+        if(arrival&&opened>0&&shown('blocks'))for(let i=start;i<end;i++)if(fresh(pts[i])){
             const px=x(pts[i].time), color=records.get(pts[i].height)?.color??'#ffd700', ring=part(age,Rings);
             dot(px,rail,(records.has(pts[i].height)?3.2:2.6)*opened,color);
             ctx.globalAlpha=.7*(1-ring);
@@ -318,7 +323,7 @@ export function mountTicketGraph(requestWinner, choosePeriod, tell) {
             ctx.beginPath();ctx.arc(px,rail,4+ring*12,0,2*Math.PI);ctx.stroke();
             ctx.globalAlpha=1;
         }
-        if(end===start+1)dot(x(pts[start].time),y(pts[start].average),2.2,'#fff');
+        if(end===start+1&&shown('average'))dot(x(pts[start].time),y(pts[start].average),2.2,'#fff');
         if(start===end||dragging){focusBlock();say(start===end?'No block in this interval':hint);return;}
         // Alex 20 Dec 2026: away from the chart, the newest point of the view is shown instead of nothing.
         let index=end-1;
@@ -327,18 +332,18 @@ export function mountTicketGraph(requestWinner, choosePeriod, tell) {
             index=Math.min(end-1,Math.max(start,lower(pts,t)));
             if(index>start&&t-pts[index-1].time<pts[index].time-t)index--;
         }
-        const p=pts[index],computed=workAt(work,p.time),px=x(p.time),onRail=!!hover&&Math.abs(hover.y-rail)<10;
+        const p=pts[index],computed=shown('computed')?workAt(work,p.time):null,px=x(p.time),onRail=!!hover&&shown('blocks')&&Math.abs(hover.y-rail)<10;
         if(drawn===1||!arrival||hover){
             line(px,top,px,rail+5,'#8aa7ab');
             if(computed!==null)dot(px,y(computed),3,'#5fd3a8');
-            dot(px,y(p.average),3,'#fff');
+            if(shown('average'))dot(px,y(p.average),3,'#fff');
         }
         focusBlock(onRail?p.height:0);
         if(onRail)dot(px,rail,4.5,'white');
         const record=records.get(p.height);
         say('Block '+p.height+' · '+date(p.time,'full')+(onRail?
             ' · Tickets settled '+p.count+' · Winner '+(winners.get(p.height)??'…'):
-            (computed===null?'':' · Computed '+computed.toFixed(1)+' tickets/h')+' · Settled, 4 h average '+p.average.toFixed(1)+' tickets/h')+
+            (computed===null?'':' · Computed '+computed.toFixed(1)+' tickets/h')+(shown('average')?' · Settled, 4 h average '+p.average.toFixed(1)+' tickets/h':''))+
             (record?' · Best merit '+record.merit:''),record?.color);
     }
     const custom=(begin,span)=>{

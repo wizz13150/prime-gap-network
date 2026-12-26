@@ -234,6 +234,11 @@ int main(int argc,char** argv){QApplication app(argc,argv);app.setStyleSheet(pgn
   // Alex, 16 Dec 2026: ticket 2, finished with no audit drawn yet, is orange like ticket 3.
   const QStringList stages{"assigned","pending_audits","pending_audits","audits_assigned","audits_committed","audits_passed","audit_failed"};
   const QStringList names{"Searching","Awaiting audits","Awaiting audits","Audits assigned","Audits 1/2 committed","Passed","Audit failed"};
+  {// Alex, 26 Dec 2026: the last stage that is on stays on.
+   for(const auto& entry:pgn::ui::ticketStageLegend())key(entry.key)->click();
+   int on=0;for(auto* button:keys->findChildren<QPushButton*>())on+=button->isChecked();need(on==1&&rows->rowCount()>0,"every stage could be hidden");
+   for(auto* button:keys->findChildren<QPushButton*>())if(!button->isChecked())button->click();
+   need(rows->rowCount()==7,"the stages do not come back");}
   need(keys->findChildren<QPushButton*>().size()==7&&key("reserved")->text().endsWith("Reserved")&&key("assigned")->text().endsWith("Searching"),"the legend has Reserved and Searching");
   {// Alex, 23 Dec 2026: grey while the ticket is only reserved, turquoise once its range is being computed. A node that
    // does not say it leaves the proof to the tickets themselves: the only open ticket of a miner is the one it computes.

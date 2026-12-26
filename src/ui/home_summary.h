@@ -39,7 +39,7 @@ public:
             labels_ << QStringLiteral("LIGHT MINERS SERVED");
             now << number(state.light);
         }
-        labels_ << QStringLiteral("TICKETS TODAY") << QStringLiteral("BLOCKS TODAY");
+        labels_ << QStringLiteral("TICKETS IN 24 H") << QStringLiteral("BLOCKS IN 24 H");
         now << number(state.tickets) << number(state.blocks);
         const bool taller = state.gold.isEmpty() != state_.gold.isEmpty();
         // The age of the block runs with the clock: it is written, it does not roll.
@@ -88,11 +88,11 @@ protected:
             if (i != 1 && roll_.moving() && before_.value(i) != values_[i]) motion::rollText(p, place, before_[i], values_[i], roll_.at(), ink);
             else p.drawText(place, Qt::AlignLeft | Qt::AlignVCenter, values_[i]);
         }
-        // The tickets of today, hour by hour.
+        // The tickets of the last 24 hours, hour by hour.
         const double top = Head + 3 * Pitch;
         p.setFont(caption);
         p.setPen(dim);
-        p.drawText(QRectF(4, top, wide, 14), Qt::AlignLeft | Qt::AlignVCenter, QStringLiteral("TICKETS PER HOUR · TODAY, UTC"));
+        p.drawText(QRectF(4, top, wide, 14), Qt::AlignLeft | Qt::AlignVCenter, QStringLiteral("TICKETS PER HOUR · LAST 24 H, UTC"));
         const QRectF chart(28, top + 20, wide - 24, 58);
         qint64 most = 0;
         for (const auto value : state_.hours) most = std::max(most, value);
@@ -111,7 +111,7 @@ protected:
         for (int hour = 0; hour < 24; ++hour) {
             if (hour % 6 == 0) {
                 p.setPen(dim);
-                p.drawText(QRectF(chart.left() + hour * pitch - 12, chart.bottom() + 3, 24 + pitch, 12), Qt::AlignCenter, QStringLiteral("%1 h").arg(hour));
+                p.drawText(QRectF(chart.left() + hour * pitch - 12, chart.bottom() + 3, 24 + pitch, 12), Qt::AlignCenter, QStringLiteral("%1 h").arg((state_.firstHour + hour) % 24));
             }
             const auto value = state_.hours.value(hour);
             if (value <= 0 || scale <= 0) continue;
@@ -134,7 +134,7 @@ protected:
         if (most == 0) {
             p.setFont(body);
             p.setPen(QColor("#5f8a8e"));
-            p.drawText(chart, Qt::AlignCenter, state_.tickets ? QStringLiteral("No ticket yet today") : QStringLiteral("Reading the chain"));
+            p.drawText(chart, Qt::AlignCenter, state_.tickets ? QStringLiteral("No ticket in 24 h") : QStringLiteral("Reading the chain"));
         }
         if (state_.gold.isEmpty()) return;
         const double y = top + Chart;

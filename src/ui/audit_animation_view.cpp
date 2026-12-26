@@ -1,6 +1,7 @@
 #include "ui/audit_animation_view.h"
 #include "ui/audit_activity_presentation.h"
 #include "ui/fact_line.h"
+#include "ui/legend_switches.h"
 #include "ui/render/chart_chip.h"
 #include "ui/render/pill_switch.h"
 #include "ui/render/time_zone_switch.h"
@@ -44,12 +45,16 @@ void AuditAnimationView::registerLocalRenderer(){
 struct AuditAnimationView::Impl{
  TicketSeriesReader series;
  // The tab opens on the graph (Alex, 16 Dec 2026: "le graphe par défaut"); the wallet's switch shows the animation.
- PillSwitch* animation{};QWidget* graphBar{};QLabel* title{};FactLine* graphInfo{};QButtonGroup* periods{};TimeZoneSwitch* zone{};
+ PillSwitch* animation{};QWidget* graphBar{};QLabel* title{};FactLine* graphInfo{};QButtonGroup* periods{};LegendSwitches* curves{};TimeZoneSwitch* zone{};
  bool graphShown()const{return animation&&!animation->isChecked();}
+ void publishCurves(){
+  if(curves)series.publish({{"action","curves"},{"hidden",QJsonArray::fromStringList(curves->hidden().values())}});
+ }
  void showGraph(){
   series.publish({{"action","show"}});
   // No period lit after a zoom: the graph keeps its own window.
   if(periods&&periods->checkedId()>=0)series.publish({{"action","period"},{"seconds",periods->checkedId()}});
+  publishCurves();
   series.publish({{"action","zone"},{"local",!(zone&&zone->isChecked())}});
   if(!records.isEmpty())series.publish({{"action","records"},{"records",records}});
   publishWork();
@@ -171,14 +176,11 @@ void AuditAnimationView::setTicketSeriesReader(TicketSeriesReader::Read read){
  d.graphBar=new QWidget(this);
  d.graphBar->setObjectName("pgn-audit-graph-bar");d.graphBar->setStyleSheet("#pgn-audit-graph-bar,#pgn-audit-graph-bar QLabel{background:transparent;}");
  auto* bar=new QHBoxLayout(d.graphBar);bar->setContentsMargins(0,0,0,0);bar->setSpacing(6);
- const std::pair<QString,const char*> keys[]{
-  {QStringLiteral("\u2014 Tickets computed per hour"),"#5fd3a8"},{QStringLiteral("\u2501 Settled, 4 h average"),"#ffffff"},
-  {QStringLiteral("\u25cf Blocks"),"#ffd700"}};
- for(const auto& [label,color]:keys){
-  auto* key=new QLabel(label,d.graphBar);
-  key->setStyleSheet(QStringLiteral("color:%1;font:12px 'Segoe UI';").arg(QLatin1String(color)));
-  bar->addWidget(key);bar->addSpacing(6);
- }
+ d.curves=new LegendSwitches("pgn-audit-graph-curve-",{},"Click to hide or show it on the graph",{
+  {"computed","Tickets computed per hour",QColor("#5fd3a8")},{"average","Settled, 4 h average",QColor("#ffffff")},
+  {"blocks","Blocks",QColor("#ffd700"),false}},true,d.graphBar);
+ d.curves->onToggle=[this](const QString&){if(impl_->graphShown())impl_->publishCurves();};
+ bar->addWidget(d.curves);bar->addSpacing(6);
  d.periods=new QButtonGroup(d.graphBar);d.periods->setExclusive(true);
  const std::pair<const char*,int> spans[]{{"1 h",3600},{"24 h",86400},{"7 d",604800},{"All",0}};
  for(const auto& [label,seconds]:spans){

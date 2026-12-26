@@ -2,6 +2,7 @@
 #include "ui/render/time_zone_switch.h"
 #include "ui/network_metrics_view.h"
 #include "ui/loading_outline.h"
+#include "ui/legend_switches.h"
 #include "ui/refresh_button.h"
 #include "ui/network_metrics_caption.h"
 #include "ui/rational_formats.h"
@@ -202,16 +203,17 @@ public:
         row->addWidget(whole_);
         row->addSpacing(8);
 
-        auto* smooth=new ChartChip("Average");
-        smooth->setObjectName("pgn-wallet-network-chart-smooth");
-        // On by default (Alex, 10 Dec 2026: "j'aime beaucoup la moyenne… mets-la par défaut").
-        smooth->setToolTip("Dashed line: the network power averaged over the hour before. "
-                           "The network power is what the graphics cards at work compute: the ranges each miner started in an hour, "
-                           "divided by that time. It does not wait for a block. The difficulty does not follow this line: it rises when Golds are "
-                           "found faster than one every 10 minutes and falls back, never below its floor, when they are slower.");
-        connect(smooth,&QPushButton::toggled,chart_,[this](bool on){chart_->setSmoothed(on);});
-        smooth->setChecked(true);chart_->setSmoothed(true);
-        row->addWidget(smooth);
+        // The legend is made of switches, like the table of tab 02 (Alex, 26 Dec 2026). The average is on from the start
+        // (Alex, 10 Dec 2026: "j'aime beaucoup la moyenne… mets-la par défaut").
+        auto* curves=new LegendSwitches("pgn-wallet-network-chart-",{},"Click to hide or show it on the graph",{
+            {"power","Network power",NetworkSeriesChart::rateColor(),true,"What the graphics cards at work compute: the ranges each miner started in an hour, divided by that time."},
+            {"smooth","1 h average",NetworkSeriesChart::smoothColor(),true,"Dashed line: the network power averaged over the hour before. "
+                "The difficulty does not follow this line: it rises when Golds are found faster than one every 10 minutes and falls back, never below its floor, when they are slower."},
+            {"difficulty","Difficulty",NetworkSeriesChart::meritColor()},
+            {"blocks","Blocks",NetworkSeriesChart::railColor(),false}},true,this);
+        curves->onToggle=[this,curves](const QString&){chart_->setHidden(curves->hidden());};
+        chart_->setHidden({});
+        row->addWidget(curves);
 
         utcSwitch_=new TimeZoneSwitch(this);
         chart_->setUtc(utcSwitch_->isChecked());

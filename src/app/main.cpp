@@ -892,7 +892,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  window.setStyleSheet("QMainWindow,QWidget{background:#010b10;color:#c9eee7;}"+HorizonWorkspaceControlStyle());
  auto* shell=new QWidget;auto* box=new QVBoxLayout(shell);box->setContentsMargins(0,0,0,0);box->setSpacing(0);
   auto* top=new QFrame;top->setObjectName("horizonCoinNavigation");top->setStyleSheet(HorizonPrimaryNavigationStyle());auto* topBox=new QHBoxLayout(top);topBox->setContentsMargins(14,5,14,5);topBox->setSpacing(8);top->setFixedHeight(43);
- auto* homeButton=new QPushButton(HorizonHomeIcon(),"HOME\nTODAY AT A GLANCE",top);homeButton->setIconSize({17,17});
+ auto* homeButton=new QPushButton(HorizonHomeIcon(),"HOME\nLAST 24 HOURS",top);homeButton->setIconSize({17,17});
  homeButton->setObjectName("pgn-primary-home-tab");homeButton->setCheckable(true);
  homeButton->setFixedSize(HorizonPrimaryTabWidth,33);homeButton->setCursor(Qt::PointingHandCursor);topBox->addWidget(homeButton);
  auto* homeFeed=new pgn::app::HomeFeed(&window);

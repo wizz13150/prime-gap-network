@@ -14,6 +14,7 @@
 #include <QPushButton>
 #include <QMenu>
 #include <QWidgetAction>
+#include "ui/menu_content.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -727,7 +728,7 @@ inline QPushButton* createPublicProfileButton(QWidget* parent,app::PortableSocia
     toolsLayout->addSpacing(4);toolsLayout->addWidget(toolsTitle);
     tools->hide();layout->addWidget(tools);
 
-    auto* embedded = new QWidgetAction(menu); embedded->setDefaultWidget(container); menu->addAction(embedded);
+    auto* embedded = new QWidgetAction(menu); MenuContent::hold(container); embedded->setDefaultWidget(container); menu->addAction(embedded);
     QSettings settings;
     const auto initial = settings.value("public/profileDraft",settings.value("public/profileName","PGN")).toString();
     field->setText(initial); // Actual text, never an empty default placeholder.

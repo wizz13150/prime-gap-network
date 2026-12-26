@@ -48,6 +48,13 @@ public:
     void setBlockDifficulty(std::shared_ptr<const pgn::wallet::DifficultySeries> series);
     // An optional average drawn as a dashed line over the measured points; never instead of them.
     void setSmoothed(bool value);
+    // The colours of the curves, and of their legend.
+    static QColor rateColor() { return QColor("#69efc5"); }
+    static QColor meritColor() { return QColor("#ffd166"); }
+    static QColor smoothColor() { return QColor("#e8fffb"); }
+    static QColor railColor() { return QColor("#9fb3b6"); }
+    // What the legend's switches hide: power, smooth, difficulty, blocks. Each tier takes the room the other one leaves.
+    void setHidden(const QSet<QString>& hidden);
     // Show the chain from its first block instead of the selected period.
     void setWholeChain(bool value);
     // Times written on the axis and in the bubble: this computer's time (default) or UTC.
@@ -178,5 +185,7 @@ private:
     std::optional<CompactSeries> compact_;
     bool automaticArrivals_{true};
     bool smooth_{}, wholeChain_{}, utc_{};
+    bool power_{true}, difficulty_{true}, rail_{true};
+    bool upper() const { return power_ || smooth_; }
 };
 }
