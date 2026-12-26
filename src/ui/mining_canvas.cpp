@@ -4704,8 +4704,9 @@ private:
         if(!expanded){
             // The positions done on the ticket of the chosen card, here or on a linked computer.
             QString lines[2];
-            if(const auto* remote=remoteCard(m_selectedCard);remote||property("pgn_network_ticket_frame").isValid()){
-                const auto done=remote?remote->lane.rowsCompleted:property("pgn_network_ticket_frame").toJsonObject().value("positions").toString();
+            const auto chosen=std::find_if(cards.cbegin(),cards.cend(),[&](const auto& card){return card.kind=="GPU"&&card.stableId.compare(m_selectedCard,Qt::CaseInsensitive)==0;});
+            if(chosen!=cards.cend()||property("pgn_network_ticket_frame").isValid()){
+                const auto done=chosen!=cards.cend()?chosen->snapshot.rowsCompleted:property("pgn_network_ticket_frame").toJsonObject().value("positions").toString();
                 if(!done.isEmpty()){
                     const auto text=pgn::ui::positionFormats(done);
                     lines[0]="Range · "+pgn::ui::cardMetricText(text.human)+" · "+pgn::ui::cardMetricText(text.decimal);

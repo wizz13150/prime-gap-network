@@ -2309,13 +2309,12 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    const auto work=works.value(card.id.toLower());
    cards.append({card.id,card.name,card.on,card.ending,card.late,work.frame,work.progress,work.eta,work.audits});
   }
-  homeFeed->corpus(!canvas->window()->property("pgn_recovery_state_file").toString().isEmpty());
+  homeFeed->corpus(canvas->window()->property("pgn_extra_corpus").toString());
   homeFeed->mining(cards,canvas->property("pgn_selected_mining_card").toString(),canvas->property("pgn_network_desired_on").toBool());
  };
  const auto scheduleHome=[homeFeed]{homeFeed->schedule();};
- homeFeed->watch(&window,{"pgn_recovery_state_file"},scheduleHome);
- homeFeed->watch(canvas,{"pgn_network_ticket_frame","pgn_diagnostic_hardware","pgn_network_desired_on","pgn_selected_mining_card"},scheduleHome);
- homeFeed->watch(ticketProgressRail,{"pgn_ticket_cycle_fraction","pgn_ticket_progress_fraction","pgn_ticket_cycle_eta_seconds"},scheduleHome);
+ // Any card may move, on this computer or on another, and a reading grows old by itself.
+ auto* cardsClock=new QTimer(homeFeed);cardsClock->callOnTimeout(homeFeed,scheduleHome);cardsClock->start(1000);
  const auto readChain=[homeFeed]{homeFeed->readLedger();};
  homeFeed->watch(social,{"pgn_miner_names"},readChain);
  homeFeed->watch(toolsButton,{"pgn_public_audit_address"},readChain);

@@ -161,7 +161,7 @@ public:
         schedule();
     }
 
-    void corpus(bool kept) { corpus_ = kept; } // the extra corpus, on this node
+    void corpus(const QString& state) { corpus_ = state; } // the extra corpus of this node; empty: off
 
     // A graphics card this person manages, on this computer or on a linked one.
     struct Card {
@@ -173,22 +173,25 @@ public:
     };
     static constexpr int MostCards = 4; // what one person may mine with
     // `chosen`: the card selected in tab 01, told alone where there is room for one. `asked`: mining is switched on here.
-    void mining(const QVector<Card>& cards, const QString& chosen, bool asked)
+    void mining(QVector<Card> cards, const QString& chosen, bool asked)
     {
+        const auto works = [](const Card& card) { return card.on && !card.late; };
+        // With more cards than there is room for, those at work come first.
+        if (cards.size() > MostCards) std::stable_partition(cards.begin(), cards.end(), works);
         QJsonArray rows;
         int told = 0;
         QHash<QString, Best> best;
-        for (const auto& card : cards.mid(0, MostCards)) {
+        for (const auto& card : std::as_const(cards).first(std::min<qsizetype>(cards.size(), MostCards))) {
             const auto number = card.frame.value("ticket_number");
             const auto ticket = number.isString() ? number.toString() : number.toInteger(-1) >= 0 ? QString::number(number.toInteger()) : QString{};
-            QJsonObject row{{"id", card.id}, {"device", card.name}, {"running", card.on && !card.late}, {"ticket", ticket}, {"audits", card.audits},
+            QJsonObject row{{"id", card.id}, {"device", card.name}, {"running", works(card)}, {"ticket", ticket}, {"audits", card.audits},
                 {"stage", card.ending ? QStringLiteral("Last ticket") : card.frame.value("phase").toString()}};
             if (card.late) row["late"] = true;
             if (card.progress && *card.progress >= 0 && *card.progress <= 1) row["progress"] = *card.progress;
             if (card.eta && *card.eta >= 0 && !card.late && card.frame.value("source_stale") != true) row["eta"] = qint64(*card.eta);
             auto found = best_.value(card.id);
             if (found.ticket != ticket) found = {ticket};
-            if (card.frame.value("work_role") != "audit") found = bestOf(card.frame, ticket);
+            if (card.frame.value("work_role") != "audit" && card.frame.value("scopes").toObject().contains("ticket")) found = bestOf(card.frame, ticket);
             if (found.gap > 0) row["best"] = found.gap;
             static const char* const names[]{"", "Rust", "Bronze", "Silver", "Gold"};
             if (found.tier != ui::MeritTier::Ordinary) row["tier"] = names[int(found.tier)];
@@ -197,7 +200,7 @@ public:
             if (card.id.compare(chosen, Qt::CaseInsensitive) == 0) told = int(rows.size()) - 1;
         }
         best_ = std::move(best);
-        const bool on = asked || std::any_of(cards.cbegin(), cards.cend(), [](const auto& card) { return card.on && !card.late; });
+        const bool on = asked || std::any_of(cards.cbegin(), cards.cend(), works);
         mining_ = {{"running", on}, {"cards", rows}};
         state_.mining = on;
         const auto shown = rows.isEmpty() ? QJsonObject{} : rows.at(told).toObject();
@@ -333,7 +336,7 @@ public:
         const auto height = std::max(state_.height.value_or(-1), chain_.value("height").toInteger(-1));
         QJsonObject node{{"full", fullNode}, {"chain", state_.chain}, {"sync", sync_}, {"light", light_}};
         if (state_.peers) node["peers"] = *state_.peers;
-        if (corpus_) node["extra"] = true;
+        if (!corpus_.isEmpty()) node["extra"] = corpus_;
         QJsonObject wallet{{"hidden", hidden_}};
         QJsonArray payments;
         if (!hidden_ && balance_) {
@@ -373,7 +376,7 @@ private:
         }
         return out;
     }
-    bool corpus_{};
+    QString corpus_;
     QHash<QString, Best> best_; // kept while the card computes the audits of the same ticket
     static constexpr qint64 Recent = 50 * 3600; // what the balance curve needs
 

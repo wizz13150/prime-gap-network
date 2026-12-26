@@ -470,7 +470,7 @@ function nodeDiagram(){
  <path d="m110 45 7 3 12-6" fill="none" stroke="#c6ffeb" stroke-width="2.5" stroke-linecap="round"/>`);
 }
 const scope=()=>periodNames[state.period].toLowerCase();
-const extra=()=>D.node.full===false?'Full nodes only':D.node.extra?'On':'Off';
+const extra=()=>D.node.full===false?'Full nodes only':safe(D.node.extra||'Off');
 const nodes=()=>[['verified',span().blocks,'Blocks verified','mint'],['checks',span().proofs,'Audit proofs checked',''],['light',D.node.light,'Light Miners served','mint'],['peers',D.node.peers,'Peers now','blue']];
 // `c`: a graphics card; alone, its figures are those of D.mining itself.
 const stage=(c=D.mining)=>c.late?'No signal':c.running?(c.stage||'Starting'):'Idle';
@@ -529,10 +529,12 @@ function chart(){
 }
 const waiting=()=>`<div class="empty">${D.node.full===false?'Read by a full node':'Reading the chain…'}</div>`;
 const miniProgress=()=>(several()?D.mining.cards.filter(c=>c.running):[D.mining]).map(c=>known(percent(c))?percent(c)+'%':none).join(' · ');
+const rosettes=[undefined,null,'Rust','Bronze','Silver','Gold'];
+const bestTier=(d=D)=>rosettes[Math.max(0,...(several(d)?d.mining.cards:[d.mining]).map(c=>rosettes.indexOf(c.tier)))];
 function glance(){
  if(state.mode==='gpu')return `<button id="glance" data-open="peers" title="Connected peers">${svg('0 0 238 154','<g id="connections">'+peerSymbols()+'</g><circle cx="119" cy="75" r="13" fill="#6eefc4"/>')}<span><b id="local-peers">${fmt(D.node.peers)}</b> peers</span></button>`;
  if(!D.mining.running)return '<span id="glance"></span>';
- return `<button id="glance" data-open="ticket"><span class="optional">${several()?'':ticketName()}</span><b id="miniProgress">${miniProgress()}</b><span id="miniAudit" class="mint">${passed(1)||passed(2)?'✓':''}</span><span id="miniFound">${D.mining.tier?medal(D.mining.tier):''}</span></button>`;
+ return `<button id="glance" data-open="ticket"><span class="optional">${several()?'':ticketName()}</span><b id="miniProgress">${miniProgress()}</b><span id="miniAudit" class="mint">${!several()&&(passed(1)||passed(2))?'✓':''}</span><span id="miniFound">${bestTier()?medal(bestTier()):''}</span></button>`;
 }
 function modeLabel(){
  if(state.mode==='node')return 'Full node';
@@ -866,7 +868,6 @@ function updateCards(old){
   if(rosettes.indexOf(c.tier)>Math.max(1,rosettes.indexOf(was.tier))){part('.found').innerHTML=medal(c.tier);openMedal(part('.found').firstChild);if(c.tier==='Gold')sweep(cell,1800,true)}
  });
 }
-const rosettes=[undefined,null,'Rust','Bronze','Silver','Gold'];
 const cardsShown=d=>d.mining.cards.map(c=>[c.id,c.running,c.late,c.ticket].join()).join(';')+!!d.mining.running;
 // Each reading is compared with the one before: a movement always follows a change the chain, the node, the wallet or
 // the miner reported. The same reading twice moves nothing.
@@ -901,7 +902,7 @@ function updateMine(old){
   if(!several()){
    if(rosettes.indexOf(D.mining.tier)>Math.max(1,rosettes.indexOf(old.data.mining.tier)))finding(D.mining.tier);
    for(const n of [1,2])if(auditText(n)!==(old.audits[n-1]))confirmAudit(n);
-  }
+  }else if(state.mode==='node'&&rosettes.indexOf(bestTier())>Math.max(1,rosettes.indexOf(bestTier(old.data))))finding(bestTier());
  }
  if(state.mode==='node'){
   for(const [id,n] of nodes())if(id!=='peers')roll($('#local-'+id),fmt(n));

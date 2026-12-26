@@ -142,31 +142,32 @@ try {
             {"scopes", QJsonObject{{"ticket", QJsonObject{{"best", gap ? QJsonArray{QJsonObject{{"gap", gap}, {"merit", merit}}} : QJsonArray{}}}}}}};
     };
     check(!feed.packet(at).value("node").toObject().contains("extra"), "no extra corpus kept here");
-    feed.corpus(true);
-    check(feed.packet(at).value("node").toObject().value("extra") == true, "the extra corpus of this node");
+    feed.corpus("On");
+    check(feed.packet(at).value("node").toObject().value("extra") == "On", "the extra corpus of this node");
     using Card = pgn::app::HomeFeed::Card;
     QVector<Card> cards{{"GPU-a", "RTX 3090", true, false, false, work(5253, "Searching", 1176, 25.3), 0.68, 100, {"Sent", "Sent"}},
         {"GPU-b", "Wizz · RTX 3060", true, false, false, work(5261, "Searching", 1290, 28.4), 0.2, 600, {}}};
-    const auto told = [&] { return feed.packet(at).value("mining").toObject().value("cards").toArray(); };
+    const auto cardRows = [&] { return feed.packet(at).value("mining").toObject().value("cards").toArray(); };
     feed.mining(cards, "GPU-b", false);
-    auto first = told().at(0).toObject(), second = told().at(1).toObject();
-    check(feed.packet(at).value("mining").toObject().value("running") == true && told().size() == 2 && first.value("device") == "RTX 3090"
-        && first.value("ticket") == "5253" && first.value("progress") == 0.68 && first.value("eta") == 100 && first.value("best") == 1176
-        && first.value("audits").toArray().size() == 2 && second.value("tier") == "Gold", "every card this person manages");
+    auto one = cardRows().at(0).toObject(), other = cardRows().at(1).toObject();
+    check(feed.packet(at).value("mining").toObject().value("running") == true && cardRows().size() == 2 && one.value("device") == "RTX 3090"
+        && one.value("ticket") == "5253" && one.value("progress") == 0.68 && one.value("eta") == 100 && one.value("best") == 1176
+        && one.value("audits").toArray().size() == 2 && other.value("tier") == "Gold", "every card this person manages");
     check(feed.summary(at).ticket == "5261" && feed.summary(at).progress == 0.2, "the chosen card, where there is room for one");
     cards[1].frame = work(5261, "Auditing", 0, 0);
     feed.mining(cards, "GPU-b", false);
-    check(told().at(1).toObject().value("best") == 1290 && told().at(1).toObject().value("tier") == "Gold", "the best gap stays while the audits run");
+    check(cardRows().at(1).toObject().value("best") == 1290 && cardRows().at(1).toObject().value("tier") == "Gold", "the best gap stays while the audits run");
     cards[0].progress = 2, cards[0].eta = -1, cards[0].frame = work(5254, "Searching", 0, 0), cards[1].late = true;
     feed.mining(cards, "GPU-a", false);
-    first = told().at(0).toObject(), second = told().at(1).toObject();
-    check(!first.contains("best") && !first.contains("progress") && !first.contains("eta"), "the best gap of another ticket, an impossible progress");
-    check(second.value("late") == true && second.value("running") == false && !second.contains("eta"), "a computer that went silent is not said to be mining");
-    cards = QVector<Card>(6, cards[0]);
+    one = cardRows().at(0).toObject(), other = cardRows().at(1).toObject();
+    check(!one.contains("best") && !one.contains("progress") && !one.contains("eta"), "the best gap of another ticket, an impossible progress");
+    check(other.value("late") == true && other.value("running") == false && !other.contains("eta"), "a computer that went silent is not said to be mining");
+    cards = QVector<Card>(6, cards[1]);
+    cards[5] = {"GPU-f", "RTX 5090", true, false, false, work(5300, "Searching", 0, 0), 0.5, 100, {}};
     feed.mining(cards, "", false);
-    check(told().size() == 4, "never more than four cards");
+    check(cardRows().size() == 4 && cardRows().at(0).toObject().value("ticket") == "5300", "never more than four cards, those at work first");
     feed.mining({}, "", false);
-    check(told().isEmpty() && feed.packet(at).value("mining").toObject().value("running") == false && !feed.summary(at).mining, "no card at all");
+    check(cardRows().isEmpty() && feed.packet(at).value("mining").toObject().value("running") == false && !feed.summary(at).mining, "no card at all");
 
     using namespace pgn::social::news;
     const auto row = [&](const QString& text, Link link, qint64 start) {

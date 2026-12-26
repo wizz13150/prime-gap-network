@@ -15,6 +15,7 @@
 #include <QMessageBox>
 #include <QPointer>
 #include <QProcess>
+#include <QPushButton>
 #include <QSaveFile>
 #include <QStackedWidget>
 #include <QStorageInfo>
@@ -267,6 +268,7 @@ inline void startLocalCorpus(QObject* owner,wallet::CoreRuntime* core,QWidget* w
     local->pages->setCurrentWidget(local->setup);
    }
    owner->setProperty("pgn_recovery_state_file",QVariant{});
+   owner->setProperty("pgn_extra_corpus",QVariant{});
    local->stateFile.clear();
    if(!closing&&core&&worker->state()==QProcess::NotRunning)core->syncLocalCorpusPreference(false);
    return;
@@ -284,7 +286,9 @@ inline void startLocalCorpus(QObject* owner,wallet::CoreRuntime* core,QWidget* w
    local->snapshot.canStart=false;
    if(local->view)local->view->present(local->snapshot);
   }
+  const bool usable=validateExtraCorpusDirectory(location).isEmpty();
   owner->setProperty("pgn_recovery_state_file",state);
+  owner->setProperty("pgn_extra_corpus",!usable?"Folder unavailable":worker->state()==QProcess::Running?"On":"Starting");
   if(canvas)publishRecoveryDevices(owner,canvas);
   const QFileInfo snapshotFile(state);
   if(local->view&&snapshotFile.isFile()&&snapshotFile.size()<=16*1024*1024
@@ -311,7 +315,7 @@ inline void startLocalCorpus(QObject* owner,wallet::CoreRuntime* core,QWidget* w
            <<"--bundle"<<QDir(installation).filePath("EngineRuntime")
            <<"--port"<<QString::number(connection.value("rpc_port").toInt())
            <<"--cookie"<<connection.value("cookie_file").toString();
-  if(!validateExtraCorpusDirectory(location).isEmpty())arguments<<"--unavailable";
+  if(!usable)arguments<<"--unavailable";
   else if(settings.value(extraCorpusSettingKey()).toString().isEmpty())arguments<<"--create-default";
   for(const auto& localRoot:localRoots)arguments<<"--local-root"<<localRoot;
   if(worker->state()!=QProcess::NotRunning){
