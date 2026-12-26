@@ -93,14 +93,18 @@ public:
         if(share>0){
             const auto shade=index.data(Qt::ForegroundRole).value<QBrush>();
             const bool plain=shade.style()==Qt::NoBrush;
-            QColor color=plain?QColor("#69efc5"):shade.color();color.setAlpha((plain?41:64)+(gesture?qRound(70*gesture->light):0));
+            const QColor ink=plain?QColor("#69efc5"):shade.color();const int lift=gesture?qRound(70*gesture->light):0;
             const QRectF cell=QRectF(option.rect).adjusted(0,2,0,-4);
-            painter->save();painter->setRenderHint(QPainter::Antialiasing);painter->setPen(Qt::NoPen);painter->setBrush(color);
             const QRectF bar(cell.left(),cell.top(),std::max(2.,cell.width()*share),cell.height());
+            // Quiet under the label, vivid where it ends: the end of the bar is what is read.
+            const auto tint=[&](int alpha){QColor c(ink.rgb());c.setAlpha(std::min(255,alpha+lift));return c;};
+            QLinearGradient body(cell.left(),0,cell.left()+std::max(bar.width(),cell.width()*.35),0);body.setColorAt(0,tint(46));body.setColorAt(1,tint(150));
+            painter->save();painter->setRenderHint(QPainter::Antialiasing);painter->setPen(Qt::NoPen);painter->setBrush(body);
             painter->drawRoundedRect(bar,2,2);
+            painter->fillRect(QRectF(bar.right()-2,bar.top(),2,bar.height()),tint(235));
             if(gesture){
                 // Its end is lit while it grows, as the front of something that advances.
-                const auto light=plain?color:motion::warm(shade.color());const double wide=std::min(46.,bar.width());
+                const auto light=plain?ink:motion::warm(ink);const double wide=std::min(46.,bar.width());
                 QLinearGradient front(bar.right()-wide,0,bar.right(),0);front.setColorAt(0,motion::faded(QColor(light.rgb()),0));front.setColorAt(1,motion::faded(QColor(light.rgb()),.75*gesture->light));
                 painter->fillRect(QRectF(bar.right()-wide,bar.top(),wide,bar.height()),front);
                 painter->fillRect(QRectF(bar.right()-1.5,bar.top(),1.5,bar.height()),motion::faded(QColor("#ffffff"),.8*gesture->light));
@@ -109,8 +113,10 @@ public:
         }
         const auto average=index.column()==0?count.data(StatisticAverageBarRole):QVariant{};
         if(average.isValid()&&average.toDouble()>0){
+            // The average is a mark on the same scale, below the letters.
             const QRectF cell(option.rect);
-            painter->fillRect(QRectF(cell.left(),cell.bottom()-3,std::max(2.,cell.width()*std::min(1.,average.toDouble())),2),QColor(232,244,242,165));
+            const double at=std::clamp(cell.left()+cell.width()*average.toDouble(),cell.left()+2,cell.right()-1);
+            painter->fillRect(QRectF(at-1,cell.bottom()-7,2,7),QColor("#e8f4f2"));
         }
         if(index.column()==1&&gesture&&gesture->rolled<1&&!(option.state&QStyle::State_Selected)){
             const auto font=index.data(Qt::FontRole).isValid()?index.data(Qt::FontRole).value<QFont>():option.font;
