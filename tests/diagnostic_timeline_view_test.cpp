@@ -78,7 +78,7 @@ int main(int argc, char** argv)
                                  at(now - 10000, "heartbeat")};
         pgn::ui::presentDiagnosticTimeline(view.get(), timeline(history), timelineTracks(history, now), now);
         need(!empty->isVisible() && table->isVisible() && table->rowCount() == 5, "five events, no heartbeat");
-        need(table->item(0, 2)->text().startsWith("peer_seen") && !table->item(0, 2)->text().contains("203.0.113.99"), "unknown kind, cleaned");
+        need(table->item(0, 2)->text().startsWith("Peer seen") && !table->item(0, 2)->text().contains("203.0.113.99"), "unknown kind, cleaned");
         need(table->item(1, 2)->text().startsWith("Mining ON was refused"), "newest first");
         need(table->item(1, 1)->text() == "Engine and mining", "group name");
 

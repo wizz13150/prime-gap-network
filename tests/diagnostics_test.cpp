@@ -1414,7 +1414,7 @@ void timelineText()
     CHECK(e.sentence == "Checks: 1 problem(s), 2 to watch, 20 OK" && e.tone == TimelineTone::Problem);
     // An unknown kind is shown as it is, cleaned.
     e = timelineEntry(at("2026-12-09T05:00:00.000Z", "something_new", {{"peer", "203.0.113.99"}, {"cookie", "SECRET"}}));
-    CHECK(e.sentence == "something_new" && !e.detail.contains("203.0.113.99") && !e.detail.contains("SECRET"));
+    CHECK(e.sentence == "Something new" && !e.detail.contains("203.0.113.99") && !e.detail.contains("SECRET"));
     CHECK(timelineEntry(at("2026-12-09T05:00:00.000Z", "miner_message", {{"message", "peer 192.168.1.4 failed"}})).sentence.indexOf("192.168") < 0);
 
     const QJsonArray history{at("2026-12-09T05:00:00.000Z", "session_start"), at("2026-12-09T05:01:00.000Z", "heartbeat"),
