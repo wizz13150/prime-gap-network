@@ -29,6 +29,9 @@
 #include <QWheelEvent>
 #include <QVBoxLayout>
 
+#include <algorithm>
+#include <utility>
+
 namespace pgn::ui {
 namespace {
 
@@ -54,9 +57,11 @@ QString lasted(double seconds)
     if (s < 3600) return QStringLiteral("%1 min").arg((s + 30) / 60);
     return QStringLiteral("%1 h %2 min").arg(s / 3600).arg(s % 3600 / 60);
 }
-// Whether the sentence already gives this very number: "2" is not told by "2.4 s".
-bool tellsNumber(const QString& sentence, const QString& number)
+// Whether the sentence already gives this very number: "2" is not told by "2.4 s", "1259" is told by "1 259".
+bool tellsNumber(QString sentence, const QString& number)
 {
+    static const QRegularExpression thousands(QStringLiteral("(?<=[0-9])[\\x{20}\\x{a0}\\x{202f},](?=[0-9]{3}(?![0-9]))"));
+    sentence.remove(thousands);
     return QRegularExpression(QStringLiteral("(?<![0-9.])%1(?![0-9]|[.][0-9])").arg(QRegularExpression::escape(number))).match(sentence).hasMatch();
 }
 // Whether the sentence already gives this very duration: "2 s" is not told by "12 s", nor "5 min" by "2 h 5 min".
@@ -89,6 +94,13 @@ QString readableDetail(const QString& detail, const QString& sentence)
             if (const auto time = lasted(i->toDouble()); !tellsTime(sentence, time)) parts << key.chopped(2).replace('_', ' ') + ": " + time;
             continue;
         }
+        // A measure carries its unit: "temperature: 63 \u00b0C", not "temperature c: 63".
+        static const QList<std::pair<QLatin1String, QString>> units{{QLatin1String("_watts"), QStringLiteral(" W")}, {QLatin1String("_c"), QStringLiteral(" \u00b0C")}, {QLatin1String("_mhz"), QStringLiteral(" MHz")}};
+        if (const auto unit = std::find_if(units.begin(), units.end(), [&](const auto& u) { return key.endsWith(u.first); }); unit != units.end() && i->isDouble()) {
+            parts << key.chopped(unit->first.size()).replace('_', ' ') + ": " + QString::number(qRound(i->toDouble())) + unit->second;
+            continue;
+        }
+        if (key == QLatin1String("ok")) continue;  // the sentence says whether it worked
         const auto name = QString(key).replace('_', ' ');
         if (i->isBool()) { parts << name + (i->toBool() ? QStringLiteral(": yes") : QStringLiteral(": no")); continue; }
         if (i->isArray()) {

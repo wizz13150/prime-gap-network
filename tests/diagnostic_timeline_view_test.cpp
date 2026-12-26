@@ -103,6 +103,12 @@ int main(int argc, char** argv)
             const auto told = rows->item(0, 2)->text();
             need(!told.contains('{') && !told.contains('_') && !told.contains('"'), "no code in what the gateway event says");
             need(told == QString::fromUtf8("This node's gateway: waiting for core\nown gateway exit (code: 1 \u00b7 crashed: no \u00b7 quick exits: 1 \u00b7 retry in: 2.5 s) \u00b7 before that: 29 s"), "the exit is told in words");
+            // A height already told is not told again, and a measure carries its unit (26 Dec 2026).
+            const QJsonArray plain{at(now - 30000, "chain_height", {{"height", 1259}}),
+                                   at(now - 20000, "gpu", {{"device", "RTX 4070"}, {"percent", 100}, {"power_watts", 185.1}, {"state", "busy"}, {"temperature_c", 63}})};
+            pgn::ui::presentDiagnosticTimeline(own.get(), timeline(plain), timelineTracks(plain, now), now);
+            need(rows->rowCount() == 2 && !rows->item(1, 2)->text().contains("height: 1259"), "a height is told once");
+            need(rows->item(0, 2)->text().contains(QString::fromUtf8("power: 185 W")) && rows->item(0, 2)->text().contains(QString::fromUtf8("temperature: 63 \u00b0C")), "a measure carries its unit");
             // A long record is told in words too, and stays a whole record.
             const QJsonObject failed{{"failed_to_start", true}, {"reason", QString("The program did not start. ").repeated(20)}, {"quick_exits", 3}};
             const QJsonArray wordy{at(now - 20000, "own_gateway", {{"own_gateway", "failed"}, {"own_gateway_exit", failed}})};
