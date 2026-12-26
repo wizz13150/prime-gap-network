@@ -622,7 +622,7 @@ void ComponentVersionsDialog::closeNotes()
 void ComponentVersionsDialog::presentNotesFailure()
 {
  notesInFlight_.clear();
- notesError_="Signed release notes are temporarily unavailable.";
+ notesError_="These release notes cannot be read yet. Changelog shows them once the version is installed.";
  renderNotes();
 }
 void ComponentVersionsDialog::prefetchOfferedNotes()
