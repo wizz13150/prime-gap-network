@@ -211,7 +211,7 @@ input[type=checkbox]{accent-color:#63dfb3}
 .pane button[aria-pressed=true]{background:#0b3939;border-color:#63dfb3;color:#e8fffb;font-weight:600}
 .pane button:disabled,.pane input:disabled{opacity:.45}
 .zoom{gap:4px}.zoom button{min-height:24px;min-width:26px;padding:0 8px}
-.pager{justify-content:center;margin:0;font-size:12px;color:#93b8c4}
+.pager{justify-content:center;margin:0;font-size:12px;color:#93b8c4}.own-pages{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-left:auto;font-size:12px;color:#93b8c4}
 /* Content blocks. */
 .stack{gap:10px}
 .plate,.aside{border:1px solid #17434d;border-radius:6px;background:#061b22;padding:12px;font-size:13px}
@@ -8081,6 +8081,43 @@ show(location.hash.slice(1));
     known.add(key);
     const result = previous(packet);
     if (news) { rise(); requestAnimationFrame(rise); }  // some views draw at once, others at the next image
+    return result;
+  };
+})();
+// The reports of this computer are read 512 at a time. Where a view shows them, a line among its tools says which ones it
+// shows and turns to the next: it used to be a band of the window above every view, even those of the chain.
+(() => {
+  const Page = 512, n0 = x => window.pgnNumber.format(x);
+  const bar = document.createElement("div");
+  bar.className = "own-pages"; bar.setAttribute("role", "status");
+  bar.innerHTML = '<span></span><button type="button" data-own="first">First ' + Page + '</button><button type="button" data-own="next">Next ' + Page + "</button>";
+  const [say, first, next] = bar.children;
+  let meta = null, turning = false, failed = "";
+  function show() {
+    const pick = [...document.querySelectorAll('section.pane:not([hidden]) .tools select')].find(s => s.value === "own" && s.querySelector('option[value="chain"]'));
+    if (!pick || !(failed || meta && (meta.more || meta.page > 1))) return bar.remove();
+    const tools = pick.closest(".tools");
+    if (bar.parentElement !== tools) tools.append(bar);
+    const from = meta ? (meta.page - 1) * Page : 0, read = meta ? meta.reports + meta.skipped : 0;
+    const text = failed ? "The reading of your reports stopped: " + failed : turning ? "Reading your reports…" : !read ? "No report in this part" :
+      "Your reports " + n0(from + 1) + " to " + n0(from + read) + (meta.skipped ? " · " + n0(meta.skipped) + " unreadable" : "") + (meta.more ? " · more are kept on this computer" : " · the last ones");
+    if (say.textContent !== text) say.textContent = text;
+    first.disabled = turning || !failed && meta.page === 1; next.disabled = turning || !!failed || !meta.more;
+  }
+  bar.addEventListener("click", ev => {
+    const b = ev.target.closest("[data-own]");
+    if (!b || b.disabled || !lensSend("own-" + b.dataset.own)) return;
+    failed = ""; turning = true; show();
+  });
+  document.addEventListener("change", ev => { if (ev.target.matches?.("select")) requestAnimationFrame(show); });
+  const previous = window.pgnLensChannel, shown = window.pgnScienceShow;
+  window.pgnScienceShow = id => { const result = shown?.(id); show(); return result; };
+  window.pgnLensChannel = packet => {
+    const result = previous(packet);
+    if (packet?.source === "own" && packet.status === "unavailable") { failed = typeof packet.error === "string" && meta ? packet.error.slice(0, 200) : ""; turning = false; }
+    else if (packet?.channel === "published" && packet.source === "own" && packet.status === "ready" && packet.meta && Number.isSafeInteger(packet.meta.page)) { meta = packet.meta; failed = ""; turning = false; }
+    else if (packet?.channel !== "extremes") return result;
+    requestAnimationFrame(show);
     return result;
   };
 })();

@@ -92,7 +92,9 @@ void verify(QWidget* view,std::optional<double> target,const QString& end,bool m
         const auto tinted=image.pixelColor(inside,y),bare=image.pixelColor(outside,y);
         require(tinted!=bare&&tinted.green()>bare.green()+10,"the bar is not painted behind its label");
         const auto tier=gaps->item(2,1)->foreground().color();const auto tierCell=gaps->visualItemRect(gaps->item(2,0));
-        const auto tierPixel=image.pixelColor(tierCell.left()+2,tierCell.top()+4);
+        // A bar is quiet under its label and takes its full color where it ends.
+        const double tierBar=gaps->item(2,1)->data(Qt::UserRole+3).toDouble();
+        const auto tierPixel=image.pixelColor(tierCell.left()+int(tierCell.width()*tierBar)-5,tierCell.top()+4);
         require(tier==QColor(medals[0])&&tierPixel.red()>tierPixel.green()+15,"a tier line's bar does not take the tier color");
     }
     for(auto* table:{gaps,bands}){

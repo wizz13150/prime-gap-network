@@ -119,9 +119,30 @@ const stale = /27,?637|2,455|previous test chain|synthetic|simulated coverage|te
     check(layouts.size === 1, "views do not share one layout: " + [...layouts].map(([l, k]) => `${l} (${k.length}: ${k.slice(0, 3)})`).join(" | "));
 
     // Exact figures inside the views, each checked against the chain or against arithmetic.
-    const shows = async (key, ...wants) => { await open(key); await sleep(600); const t = (await text("native-" + key)).replace(/\s+/g, " "); for (const want of wants) check(want instanceof RegExp ? want.test(t) : t.includes(want), `${key}: "${want}" is missing`); };
+    // A view with several sheets is read sheet after sheet, as someone who opens each of them.
+    const sheets = async key => {
+      const count = await run(`document.querySelectorAll("#native-${key} .sheets button").length`) || 0;
+      let all = await text("native-" + key);
+      for (let i = 1; i < count; i++) { await run(`document.querySelectorAll("#native-${key} .sheets button")[${i}].click()`); await sleep(250); all += " " + await text("native-" + key); }
+      if (count > 1) await run(`document.querySelectorAll("#native-${key} .sheets button")[0].click()`);
+      return all;
+    };
+    const shows = async (key, ...wants) => { await open(key); await sleep(600); const t = (await sheets(key)).replace(/\s+/g, " "); for (const want of wants) check(want instanceof RegExp ? want.test(t) : t.includes(want), `${key}: "${want}" is missing`); };
     await shows("exact-records", "150026916074108395669", "150026916074108397151", "1,482");
     await shows("gap-section", "Proved on this computer", "1,481");
+    // The reports of this computer are turned from a line among the tools of the view that shows them, and from nowhere else.
+    await open("gap-section");
+    const pagesOf = source => run(`(async () => {
+      const pick = document.getElementById("gap-section-source"); pick.value = "${source}"; pick.dispatchEvent(new Event("change", {bubbles: true}));
+      await new Promise(r => setTimeout(r, 200));
+      const bar = document.querySelector(".own-pages");
+      return bar ? [bar.closest(".tools") === pick.closest(".tools"), bar.innerText.replace(/\\s+/g, " "), [...bar.querySelectorAll("button")].map(b => b.disabled)].join("|") : "none";
+    })()`);
+    await run(`window.pgnLensChannel({channel: "published", source: "own", status: "ready", generation: 900001, page: 0, pages: 1, meta: {page: 2, more: false, reports: 100, skipped: 1}, rows: [[-1, "own", "r", "148000000000000000001", 1000]]})`);
+    const turned = await pagesOf("own"), left = await pagesOf("chain");
+    check(turned === "true|Your reports 513 to 613 · 1 unreadable · the last ones First 512 Next 512|false,true", "gap-section: the pages of the own reports are wrong: " + turned);
+    check(left === "none", "gap-section: the pages of the own reports stay over the gaps of the chain: " + left);
+    await run(`window.pgnLensChannel({channel: "published", source: "own", status: "unavailable", error: "test"})`);
     await shows("method", "Every check passes on the 547 gaps.");
     await shows("provenance", "488", "150027151465673676881");
     await shows("fixture-records", "31.90");

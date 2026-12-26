@@ -325,10 +325,10 @@ class MiningResultsView final:public QWidget {
                 counts_[table]->read(table->item(row,0)->text(),count->text(),count->data(StatisticBarRole).toDouble());
             }
         }
-        const QString bars=average.scale>0?QStringLiteral("white line: your average"):QStringLiteral("bars on a log scale");
+        const QString bars=average.scale>0?QStringLiteral("white mark: your average"):QStringLiteral("bars on a log scale");
         // With the line, its meaning is what the narrow column must show whole (Alex, 22 Dec 2026: cut after "white line: y").
-        const bool line=average.scale>0;gapTitle_->setText(line?QStringLiteral("GAP SIZE · line: your average"):QStringLiteral("GAP SIZE · cumulative · log bars"));meritTitle_->setText(line?QStringLiteral("MERIT · line: your average"):QStringLiteral("MERIT · separate bands · log bars"));
-        for(auto* title:{gapTitle_,meritTitle_})title->setToolTip((title==gapTitle_?"GAP SIZE · cumulative · ":"MERIT · separate bands · ")+bars+(average.scale>0?"\nThe white line is what this computer finds on average over as many positions, from its whole history.\nBars and line share a log scale.":""));
+        const bool line=average.scale>0;gapTitle_->setText(line?QStringLiteral("GAP SIZE · mark: your average"):QStringLiteral("GAP SIZE · cumulative · log bars"));meritTitle_->setText(line?QStringLiteral("MERIT · mark: your average"):QStringLiteral("MERIT · separate bands · log bars"));
+        for(auto* title:{gapTitle_,meritTitle_})title->setToolTip((title==gapTitle_?"GAP SIZE · cumulative · ":"MERIT · separate bands · ")+bars+(average.scale>0?"\nThe white mark is what this computer finds on average over as many positions, from its whole history.\nBars and marks share a log scale.":""));
         fitStatistics();
         for(auto* table:{gapStatistics_,meritStatistics_}){
             auto& counts=*counts_[table];counts.clear();
