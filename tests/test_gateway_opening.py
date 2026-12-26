@@ -69,6 +69,28 @@ class Opening(unittest.TestCase):
                 self.now += light_gateway.OPENING_SECONDS
                 self.assertTrue(self.ready(gateway))
 
+    def test_a_network_that_comes_late_is_still_waited_for(self):
+        node = Node(965, [])
+        gateway = self.gateway(node)
+        self.assertFalse(self.ready(gateway))
+        self.now += light_gateway.OPENING_SECONDS
+        self.assertTrue(self.ready(gateway))    # alone: it works
+        node.height = 966
+        self.assertTrue(self.ready(gateway))    # its own block stops nothing
+        node.neighbours = [1000, 1000]
+        self.assertFalse(self.ready(gateway))
+        node.height = 1000
+        self.assertTrue(self.ready(gateway))
+
+    def test_a_core_that_lost_its_last_blocks_opens_again(self):
+        node = Node(1000, [1000])
+        gateway = self.gateway(node)
+        self.assertTrue(self.ready(gateway))
+        node.height = 990
+        self.assertFalse(self.ready(gateway))
+        node.height = 1000
+        self.assertTrue(self.ready(gateway))
+
     def test_one_liar_among_honest_neighbours_holds_nobody(self):
         self.assertTrue(self.ready(self.gateway(Node(1000, [4000, 1000, 1000]))))
 

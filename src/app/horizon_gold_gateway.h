@@ -223,7 +223,10 @@ private:
             }
             if (owner->clock_.elapsed() < owner->retryAtMs_) return;
             const auto arguments = owner->launchArguments();
-            if (!arguments) return;
+            if (!arguments) {  // a computer without its own gateway: nothing waits for it
+                owner->timer_.setInterval(RunningMs);
+                return;
+            }
             if (!prepareGoldGatewayDirectory(owner->directory_)) {
                 owner->noteQuickExit();
                 owner->noteStartFailure(QStringLiteral("The gateway folder could not be created"));
