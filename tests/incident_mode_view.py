@@ -51,7 +51,7 @@ def wallet_code():
 def wallet_linker_inputs():
     build = Path(os.getenv('PGN_CMAKE_BUILD', native.ROOT.parent/'build-rr')).resolve()
     names = ('wallet-view wallet-pages wallet-runtime exact-rpc-money catalog-projection source-history '
-             'booking component-update-service wallet-setup diagnostics')
+             'booking component-update-service diagnostics')
     libs = [build / ('libpgn-' + name + '.a') for name in names.split()]
     extra = ['-Wl,--start-group', *libs, '-Wl,--end-group',
              '-L'+str(native.qt_prefix()/'lib'), '-lQt6Concurrent','-lz','-lsqlite3']
