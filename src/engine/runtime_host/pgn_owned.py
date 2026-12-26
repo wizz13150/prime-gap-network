@@ -117,7 +117,7 @@ class GpuLease:
         self.registry = root / (uuid + ".json")
         self.lock_path = root / (uuid + ".lock")
 
-    def acquire(self):
+    def acquire(self, *, previous_timeout=90):
         if os.name == "nt":
             self.k, self.T = _kernel()
             self.handle = _check(self.k.CreateMutexW(None, False, "Global\\PGN68-GPU-" + self.uuid))
@@ -129,7 +129,7 @@ class GpuLease:
             # An abandoned mutex alone is not evidence the old child is closed.
             try:
                 previous = json.loads(self.registry.read_text()) if self.registry.exists() else None
-                until = time.monotonic() + 90
+                until = time.monotonic() + previous_timeout
                 while _recorded_alive(self.k, self.T, previous):
                     if time.monotonic() >= until:
                         raise RuntimeError(

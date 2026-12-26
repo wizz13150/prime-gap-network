@@ -90,7 +90,7 @@ int main(int argc, char** argv)
         }
         read();
         need(text("pgn-wallet-earned-today") == "0" && visible(window, "pgn-wallet-earnings-chart"), "a day without a reward is zero");
-        need(text("pgn-wallet-earned-share-golds").contains("%") && text("pgn-wallet-earned-share-audits").contains("Audits"), "the shares are told");
+        need(text("pgn-wallet-earned-share-golds").contains("%") && text("pgn-wallet-earned-share-audits").contains("Audit pay"), "the shares are told");
         picture(window, "earnings-days");
         auto* chart = see<EarningsChart>(window, "pgn-wallet-earnings-chart");
         const int still = chart->frames();

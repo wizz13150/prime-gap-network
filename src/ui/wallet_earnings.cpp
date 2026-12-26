@@ -14,7 +14,7 @@
 namespace pgn::ui {
 namespace {
 const std::array<QColor, 3> Inks{QColor("#ffd46b"), QColor("#b79cff"), QColor("#69efc5")};
-const std::array<const char*, 3> Names{"Golds", "Rosettes", "Audits"};
+const std::array<const char*, 3> Names{"Golds", "Rosettes", "Audit pay"};
 QString money(qint64 amount) { return shownMoney(wallet::formatAtomicPgn(amount, true)); }
 QString barName(const wallet::EarnedBar& bar)
 {
@@ -170,9 +170,12 @@ void EarningsChart::paintEvent(QPaintEvent* event)
         const auto& bar = bars_[chosen_];
         say(barName(bar) + ": " + money(bar.sum.total()) + " " + unit_, QColor("#e8fffb"), false);
         for (size_t kind = 0; kind < 3; ++kind) if (const auto count = bar.sum.rewards[kind]) {
+            const auto coins = money(bar.sum.coins[kind]);
+            // One payment covers all the audits of a week: its count says nothing about them (Alex, 26 Dec 2026).
+            if (kind == size_t(wallet::Earned::Audits)) { say("Weekly audit pay, " + coins, Inks[kind], true); continue; }
             auto name = QString(Names[kind]).toLower();
             if (count == 1) name.chop(1);
-            say(QString("%1 %2, %3").arg(count).arg(name, money(bar.sum.coins[kind])), Inks[kind], true);
+            say(QString("%1 %2, %3").arg(count).arg(name, coins), Inks[kind], true);
         }
     } else for (size_t kind = 0; kind < 3; ++kind) say(Names[kind], Inks[kind], true);
 }
@@ -255,7 +258,7 @@ WalletEarningsPage::WalletEarningsPage(const QString& unit, QWidget* parent) : Q
     // The shares over the last thirty days, in the colours of the bars.
     for (size_t i = 0; i < 3; ++i) {
         kinds_[i] = new QLabel;
-        kinds_[i]->setObjectName(QString("pgn-wallet-earned-share-%1").arg(QString(Names[i]).toLower()));
+        kinds_[i]->setObjectName(std::array{"pgn-wallet-earned-share-golds", "pgn-wallet-earned-share-rosettes", "pgn-wallet-earned-share-audits"}[i]);
         kinds_[i]->setTextFormat(Qt::RichText);
         kinds_[i]->setToolTip(QString("Share of your coins of the last 30 days that came from %1").arg(QString(Names[i]).toLower()));
         tools->addWidget(kinds_[i]);
@@ -328,7 +331,7 @@ void WalletEarningsPage::present()
     const auto behind = known_ ? QDateTime::currentSecsSinceEpoch() - all_.readTo : 0;
     const auto hint = scripts_.isEmpty() ? QString("The wallet has no address yet: nothing can be paid to it.")
         : !known_ ? QString("The Explorer reads the blocks first. What this wallet earned appears here as soon as it has read them; opening the Explorer tab starts it.")
-        : !sums[3].total() ? QString("No mining reward yet. Each one appears here with its reason: a Gold, a rosette or an audit.")
+        : !sums[3].total() ? QString("No mining reward yet. Each one appears here with its reason: a Gold, a rosette or the weekly audit pay.")
         : behind > 3 * 3600 ? "Read up to " + walletWhen(all_.readTo).toLower() + ": the Explorer reads the rest." : QString{};
     if (hint_->text() != hint) hint_->setText(hint);
     hint_->setVisible(!hint.isEmpty());

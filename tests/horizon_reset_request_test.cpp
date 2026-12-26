@@ -55,11 +55,18 @@ int main(int argc,char** argv){
  need(digest(walletFile)==walletDigest,"wallet bytes unchanged");
  need(QFileInfo::exists(defaultExtraCorpusDirectory()+"/corpus.bin"),"extra corpus kept by default");
 
- // With the box ticked the corpus goes too; the wallet still stays.
- fill();need(requestHorizonReset(genesis,true),"request with corpus");
- run=runPendingHorizonReset(genesis,profile,{});
- need(run.state==HorizonResetRun::State::Done&&!QFileInfo::exists(defaultExtraCorpusDirectory()),"corpus wiped when asked");
- need(digest(walletFile)==walletDigest,"wallet bytes unchanged after corpus wipe");
+ // A corpus deletion requires the token captured by the engine before reset.
+ fill();need(!requestHorizonReset(genesis,true),"corpus request without identity refused");
+ const QJsonObject token{{"corpus_id","confirmed-id"},{"folder",defaultExtraCorpusDirectory()}};
+ need(requestHorizonReset(genesis,true,token),"request with identity recorded");
+ bool receivedToken=false;
+ run=runPendingHorizonReset(genesis,profile,defaultExtraCorpusDirectory(),[&](const QJsonObject& saved){
+  receivedToken=saved==token;
+  return QStringLiteral("Confirmed corpus identity changed");
+ });
+ need(run.state==HorizonResetRun::State::Failed&&receivedToken,"engine refusal propagated with the exact token");
+ need(QFileInfo::exists(defaultExtraCorpusDirectory()+"/corpus.bin")&&QFileInfo::exists(horizonChainDirectory(genesis))
+      &&digest(walletFile)==walletDigest,"refused corpus reset preserves existing files");
 
  // A refusal (wallet file found in the chain) is reported once and not repeated.
  fill();put(horizonChainDirectory(genesis)+"/testnet/wallets/wallet.dat","SYNTHETIC-NOT-A-WALLET");

@@ -196,7 +196,6 @@ def frame(folder):
 
 
 def _scientific_retention_hold(folder,body):
-    if body['configuration'].get('preseal_required')is not True:return None
     if 'scientific_gap_archive'not in body:
         return 'Legacy compact archive lacks exact scientific gap pairs; remaining source retained'
     from horizon_scientific_gaps import verify

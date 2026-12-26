@@ -1,22 +1,40 @@
 #pragma once
 
+#include <bitset>
 #include <chrono>
+#include <compare>
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace pgn::ui {
 
 using RecoveryTicketId = std::uint64_t;
 
+struct RecoveryReportKey {
+    RecoveryTicketId number{};
+    std::string report;
+    RecoveryReportKey() = default;
+    RecoveryReportKey(RecoveryTicketId number, std::string report = {})
+        : number(number), report(std::move(report)) {}
+    auto operator<=>(const RecoveryReportKey&) const = default;
+};
+
+using RecoveryHundredths = std::bitset<100>;
+
 enum class RecoverySource { Available, Requested, Receiving, NoKnownSource };
 
 struct RecoveryTicket {
-    RecoveryTicketId id{};
+    RecoveryReportKey id;
     std::optional<bool> local; // True only when the complete, verified list is on disk.
     std::optional<RecoverySource> source;
     std::string sourceName;
+    std::optional<RecoveryHundredths> verified;
+    RecoveryHundredths conflicts;
+    RecoveryHundredths unavailable;
+    std::optional<std::chrono::sys_days> auditDate;
     bool operator==(const RecoveryTicket&) const = default;
 };
 
@@ -38,12 +56,14 @@ enum class RecoveryPhase { Idle, Running, Stopped, Resumed, Complete };
 enum class RecoveryStep { Compute, Check, SaveAndShare };
 
 struct RecoveryWork {
-    RecoveryTicketId ticket{};
-    std::optional<unsigned> saved;    // Contiguous hundredths verified and committed, 0 to 100.
+    RecoveryReportKey ticket;
+    std::optional<unsigned> saved;    // Number of verified and committed hundredths.
     std::optional<unsigned> current;  // Current hundredth, 1 to 100.
     std::optional<RecoveryStep> step;
     std::optional<std::string> expected;
     std::optional<std::string> calculated;
+    std::optional<RecoveryHundredths> verified;
+    std::string status;
     bool operator==(const RecoveryWork&) const = default;
 };
 
@@ -52,13 +72,21 @@ struct RecoveryWork {
 struct RecoveryTransfer {
     std::uint64_t serial{};
     std::string peer;
-    RecoveryTicketId ticket{};
+    RecoveryReportKey ticket;
     bool outgoing{};
     bool operator==(const RecoveryTransfer&) const = default;
 };
 
+struct RecoveryDevice {
+    std::string id;
+    std::string name;
+    bool idle{};
+    std::optional<std::chrono::milliseconds> hundredthTime;
+    bool operator==(const RecoveryDevice&) const = default;
+};
+
 struct RecoveryState {
-    // Absent means unread. An empty vector is a known empty chain. Unique IDs, in chain order.
+    // Absent means unread. An empty vector is a known empty chain. In chain order.
     std::optional<std::vector<RecoveryTicket>> tickets;
     std::optional<std::vector<RecoveryPeer>> peers;
     std::optional<RecoveryPhase> phase;
@@ -67,6 +95,12 @@ struct RecoveryState {
     std::optional<std::uint64_t> freeBytes;
     std::vector<RecoveryTransfer> transfers; // Observed events, with increasing serials across readings.
     std::string refreshStep; // Empty while no refresh is in progress.
+    std::string status;
+    bool canStart{true};
+    std::string workStatus;
+    std::vector<RecoveryDevice> devices;
+    std::string activeDevice;
+    bool deviceAdmissionKnown{};
     bool operator==(const RecoveryState&) const = default;
 };
 
@@ -78,14 +112,25 @@ struct RecoverySelection {
     std::optional<std::chrono::sys_days> firstDate, lastDate;
     std::optional<std::uint64_t> count;
     std::optional<std::chrono::seconds> duration;
+    std::string device;
     bool operator==(const RecoverySelection&) const = default;
 };
 
+inline std::optional<std::chrono::milliseconds> recoveryHundredthTime(
+    const RecoveryState& state, const RecoverySelection& selection)
+{
+    if (selection.device.empty()) return state.measuredHundredthTime;
+    for (const auto& device : state.devices)
+        if (device.id == selection.device) return device.hundredthTime;
+    return {};
+}
+
 struct RecoveryPlan {
-    // Unique, known missing tickets in the caller's execution plan, after source lookup.
-    std::optional<std::vector<RecoveryTicketId>> tickets;
+    // Unique scientific reports in the caller's execution plan, after source lookup.
+    std::optional<std::vector<RecoveryReportKey>> tickets;
     std::optional<std::uint64_t> hundredths; // Remaining committed work, possibly a partial ticket.
     std::optional<std::uint64_t> bytes;      // The caller's estimate from measured list sizes.
+    bool startWithoutEstimate{};
     bool operator==(const RecoveryPlan&) const = default;
 };
 }

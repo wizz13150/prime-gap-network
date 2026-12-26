@@ -1,0 +1,282 @@
+#pragma once
+
+#include "app/horizon_first_run.h"
+#include "app/horizon_recovery_state.h"
+#include "ui/recovery_view.h"
+#include "wallet/core_runtime.h"
+
+#include <QCryptographicHash>
+#include <QEvent>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QPointer>
+#include <QProcess>
+#include <QSaveFile>
+#include <QTabWidget>
+#include <QThread>
+#include <QTimer>
+#include <QUuid>
+#include <QVariant>
+
+namespace pgn::app {
+
+inline QString corpusHost(const QString& installation){
+ return QDir(installation).filePath("EngineRuntime/network/horizon-engine-host"
+#ifdef Q_OS_WIN
+  ".exe"
+#endif
+ );
+}
+
+inline QString corpusStateFile(const QString& genesis,const QString& location){
+ const auto key=QString::fromLatin1(QCryptographicHash::hash(location.toUtf8(),QCryptographicHash::Sha256).toHex());
+ return QDir(horizonStateRoot()).filePath("recovery/"+genesis.toLower()+"/"+key+"/state.json");
+}
+
+inline QStringList corpusArguments(const QString& action,const QString& genesis,const QString& location){
+ return {"--extra-corpus",action,"--genesis",genesis,"--root",location};
+}
+
+inline QString runCorpusDeletionCommand(const QString& installation,const QStringList& arguments,QByteArray& output){
+ QProcess command;
+ command.start(corpusHost(installation),arguments);
+ if(!command.waitForStarted(2000)||!command.waitForFinished(4000)){
+  if(command.state()!=QProcess::NotRunning){command.kill();command.waitForFinished(1000);}
+  return QStringLiteral("The extra corpus operation did not complete.");
+ }
+ output=command.readAllStandardOutput();
+ if(command.exitStatus()==QProcess::NormalExit&&command.exitCode()==0)return {};
+ const auto reason=QString::fromUtf8(output.left(300)).trimmed();
+ return reason.isEmpty()?QStringLiteral("The extra corpus operation was refused."):reason;
+}
+
+inline bool enqueueRecoveryCommand(const QString& stateFile,const QString& action,QJsonObject scope={},const QString& device={}){
+ if(stateFile.isEmpty())return false;
+ const QFileInfo path(stateFile);
+ const auto directory=path.dir().filePath(path.completeBaseName()+".commands");
+ if(!QDir().mkpath(directory))return false;
+ static qint64 lastCommandTime{};
+ lastCommandTime=std::max(lastCommandTime+1,QDateTime::currentMSecsSinceEpoch());
+ const auto id=QString::number(lastCommandTime)+"-"+QUuid::createUuid().toString(QUuid::WithoutBraces);
+ QJsonObject command{{"id",id},{"action",action}};
+ if(!scope.isEmpty())command.insert("scope",scope);
+ if(!device.isEmpty())command.insert("device",device);
+ QSaveFile output(QDir(directory).filePath(id+".json"));
+ const auto bytes=QJsonDocument(command).toJson(QJsonDocument::Compact);
+ return output.open(QIODevice::WriteOnly)&&output.write(bytes)==bytes.size()&&output.commit();
+}
+
+inline bool writeRecoveryDevices(const QString& stateFile,const QJsonArray& inventory,
+                                 const QJsonObject& intents,const QString& reserved){
+ if(stateFile.isEmpty())return true;
+ const auto directory=QFileInfo(stateFile).dir();
+ if(!QDir().mkpath(directory.absolutePath()))return false;
+ QJsonArray devices;
+ for(const auto& item:inventory){
+  const auto adapter=item.toObject();
+  const auto id=adapter.value("id").toString();
+  const auto arch=adapter.value("implementation_architecture").toInt();
+  if(id.isEmpty()||(arch!=86&&arch!=89&&arch!=120))continue;
+  bool idle=id.compare(reserved,Qt::CaseInsensitive)!=0;
+  for(auto entry=intents.begin();idle&&entry!=intents.end();++entry){
+   if(entry.key().compare(id,Qt::CaseInsensitive)!=0)continue;
+   const auto state=entry.value().toObject();
+   idle=!state.value("wanted").toBool()&&!state.value("running").toBool();
+  }
+  devices.append(QJsonObject{{"id",id},{"name",adapter.value("name")},{"architecture",arch},{"idle",idle}});
+ }
+ QSaveFile out(directory.filePath("state-devices.json"));
+ const auto data=QJsonDocument(QJsonObject{{"expires",QDateTime::currentMSecsSinceEpoch()/1000.0+2.5},
+                                           {"devices",devices}}).toJson(QJsonDocument::Compact);
+ return out.open(QIODevice::WriteOnly)&&out.write(data)==data.size()&&out.commit();
+}
+
+inline bool publishRecoveryDevices(QObject* owner,QWidget* canvas){
+ const auto path=owner->property("pgn_recovery_state_file").toString();
+ return writeRecoveryDevices(path,canvas->property("pgn_recovery_gpu_inventory").toJsonArray(),
+                             canvas->property("pgn_update_gpu_intents").toJsonObject(),
+                             canvas->property("pgn_recovery_launch_gpu").toString());
+}
+
+class CorpusMiningPriority {
+public:
+ CorpusMiningPriority(QWidget* canvas,const QString& device,bool mining):m_canvas(canvas),m_active(mining&&!device.isEmpty()){
+  if(!m_active)return;
+  auto* owner=canvas->window();
+  const auto state=owner->property("pgn_recovery_state_file").toString();
+  if(state.isEmpty()){m_active=false;return;}
+  canvas->setProperty("pgn_recovery_launch_gpu",device);
+  const auto marker=QFileInfo(state).dir().filePath("state-compute.json");
+  auto* worker=owner->findChild<QProcess*>("pgn-local-corpus-worker");
+  const auto active=[&]{
+   QFile file(marker);
+   if(!file.open(QIODevice::ReadOnly))return false;
+   const auto claim=QJsonDocument::fromJson(file.read(4096)).object();
+   return worker&&worker->state()!=QProcess::NotRunning
+       &&claim.value("pid").toInteger()==worker->processId()
+       &&claim.value("device").toString().compare(device,Qt::CaseInsensitive)==0;
+  };
+  const bool revoked=publishRecoveryDevices(owner,canvas);
+  QElapsedTimer clock;
+  clock.start();
+  if(revoked){
+   while(active()&&clock.elapsed()<250)QThread::msleep(5);
+   if(!active())return;
+  }
+  // The host's Job releases its compute child on termination. A paused Recovery
+  // job is recovered from SQLite when the host returns.
+  if(worker&&worker->state()!=QProcess::NotRunning){
+   worker->kill();
+   m_released=worker->waitForFinished(500)||worker->state()==QProcess::NotRunning;
+  }
+ }
+ ~CorpusMiningPriority(){
+  if(!m_active)return;
+  m_canvas->setProperty("pgn_recovery_launch_gpu",QVariant{});
+  publishRecoveryDevices(m_canvas->window(),m_canvas);
+ }
+ CorpusMiningPriority(const CorpusMiningPriority&)=delete;
+ CorpusMiningPriority& operator=(const CorpusMiningPriority&)=delete;
+ bool released() const{return m_released;}
+private:
+ QWidget* m_canvas;
+ bool m_active;
+ bool m_released{true};
+};
+
+class CorpusMiningState final : public QObject {
+public:
+ CorpusMiningState(QObject* parent,QObject* owner,QWidget* canvas):QObject(parent),m_owner(owner),m_canvas(canvas){
+  canvas->installEventFilter(this);
+ }
+protected:
+ bool eventFilter(QObject*,QEvent* event) override{
+  if(m_canvas&&event->type()==QEvent::DynamicPropertyChange){
+   const auto name=static_cast<QDynamicPropertyChangeEvent*>(event)->propertyName();
+   if(name=="pgn_update_gpu_intents"||name=="pgn_recovery_gpu_inventory")
+    publishRecoveryDevices(m_owner,m_canvas);
+  }
+  return false;
+ }
+private:
+ QObject* m_owner;
+ QPointer<QWidget> m_canvas;
+};
+
+inline void startLocalCorpus(QObject* owner,wallet::CoreRuntime* core,QWidget* walletView,QWidget* canvas,const QString& installation,
+                            const QString& genesis,const QStringList& localRoots){
+ if(!core||!walletView)return;
+ auto* tabs=walletView->findChild<QTabWidget*>("pgn-wallet-network-tabs");
+ auto* worker=new QProcess(owner);
+ worker->setObjectName("pgn-local-corpus-worker");
+ worker->setProgram(corpusHost(installation));
+ worker->setStandardOutputFile(QProcess::nullDevice());
+ worker->setStandardErrorFile(QProcess::nullDevice());
+ if(canvas)new CorpusMiningState(worker,owner,canvas);
+ struct LocalRecovery {
+  QPointer<ui::RecoveryView> view;
+  QString stateFile;
+  QDateTime modified;
+  qint64 size{-1};
+  qint64 retryAfter{};
+  ui::RecoveryState snapshot;
+ };
+ const auto local=std::make_shared<LocalRecovery>();
+ const auto issue=[owner,local](const QString& action,QJsonObject scope=QJsonObject{},const QString& device=QString{}){
+  const QSettings settings(horizonSettingsFile(),QSettings::IniFormat);
+  if(owner->property("pgn_closing").toBool()||owner->property("pgn_update_shutdown").toBool()
+     ||!settings.value(first_run_key::extraCorpusWanted,false).toBool())return;
+  if(enqueueRecoveryCommand(local->stateFile,action,std::move(scope),device))return;
+  if(local->view){
+   auto state=local->snapshot;
+   state.status="Recovery action unavailable";
+   local->view->present(std::move(state));
+  }
+ };
+ auto* clock=new QTimer(worker);
+ clock->setInterval(1000);
+ clock->setTimerType(Qt::CoarseTimer);
+ const auto refresh=[owner,worker,tabs=QPointer<QTabWidget>(tabs),core=QPointer<wallet::CoreRuntime>(core),
+                     canvas=QPointer<QWidget>(canvas),installation,genesis,localRoots,local,issue]{
+  QSettings settings(horizonSettingsFile(),QSettings::IniFormat);
+  if(owner->property("pgn_closing").toBool()||owner->property("pgn_update_shutdown").toBool()
+     ||!settings.value(first_run_key::extraCorpusWanted,false).toBool()){
+   if(!local->stateFile.isEmpty())writeRecoveryDevices(local->stateFile,{},{},{});
+   if(worker->state()!=QProcess::NotRunning)worker->kill();
+   if(tabs&&local->view)tabs->setTabVisible(tabs->indexOf(local->view),false);
+   owner->setProperty("pgn_recovery_state_file",QVariant{});
+   local->stateFile.clear();
+   return;
+  }
+  const auto location=extraCorpusDirectory(settings),state=corpusStateFile(genesis,location);
+  if(tabs&&!local->view){
+   ui::RecoveryView::Actions actions;
+   actions.preview=previewRecovery;
+   actions.start=[issue](const ui::RecoverySelection& selection){
+    issue("start",recoveryScope(selection),QString::fromStdString(selection.device));
+   };
+   actions.stop=[issue]{issue("stop");};
+   actions.resume=[issue]{issue("resume");};
+   actions.refresh=[issue]{issue("refresh");};
+   local->view=new ui::RecoveryView(std::move(actions),tabs);
+   local->view->setObjectName("pgn-wallet-recovery");
+   tabs->addTab(local->view,"Recovery");
+  }
+  if(tabs&&local->view)tabs->setTabVisible(tabs->indexOf(local->view),true);
+  if(state!=local->stateFile){
+   if(!local->stateFile.isEmpty())writeRecoveryDevices(local->stateFile,{},{},{});
+   if(worker->state()!=QProcess::NotRunning)worker->kill();
+   local->stateFile=state;
+   local->modified={};
+   local->size=-1;
+   local->snapshot={};
+   local->snapshot.canStart=false;
+   if(local->view)local->view->present(local->snapshot);
+  }
+  owner->setProperty("pgn_recovery_state_file",state);
+  if(canvas)publishRecoveryDevices(owner,canvas);
+  const QFileInfo snapshotFile(state);
+  if(local->view&&snapshotFile.isFile()&&snapshotFile.size()<=16*1024*1024
+     &&(snapshotFile.lastModified()!=local->modified||snapshotFile.size()!=local->size)){
+   QFile file(state);
+   if(file.open(QIODevice::ReadOnly)){
+    const auto json=QJsonDocument::fromJson(file.read(16*1024*1024+1));
+    if(json.isObject()){
+     local->snapshot=readRecoveryState(json.object());
+     local->view->present(local->snapshot);
+     local->modified=snapshotFile.lastModified();
+     local->size=snapshotFile.size();
+    }
+   }
+  }
+  const auto connection=core?core->localCorpusConnection():QJsonObject{};
+  if(connection.value("genesis").toString()!=genesis){
+   if(worker->state()!=QProcess::NotRunning)worker->kill();
+   return;
+  }
+  auto arguments=corpusArguments("serve",genesis,location);
+  arguments<<"--role"<<"full_node"<<"--enabled"<<"--state"<<state
+           <<"--bundle"<<QDir(installation).filePath("EngineRuntime")
+           <<"--port"<<QString::number(connection.value("rpc_port").toInt())
+           <<"--cookie"<<connection.value("cookie_file").toString();
+  if(!validateExtraCorpusDirectory(location).isEmpty())arguments<<"--unavailable";
+  else if(settings.value(extraCorpusSettingKey()).toString().isEmpty())arguments<<"--create-default";
+  for(const auto& localRoot:localRoots)arguments<<"--local-root"<<localRoot;
+  if(worker->state()!=QProcess::NotRunning){
+   if(arguments!=worker->arguments())worker->kill();
+   return;
+  }
+  const auto now=QDateTime::currentMSecsSinceEpoch();
+  if(now<local->retryAfter)return;
+  local->retryAfter=now+5000;
+  worker->setArguments(arguments);
+  worker->start();
+ };
+ QObject::connect(clock,&QTimer::timeout,worker,refresh);
+ QTimer::singleShot(0,worker,refresh);
+ clock->start();
+}
+
+}

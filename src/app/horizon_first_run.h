@@ -403,7 +403,6 @@ inline FirstRunApplied applyFirstRun(const FirstRunAnswers& answers, QSettings& 
             applied.warnings.append(QStringLiteral("The existing PGN Core folder was not opened: %1 Open it from Wallet.").arg(error));
     }
 
-    // The extra corpus is not built yet: only the wish and its folder are kept.
     if (fullNode && answers.extraCorpusWanted) {
         settings.setValue(first_run_key::extraCorpusWanted, true);
         applied.corpusWanted = true;

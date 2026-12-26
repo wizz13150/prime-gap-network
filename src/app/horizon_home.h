@@ -15,6 +15,7 @@
 #include <QStandardPaths>
 #include <QString>
 #include <QStringList>
+#include <functional>
 
 namespace pgn::app {
 
@@ -138,9 +139,7 @@ inline QString installHorizonSettings(){
  return target.status()==QSettings::NoError?QString{}:QStringLiteral("The Horizon settings file cannot be written");
 }
 
-// ---- Extra corpus (Alex, 7 Dec 2026): a full node's optional research corpus,
-// much bigger than the chain. Not built yet; only its place is reserved. By
-// default it sits beside the chain; a setting can move it to another disk.
+// ---- The full node's optional research corpus may live on a dedicated disk.
 inline const char* extraCorpusSettingKey(){return "storage/extra_corpus_directory";}
 inline QString defaultExtraCorpusDirectory(){
  const auto home=horizonHome();
@@ -171,8 +170,7 @@ inline QString validateExtraCorpusDirectory(const QString& folder){
 }
 inline QString extraCorpusDirectory(const QSettings& settings){
  const auto chosen=settings.value(extraCorpusSettingKey()).toString();
- if(!chosen.isEmpty()&&validateExtraCorpusDirectory(chosen).isEmpty())return QDir::cleanPath(QFileInfo(chosen).absoluteFilePath());
- return defaultExtraCorpusDirectory();
+ return chosen.isEmpty()?defaultExtraCorpusDirectory():QDir::cleanPath(chosen);
 }
 inline QString extraCorpusDirectory(){return extraCorpusDirectory(QSettings(horizonSettingsFile(),QSettings::IniFormat));}
 // An empty folder puts the corpus back in its default place. Nothing is moved.
@@ -221,26 +219,30 @@ inline bool treeHoldsWalletFile(const QString& folder){
  }
  return false;
 }
-inline HorizonResetResult resetHorizonData(const QString& genesis,bool coreAndEngineStopped,bool includeExtraCorpus,const QString& extraCorpus){
+inline HorizonResetResult resetHorizonData(const QString& genesis,bool coreAndEngineStopped,bool includeExtraCorpus,const QString& extraCorpus,
+    std::function<QString()> deleteConfirmedCorpus={}){
  HorizonResetResult result;
  if(!coreAndEngineStopped){result.error="Stop the node and mining before starting from zero.";return result;}
+ if(includeExtraCorpus&&!deleteConfirmedCorpus){result.error="Extra corpus deletion requires its confirmed location and identity.";return result;}
  const auto home=horizonHome(),wallet=horizonWalletRoot();
  if(home.isEmpty()||wallet.isEmpty()||!horizonGenesis(genesis)){result.error="The Horizon folder or network is unknown.";return result;}
  QStringList targets{horizonChainDirectory(genesis),horizonEngineDirectory(genesis),horizonCacheDirectory()};
- if(includeExtraCorpus)targets.append(extraCorpus.isEmpty()?defaultExtraCorpusDirectory():extraCorpus);
- else result.kept.append(extraCorpus.isEmpty()?defaultExtraCorpusDirectory():extraCorpus);
+ if(!includeExtraCorpus)result.kept.append(extraCorpus.isEmpty()?defaultExtraCorpusDirectory():extraCorpus);
  result.kept.append(wallet);
  // Check every target before removing anything.
  for(const auto& target:targets){
-  const bool corpus=includeExtraCorpus&&target==targets.last();
   if(target.isEmpty()){result.error="A reset target is unknown.";return result;}
   if(horizonPathInside(target,wallet)||horizonPathInside(wallet,target)){result.error="Refused: "+target+" would reach the wallet folder.";return result;}
-  if(!corpus&&(!horizonPathInside(target,home)||QDir::cleanPath(target)==QDir::cleanPath(home))){result.error="Refused: "+target+" is outside the Horizon folder.";return result;}
-  if(corpus&&!validateExtraCorpusDirectory(target).isEmpty()){result.error="Refused: the extra corpus folder is not a dedicated folder.";return result;}
+  if(!horizonPathInside(target,home)||QDir::cleanPath(target)==QDir::cleanPath(home)){result.error="Refused: "+target+" is outside the Horizon folder.";return result;}
   const QFileInfo info(target);
   if(info.isSymLink()||info.isJunction()){result.error="Refused: "+target+" is a link.";return result;}
   // A wallet never belongs in these folders; if one is found, stop.
   if(info.isDir()&&treeHoldsWalletFile(target)){result.error="Refused: a wallet file was found in "+target+". Nothing was removed.";return result;}
+ }
+ if(includeExtraCorpus){
+  result.error=deleteConfirmedCorpus();
+  if(!result.error.isEmpty())return result;
+  result.removed.append(QDir(extraCorpus).filePath(genesis.toLower()));
  }
  for(const auto& target:targets){
   if(!QFileInfo::exists(target))continue;

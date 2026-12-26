@@ -1187,6 +1187,11 @@ void CoreRuntime::readLocalConnection(std::function<void(QJsonObject,QString)> c
   {"data_directory",profile_.dataDirectory},{"daemon_pid",QString::number(pid_)},
   {"daemon_birth",processBirth_},{"identity_generation",QString::number(identityGeneration_)}},{});
 }
+QJsonObject CoreRuntime::localCorpusConnection(){
+ if(!connected_||!processAlive()||stopping_||stopWanted_)return {};
+ return {{"genesis",profile_.genesisHash},{"rpc_port",profile_.rpcPort},
+         {"cookie_file",profile_.networkDataDirectory()+"/.cookie"}};
+}
 void CoreRuntime::readPeerSnapshot(std::function<void(QJsonArray,QString)> consume){
  if(!connected_||!processAlive()){consume({},"Verified Core connection required");return;}
  const auto owner=epoch();

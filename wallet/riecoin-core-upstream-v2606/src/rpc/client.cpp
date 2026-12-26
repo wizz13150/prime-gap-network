@@ -73,6 +73,7 @@ static const CRPCConvertParam vRPCConvertParams[] =
     { "getpgngoldauditseed", 0, "height" },
     { "getpgnworkview", 1, "offset" },
     { "getpgnworkview", 2, "limit" },
+    { "getpgnworkview", 4, "corpus" },
     { "pgnpreviewticketlane", 3, "round" },
     { "pgnpreviewticketlane", 9, "engine_contract" },
     { "pgnpreviewticketlane", 14, "lease_ordinal" },
