@@ -17,7 +17,9 @@ OWNER_CAPACITY = 128 * 1024 * 1024
 POOL_CAPACITY = 2 * 1024 * 1024 * 1024
 TICKET_NAME = re.compile('[0-9a-f]{64}')
 OWNER_NAME = re.compile('native-owner-[0-9a-f]{32}')
-OWNER_LIST = '.output-owners.json'
+COMPLETED_TICKET = 'completed-ticket.json.gz'  # horizon_ticket_archive.ARCHIVE_NAME
+CLOSED_LIST = '.output-closed-tickets.json'
+CLOSED_BATCH = 64
 
 
 class OutputCapacityExceeded(BufferError):
@@ -61,22 +63,33 @@ def _matching(directory, matches):
 
 def _owners(tickets):
     """The owners that may hold output. A computer keeps every ticket it computed: opening 22,113 of them held the card
-    for 17 s at each launch, 53 s once Windows had restarted (WIZZ, 26 Dec 2026). They are looked through once; then
-    each admission names its owner in a list, under the lock and before the directory exists."""
-    path = tickets / OWNER_LIST
-    if path.exists() or path.is_symlink():
+    for 17 s at each launch, 53 s once Windows had restarted (WIZZ, 26 Dec 2026). A completed ticket whose owners are
+    retired never gets another one: its name is remembered, and any ticket not remembered is opened. The list only
+    spares time: old, lost, unreadable or impossible to write, it changes nothing to what is counted."""
+    names = {item.name for item in _matching(tickets, TICKET_NAME.fullmatch)}
+    path = tickets / CLOSED_LIST
+    try:
         _plain(path)
+        remembered = json.loads(path.read_bytes())
+        closed = names.intersection(remembered) if isinstance(remembered, list) else set()
+    except (OSError, TypeError, ValueError):
+        closed = set()
+    found, newly = [], set()
+    for name in names - closed:
+        ticket = tickets / name
+        _plain(ticket, directory=True)
+        entries = {item.name for item in _matching(ticket, lambda _: True)}
+        owners = [ticket / entry for entry in entries if OWNER_NAME.fullmatch(entry)]
+        if not owners and COMPLETED_TICKET in entries:
+            newly.add(name)
+        found += owners
+    if len(newly) >= CLOSED_BATCH:
+        fresh = path.with_name(path.name + '.new')  # one writer at a time: the lock of _admit
         try:
-            names = [(ticket, owner) for ticket, owner in json.loads(path.read_bytes())
-                     if TICKET_NAME.fullmatch(ticket) and OWNER_NAME.fullmatch(owner)]
-        except (TypeError, ValueError):
-            pass  # Not a list any more: it is made again.
-        else:
-            return [tickets / ticket / owner for ticket, owner in names]
-    found = []
-    for ticket in _matching(tickets, TICKET_NAME.fullmatch):
-        _plain(Path(ticket.path), directory=True)
-        found += [Path(owner.path) for owner in _matching(ticket.path, OWNER_NAME.fullmatch)]
+            fresh.write_text(json.dumps(sorted(closed | newly)), encoding='ascii')
+            os.replace(fresh, path)
+        except OSError:
+            pass
     return found
 
 
@@ -118,7 +131,7 @@ def _reservations(tickets):
 
 
 @contextmanager
-def _admit(tickets, asking):
+def _admit(tickets):
     lock = tickets / '.output-capacity.lock'
     if lock.exists() or lock.is_symlink():
         _plain(lock)
@@ -139,12 +152,8 @@ def _admit(tickets, asking):
             locked = True
         except OSError as error:
             raise OutputCapacityBusy('Another native output admission is in progress; retry without launching work') from error
-        reservations = _reservations(tickets)
-        if sum(reservations.values()) + OWNER_CAPACITY > POOL_CAPACITY:
+        if sum(_reservations(tickets).values()) + OWNER_CAPACITY > POOL_CAPACITY:
             raise OutputCapacityExceeded('Native output pool is full; preserve pending work and retire acknowledged closed output before retry')
-        from pgn_session import atomic_bytes
-        names = [[owner.parent.name, owner.name] for owner in {**reservations, asking: 0}]
-        atomic_bytes(tickets / OWNER_LIST, json.dumps(names).encode())
         # The caller creates its directory and publishes its initial index while
         # this lock remains held. A crash after mkdir conservatively keeps credit.
         yield
@@ -162,4 +171,4 @@ def _admit(tickets, asking):
 
 def admit(output, token):
     tickets = scope(output, token)
-    return nullcontext() if tickets is None else _admit(tickets, Path(output).absolute().parent)
+    return nullcontext() if tickets is None else _admit(tickets)

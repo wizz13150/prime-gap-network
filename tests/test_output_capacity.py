@@ -1,10 +1,11 @@
 """Real filesystem reservations and concurrent processes; no GPU/native worker."""
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from itertools import chain, repeat
 from pathlib import Path
 from types import SimpleNamespace
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -128,44 +129,80 @@ class OutputCapacityTests(unittest.TestCase):
             self.writer(2)
         self.assertEqual(list(spool.Reader(first.root, lambda: True)), ['closed and still retained\n'])
 
-    def test_the_tickets_already_computed_are_opened_once(self):
-        tickets = self.root / 'tickets'
-        before, unused = self.owner(1)
-        before.mkdir()  # An owner of an earlier version, in no list.
-        for index in range(100, 400):
-            (tickets / f'{index:064x}').mkdir()
-        opened, scandir = [], os.scandir
-        with patch.object(capacity.os, 'scandir', lambda path: opened.append(Path(path)) or scandir(path)):
-            second = self.writer(2)
-            self.assertGreater(len(opened), 300)
-            second.finish()
-            opened.clear()
-            self.writer(3)
-        self.assertLess(len(opened), 4)
-        self.assertNotIn(tickets, opened)
-        output, token = self.owner(4)
-        with self.assertRaises(capacity.OutputCapacityExceeded):
-            spool.Writer(output, token, 64, 128)
+    def completed(self, name):
+        folder = self.root / 'tickets' / f'{name:064x}'
+        folder.mkdir(parents=True)
+        (folder / capacity.COMPLETED_TICKET).write_bytes(b'')
+        return folder
 
-    def test_the_list_forgets_retired_owners_and_is_made_again_when_unreadable(self):
-        import shutil
-        tickets = self.root / 'tickets'
+    def opened(self):
+        """The tickets one admission looks into."""
+        seen, scan = [], capacity._matching
+        with patch.object(capacity, '_matching', side_effect=lambda folder, matches: seen.append(Path(folder).name) or scan(folder, matches)):
+            capacity._reservations(self.root / 'tickets')
+        return set(seen) - {'tickets', 'output'}
+
+    def test_the_completed_tickets_are_opened_once(self):
+        for name in range(100, 170):
+            self.completed(name)
+        active = self.root / 'tickets' / f'{200:064x}'
+        active.mkdir()
+        self.assertEqual(len(self.opened()), 71)
+        self.assertEqual(self.opened(), {active.name})
+        self.completed(171)
+        self.assertEqual(self.opened(), {active.name, f'{171:064x}'})
+
+    def test_a_ticket_is_remembered_only_once_completed_and_without_owner(self):
+        for name in range(100, 170):
+            self.completed(name)
         first = self.writer(1)
         first.finish()
+        ticket = first.root.parents[1]
+        (ticket / capacity.COMPLETED_TICKET).write_bytes(b'')
+        self.opened()
+        self.assertEqual(self.opened(), {ticket.name})
         shutil.rmtree(first.root.parent)
-        second = self.writer(2)
-        listed = json.loads((tickets / capacity.OWNER_LIST).read_bytes())
-        self.assertEqual(listed, [[second.root.parents[1].name, second.root.parent.name]])
-        for broken in (b'{', b'[1]', b'{"a": 1}', b'[["a"]]'):
-            (tickets / capacity.OWNER_LIST).write_bytes(broken)
-            self.assertEqual(sum(capacity._reservations(tickets).values()), capacity.OWNER_CAPACITY)
+        with patch.object(capacity, 'CLOSED_BATCH', 1):
+            self.opened()
+        self.assertEqual(self.opened(), set())
 
-    def test_an_owner_named_then_never_created_reserves_nothing(self):
-        output, token = self.owner(1)
-        with patch.object(Path, 'mkdir', side_effect=OSError('power cut')), self.assertRaises(OSError):
-            spool.Writer(output, token, 64, 128)
+    def test_an_owner_made_by_an_older_version_or_a_folder_put_back_is_counted(self):
+        for name in range(100, 170):
+            self.completed(name)
+        self.opened()
+        with patch.object(capacity, 'admit', side_effect=lambda *_: nullcontext()):  # the 151 knows nothing of the list
+            old = self.writer(1)
+        old.stream.close()
+        self.assertEqual(sum(capacity._reservations(self.root / 'tickets').values()), capacity.OWNER_CAPACITY)
+        away = self.root / 'away'
+        old.root.parents[1].rename(away)
         self.assertEqual(capacity._reservations(self.root / 'tickets'), {})
-        self.writer(2), self.writer(3)
+        away.rename(old.root.parents[1])
+        self.assertEqual(sum(capacity._reservations(self.root / 'tickets').values()), capacity.OWNER_CAPACITY)
+
+    def test_a_broken_list_changes_nothing_to_what_is_counted(self):
+        for name in range(100, 170):
+            self.completed(name)
+        self.writer(1)
+        path = self.root / 'tickets' / capacity.CLOSED_LIST
+        for broken in (b'', b'{', b'null', b'7', b'[]', b'{}', b'{"ab": 1}', b'[1]', b'[["x"]]', b'"zz"', b'\xff'):
+            with self.subTest(broken=broken):
+                path.write_bytes(broken)
+                self.assertEqual(sum(capacity._reservations(self.root / 'tickets').values()), capacity.OWNER_CAPACITY)
+                self.assertEqual(len(self.opened()), 1)
+
+    def test_a_list_that_cannot_be_written_or_read_refuses_no_launch(self):
+        for name in range(100, 170):
+            self.completed(name)
+        self.writer(1)
+        path = self.root / 'tickets' / capacity.CLOSED_LIST
+        path.unlink()
+        with patch.object(capacity.os, 'replace', side_effect=PermissionError(5, 'held open')):
+            self.assertEqual(sum(capacity._reservations(self.root / 'tickets').values()), capacity.OWNER_CAPACITY)
+        self.assertFalse(path.exists())
+        path.mkdir()
+        self.writer(2)
+        self.assertEqual(sum(capacity._reservations(self.root / 'tickets').values()), 2 * capacity.OWNER_CAPACITY)
 
     def test_existing_oversized_owner_is_not_undercharged(self):
         first=self.writer(1)
