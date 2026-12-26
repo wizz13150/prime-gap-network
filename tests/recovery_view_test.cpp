@@ -2,6 +2,7 @@
 #include "app/horizon_recovery_state.h"
 
 #include "ui/explorer_widgets.h"
+#include "ui/render/horizon_workspace_style.h"
 #include <QApplication>
 #include <QComboBox>
 #include <QDir>
@@ -217,6 +218,7 @@ int main(int argc, char** argv)
 {
     QApplication app(argc, argv);
     QApplication::setStyle("Fusion");
+    app.setStyleSheet("QWidget{background:#010b10;color:#c9eee7;}" + HorizonWorkspaceControlStyle());  // as the window dresses it
     checkRuntimeProjection();
     check(app.arguments().size() == 2, "usage: pgn-recovery-view-test <image-directory>");
     const QDir output(app.arguments().at(1));

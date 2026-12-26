@@ -169,6 +169,18 @@ class ExtraCorpusChainTests(unittest.TestCase):
         self.assertEqual(inventory.events[2][1]["rosettes"][0]["award"], "silver")
         self.assertFalse(inventory.events[1][1]["rosettes"])
 
+    def test_one_report_deposited_in_two_blocks(self):
+        # Blocks 634 and 635 of 551f12d3 hold the same report: one place more is no reason to read nothing at all.
+        physical, a2 = hex_id(80), hex_id(83)
+        newest = report(1, settled=636, include=635, key=physical, a2=a2)
+        first = report(1, settled=635, include=634, physical=physical, key=hex_id(81), a2=a2)
+        inventory = read_inventory(FixtureRpc([newest, first, report(2, settled=600)], 640), GENESIS)
+        self.assertEqual((len(inventory.reports), len(inventory.events)), (2, 3))
+        self.assertEqual(inventory.reports[inventory.events[0][0]].inclusion_height, 635)
+        first[2]["end"] = str(int(first[2]["end"]) + 1)
+        with self.assertRaisesRegex(ScanIncomplete, "Conflicting report range"):
+            read_inventory(FixtureRpc([newest, first], 640), GENESIS)
+
     def test_chain_reorganization_after_complete_pages(self):
         class Fork(FixtureRpc):
             def call(self, method, params):

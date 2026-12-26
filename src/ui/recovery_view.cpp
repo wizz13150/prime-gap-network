@@ -359,12 +359,13 @@ RecoveryView::Display::Display(RecoveryView* owner, Actions callbacks)
     view->setMinimumWidth(950);
     view->setFont(type(13));
     view->setStyleSheet(QStringLiteral(R"(
+        QWidget { background:transparent; }
         QWidget#pgn-recovery { background:#010b10; color:#e8fffb; }
         QFrame[recoveryCard="true"] { background:#061b22; border:1px solid #17434d; border-radius:12px; }
         QLabel { border:0; background:transparent; color:#e8fffb; }
         QPushButton, QLineEdit, QComboBox {
             background:#04161b; border:1px solid #256573; border-radius:7px;
-            color:#e8fffb; padding:0 12px; min-height:30px;
+            color:#e8fffb; padding:0 12px; min-height:30px; font:13px 'Segoe UI';
         }
         QPushButton:hover { background:#0b3035; border-color:#4cb6ad; }
         QPushButton:checked { color:#e8fffb; background:#0c3a34; border-color:#69efc5; font-weight:600; }
@@ -528,7 +529,6 @@ RecoveryView::Display::Display(RecoveryView* owner, Actions callbacks)
     peerScroll->setWidgetResizable(true);
     peerScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     peerList = new QWidget;
-    peerList->setStyleSheet(QStringLiteral("background:#061b22"));
     peers = new QVBoxLayout(peerList);
     peers->setContentsMargins(0, 1, 4, 0);
     peers->setSpacing(8);

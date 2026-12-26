@@ -21,7 +21,7 @@ enum class VanityRuntimeCheck {
 inline QJsonObject shippedVanityProfile(){
 #ifdef Q_OS_WIN
  return {{"schema","pgn-vanity-runtime-1"},{"executable","pgn-vanity-session.exe"},
-  {"sha256","d7adc0e2f6087488964d70b57ce030b6364d442454f755a4762f8108a3b199ad"},
+  {"sha256","2eb961fe4eda47844eff9a5cc364ebc5f177a7b5850916d0259691b1426c4ba2"},
   {"local_gpu_module","EngineRuntime/vanity/pgn-vanity-gpu.dll"},
   {"local_gpu_module_sha256","a719a4250b27f51935e998cf415469db0d55044bbac624ecd788adc7a1544233"}};
 #else

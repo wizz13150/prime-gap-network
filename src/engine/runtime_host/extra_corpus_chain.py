@@ -274,10 +274,10 @@ def read_inventory(rpc, genesis, *, page_size=100, previous=None):
                          "Duplicate or reordered ticket event")
                 keys.add(key)
                 last_order = order
+                # The same report may have been deposited in two blocks (634 and 635 of 551f12d3): its newest place serves.
                 existing = reports.setdefault(report.identity, report)
-                _require((existing.start, existing.end, existing.ticket_number, existing.inclusion_block,
-                          existing.inclusion_height) == (report.start, report.end, report.ticket_number,
-                          report.inclusion_block, report.inclusion_height), "Conflicting report location or range")
+                _require((existing.start, existing.end, existing.ticket_number) ==
+                         (report.start, report.end, report.ticket_number), "Conflicting report range")
                 entries.append((report, event, scientific))
         _require(height != 0 or tip == genesis, "Empty chain has a foreign anchor")
         _read_awards(rpc, genesis, tip, height, entries, previous)
