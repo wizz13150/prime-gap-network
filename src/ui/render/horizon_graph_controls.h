@@ -95,7 +95,7 @@ protected:
     void paintEvent(QPaintEvent*) override {
         QPainter painter(this); painter.setRenderHint(QPainter::Antialiasing);
         HorizonGraphControls::drawToggle(painter, QRectF(rect()).adjusted(.5,.5,-.5,-.5), text(), isChecked());
-        if (hasFocus()) { painter.setPen(QPen(QColor("#f1fffc"), 1, Qt::DotLine));
+        if (hasFocus()) { painter.setPen(QPen(QColor("#90edda"), 1));
             painter.setBrush(Qt::NoBrush); painter.drawRoundedRect(rect().adjusted(3,3,-3,-3),7,7); }
     }
 private:

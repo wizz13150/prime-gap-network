@@ -109,7 +109,7 @@ inline QString style()
         QFrame[frRole="option"] { background:#061b22; border:1px dashed #2a5a63; border-radius:10px; }
         QCheckBox { font:600 13px 'Segoe UI'; color:#e8fffb; spacing:10px; padding:2px 0; }
         QCheckBox:focus { color:#9ef5dc; }
-        QCheckBox::indicator:focus { border-color:#e8fffb; }
+        QCheckBox::indicator:focus { border-color:#90edda; }
         QPushButton { min-height:30px; background:#0a333a; color:#bdfbea; border:1px solid #337e85;
                       border-radius:8px; padding:0 14px; font:600 12px 'Segoe UI'; }
         QPushButton:hover { background:#13545a; color:#ffffff; border-color:#69efc5; }
@@ -119,7 +119,7 @@ inline QString style()
             min-height:40px; min-width:200px; font:700 14px 'Segoe UI'; color:#03231c; border:2px solid transparent;
             border-radius:10px; background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #9ef5dc,stop:1 #45cfa7); }
         QPushButton#pgn-first-run-next:hover, QPushButton#pgn-first-run-leave-stay:hover { background:#b9fbe8; color:#03231c; }
-        QPushButton#pgn-first-run-next:focus, QPushButton#pgn-first-run-leave-stay:focus { border:2px solid #ffffff; }
+        QPushButton#pgn-first-run-next:focus, QPushButton#pgn-first-run-leave-stay:focus { border:2px solid #0a7c66; }
         QPushButton#pgn-first-run-back { min-height:36px; background:transparent; border:1px solid transparent;
                                          color:#a7c8d1; font:600 13px 'Segoe UI'; }
         QPushButton#pgn-first-run-back:hover { color:#ffffff; border-color:#337e85; background:#0a2a31; }
@@ -382,10 +382,6 @@ protected:
                       focused || isChecked() ? 2 : 1));
         p.setBrush(Qt::NoBrush);
         p.drawPath(shape);
-        if (focused) {
-            p.setPen(QPen(QColor(first_run::focus), 1, Qt::DotLine));
-            p.drawRoundedRect(bounds.adjusted(4, 4, -4, -4), 10, 10);
-        }
     }
     void enterEvent(QEnterEvent*) override { update(); }
     void leaveEvent(QEvent*) override { update(); }
