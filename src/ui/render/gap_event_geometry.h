@@ -72,20 +72,6 @@ FrontierClassifyGapGraphIngestionQ48(std::string_view meritQ48,
         : FrontierGapGraphIngestionDecision::RejectBelowNetworkDifficulty;
 }
 
-template <typename Samples, typename Timestamp>
-inline std::optional<double> FrontierApplicableNetworkDifficulty(
-    const Samples& samples,
-    Timestamp observed)
-{
-    const auto position = std::upper_bound(
-        samples.cbegin(), samples.cend(), observed,
-        [](const auto& value, const auto& sample) { return value < sample.first; });
-    if (position == samples.cbegin()) return std::nullopt;
-    const double difficulty = std::prev(position)->second;
-    if (!std::isfinite(difficulty) || difficulty <= 0.0) return std::nullopt;
-    return difficulty;
-}
-
 // The ordinary Horizon graph admits only results that met the network
 // difficulty applicable when they were observed.  Missing target provenance
 // is an explicit pending state, never a licence to guess a constant.

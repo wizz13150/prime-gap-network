@@ -10,6 +10,7 @@
 #include <QPluginLoader>
 #include <QSettings>
 #include <QScrollArea>
+#include <QVBoxLayout>
 #include <QScrollBar>
 #include <QMouseEvent>
 #include <QTemporaryDir>
@@ -162,7 +163,13 @@ int main(int argc, char** argv) {
         ++rendered;
     }
     QWidget* content = canvas.get();
-    std::unique_ptr<QWidget> wrapper(pgn::ui::createMiningViewport(canvas.release()));
+    const auto wrapper = std::make_unique<QWidget>();
+    wrapper->setMinimumHeight(pgn::ui::MiningLayout::MinimumViewportHeight);
+    auto* filled = new QVBoxLayout(wrapper.get());
+    filled->setContentsMargins(0, 0, 0, 0);
+    content->setMinimumSize(0, 0);
+    content->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
+    filled->addWidget(canvas.release());
     if(qobject_cast<QScrollArea*>(wrapper.get())||!wrapper->findChildren<QScrollBar*>().empty())return 9;
     for (const QSize requested : {QSize(640,480), QSize(800,400), QSize(800,360), QSize(1000,560), QSize(1280,640), QSize(1380,768), QSize(1920,1200)}) {
         wrapper->resize(requested);wrapper->show();app.processEvents();

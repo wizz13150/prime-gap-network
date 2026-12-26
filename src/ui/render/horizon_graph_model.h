@@ -54,15 +54,6 @@ struct FrontierGraphAggregate {
         return accepted + rejected + stale;
     }
 
-    [[nodiscard]] bool countAgrees() const noexcept
-    {
-        return total() == accepted + rejected + stale + pending;
-    }
-
-    [[nodiscard]] bool terminalCountAgrees(std::uint64_t expected) const noexcept
-    {
-        return terminalTotal() == expected;
-    }
 };
 
 FrontierGraphAggregate FrontierAggregateGraphEvents(
@@ -122,10 +113,8 @@ public:
 
     bool beginIndex(const QString& path, QString* error = nullptr);
     bool indexStep(std::uint64_t maxLines = 4096);
-    [[nodiscard]] bool indexComplete() const noexcept { return m_indexComplete; }
     [[nodiscard]] std::uint64_t indexedLines() const noexcept { return m_indexedLines; }
     [[nodiscard]] std::uint64_t indexedBytes() const noexcept { return m_indexedBytes; }
-    [[nodiscard]] std::size_t sparseIndexSize() const noexcept { return m_sparse.size(); }
     [[nodiscard]] QString path() const { return m_path; }
 
     FrontierGraphDiskQueryResult query(const FrontierGraphQuery& query) const;

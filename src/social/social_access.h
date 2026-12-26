@@ -1,11 +1,6 @@
 #pragma once
 #include "social/social_data.h"
 namespace pgn::social {
-inline QString authStateLabel(AuthState state){
-    switch(state){case AuthState::Verified:return "Verified by service";case AuthState::Connecting:return "Signing in";
-    case AuthState::RecoveryRequired:return "Recovery required";case AuthState::Revoked:return "Credential revoked";
-    case AuthState::Expired:return "Session expired";default:return "Not verified";}
-}
 inline bool verifiedSession(const AuthSession& s,const Identity& identity){
     bool active=false;for(const auto& device:s.devices)if(device.id==s.device&&!device.revoked)active=true;
     return active&&s.identity==identity&&s.state==AuthState::Verified&&!s.reference.isEmpty()&&s.reference.size()<=256

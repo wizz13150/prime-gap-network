@@ -23,7 +23,6 @@ QWidget* createMiningCanvas(QWidget* parent = nullptr);
 void configureMiningDashboard(QWidget*);
 // A viewport may shrink without forcing the fixed-band scientific dashboard
 // to overlap its instruments or reduce its text below readable sizes.
-QWidget* createMiningViewport(QWidget* canvas, QWidget* parent = nullptr);
 // Scientific workspace reuses the exact indexed graph painter/controls, with
 // no device cards, controller binding or secondary animation clock.
 QWidget* createNumberLensCanvas(QWidget* parent = nullptr);

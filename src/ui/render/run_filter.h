@@ -14,18 +14,6 @@ struct FrontierRunLaneState {
     bool terminalSealed{false};
 };
 
-inline bool FrontierRunLaneIsActive(const FrontierRunLaneState& lane)
-{
-    if (!lane.authoritative || lane.stale || lane.terminalSealed || lane.runId.empty()) return false;
-    std::string state = lane.state;
-    std::transform(state.begin(), state.end(), state.begin(), [](unsigned char c) {
-        return static_cast<char>(std::tolower(c));
-    });
-    return state != "complete" && state != "failed" && state != "disconnected" &&
-        state != "stopped";
-}
-
-
 inline std::vector<std::string> FrontierCurrentRunIds(
     const std::vector<FrontierRunLaneState>& lanes)
 {

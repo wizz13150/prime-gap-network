@@ -135,7 +135,6 @@
 #include "mining/cpu_inventory_monitor.h"
 #include "engine/local_runtime_client.h"
 #include "mining/cpu_fleet.h"
-#include "mining/cpu_audit_broker.h"
 #include "mining/source_age.h"
 #include "mining/gap_rate_window.h"
 #include "ui/render/mining_status_button.h"

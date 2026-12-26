@@ -18,17 +18,3 @@ inline constexpr std::array<FrontierShiftBand, 5> FrontierShiftBands{{
     {4096, 16384, "SHIFT 4096 TO SHIFT 16384"},
 }};
 
-inline std::optional<std::size_t> FrontierShiftBandIndex(int computeShift)
-{
-    for (std::size_t index = 0; index < FrontierShiftBands.size(); ++index) {
-        const FrontierShiftBand& band = FrontierShiftBands[index];
-        if (computeShift >= band.from && computeShift <= band.to) return index;
-    }
-    return std::nullopt;
-}
-
-inline bool FrontierHasExactLiveGeometry(const std::optional<int>& numberBits,
-                                         const std::optional<int>& computeShift)
-{
-    return numberBits.has_value() || computeShift.has_value();
-}
