@@ -34,7 +34,7 @@ using Plane = std::vector<std::array<double, 2>>;
 inline constexpr int Neighbours = 15;
 inline constexpr int Epochs = 300;
 inline constexpr double CurveA = 1.577, CurveB = 0.8951;  // UMAP's curve for min_dist 0.1, spread 1
-inline constexpr int MaxMapTickets = 256, MaxShapeTickets = 80;
+inline constexpr int MaxMapTickets = 1024, MaxShapeTickets = 80;
 inline constexpr int DensityNeighbour = 5;  // the k of "distance to the k-th nearest neighbour"
 inline constexpr std::array<int, 10> Ranks = {1, 2, 3, 5, 10, 20, 30, 50, 70, 100};
 inline constexpr std::uint64_t DefaultSeed = 20261209;
@@ -403,7 +403,7 @@ struct Verdict {
 };
 struct Result {
     Profiles real;
-    std::vector<std::size_t> mapped;  // rows of `real` on the map (all, or evenly spaced 256)
+    std::vector<std::size_t> mapped;  // rows of `real` on the map (all, or evenly spaced 1,024)
     Cloud world;                      // one Cramér world of the same size, drawn on the map with them
     Plane map;                        // the real rows first, then the world's
     Density realDensity;
