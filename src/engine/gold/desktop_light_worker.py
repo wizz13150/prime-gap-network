@@ -192,8 +192,9 @@ def wait_for_work_network(client, stopping):
         if reason != previous_reason:
             status(f"Waiting for Gold Work · {reason} · retrying automatically")
             previous_reason = reason
-        stopping.wait(delay * uniform(0.85, 1.15))
-        delay = min(30.0, delay * 2)
+        longest = client.longest_wait()
+        stopping.wait(min(delay, longest) * uniform(0.85, 1.15))
+        delay = min(longest, delay * 2)
     raise WorkerInterrupted
 
 

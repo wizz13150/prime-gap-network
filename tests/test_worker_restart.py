@@ -2,6 +2,7 @@
 from base64 import b64encode
 import json
 from pathlib import Path
+from socket import socket
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
@@ -9,8 +10,10 @@ from unittest.mock import Mock, patch
 
 from test_self_reservations import COLOUR_GENESIS as CHAIN, OWNER_ONE
 from light_ticket_cycle import LightTicketCycle
-from light_work_client import WorkClockDiffers, WorkServiceUnavailable
+from light_work_client import LightWorkClient, WorkClockDiffers, WorkServiceUnavailable, _WorkTransportUnavailable
 from self_reservations import HOUR, SelfReservation, lane_request
+
+CLOSED = _WorkTransportUnavailable("closed", request_started=False)
 
 
 SWITCH = 1797868800
@@ -137,7 +140,7 @@ class FailureMessages(unittest.TestCase):
                 self.assertNotIn("not reachable", text)
 
     def test_network_wait_preserves_cause_and_still_retries(self):
-        client, stop = Mock(), Mock()
+        client, stop = Mock(longest_wait=Mock(return_value=30.0)), Mock()
         stop.is_set.return_value = False
         client.status.side_effect = [WorkServiceUnavailable("The pinned gateways are synchronizing"),
                                      WorkServiceUnavailable("Work-service connection failed"),
@@ -150,6 +153,69 @@ class FailureMessages(unittest.TestCase):
         self.assertIn("HTTP 503", messages[2])
         self.assertTrue(all("retrying automatically" in m for m in messages))
         self.assertEqual(stop.wait.call_count, 3)
+
+    def waits(self, client, answers):
+        stop, waited = Mock(), []
+        stop.is_set.return_value = False
+        stop.wait.side_effect = waited.append
+        asks = iter([client.status] * answers + [lambda: {"ready": True}])
+        with patch.object(client, "status", side_effect=lambda: next(asks)()), \
+                patch.object(self.desktop, "status"), patch.object(self.desktop, "uniform", return_value=1.0):
+            self.assertEqual(self.desktop.wait_for_work_network(client, stop), {"ready": True})
+        return waited
+
+    LONGER = [1.0, 2.0, 4.0, 8.0, 16.0, 30.0, 30.0]
+    HERE, FAR = "https://127.0.0.1:1", "https://node.example"
+
+    def node(self, origin, answers, **options):
+        """A client whose gateways answer by `answers`: {host: ready or an error}; no network at all."""
+        client = LightWorkClient(origin, CHAIN, "0" * 64, timeout=1, **options)
+
+        def answer(endpoint, *_):
+            value = answers[endpoint[0]]
+            if isinstance(value, Exception):
+                raise value
+            return {"schema": "PGN_LIGHT_STATUS_V1", "genesis": CHAIN, "head_hash": "1" * 64, "head_height": 5, "ready": value}
+
+        client._exchange_once = answer
+        return client
+
+    def test_a_gateway_that_starts_on_this_computer_is_seen_at_once(self):
+        with socket() as unused:
+            unused.bind(("127.0.0.1", 0))
+            here = f"https://127.0.0.1:{unused.getsockname()[1]}"
+        light = LightWorkClient(here, CHAIN, "0" * 64, timeout=1)
+        self.assertEqual(self.waits(light, 6), [1.0] * 6)
+
+    def test_this_computers_own_node_is_asked_each_second_while_it_finds_its_peers(self):
+        for answer in (False, CLOSED, WorkServiceUnavailable("busy", http_status=503)):
+            with self.subTest(answer=answer):
+                own = self.node(self.HERE, {"127.0.0.1": answer}, owned_work=True)
+                self.assertEqual(self.waits(own, 5), [1.0] * 5)
+
+    def test_a_node_that_serves_others_is_asked_ever_less_often(self):
+        busy = WorkServiceUnavailable("busy", http_status=503)
+        boot = dict(origin="https://door.example", pin="0" * 64, fallbacks=[], ca=None)
+        for name, client in {
+                "a node far away": self.node(self.FAR, {"node.example": busy}),
+                "a node far away, closed": self.node(self.FAR, {"node.example": CLOSED}),
+                "the relay of this computer passes the question on": self.node(self.HERE, {"127.0.0.1": busy}),
+                "its relay is closed, the other gateway is far away": self.node(
+                    self.HERE, {"127.0.0.1": CLOSED, "node.example": CLOSED}, fallbacks=[(self.FAR, "0" * 64)]),
+                "its own node still reads the chain, the door is asked": self.node(
+                    self.HERE, {"127.0.0.1": False, "door.example": False}, owned_work=True, verified_bootstrap=boot),
+                "its own node is closed, the door too": self.node(
+                    self.HERE, {"127.0.0.1": CLOSED, "door.example": CLOSED}, owned_work=True, verified_bootstrap=boot),
+        }.items():
+            with self.subTest(name):
+                self.assertEqual(self.waits(client, 7), self.LONGER)
+
+    def test_the_wait_is_short_again_once_only_this_computer_is_asked(self):
+        answers = {"127.0.0.1": WorkServiceUnavailable("busy", http_status=503)}
+        light = self.node(self.HERE, answers)
+        self.waits(light, 7)
+        answers["127.0.0.1"] = CLOSED
+        self.assertEqual(self.waits(light, 3), [1.0] * 3)
 
 
 if __name__ == "__main__":

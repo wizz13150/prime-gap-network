@@ -31,6 +31,13 @@ class ManualResultExportTests(unittest.TestCase):
   with zipfile.ZipFile(self.output)as z:
    rows=z.read('batch-0001/observations.csv').decode().splitlines()[1:]+z.read('batch-0002/observations.csv').decode().splitlines()[1:]
    self.assertEqual(rows,[f'{i+1:064x}'for i in range(65)])
+ def test_the_audits_a_miner_keeps_never_refuse_its_own_results(self):
+  # WIZZ, 27 Dec 2026: 22 148 folders, about one in eight its own ticket; the export refused past 16 384 folders.
+  first,_,_=self.ticket(count=3)
+  names=[self.root/'tickets'/f'{i+1:064x}' for i in range(17000)]
+  with patch.object(type(self.root),'iterdir',lambda folder:iter(names+[first])):
+   result=export(self.root,GENESIS,self.output)
+  self.assertEqual(result['tickets'],1)
  def test_missing_legacy_observations_are_explicit(self):
   self.ticket(count=2);old,_,_=self.ticket('2',2**94+10**14+1,count=1)
   (old/'scientific-gaps.jsonl.gz').unlink()

@@ -400,7 +400,7 @@ public:
     discovery->setFuture(QtConcurrent::run([bundleRoot,testnet]{return pgn::wallet::prepareDefaultExistingWallet(bundleRoot,testnet?QString("test"):QString("main"));}));
    });
   }
-  else QTimer::singleShot(0,runtime_,[this]{launchCore();});
+  else launchCore(); // its program is checked in the background while the window is built
  }
  // The feed keeps a raw pointer to the store: it goes first, before the store (a member) and
  // before runtime_ (a child), so no late Core answer can reach a destroyed store (audit W2).

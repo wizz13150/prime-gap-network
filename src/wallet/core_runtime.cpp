@@ -366,9 +366,12 @@ void CoreRuntime::startPreparedCore(){
   const auto seedPort=profile_.p2pLoopbackOnly?profile_.peerPort:hostConfig.value("p2p_loopback_port").toInt();
   const bool gold=profile_.chain=="test"&&profile_.genesisHash.compare(app::GoldTestnetGenesis,Qt::CaseInsensitive)==0;
   if(profile_.frontend=="qt")args.prepend("-min");
-  args+=app::fullNodePeerArguments(gold,seedPort,profile_.rpcPort,profile_.peers,profile_.p2pLoopbackOnly);
+  const bool meetsPeers=app::fullNodeMeetsPeersDirectly(gold,seedPort,profile_.rpcPort,profile_.p2pLoopbackOnly);
+  neighbours_.reset();
+  if(meetsPeers)neighbours_.emplace(runtimeDirectory_+"/neighbours.json",profile_.genesisHash,profile_.peers);
+  args+=app::fullNodePeerArguments(gold,seedPort,profile_.rpcPort,profile_.peers+(neighbours_?neighbours_->addresses():QStringList{}),profile_.p2pLoopbackOnly);
   args+=app::fullNodePortMappingArguments(profile_.chain=="test"&&app::issuerFreeGenesis(profile_.genesisHash),
-      app::fullNodeMeetsPeersDirectly(gold,seedPort,profile_.rpcPort,profile_.p2pLoopbackOnly));
+      meetsPeers);
   args+=app::fullNodeWorkTransportArguments(gold,hostConfig,app::issuerFreeGenesis(profile_.genesisHash));
   const QSettings horizonSettings(app::horizonSettingsFile(),QSettings::IniFormat);
   if(corpusSupported_){
@@ -1831,6 +1834,7 @@ void CoreRuntime::inspect(){
        inspectRpc("getpeerinfo",{},[this,ownerEpoch,observation,publish](CoreRpcResult reply){
         if(!ownerEpoch.matches(epoch())||!processAlive())return;
         const auto peers=reply.value.toArray();
+        if(neighbours_&&reply.error.isEmpty())neighbours_->observe(peers);
         publish(projectPeerSynchronization(observation,reply.error.isEmpty()&&reply.value.isArray()?&peers:nullptr,peersAhead_));
        },3000);
        return;

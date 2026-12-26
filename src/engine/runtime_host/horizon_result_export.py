@@ -2,7 +2,6 @@
 from pathlib import Path
 import argparse,csv,gzip,hashlib,io,json,os,shutil,sys,tempfile,zipfile
 from pgn_paths import state_path
-MAX_TICKETS=16384
 MAX_OUTPUT=512*1024*1024
 
 
@@ -72,8 +71,8 @@ def export(root,genesis,output,profile=None):
     root=state_path(root).resolve(strict=True);folders=[];unavailable=[]
     tickets=root/'tickets'
     if not tickets.is_dir()and profile is None:raise ValueError('No retained search tickets are available')
-    for index,folder in enumerate(tickets.iterdir()if tickets.is_dir()else()):
-        if index>=MAX_TICKETS:raise ValueError('Export exceeds16384tickets; select a smaller retained data set')
+    # No count here: the size of the file written is the bound. Most of these folders are audits, which stay out.
+    for folder in tickets.iterdir()if tickets.is_dir()else():
         if folder.is_dir()and not folder.is_symlink()and len(folder.name)==64 and all(c in '0123456789abcdef'for c in folder.name):
             # Assigned audit partitions have no owner search report. Never
             # export another miner's private, not-yet-published audit answers.

@@ -43,15 +43,17 @@ public:
         probe_.setCreateProcessArgumentsModifier(hideWindow);
 #endif
         window_->setProperty("pgn_gold_gateway_state", "waiting_for_core");
-        timer_.setInterval(2500);
+        timer_.setInterval(WaitingForCoreMs);
         connect(&timer_, &QTimer::timeout, this, [this] { refresh(); });
         clock_.start();
         connect(&process_, &QProcess::started, this, [this] {
             running_.start();
+            timer_.setInterval(RunningMs);
             window_->setProperty("pgn_gold_gateway_state", "running");
         });
         connect(&process_, &QProcess::finished, this, [this](int code, QProcess::ExitStatus exit) {
             binding_ = {};
+            timer_.setInterval(WaitingForCoreMs);
             // Only an end Horizon did not ask for counts: a stop for a new Core binding restarts at once.
             if (stopRequested_) quickExits_ = 0;
             else if (!running_.isValid() || running_.elapsed() < GoldGatewayStableRunMs) noteQuickExit();
@@ -112,6 +114,9 @@ public:
     }
 
 private:
+    // How often the node is looked at: the miner waits for this gateway as soon as the node answers.
+    static constexpr int WaitingForCoreMs = 500, RunningMs = 2500;
+
     // A first start of the engine can be slow (unpacking, antivirus scan). A probe that fails or runs
     // out of time is tried again, so a slow computer does not stay without its own gateway until
     // Horizon restarts (plan 81: on an issuer-free chain the miner waits for that gateway).
@@ -218,7 +223,10 @@ private:
             }
             if (owner->clock_.elapsed() < owner->retryAtMs_) return;
             const auto arguments = owner->launchArguments();
-            if (!arguments) return;
+            if (!arguments) {  // a computer without its own gateway: nothing waits for it
+                owner->timer_.setInterval(RunningMs);
+                return;
+            }
             if (!prepareGoldGatewayDirectory(owner->directory_)) {
                 owner->noteQuickExit();
                 owner->noteStartFailure(QStringLiteral("The gateway folder could not be created"));

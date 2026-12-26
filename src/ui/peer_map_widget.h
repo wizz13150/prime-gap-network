@@ -296,7 +296,7 @@ inline QString peerHorizonText(const PeerFacts& f)
 inline QString peerConnectionText(const PeerFacts& f)
 {
     static const QHash<QString, QString> names{
-        {"outbound-full-relay", "Full relay"}, {"block-relay-only", "Blocks only"}, {"manual", "Added by hand (addnode)"},
+        {"outbound-full-relay", "Full relay"}, {"block-relay-only", "Blocks only"}, {"manual", "Known address (addnode)"},
         {"inbound", "Inbound"}, {"feeler", "Feeler, a short address check"}, {"addr-fetch", "Address fetch, short"}};
     auto text = names.value(f.connectionType, f.connectionType.isEmpty() ? QStringLiteral("Not reported") : f.connectionType);
     if (f.transport == QStringLiteral("v2")) text += QStringLiteral(" · encrypted (v2)");

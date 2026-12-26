@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'src/engine/runtime_host'), str(ROOT / 'src/protocol')]
+import horizon_scientific_gaps as gaps
 import horizon_ticket_archive as archive
 import pgn_output_spool as spool
 
@@ -67,13 +68,22 @@ class ArchivedOwnerOutputTests(unittest.TestCase):
                      scopes=dict(ticket=dict(statistics=dict(count_total='3'))))
         body = dict(schema=archive.SCHEMA, configuration=cfg,
                     configuration_sha256=hashlib.sha256(archive.canonical(cfg)).hexdigest(),
-                    report=report, frame=frame)
+                    report=report, frame=frame, scientific_gap_archive=self.gap_list(folder, cfg))
         raw = gzip.compress(archive.canonical(body), mtime=0)
         (folder / archive.ARCHIVE_NAME).write_bytes(raw)
         save(folder / 'report.json', report)
         save(folder / 'session.json', dict(schema=archive.SCHEMA, ticket_id=folder.name,
              archive=archive.ARCHIVE_NAME, sha256=hashlib.sha256(raw).hexdigest()))
         return folder
+
+    def gap_list(self, folder, cfg):
+        first = int(cfg['start'])
+        rows = [[str(first + at), str(first + at + 400), 400, 0, 0, 1, 1, 1] for at in (1, 1001, 2001)]
+        packed = gzip.compress(b''.join(gaps.canonical(line) + b'\n' for line in
+                                        [gaps.header(cfg), *rows, dict(records=len(rows))]), mtime=0)
+        (folder / gaps.NAME).write_bytes(packed)
+        return dict(schema=gaps.SCHEMA, path=gaps.NAME, sha256=hashlib.sha256(packed).hexdigest(), bytes=len(packed),
+                    records=len(rows), configuration_sha256=hashlib.sha256(gaps.canonical(cfg)).hexdigest())
 
     def logs(self):
         return sorted((self.owner / 'output').glob('*.log'))

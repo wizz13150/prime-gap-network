@@ -36,7 +36,7 @@ inline QString stableCoreProgramRoot(const QString& bundleRoot,const QString& ru
     Q_UNUSED(runtime);Q_UNUSED(chain);
     return bundleRoot;
 #else
-    if(runtime.isEmpty()||!readCoreBundle(bundleRoot,chain).error.isEmpty())return bundleRoot;
+    if(runtime.isEmpty())return bundleRoot;
     const auto manifest=[](const QString& root){
         QFile file(root+"/Core/core-template.json");
         if(!file.open(QIODevice::ReadOnly)||file.size()>CoreBundleTemplateLimit)return QByteArray{};
@@ -46,8 +46,10 @@ inline QString stableCoreProgramRoot(const QString& bundleRoot,const QString& ru
     if(wanted.isEmpty())return bundleRoot;
     const auto place=stableCoreProgramPlace(runtime);
     const auto stable=QDir(place).filePath("program");
+    // The same manifest and every fingerprint of the copy: the bundle it came from has nothing to add. Reading it too
+    // cost 2 s at each opening of an older computer (WIZZ, 26 Dec 2026).
     if(manifest(stable)==wanted&&readCoreBundle(stable,chain).error.isEmpty())return stable;
-    if(!mayReplace)return bundleRoot;
+    if(!mayReplace||!readCoreBundle(bundleRoot,chain).error.isEmpty())return bundleRoot;
     // Build the new copy beside the old one, check it whole, then swap the folders.
     const auto fresh=QDir(place).filePath("program.new"),old=QDir(place).filePath("program.old");
     QDir(fresh).removeRecursively();QDir(old).removeRecursively();
