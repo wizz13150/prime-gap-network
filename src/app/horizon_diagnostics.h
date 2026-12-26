@@ -134,6 +134,8 @@ public:
 private:
     static constexpr qint64 intervalMs = 5000;
     static constexpr qint64 answersMs = 500;
+    static constexpr qint64 workMs = 600000;
+    qint64 workSaid_ = diagnostics::readClocks().awakeMs;
 
     // The page a wait was felt on: "Wallet", "Social", or the PGN tab by its number.
     QString openPage() const
@@ -234,6 +236,11 @@ private:
             {"closing_for_update", sources_.window->property("pgn_update_shutdown").toBool()},
             {"minimized", sources_.window->isMinimized()}});
         const auto elapsed = diagnostics::readClocks().awakeMs;
+        if (elapsed - workSaid_ >= workMs) {
+            recorder_->record("interface_work", {{"seconds", (elapsed - workSaid_) / 1000}, {"page", openPage()},
+                                                 {"object_ms_times", diagnostics::windowEventCosts().work()}});
+            workSaid_ = elapsed;
+        }
         if (elapsed >= nextProbe_ && !probing_) {
             // Often enough to see an outage, rarely enough to be no load.
             nextProbe_ = elapsed + (observer_->idleWhileRequested() ? 30000 : 120000);

@@ -2,18 +2,23 @@
 
 #include <QElapsedTimer>
 #include <QEvent>
+#include <QHash>
+#include <QJsonArray>
 #include <QMetaEnum>
 #include <QObject>
 #include <QString>
 
 #include <algorithm>
 #include <utility>
+#include <vector>
 
 namespace pgn::diagnostics {
 
 // What the window's thread was doing when it did not answer. On 20 Dec 2026 a window stopped 102 times for 8 to 14 seconds
 // after new blocks, and nothing in the history said on what. Each event is timed around its delivery; only the longest one
-// since the last look is kept, with the name of the object that received it. Used by the window's thread alone.
+// since the last look is kept, with the name of the object that received it. The time of all of them is added up as well,
+// object by object: on 27 Dec 2026 the window of a slow computer used two thirds of a core, and nothing said on what.
+// Used by the window's thread alone.
 class EventCosts {
 public:
     EventCosts() { clock_.start(); }
@@ -30,7 +35,15 @@ public:
         const bool result = deliver();
         const auto spent = clock_.nsecsElapsed() - std::max(from, looked_);
         // An event delivered within another one has its own line: the outer one keeps only its own time.
-        if (const auto own = spent - inside_; own > longest_) {
+        const auto own = spent - inside_;
+        const What what{kind, event, name};
+        if (auto known = work_.find(what); known != work_.end()) {
+            known->ns += own;
+            ++known->times;
+        } else if (work_.size() < 512) {
+            work_.insert(what, {own, 1});
+        }
+        if (own > longest_) {
             longest_ = own;
             kind_ = kind;
             name_ = std::move(name);
@@ -44,18 +57,48 @@ public:
     QString look()
     {
         const auto ms = longest_ / 1000000;
-        QString said;
-        if (ms >= 500) {
-            const auto* type = QMetaEnum::fromType<QEvent::Type>().valueToKey(event_);
-            said = QString::fromLatin1(kind_) + (name_.isEmpty() ? QString{} : ' ' + name_) + QStringLiteral(" (%1), %2 ms")
-                .arg(type ? QString::fromLatin1(type) : QString::number(event_)).arg(ms);
-        }
+        QString line;
+        if (ms >= 500) line = said(kind_, name_, event_) + QStringLiteral(", %1 ms").arg(ms);
         longest_ = inside_ = 0;
         looked_ = clock_.nsecsElapsed();
-        return said;
+        return line;
+    }
+
+    // What the window's thread worked on since the last call, the most costly first:
+    // ["QWidget pgn-mining-canvas (Paint)", milliseconds, times].
+    QJsonArray work(int most = 8)
+    {
+        std::vector<std::pair<What, Spent>> all;
+        for (auto it = work_.cbegin(); it != work_.cend(); ++it) all.emplace_back(it.key(), it.value());
+        const auto shown = std::min(all.size(), size_t(most));
+        std::partial_sort(all.begin(), all.begin() + shown, all.end(), [](const auto& a, const auto& b) { return a.second.ns > b.second.ns; });
+        QJsonArray lines;
+        for (size_t i = 0; i < shown; ++i) {
+            const auto& [what, spent] = all[i];
+            lines.append(QJsonArray{said(what.kind, what.name, what.event), spent.ns / 1000000, spent.times});
+        }
+        work_.clear();
+        return lines;
     }
 
 private:
+    struct What {
+        const char* kind;
+        int event;
+        QString name;
+        bool operator==(const What&) const = default;
+        friend size_t qHash(const What& what, size_t seed = 0) { return qHashMulti(seed, quintptr(what.kind), what.event, what.name); }
+    };
+    struct Spent { qint64 ns, times; };
+
+    static QString said(const char* kind, const QString& name, int event)
+    {
+        const auto* type = QMetaEnum::fromType<QEvent::Type>().valueToKey(event);
+        return QString::fromLatin1(kind) + (name.isEmpty() ? QString{} : ' ' + name) +
+               " (" + (type ? QString::fromLatin1(type) : QString::number(event)) + ')';
+    }
+
+    QHash<What, Spent> work_;
     QElapsedTimer clock_;
     qint64 looked_ = 0, longest_ = 0, inside_ = 0;
     const char* kind_ = "";

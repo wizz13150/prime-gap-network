@@ -25,7 +25,10 @@ struct TimelineEntry {
 
 TimelineEntry timelineEntry(const QJsonObject& event);
 
-// Newest first, without the heartbeats; at most `limit` entries.
+// Signs of life and measurements: kept in the history file for a report, never a line of a list.
+inline bool silentInHistory(const QString& kind) { return kind == "heartbeat" || kind == "interface_work"; }
+
+// Newest first, without the silent ones; at most `limit` entries.
 QList<TimelineEntry> timeline(const QJsonArray& history, int limit = 500);
 
 // Three tracks over the last `spanMs` (Core, Mining, Nodes): for each of `slices` equal slices, the worst tone

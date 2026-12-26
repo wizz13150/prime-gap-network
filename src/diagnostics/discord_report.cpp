@@ -1,5 +1,6 @@
 #include "diagnostics/discord_report.h"
 #include "diagnostics/redaction.h"
+#include "diagnostics/timeline.h"
 
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -184,7 +185,7 @@ QString discordReport(const QList<Check>& checks, const QJsonObject& report, con
                 failure = candidate;
                 failed = at;
             }
-        } else if (kind != "heartbeat" && events.size() < 6) {
+        } else if (!silentInHistory(kind.toString()) && events.size() < 6) {
             events.prepend(eventText(event));
         }
     }

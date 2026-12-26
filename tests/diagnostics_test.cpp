@@ -423,6 +423,15 @@ void clocks()
     auto* gone = new QObject(&window);
     costs.measure(gone, QEvent::DeferredDelete, [&] { delete gone; busy(520); return true; });
     CHECK(costs.look().startsWith("QObject pgn-window (DeferredDelete), "));  // named by its parent, safely after its end
+
+    // What it worked on in all: each object with its own time, the most costly first, then from zero again.
+    const auto work = costs.work(3);
+    CHECK(work.size() == 3);
+    CHECK(work[0].toArray()[0].toString() == "QObject pgn-card-reading (Timer)" && work[0].toArray()[1].toInteger() >= 620 &&
+          work[0].toArray()[2].toInteger() == 1);
+    CHECK(work[1].toArray()[0].toString() == "QObject pgn-window (DeferredDelete)");
+    CHECK(work[2].toArray()[0].toString() == "QObject pgn-window (Timer)" && work[2].toArray()[2].toInteger() == 2);
+    CHECK(costs.work().isEmpty());
 }
 
 // The last sample of a real tester report (RTX 5070 Ti, Light Miner), with its
@@ -1436,7 +1445,7 @@ void timelineText()
     CHECK(e.sentence == "Something new" && !e.detail.contains("203.0.113.99") && !e.detail.contains("SECRET"));
     CHECK(timelineEntry(at("2026-12-09T05:00:00.000Z", "miner_message", {{"message", "peer 192.168.1.4 failed"}})).sentence.indexOf("192.168") < 0);
 
-    const QJsonArray history{at("2026-12-09T05:00:00.000Z", "session_start"), at("2026-12-09T05:01:00.000Z", "heartbeat"),
+    const QJsonArray history{at("2026-12-09T05:00:00.000Z", "session_start"), at("2026-12-09T05:01:00.000Z", "heartbeat"), at("2026-12-09T05:01:30.000Z", "interface_work"),
                              at("2026-12-09T05:02:00.000Z", "disk_space", {{"free_gb", 3.2}})};
     const auto list = timeline(history);
     CHECK(list.size() == 2 && list[0].kind == "disk_space" && list[0].tone == TimelineTone::Watch && list[1].sentence == "Horizon started");
