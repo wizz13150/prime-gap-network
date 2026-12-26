@@ -492,7 +492,7 @@ MiningTicketProgress::MiningTicketProgress(QWidget* parent):QWidget(parent){
 }
 MiningTicketProgress::~MiningTicketProgress(){delete gold_.data();delete overlay_.data();}
 StartupView MiningTicketProgress::observeStartup(){
- const bool desired=canvas_&&canvas_->property("pgn_network_desired_on").toBool();
+ const bool desired=canvas_&&!frame_.value("pgn_remote_card").toBool()&&canvas_->property("pgn_network_desired_on").toBool();
  const auto gateway=window()?window()->property("pgn_gold_gateway_state").toString():QString{};
  const auto process=canvas_?canvas_->property("pgn_worker_process_state").toJsonObject():QJsonObject{};
  const auto view=startup_.observe(startupFacts(frame_,desired,gateway,process),clock_.elapsed());
@@ -868,10 +868,11 @@ void MiningTicketProgress::paintEvent(QPaintEvent*){
  setProperty("pgn_ticket_track",QJsonObject{{"y",trackY},{"height",trackHeight},{"slices",trackSlices},{"cursor_x",cursorX}});
  QFont titleFont("Segoe UI");titleFont.setPixelSize(13);titleFont.setWeight(QFont::DemiBold);painter.setFont(titleFont);
  QString title=frame_.contains("bits")?(cycle.known?cycle.title:frame_.value("title").toString(audit?"Network audit":"Network ticket"))+QString(" · %1 bits").arg(frame_.value("bits").toInt()):audit?QString("Network audit"):QString("Network work · awaiting assignment");
- if(height()>PrimaryWorkHeight)title=resourceLabel(workSource_,frame_)+" · "+title;
+ const bool elsewhere=frame_.value("pgn_remote_card").toBool();  // nothing this computer says of itself is said of it
+ if(elsewhere||height()>PrimaryWorkHeight)title=resourceLabel(workSource_,frame_)+" · "+title;
  const double rate=frame_.value("eta_rate").toDouble();const auto eta=active&&rate>0&&std::isfinite(rate)&&total>0?std::optional<double>(std::max(0.,total-done)/rate):std::nullopt;
- const auto line=miningStatusLine(frame_,canvas_?canvas_->property("pgn_local_runtime_stage").toString():QString{},
-                                  canvas_?canvas_->property("pgn_local_runtime_status").toString():QString{});
+ const auto line=miningStatusLine(frame_,canvas_&&!elsewhere?canvas_->property("pgn_local_runtime_stage").toString():QString{},
+                                  canvas_&&!elsewhere?canvas_->property("pgn_local_runtime_status").toString():QString{});
  if(!frame_.contains("bits")&&!audit&&miningNoLocalGpu(line))
   title.replace(QStringLiteral("Network work · awaiting assignment"),QStringLiteral("This computer does not mine · no NVIDIA GPU"));
  const bool attention=line.problem;

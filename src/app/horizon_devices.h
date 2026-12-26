@@ -8,6 +8,7 @@
 #include "ui/computers_dialog.h"
 #include "ui/date_text.h"
 #include "ui/mining_canvas.h"
+#include "ui/mining_results_view.h"
 #include "ui/mining_ticket_progress.h"
 #include "ui/public_profile_button.h"
 #include "ui/render/remote_card.h"
@@ -31,8 +32,8 @@ namespace pgn::app {
 
 class HorizonDevices final : public QObject {
 public:
-    HorizonDevices(QWidget* window, wallet::CoreRuntime* core, QWidget* canvas, ui::MiningTicketProgress* rail, ui::SocialView* social, const QString& installation, QString genesis)
-        : QObject(window), window_(window), core_(core), canvas_(canvas), rail_(rail), social_(social), genesis_(std::move(genesis)),
+    HorizonDevices(QWidget* window, wallet::CoreRuntime* core, QWidget* canvas, ui::MiningTicketProgress* rail, QWidget* results, ui::SocialView* social, const QString& installation, QString genesis)
+        : QObject(window), window_(window), core_(core), canvas_(canvas), rail_(rail), results_(results), social_(social), genesis_(std::move(genesis)),
           directory_(QDir(horizonStateRoot()).filePath("computers/" + genesis_.toLower())), worker_(this), clock_(this)
     {
         worker_.setObjectName("pgn-devices-worker");
@@ -157,13 +158,14 @@ private:
         const QJsonObject me{{"op", "me"}, {"name", QSysInfo::machineHostName()}, {"subject", social_ ? social_->ownSubject() : QString{}}};
         if (me != told_ && say(me)) told_ = me;
         QJsonArray cards;
+        const auto scopes = results_ ? ui::miningScopesOfThisComputer(results_) : QJsonObject{};
         for (const auto& value : ui::miningCardsOfThisComputer(canvas_)) {
             auto card = value.toObject();
             const auto id = card.value("id").toString();
             if (rail_) {
                 const bool attached = id.compare(canvas_->property("pgn_managed_source_device").toString(), Qt::CaseInsensitive) == 0;
                 auto view = card.value("view").toObject();
-                if (const auto work = ui::remoteWork(rail_->workFrame(attached ? "GPU" : id)); !work.isEmpty()) view.insert("work", work);
+                if (const auto work = ui::remoteWork(rail_->workFrame(attached ? "GPU" : id), scopes); !work.isEmpty()) view.insert("work", work);
                 card.insert("view", view);
             }
             card.insert("id", cardToken(id));
@@ -381,6 +383,7 @@ private:
     QPointer<wallet::CoreRuntime> core_;
     QPointer<QWidget> canvas_;
     QPointer<ui::MiningTicketProgress> rail_;
+    QPointer<QWidget> results_;
     QHash<QString, Work> works_;          // card of another computer -> its ticket
     QPointer<ui::SocialView> social_;
     QString genesis_, directory_, problem_;

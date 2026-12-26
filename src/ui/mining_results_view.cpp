@@ -481,9 +481,10 @@ public:
     void recordEligibility(const QJsonArray& pairs){QSet<QString> keys;for(const auto& value:pairs){const auto pair=value.toObject();keys.insert(pair.value("lower_prime").toString()+":"+QString::number(pair.value("gap").toInt()));}if(keys==eligibleRecords_)return;eligibleRecords_=std::move(keys);fill(best_,latest_.best);fill(recent_,latest_.recent);}
     // Session and all time are those of this computer: every card it has, whichever is selected, and no card of another one.
     void observeOwn(const QJsonObject& packet){if(packet.value("pgn_remote_card").toBool())return;sessionArchive_.observe(packet);localArchive_.observe(packet);}
+    QJsonObject ownScopes()const{return {{"session",sessionArchive_.scope()},{"history",localArchive_.scope()}};}
     void ticketData(const QJsonObject& packet){
         if(packet.value("schema")!="PGN_HORIZON_MINING_VIEW_V1")return;if(ticketArchive_.retiredSource(packet.value("stream_id").toString()))return;ticketArchive_.observe(packet);setProperty("pgn_ticket_statistics_error",ticketArchive_.error());heading_->hide();detail_->hide();direct_=true;directPacket_=packet;if(cancel_)cancel_->store(true);
-        observeOwn(packet);setProperty("pgn_history_statistics_error",localArchive_.error());auto scopes=directPacket_.value("scopes").toObject();scopes.insert("session",sessionArchive_.scope());scopes.insert("history",localArchive_.scope());directPacket_.insert("scopes",scopes);
+        observeOwn(packet);setProperty("pgn_history_statistics_error",localArchive_.error());if(!packet.value("pgn_remote_card").toBool()){auto scopes=directPacket_.value("scopes").toObject();const auto own=ownScopes();for(auto each=own.begin();each!=own.end();++each)scopes.insert(each.key(),each.value());directPacket_.insert("scopes",scopes);}
         request_=packet.value("request_id").toString();start_=packet.value("start").toString();end_=packet.value("end").toString();minimum_=packet.value("minimum_gap").toInt();
         const auto target=packet.value("target_merit").toDouble();target_=target>0&&std::isfinite(target)?std::optional<double>{target}:std::nullopt;
         ticketTargetKnown_=target_.has_value();if(!target_)target_=networkTarget_;
@@ -527,6 +528,7 @@ QWidget* createMiningResultsView(const QString& root,QWidget* parent,bool testne
 void presentMiningRecordEligibility(QWidget* widget,const QJsonArray& pairs){if(auto* view=dynamic_cast<MiningResultsView*>(widget))view->recordEligibility(pairs);}
 void presentMiningResultsSource(QWidget* widget,const FrontierTelemetrySnapshot& lane){if(auto* view=dynamic_cast<MiningResultsView*>(widget))view->source(lane);}
 void presentMiningTicketData(QWidget* widget,const QJsonObject& packet){if(auto* view=dynamic_cast<MiningResultsView*>(widget))view->ticketData(packet);}
+QJsonObject miningScopesOfThisComputer(QWidget* widget){auto* view=dynamic_cast<MiningResultsView*>(widget);return view?view->ownScopes():QJsonObject{};}
 void observeMiningTicketData(QWidget* widget,const QJsonObject& packet){if(auto* view=dynamic_cast<MiningResultsView*>(widget))view->observeOwn(packet);}
 void presentMiningProductivity(QWidget* widget,const QJsonArray& devices,const QString& width){if(auto* view=dynamic_cast<MiningResultsView*>(widget))view->productivity(devices,width);}
 void presentMiningNetworkMetrics(QWidget* widget,const QJsonObject& metrics,const QString& genesis){if(auto* view=dynamic_cast<MiningResultsView*>(widget))view->networkMetrics(metrics,genesis);}
