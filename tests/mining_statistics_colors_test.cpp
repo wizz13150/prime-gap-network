@@ -35,8 +35,8 @@ QJsonObject packet(std::optional<double> target,const QString& end,bool mixed=fa
             {"bits",68},{"minimum_gap",954},{"target_merit",target?QJsonValue(*target):QJsonValue(QJsonValue::Null)},
             {"scopes",QJsonObject{{"ticket",scope}}}};
 }
-void verify(QWidget* view,std::optional<double> target,const QString& end,bool mixed){
-    const auto data=packet(target,end,mixed);pgn::ui::presentMiningTicketData(view,data);for(int i=0;i<3;++i)QApplication::processEvents();
+void verify(QWidget* view,std::optional<double> target,const QString& end,bool mixed,std::optional<double> current=std::nullopt){
+    auto data=packet(target,end,mixed);if(current)data.insert("target_merit",*current);pgn::ui::presentMiningTicketData(view,data);for(int i=0;i<3;++i)QApplication::processEvents();
     auto* gaps=view->findChild<QTableWidget*>("pgn-results-gap-statistics");
     auto* bands=view->findChild<QTableWidget*>("pgn-results-merit-statistics");
     require(gaps&&bands,"missing real statistics tables");require(gaps->rowCount()==6,"cumulative thresholds missing");
@@ -46,6 +46,7 @@ void verify(QWidget* view,std::optional<double> target,const QString& end,bool m
         const auto color=gaps->item(row,0)->foreground().color();
         require(gaps->item(row,1)->text()!="0","fixture lost a cumulative count");
         if(target&&row>=2)require(color==QColor(medals[row-2]),"cumulative tier color incorrect");
+        else if(mixed&&current&&row>=2)require(color==QColor(medals[row-2]),"a session of several targets lost its colors");
         else require(!isMedal(color),"unknown/ordinary cumulative threshold inferred a medal");
     }
     const double t=target.value_or(29.0);const int first=int(std::floor(t))-5,last=int(std::ceil(t))-1;
@@ -59,13 +60,14 @@ void verify(QWidget* view,std::optional<double> target,const QString& end,bool m
         else if(target&&lower>=t-1)require(color==QColor("#c0c0c0"),"silver band incorrect");
         else if(target&&lower>=t-2)require(color==QColor("#cd7f32"),"bronze band incorrect");
         else if(target&&lower>=t-3)require(color==QColor("#ff6474"),"rust band incorrect");
+        else if(current&&lower>=t-3)require(isMedal(color),"a mixed band lost its color");
         else require(!isMedal(color),"partial/unknown band overclaims an award");
     }
     if(target||mixed){const int row=bands->rowCount()-1;
         const bool none=bands->item(row,1)->text()=="0";
         require(bands->item(row,0)->foreground().color()==(none?quiet:QColor("#ffd700")),"gold summary label wrong, or a zero is colored");
         require(bands->item(row,1)->foreground().color()==(none?quiet:QColor("#ffd700")),"gold count wrong, or a zero is colored");
-        require(bands->item(row,0)->text()==(mixed?"Reached issued target":"≥ target"),"mixed targets falsely share a fixed cutoff");}
+        require(bands->item(row,0)->text()=="≥ target","the Gold line lost its name");}
     // Mini-bars: logarithmic share of the largest count, none for a zero.
     for(auto* table:{gaps,bands}){
         qint64 largest=0;for(int row=0;row<table->rowCount();++row)largest=std::max(largest,table->item(row,1)->text().toLongLong());
@@ -74,21 +76,23 @@ void verify(QWidget* view,std::optional<double> target,const QString& end,bool m
             const auto n=table->item(row,1)->text().toLongLong();const double bar=table->item(row,1)->data(Qt::UserRole+3).toDouble();
             if(n==0)require(bar==0.,"a zero count drew a bar");
             else require(std::abs(bar-std::log1p(double(n))/std::log(scale))<1e-12&&bar>0&&bar<=1,"bar is not the logarithmic share of the largest count");
-            require(!table->item(row,0)->data(Qt::UserRole+3).isValid(),"a bar left the count column");
+            require(!table->item(row,0)->data(Qt::UserRole+3).isValid(),"a bar has two sources");
             require(table->columnWidth(1)>=QFontMetrics(table->item(row,1)->font()).horizontalAdvance(table->item(row,1)->text())+8,"the count column clips a count");
+            require(table->visualItemRect(table->item(row,0)).left()==0,"the bars do not start at the left edge");
+            require(table->columnWidth(0)*3>=table->viewport()->width()*2,"a label or a count takes the room of the bars");
         }
     }
     // Painted proof on one partial bar: tinted inside the bar, untouched past its end.
     if(target&&!mixed&&view->width()>=1920){
         const int row=1;const double bar=gaps->item(row,1)->data(Qt::UserRole+3).toDouble();
         require(bar>.3&&bar<.9,"fixture has no partial bar");
-        const auto cell=gaps->visualItemRect(gaps->item(row,1));const auto image=gaps->viewport()->grab().toImage();
-        const int y=cell.center().y(),inside=cell.left()+4,outside=cell.left()+int(cell.width()*bar)+6;
-        require(outside<cell.right()-30,"fixture bar reaches the count text");
+        const auto cell=gaps->visualItemRect(gaps->item(row,0));const auto image=gaps->viewport()->grab().toImage();
+        const int y=cell.top()+4,inside=cell.left()+2,outside=cell.left()+int(cell.width()*bar)+6;
+        require(outside<cell.right(),"fixture bar fills its room");
         const auto tinted=image.pixelColor(inside,y),bare=image.pixelColor(outside,y);
-        require(tinted!=bare&&tinted.green()>bare.green()+10,"the bar is not painted behind the count");
-        const auto tier=gaps->item(2,1)->foreground().color();const auto tierCell=gaps->visualItemRect(gaps->item(2,1));
-        const auto tierPixel=image.pixelColor(tierCell.left()+4,tierCell.center().y());
+        require(tinted!=bare&&tinted.green()>bare.green()+10,"the bar is not painted behind its label");
+        const auto tier=gaps->item(2,1)->foreground().color();const auto tierCell=gaps->visualItemRect(gaps->item(2,0));
+        const auto tierPixel=image.pixelColor(tierCell.left()+2,tierCell.top()+4);
         require(tier==QColor(medals[0])&&tierPixel.red()>tierPixel.green()+15,"a tier line's bar does not take the tier color");
     }
     for(auto* table:{gaps,bands}){
@@ -126,6 +130,7 @@ int main(int argc,char** argv){
             }
             verify(view.get(),std::nullopt,"160696461657079906819",false);
             verify(view.get(),std::nullopt,"160696461657079906819",true);
+            verify(view.get(),std::nullopt,"160696461657079906819",true,29.0);
             if(argc>1){verify(view.get(),29.0,"160696461657079906819",false);view->grab().save(QString::fromLocal8Bit(argv[1])+QString("/statistics-%1x%2.png").arg(size.width()).arg(size.height()));}
         }
         std::cout<<"PASS "<<checks<<" real-widget statistics color/readability checks: both columns, all four award tiers, fractional and changed targets, zeros, unknown/mixed targets, 68/95-bit endpoints, five sizes, reachable compact overflow; no mining/GPU/network\n";return 0;

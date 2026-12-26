@@ -77,8 +77,9 @@ struct StatisticAverage {
         return target&&!mixed&&!statistics.value("mixed_targets").toBool()&&past.isDouble()&&past.toDouble()==*target?count("at_or_above_target"):std::nullopt;
     }
 };
-// A translucent bar behind each statistics count, starting right after the
-// threshold column. It takes the colour of its line; a zero count has no bar.
+// One line of a distribution. Its bar starts at the left edge, behind its label, and stops before the count, which has
+// its own column: nothing ever crosses a number (Alex, 26 Dec 2026). The bar takes the colour of its line and a zero has
+// none. The average is a thin line under the bar, on the same scale.
 class StatisticBarDelegate final:public QStyledItemDelegate {
 public:
     StatisticBarDelegate(QTableWidget* table,CounterMotion* counts):QStyledItemDelegate(table),counts_(counts){}
@@ -86,13 +87,14 @@ public:
     void paint(QPainter* painter,const QStyleOptionViewItem& option,const QModelIndex& index)const override{
         // 20A: a count that has just grown pushes its bar, which is brighter for a second, and its digits roll.
         const auto gesture=counts_->gesture(keyOf(index));
-        double share=std::clamp(index.data(StatisticBarRole).toDouble(),0.,1.);
-        if(gesture)share=motion::between(gesture->before,share,gesture->grown);
+        const auto count=index.siblingAtColumn(1);
+        double share=index.column()==0?std::clamp(count.data(StatisticBarRole).toDouble(),0.,1.):0.;
+        if(gesture&&index.column()==0)share=motion::between(gesture->before,share,gesture->grown);
         if(share>0){
             const auto shade=index.data(Qt::ForegroundRole).value<QBrush>();
             const bool plain=shade.style()==Qt::NoBrush;
             QColor color=plain?QColor("#69efc5"):shade.color();color.setAlpha((plain?41:64)+(gesture?qRound(70*gesture->light):0));
-            const QRectF cell=QRectF(option.rect).adjusted(0,3,0,-3);
+            const QRectF cell=QRectF(option.rect).adjusted(0,2,0,-4);
             painter->save();painter->setRenderHint(QPainter::Antialiasing);painter->setPen(Qt::NoPen);painter->setBrush(color);
             const QRectF bar(cell.left(),cell.top(),std::max(2.,cell.width()*share),cell.height());
             painter->drawRoundedRect(bar,2,2);
@@ -105,17 +107,12 @@ public:
             }
             painter->restore();
         }
-        const auto average=index.data(StatisticAverageBarRole);
-        if(average.isValid()){
-            const QRectF cell=QRectF(option.rect).adjusted(0,2,0,-2);
-            const double x=cell.left()+std::clamp(average.toDouble(),0.,1.)*(cell.width()-2);
-            // Over the digits of the count the line keeps only its two ends, so the number stays readable.
-            const auto font=index.data(Qt::FontRole).isValid()?index.data(Qt::FontRole).value<QFont>():option.font;
-            const double digits=cell.right()-QFontMetricsF(font).horizontalAdvance(index.data().toString())-8,end=std::min(3.,cell.height()/4);const QColor ink(232,244,242,190);
-            if(x+2<digits)painter->fillRect(QRectF(x,cell.top(),2,cell.height()),ink);
-            else for(const double y:{cell.top(),cell.bottom()-end})painter->fillRect(QRectF(x,y,2,end),ink);
+        const auto average=index.column()==0?count.data(StatisticAverageBarRole):QVariant{};
+        if(average.isValid()&&average.toDouble()>0){
+            const QRectF cell(option.rect);
+            painter->fillRect(QRectF(cell.left(),cell.bottom()-3,std::max(2.,cell.width()*std::min(1.,average.toDouble())),2),QColor(232,244,242,165));
         }
-        if(gesture&&gesture->rolled<1&&!(option.state&QStyle::State_Selected)){
+        if(index.column()==1&&gesture&&gesture->rolled<1&&!(option.state&QStyle::State_Selected)){
             const auto font=index.data(Qt::FontRole).isValid()?index.data(Qt::FontRole).value<QFont>():option.font;
             const auto shade=index.data(Qt::ForegroundRole).value<QBrush>();
             painter->save();painter->setFont(font);
@@ -169,14 +166,12 @@ class MiningResultsView final:public QWidget {
             // Each visible run spans the viewport exactly, including remainder
             // pixels. Item scrolling cannot expose a sliced row at either edge.
             for(int i=0;i<table->rowCount();++i){const int size=rowHeight+(scrolling&&i%visible<h%visible?1:0);table->setRowHeight(i,size);content+=size;for(int c=0;c<table->columnCount();++c)if(table->item(i,c))table->item(i,c)->setFont(font);}
-            // The count column takes every pixel the labels do not need, so the
-            // bars have room; it never shrinks below its widest count.
-            const QFontMetrics metrics(font);int labels=24,counts=24;
+            // The count column is as wide as its widest count; the bars have everything else.
+            const QFontMetrics metrics(font);int counts=24;
             for(int i=0;i<table->rowCount();++i){
-                if(auto* item=table->item(i,0))labels=std::max(labels,metrics.horizontalAdvance(item->text())+14);
                 if(auto* item=table->item(i,1))counts=std::max(counts,metrics.horizontalAdvance(item->text())+14);
             }
-            const int total=table->viewport()->width(),countWidth=std::clamp(total-labels,std::min(counts,total),std::max(counts,total));
+            const int total=table->viewport()->width(),countWidth=std::min(counts,total);
             table->setColumnWidth(1,countWidth);table->setColumnWidth(0,std::max(0,total-countWidth));
             height=std::max(height,table->horizontalHeader()->height()+content+4);
             overflow|=content>h;
@@ -253,6 +248,10 @@ class MiningResultsView final:public QWidget {
         }
     }
     void presentStatistics(const science::MiningResults& data,const QMap<quint32,qint64>& cumulative,bool mixed,std::optional<double> target,bool direct,const StatisticAverage& average={}){
+        // The difficulty moves from one ticket to the next, so a session often mixes targets. Its tiers then take the
+        // current one, and say so: without it no line of a session had a colour any more (Alex, 26 Dec 2026).
+        const auto shown=target?target:mixed?(target_?target_:networkTarget_):std::nullopt;
+        const auto tiers=[&](const QString& text){return target||!shown?text:text+QString("\nThese tickets had several Gold targets: the colors follow the current one, merit %1.").arg(*shown,0,'f',1);};
         QHash<QTableWidget*,int> nextRows;
         // A zero is always quiet, even on an award-tier line: a tier colour
         // announces discoveries, and there are none to announce.
@@ -274,11 +273,11 @@ class MiningResultsView final:public QWidget {
         };
         stat(gapStatistics_,"Larger gaps",data.points,QColor(),QString(),average.count("count_total"));
         if(direct){
-            bool ok=false;const double end=end_.toDouble(&ok);const bool tiered=target&&ok&&end>1;
+            bool ok=false;const double end=end_.toDouble(&ok);const bool tiered=shown&&ok&&end>1;
             for(auto it=cumulative.cbegin();it!=cumulative.cend();++it)
                 stat(gapStatistics_,QString("≥ %1").arg(it.key()),it.value(),
-                     tiered?meritColor(double(it.key())/std::log(end),target):QColor(),
-                     tiered?QStringLiteral("Cumulative count: all these gaps meet at least the colored tier across the selected scope. Higher award tiers are included."):QString(),average.count("threshold_counts",QString::number(it.key())));
+                     tiered?meritColor(double(it.key())/std::log(end),shown):QColor(),
+                     tiered?tiers("Cumulative count: all these gaps meet at least the colored tier across the selected scope. Higher award tiers are included."):QString(),average.count("threshold_counts",QString::number(it.key())));
         }else if(!data.gapSizes.isEmpty()){
             const auto base=minimum_?minimum_:data.gapSizes.firstKey();
             QVector<quint32> thresholds{base};for(quint64 n=(quint64(base)/100+1)*100;n<=std::max(quint32(1500),data.gapSizes.lastKey())&&thresholds.size()<16;n+=100)thresholds.append(quint32(n));
@@ -288,14 +287,14 @@ class MiningResultsView final:public QWidget {
             const int first=data.meritBands.firstKey();const int last=target?int(std::ceil(*target))-1:data.meritBands.lastKey();
             for(int band=first;band<=last&&band-first<64;++band){
                 const bool final=target&&double(band+1)>*target;
-                const auto label=QString("%1–%2").arg(band==first?QStringLiteral("min"):QString::number(band),final?QStringLiteral("target"):QString::number(band+1));
-                const bool tiered=target&&band>=*target-3;
-                stat(meritStatistics_,mixed&&band==first?QString("Below target · %1").arg(label):label,data.meritBands.value(band),
-                     tiered?meritColor(band,target):QColor(),
-                     tiered?QStringLiteral("Color indicates the minimum award tier guaranteed by the band lower bound; higher tiers may also occur inside the band."):QString(),average.count("merit_band_counts",QString::number(band)));
+                const auto end=final?QStringLiteral("target"):QString::number(band+1);
+                const bool tiered=shown&&band>=*shown-3;
+                stat(meritStatistics_,band==first?"< "+end:QString("%1–%2").arg(band).arg(end),data.meritBands.value(band),
+                     tiered?meritColor(band,shown):QColor(),
+                     tiered?tiers("Color indicates the minimum award tier guaranteed by the band lower bound; higher tiers may also occur inside the band."):QString(),average.count("merit_band_counts",QString::number(band)));
             }
         }
-        if(target||mixed)stat(meritStatistics_,mixed?"Reached issued target":"≥ target",data.atOrAboveTarget,QColor("#ffd700"),
+        if(target||mixed)stat(meritStatistics_,"≥ target",data.atOrAboveTarget,QColor("#ffd700"),
                               target?QString("Exact target: merit ≥ %1").arg(*target,0,'g',17):QString("Each result is compared with its original ticket target"),average.golds(target,mixed));
         // Another scope or another ticket: these counts are a first reading.
         const auto scope=sessionSummary_->selectedScope();
@@ -325,7 +324,7 @@ class MiningResultsView final:public QWidget {
         fitStatistics();
         for(auto* table:{gapStatistics_,meritStatistics_}){
             auto& counts=*counts_[table];counts.clear();
-            for(int row=0;row<table->rowCount();++row)counts.place(table->item(row,0)->text(),table->visualItemRect(table->item(row,1)));
+            for(int row=0;row<table->rowCount();++row)counts.place(table->item(row,0)->text(),table->visualItemRect(table->item(row,0)).united(table->visualItemRect(table->item(row,1))));
             counts.settle();
         }
     }
@@ -387,7 +386,7 @@ public:
         const auto panel=[&](const QString& label,QTableWidget* t){auto* group=new QGroupBox;group->setStyleSheet("QGroupBox{margin-top:0;}");auto* layout=new QVBoxLayout(group);layout->setContentsMargins(6,4,6,6);layout->setSpacing(4);auto* header=new QWidget;auto* row=new QHBoxLayout(header);row->setContentsMargins(0,0,0,0);row->setSpacing(8);auto* title=new QLabel(label);title->setStyleSheet("color:#b5e5df;font-weight:600;font-size:10px;");row->addWidget(title,0,Qt::AlignTop);if(t==best_){bestHeader_=header;row->addWidget(legend_,1);}else{recentHeader_=header;row->addStretch();}layout->addWidget(header);layout->addWidget(t,1);QFont endpointFont("Consolas");endpointFont.setPixelSize(11);const int completeEndpoint=QFontMetrics(endpointFont).horizontalAdvance(QString(29,QChar('8')))+18;group->setMinimumWidth(std::max(170,completeEndpoint+16));group->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Ignored);group->setMinimumHeight(0);panels->addWidget(group);};
         best_=table({"Gap","Merit (≈)","Lower prime"},"pgn-results-best");recent_=table({"Gap","Merit (≈)","Lower prime"},"pgn-results-recent");gapStatistics_=table({"Gap size","Count"},"pgn-results-gap-statistics");meritStatistics_=table({"Merit band","Count"},"pgn-results-merit-statistics");
         for(auto* result:{best_,recent_})result->horizontalHeaderItem(1)->setToolTip("Rounded display of gap / ln(lower prime). Exact integer endpoints and gap sizes are retained; native verification decides acceptance.");
-        for(auto* table:{gapStatistics_,meritStatistics_}){table->setStyleSheet("QTableWidget::item{padding:0px 4px;}");table->viewport()->installEventFilter(this);table->horizontalHeader()->setMinimumSectionSize(24);table->horizontalHeader()->setStretchLastSection(false);counts_[table]=std::make_shared<CounterMotion>(table->viewport());table->setItemDelegateForColumn(1,new StatisticBarDelegate(table,counts_[table].get()));table->horizontalHeader()->setSectionResizeMode(QHeaderView::Fixed);}
+        for(auto* table:{gapStatistics_,meritStatistics_}){table->setStyleSheet("QTableWidget::item{padding:0px 4px;}");table->viewport()->installEventFilter(this);table->horizontalHeader()->setMinimumSectionSize(24);table->horizontalHeader()->setStretchLastSection(false);counts_[table]=std::make_shared<CounterMotion>(table->viewport());for(int column=0;column<2;++column)table->setItemDelegateForColumn(column,new StatisticBarDelegate(table,counts_[table].get()));table->horizontalHeader()->setSectionResizeMode(QHeaderView::Fixed);}
         for(auto* table:{best_,recent_}){opening_[table]=new RowsOpen(table);table->setItemDelegateForColumn(0,new GapRosetteDelegate(table));table->viewport()->installEventFilter(this);table->verticalHeader()->setMinimumSectionSize(1);table->horizontalHeader()->setMinimumSectionSize(24);table->horizontalHeader()->setStretchLastSection(false);table->horizontalHeader()->setSectionResizeMode(QHeaderView::Fixed);}
         for(auto* table:{best_,recent_,gapStatistics_,meritStatistics_}){table->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);table->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);}
         for(auto* table:{gapStatistics_,meritStatistics_})table->verticalScrollBar()->setStyleSheet(
