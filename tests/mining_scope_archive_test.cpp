@@ -97,5 +97,39 @@ int main(int argc,char** argv){QCoreApplication app(argc,argv);QTemporaryDir dir
   require(seen.contains("distinct_gold_discoveries")==(kind==2));
   if(kind==2)require(seen.value("distinct_gold_discoveries")=="40");
  }
+ // Two cards mine at once (26 Dec 2026): each goes on where it was when it is looked at again, and all time counts both.
+ {
+  QTemporaryDir folder;const auto file=folder.filePath("two-cards.json");
+  const auto of=[](const char* card,const char* stream,int ticket,int sequence,int positions,int count){
+   auto f=frame(ticket,positions,count);f.insert("source_device",card);f.insert("stream_id",stream);f.insert("local_sequence",sequence);return f;};
+  const auto total=[](const MiningScopeArchive& a){return a.scope().value("statistics").toObject().value("count_total").toVariant().toInt();};
+  {
+   MiningScopeArchive a(file);
+   require(a.observe(of("GPU-a","a1",1,1,10,3)));require(a.observe(of("GPU-b","b1",2,1,20,5)));require(total(a)==8);
+   require(!a.retiredSource("a1")&&a.observe(of("GPU-a","a1",1,2,30,4)));require(total(a)==9);
+   require(a.currentSource(of("GPU-a","a1",1,2,30,4))&&!a.currentSource(of("GPU-b","b1",2,1,20,5)));
+   require(a.observe(of("GPU-b","b1",2,2,40,6)));require(total(a)==10);
+   require(a.currentScope().value("observed_positions")=="20");
+  }
+  {  // Horizon opened again: the same tickets go on, nothing counts twice.
+   MiningScopeArchive a(file);require(total(a)==10);
+   require(a.observe(of("GPU-a","a2",1,1,50,7)));require(total(a)==13&&a.retiredSource("a1")&&!a.retiredSource("b1"));
+   require(!a.observe(of("GPU-a","a1",1,3,60,8)));require(total(a)==13);
+   require(a.observe(of("GPU-b","b2",3,1,1,1)));require(total(a)==14);
+  }
+  // More cards than places: the oldest enters all time, none is lost.
+  MiningScopeArchive many;for(int i=1;i<=20;++i){
+   auto f=of(qPrintable(QString("GPU-%1").arg(i)),qPrintable(QString("s%1").arg(i)),1,1,10,2);f.insert("ticket_id",QString::number(i).rightJustified(64,'0'));require(many.observe(f));
+  }
+  require(total(many)==40);
+ }
+ {  // A file of the versions before: its ticket goes on with its card, whichever card speaks first.
+  QTemporaryDir folder;const auto file=folder.filePath("before.json");
+  const auto total=[](const MiningScopeArchive& a){return a.scope().value("statistics").toObject().value("count_total").toVariant().toInt();};
+  {MiningScopeArchive a(file);require(a.observe(frame(1,10,3)));}
+  MiningScopeArchive a(file);auto other=frame(2,10,5),same=frame(1,20,4);
+  other.insert("source_device","GPU-b");other.insert("stream_id","b");same.insert("source_device","GPU-a");same.insert("stream_id","a");
+  require(a.observe(other));require(total(a)==8);require(a.observe(same));require(total(a)==9&&a.retiredSource("source"));
+ }
  std::cout<<"PASS "<<checks<<" compact archive checks\n";
 }

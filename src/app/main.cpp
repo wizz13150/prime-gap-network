@@ -1706,7 +1706,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   socialServices.linkPreviewStop=[linkFetcher]{if(linkFetcher)linkFetcher->stop();};}
  auto* social=new pgn::ui::SocialView(socialRoot+"/drafts.json",std::move(socialServices));
  if(useLocalCore&&goldOnlyTestnet&&!updateHealthcheck)
-  *computers=new pgn::app::HorizonDevices(&window,pgn::ui::walletNetworkRuntime(inspectWallet),canvas,social,root,installedGenesis);
+  *computers=new pgn::app::HorizonDevices(&window,pgn::ui::walletNetworkRuntime(inspectWallet),canvas,ticketProgressRail,social,root,installedGenesis);
  // The profile picture of the chat, chosen from the profile window (Alex, 23 Dec 2026): shown in this corner, in the
  // conversation and in the members column, on every computer that shares this chat identity.
  pgn::ui::addProfilePictureTool(toolsButton,[weak=QPointer<pgn::ui::SocialView>(social)](QByteArray jpeg,bool remove,auto done){
@@ -2635,8 +2635,10 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  if(testnetMode){
   ticketProgressRail->onWorkSelected=[canvas,miningResults,records](const QJsonObject& frame){
    canvas->setProperty("pgn_presented_work_frame",frame);
-   pgn::ui::presentMiningTicketData(miningResults,frame);pgn::ui::presentRecordTicketData(records,frame);
+   pgn::ui::presentMiningTicketData(miningResults,frame);
+   if(!frame.value("pgn_remote_card").toBool())pgn::ui::presentRecordTicketData(records,frame);
   };
+  ticketProgressRail->onWorkBeside=[miningResults](const QJsonObject& frame){pgn::ui::observeMiningTicketData(miningResults,frame);};
  }
  if(goldOnlyTestnet){
   const auto& state=lightState;
@@ -2799,6 +2801,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
      }
      auto packet=miningViewPacket(observed,report,*created,*worker,id,cardWorkers->summary(id),streamId,sequence+1);
      packet.insert("pgn_card_worker",true);
+     packet.insert("pgn_card_name",canvas->property("pgn_card_names").toJsonObject().value(id.toLower()).toString().remove("NVIDIA ").remove("GeForce "));
      ticketProgressRail->present(packet);
      const auto phase=observed.value("phase").toString();
      const bool audit=observed.value("work_role")=="audit";
@@ -2846,14 +2849,19 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    };
    // Tab 01 with several cards (Alex, 19 Dec 2026): one card is selected, the cloud's output and the tables are
    // its own; a click on another card's body selects it. With one card mining, nothing is selected (as before).
-   const auto refreshCardSelection=[cardWorkers,canvas,ticketProgressRail,device]{
-    auto chosen=ticketProgressRail->property("pgn_selected_work_source").toString();
-    if(!cardWorkers->anyRunning()||(pgn::app::HorizonCardWorkers::gpuId(chosen)&&!cardWorkers->running(chosen))){
-     if(!chosen.isEmpty()&&chosen!="GPU")ticketProgressRail->selectWorkSource("GPU");
-     chosen="GPU";
-    }
-    pgn::ui::selectMiningCard(canvas,!cardWorkers->anyRunning()?QString{}:chosen=="GPU"||chosen.isEmpty()?device->deviceId:chosen);
+   // The cards of his other computers are chosen the same way (26 Dec 2026); a computer without a card of its own shows
+   // the first of them.
+   const auto refreshCardSelection=[cardWorkers,canvas,ticketProgressRail,device,computers]{
+    const auto elsewhere=*computers?(*computers)->workingCards():QStringList{};
+    const bool own=!device->deviceId.isEmpty();
+    ticketProgressRail->setOwnCard(own||elsewhere.isEmpty());
+    auto chosen=ticketProgressRail->workSource();
+    if(chosen!="GPU"&&!cardWorkers->running(chosen)&&!elsewhere.contains(chosen,Qt::CaseInsensitive))chosen="GPU";
+    if(chosen=="GPU"&&!own&&!elsewhere.isEmpty())chosen=*std::min_element(elsewhere.cbegin(),elsewhere.cend());
+    if(chosen!=ticketProgressRail->workSource())ticketProgressRail->selectWorkSource(chosen);
+    pgn::ui::selectMiningCard(canvas,!cardWorkers->anyRunning()&&elsewhere.isEmpty()?QString{}:chosen=="GPU"?device->deviceId:chosen);
    };
+   if(*computers)(*computers)->onWork=refreshCardSelection;
    pgn::ui::bindMiningCardSelection(canvas,[canvas,ticketProgressRail,device](const QString& id){
     const auto source=id.compare(device->deviceId,Qt::CaseInsensitive)==0?QString("GPU"):id;
     if(ticketProgressRail->selectWorkSource(source))pgn::ui::selectMiningCard(canvas,id);

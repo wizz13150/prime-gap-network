@@ -22,7 +22,12 @@ public:
  void present(const QJsonObject&);
  QString workSource()const{return workSource_;}
  bool selectWorkSource(const QString&);
+ QJsonObject workFrame(const QString& source)const{return workViews_.value(source).frame;}
+ QStringList workSources()const{return workViews_.keys();}
+ void setOwnCard(bool);  // a computer without a card of its own keeps no line for it beside those of the other computers
+ void forgetWorkSource(const QString&);  // a card that is not here any more
  std::function<void(const QJsonObject&)> onWorkSelected;
+ std::function<void(const QJsonObject&)> onWorkBeside;  // a card at work that is not the selected one
  void presentResourceActivity(const QString&,const QJsonObject&,bool connected);
  void bindSourceCanvas(QWidget*);
  void bindResultsView(QWidget*);
@@ -46,6 +51,8 @@ private:
  QMap<QString,WorkView> workViews_;QString workSource_{"GPU"};
  void applyFrame(const QJsonObject&);
  void updateWorkHeight();
+ QStringList worksBeside()const;
+ bool ownCard_{true};
  void paintConcurrentWork(QPainter&);
  ResourceFlowActivity resourceActivity_;
  MiningCycleHistory cycleHistory_;

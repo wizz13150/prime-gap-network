@@ -8,7 +8,10 @@
 #include "ui/computers_dialog.h"
 #include "ui/date_text.h"
 #include "ui/mining_canvas.h"
+#include "ui/mining_ticket_progress.h"
 #include "ui/public_profile_button.h"
+#include "ui/render/remote_card.h"
+#include "ui/render/remote_work.h"
 #include "ui/social_view.h"
 #include "wallet/core_runtime.h"
 
@@ -28,8 +31,8 @@ namespace pgn::app {
 
 class HorizonDevices final : public QObject {
 public:
-    HorizonDevices(QWidget* window, wallet::CoreRuntime* core, QWidget* canvas, ui::SocialView* social, const QString& installation, QString genesis)
-        : QObject(window), window_(window), core_(core), canvas_(canvas), social_(social), genesis_(std::move(genesis)),
+    HorizonDevices(QWidget* window, wallet::CoreRuntime* core, QWidget* canvas, ui::MiningTicketProgress* rail, ui::SocialView* social, const QString& installation, QString genesis)
+        : QObject(window), window_(window), core_(core), canvas_(canvas), rail_(rail), social_(social), genesis_(std::move(genesis)),
           directory_(QDir(horizonStateRoot()).filePath("computers/" + genesis_.toLower())), worker_(this), clock_(this)
     {
         worker_.setObjectName("pgn-devices-worker");
@@ -51,6 +54,15 @@ public:
         if (worker_.state() == QProcess::NotRunning) return;
         worker_.closeWriteChannel();  // the service ends with this pipe
         if (!worker_.waitForFinished(700)) worker_.kill();
+    }
+
+    // The card tab 01 shows changes with what the other computers show here: said after each change.
+    std::function<void()> onWork;
+    QStringList workingCards() const
+    {
+        QStringList out;
+        for (const auto& work : works_) out << work.card;
+        return out;
     }
 
     void open()
@@ -79,6 +91,7 @@ public:
     }
 
 private:
+    struct Work { QString computer, card, name; QJsonObject frame; qint64 ageMs{}; QElapsedTimer received; bool old{}; };
     static QString cardToken(QString uuid) { return uuid.remove("GPU-", Qt::CaseInsensitive).remove('-').toLower(); }
     static QString cardUuid(QString token)
     {
@@ -146,11 +159,19 @@ private:
         QJsonArray cards;
         for (const auto& value : ui::miningCardsOfThisComputer(canvas_)) {
             auto card = value.toObject();
-            card.insert("id", cardToken(card.value("id").toString()));
+            const auto id = card.value("id").toString();
+            if (rail_) {
+                const bool attached = id.compare(canvas_->property("pgn_managed_source_device").toString(), Qt::CaseInsensitive) == 0;
+                auto view = card.value("view").toObject();
+                if (const auto work = ui::remoteWork(rail_->workFrame(attached ? "GPU" : id)); !work.isEmpty()) view.insert("work", work);
+                card.insert("view", view);
+            }
+            card.insert("id", cardToken(id));
             card.insert("name", shortName(card.value("name").toString()));
             cards.append(card);
         }
         say({{"op", "cards"}, {"cards", cards}});
+        age();
         const bool watching = canvas_ && canvas_->isVisible() && !window_->isMinimized();
         if (watching != watching_ && say({{"op", "watch"}, {"on", watching}})) watching_ = watching;
     }
@@ -177,6 +198,7 @@ private:
                 if (event == "unlinked") {
                     shown_.remove(device);
                     ui::presentRemoteCards(canvas_, device, {}, 0, {});
+                    follow(device, {}, {}, 0);
                     leave(subject);
                 }
             } else if (event == "problem") {
@@ -203,6 +225,42 @@ private:
         if (!measured && ids == shown_.value(device)) return;
         shown_.insert(device, ids);
         ui::presentRemoteCards(canvas_, device, line.value("name").toString(), line.value("age_ms").toInteger(), cards);
+        follow(device, line.value("name").toString(), cards, line.value("age_ms").toInteger());
+    }
+
+    // The ticket of each card of another computer, in the rail and the tables of tab 01 like those of this computer.
+    void follow(const QString& computer, const QString& name, const QJsonArray& cards, qint64 ageMs)
+    {
+        if (!rail_) return;
+        QSet<QString> here;
+        for (const auto& value : cards) {
+            const auto card = value.toObject();
+            const auto id = card.value("id").toString();
+            if (!ui::remoteMiningCard(canvas_, id)) continue;  // a card of this computer, or one another computer shows
+            here.insert(id.toLower());
+            Work work{computer, id, name.toUpper() + QString::fromUtf8(" · ") + shortName(card.value("name").toString()), card.value("view").toObject().value("work").toObject(), ageMs, {}, false};
+            if (work.frame.isEmpty()) continue;
+            work.received.start();
+            works_.insert(id.toLower(), work);
+        }
+        for (auto each = works_.begin(); each != works_.end();) {
+            if (each->computer != computer || here.contains(each.key())) { ++each; continue; }
+            const auto card = each->card;
+            each = works_.erase(each);
+            rail_->forgetWorkSource(card);
+        }
+        for (auto& work : works_) if (work.computer == computer) show(work);
+        if (onWork) onWork();
+    }
+    void show(Work& work)
+    {
+        work.old = work.ageMs + work.received.elapsed() > ui::RemoteCard::FreshMs;
+        if (const auto frame = ui::readRemoteWork(work.card, work.name, work.frame, !work.old); !frame.isEmpty()) rail_->present(frame);
+    }
+    void age()
+    {
+        for (auto& work : works_)
+            if (!work.old && work.ageMs + work.received.elapsed() > ui::RemoteCard::FreshMs) show(work);
     }
 
     void obey(const QJsonObject& line)
@@ -322,6 +380,8 @@ private:
     QWidget* window_;
     QPointer<wallet::CoreRuntime> core_;
     QPointer<QWidget> canvas_;
+    QPointer<ui::MiningTicketProgress> rail_;
+    QHash<QString, Work> works_;          // card of another computer -> its ticket
     QPointer<ui::SocialView> social_;
     QString genesis_, directory_, problem_;
     QProcess worker_;

@@ -78,8 +78,9 @@ constexpr qint64 RosetteValidationMs = RosetteMorphMs + RosetteHoldMs + RosetteE
 // A report that is not yet audited is read again every second, within the
 // global budget of one Core query per second, so the scene follows the chain.
 constexpr qint64 LandingPollMs = 1000;
-QString resourceLabel(const QString& source){
+QString resourceLabel(const QString& source,const QJsonObject& frame){
  if(source=="GPU")return source;
+ if(source.startsWith("GPU-"))return frame.value("pgn_card_name").toString("GPU");
  return QString("CPU %1 #%2").arg(source.section('/',1,1),source.section('/',2,2));
 }
 QString ticketNumber(const QString& value){
@@ -540,12 +541,17 @@ void MiningTicketProgress::presentResourceActivity(const QString& device,const Q
  ensureOverlay();if(overlay_){overlay_->synchronize();if(changed||current.moving||previous.moving)overlay_->repaintSky();}
 }
 bool MiningTicketProgress::selectWorkSource(const QString& source){
- if(source!=workSource_&&!workViews_.contains(source))return false;
+ if(source!=workSource_&&source!="GPU"&&!workViews_.contains(source))return false;
  if(source!=workSource_){auto& old=workViews_[workSource_];old.flow=flow_;old.cycle=cycleHistory_;workSource_=source;++legacyAuditGeneration_;legacyAuditWatch_={};legacyAuditScope_={};legacyAuditSnapshot_={};auditVerdicts_={};steps_.forget();const auto view=workViews_.value(source);flow_=view.flow;cycleHistory_=view.cycle;frame_={};}
  auto value=workViews_.value(source).frame;
  if(value.isEmpty())value={{"schema","PGN_HORIZON_MINING_VIEW_V1"},{"phase","Waiting for a ticket"},{"source_device",source},{"source_stale",true},{"scopes",QJsonObject{}}};
  updateWorkHeight();applyFrame(value);if(onWorkSelected)onWorkSelected(value);
  setProperty("pgn_selected_work_source",source);return true;
+}
+void MiningTicketProgress::forgetWorkSource(const QString& source){
+ if(source=="GPU"||!workViews_.contains(source))return;
+ if(source==workSource_)selectWorkSource("GPU");
+ workViews_.remove(source);updateWorkHeight();update();
 }
 void MiningTicketProgress::present(const QJsonObject& frame){
  if(!coherentMiningCycleFrame(frame))return;
@@ -563,6 +569,7 @@ void MiningTicketProgress::present(const QJsonObject& frame){
   // what leaves the cloud and every table concern only the selected source.
   auto& view=workViews_[source];view.cycle.observe(frame);view.flow.observe(frame,device,clock_.elapsed());showGold(view.flow);
   update();ensureOverlay();if(overlay_){overlay_->synchronize();overlay_->update();}
+  if(onWorkBeside)onWorkBeside(frame);
   return;
  }
  applyFrame(frame);if(onWorkSelected)onWorkSelected(frame);
@@ -612,8 +619,15 @@ void MiningTicketProgress::applyFrame(const QJsonObject& frame){
  setProperty("pgn_ticket_flow_received",QVariant::fromValue(flow_.received()));setProperty("pgn_ticket_flow_coalesced",QVariant::fromValue(flow_.coalesced()));
  ensureOverlay();update();if(overlay_){overlay_->synchronize();overlay_->update();}
 }
+void MiningTicketProgress::setOwnCard(bool own){
+ if(own==ownCard_)return;
+ ownCard_=own;updateWorkHeight();update();
+}
+QStringList MiningTicketProgress::worksBeside()const{
+ auto out=workViews_.keys();out.removeOne(workSource_);if(!ownCard_)out.removeOne("GPU");return out;
+}
 void MiningTicketProgress::updateWorkHeight(){
- const auto rows=workViews_.size()-workViews_.contains(workSource_);
+ const auto rows=worksBeside().size();
  const int wanted=PrimaryWorkHeight+ConcurrentWorkRowHeight*rows;
  if(height()!=wanted)setFixedHeight(wanted);
 }
@@ -624,9 +638,10 @@ void MiningTicketProgress::paintConcurrentWork(QPainter& painter){
  QJsonArray rows;
  int top=PrimaryWorkHeight;
  const int available=std::max(1,width()-32);
+ const auto beside=worksBeside();
  for(auto it=workViews_.constBegin();it!=workViews_.constEnd();++it){
   const auto& source=it.key();
-  if(source==workSource_)continue;
+  if(!beside.contains(source))continue;
   const auto& frame=it->frame;
   const bool audit=frame.value("work_role")=="audit";
   const auto resource=resourceActivity_.rows().constFind(source);
@@ -655,7 +670,7 @@ void MiningTicketProgress::paintConcurrentWork(QPainter& painter){
   const int statusWidth=std::min(textWidth/2,metrics.horizontalAdvance(status)+2);
   const int labelWidth=std::max(1,textWidth-statusWidth-9);
   painter.setPen(QColor("#def2f3"));
-  painter.drawText(QRect(24,top,labelWidth,19),Qt::AlignVCenter,metrics.elidedText(resourceLabel(source)+" · "+title,Qt::ElideRight,labelWidth));
+  painter.drawText(QRect(24,top,labelWidth,19),Qt::AlignVCenter,metrics.elidedText(resourceLabel(source,frame)+" · "+title,Qt::ElideRight,labelWidth));
   painter.setPen(color);
   painter.drawText(QRect(24+textWidth-statusWidth,top,statusWidth,19),Qt::AlignRight|Qt::AlignVCenter,metrics.elidedText(status,Qt::ElideRight,statusWidth));
   if(measured){
@@ -853,7 +868,7 @@ void MiningTicketProgress::paintEvent(QPaintEvent*){
  setProperty("pgn_ticket_track",QJsonObject{{"y",trackY},{"height",trackHeight},{"slices",trackSlices},{"cursor_x",cursorX}});
  QFont titleFont("Segoe UI");titleFont.setPixelSize(13);titleFont.setWeight(QFont::DemiBold);painter.setFont(titleFont);
  QString title=frame_.contains("bits")?(cycle.known?cycle.title:frame_.value("title").toString(audit?"Network audit":"Network ticket"))+QString(" · %1 bits").arg(frame_.value("bits").toInt()):audit?QString("Network audit"):QString("Network work · awaiting assignment");
- if(height()>PrimaryWorkHeight)title=resourceLabel(workSource_)+" · "+title;
+ if(height()>PrimaryWorkHeight)title=resourceLabel(workSource_,frame_)+" · "+title;
  const double rate=frame_.value("eta_rate").toDouble();const auto eta=active&&rate>0&&std::isfinite(rate)&&total>0?std::optional<double>(std::max(0.,total-done)/rate):std::nullopt;
  const auto line=miningStatusLine(frame_,canvas_?canvas_->property("pgn_local_runtime_stage").toString():QString{},
                                   canvas_?canvas_->property("pgn_local_runtime_status").toString():QString{});

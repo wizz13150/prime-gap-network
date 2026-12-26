@@ -6,6 +6,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLockFile>
+#include <QMap>
 #include <QSaveFile>
 #include <QElapsedTimer>
 #include <QSet>
@@ -16,12 +17,27 @@
 #include <stdexcept>
 
 namespace pgn::science {
-// One ordered source stream: replacement snapshots never add the same prefix
-// twice. Only aggregates and 100 Best/Recent pairs survive a ticket transition.
+// One ordered stream for each card: replacement snapshots never add the same prefix twice, and a card that is looked at
+// again goes on where it was. Only aggregates and 100 Best/Recent pairs survive a ticket transition.
 class MiningScopeArchive {
     static constexpr qint64 maximumBytes=2*1024*1024;
-    QString file_,error_,stream_,ticket_;qint64 sequence_{};QString prefix_;quint64 activeNs_{},clockNs_{};QString clockEpoch_;qint64 observedGolds_{},previousGolds_{};bool goldBaseline_{};
-    QJsonObject base_,current_;std::unique_ptr<QLockFile> lock_;QElapsedTimer saved_;
+    static constexpr int maximumSources=16;
+    struct Source {
+        QString stream,ticket,prefix,clockEpoch;qint64 sequence{},observedGolds{},previousGolds{};quint64 activeNs{},clockNs{};bool goldBaseline{};QJsonObject current;
+        static Source read(const QJsonObject& data){
+            Source out;out.stream=data.value("stream_id").toString();out.ticket=data.value("ticket_id").toString();out.prefix=data.value("prefix").toString();out.sequence=data.value("sequence").toInteger();
+            out.current=data.value("current").toObject();out.activeNs=out.current.value("active_time_ns").toString().toULongLong();
+            out.clockNs=data.value("clock_ns").toString().toULongLong();out.clockEpoch=data.value("clock_epoch").toString();
+            out.observedGolds=out.current.value("observed_golds").toVariant().toLongLong();out.previousGolds=out.current.value("statistics").toObject().value("at_or_above_target").toVariant().toLongLong();
+            out.goldBaseline=!out.current.isEmpty();return out;
+        }
+        QJsonObject written(const QString& device)const{
+            return {{"source_device",device},{"stream_id",stream},{"ticket_id",ticket},{"prefix",prefix},{"sequence",sequence},
+                {"clock_ns",QString::number(clockNs)},{"clock_epoch",clockEpoch},{"current",current}};
+        }
+    };
+    QString file_,error_,last_;QMap<QString,Source> sources_;  // by card; last_ is the one that spoke last
+    QJsonObject base_;std::unique_ptr<QLockFile> lock_;QElapsedTimer saved_;
     QJsonObject retiredCompletionTiming_;
     bool ticketScopedTiming_{};
     bool dirty_{},blocked_{},includeAudits_{};QSet<QString> retiredStreams_;
@@ -74,7 +90,11 @@ public:
         if(!f.open(QIODevice::ReadOnly)||f.size()>maximumBytes){blocked_=true;error_="Local archive cannot be read within its storage budget";return;}
         QJsonParseError e;const auto data=QJsonDocument::fromJson(f.readAll(),&e).object();
         if(e.error!=QJsonParseError::NoError||data.value("schema")!="PGN_MINING_SCOPE_ARCHIVE_V1"){blocked_=true;error_="Local archive format is invalid; file retained";return;}
-        for(const auto& value:data.value("retired_streams").toArray())retiredStreams_.insert(value.toString());stream_=data.value("stream_id").toString();ticket_=data.value("ticket_id").toString();prefix_=data.value("prefix").toString();sequence_=data.value("sequence").toInteger();base_=data.value("base").toObject();current_=data.value("current").toObject();activeNs_=current_.value("active_time_ns").toString().toULongLong();clockNs_=data.value("clock_ns").toString().toULongLong();clockEpoch_=data.value("clock_epoch").toString();observedGolds_=current_.value("observed_golds").toVariant().toLongLong();previousGolds_=current_.value("statistics").toObject().value("at_or_above_target").toVariant().toLongLong();goldBaseline_=!current_.isEmpty();
+        for(const auto& value:data.value("retired_streams").toArray())retiredStreams_.insert(value.toString());
+        base_=data.value("base").toObject();
+        for(const auto& value:data.value("other_sources").toArray())if(sources_.size()<maximumSources-1)sources_.insert(value.toObject().value("source_device").toString(),Source::read(value.toObject()));
+        last_=data.value("source_device").toString();
+        if(auto source=Source::read(data);!source.stream.isEmpty()||!source.current.isEmpty())sources_.insert(last_,source);
         retiredCompletionTiming_=data.value("retired_completion_timing").toObject();
         if(ticketScopedTiming_&&data.value("completion_timing_source")!="durable_ticket"){
             // Earlier Gold sessions could carry a resident GPU clock spanning
@@ -87,7 +107,7 @@ public:
                 scope.insert("completed_timed_tickets","0");
                 scope.insert("completed_compute_time_ns","0");
             };
-            retire(base_,"base");retire(current_,"current");dirty_=true;
+            retire(base_,"base");for(auto& source:sources_)retire(source.current,"current");dirty_=true;
         }
     }
     ~MiningScopeArchive(){flush();}
@@ -108,11 +128,16 @@ public:
             const auto stream=frame.value("stream_id").toString(),ticket=frame.value("ticket_id").toString(),prefix=frame.value("positions").toString();
             const auto sequence=frame.value("local_sequence").toInteger();
             if(stream.isEmpty()||ticket.size()!=64||sequence<1||prefix.isEmpty())throw std::runtime_error("Source archive identity is unavailable");
-            const bool rollover=!stream_.isEmpty()&&stream_!=stream;
+            const auto device=frame.value("source_device").toString();
+            // A file written before the cards had their own streams names none: its ticket goes to the card that goes on with it.
+            const auto unnamed=sources_.constFind(QString{});
+            const bool adopts=!device.isEmpty()&&!sources_.contains(device)&&unnamed!=sources_.constEnd()&&(unnamed->ticket==ticket||unnamed->stream==stream);
+            auto source=sources_.value(adopts?QString{}:device);
+            const bool rollover=!source.stream.isEmpty()&&source.stream!=stream;
             if(rollover&&retiredStreams_.contains(stream))throw std::runtime_error("Retired source snapshot ignored; archive retained");
-            if(!rollover&&(sequence<sequence_||(sequence==sequence_&&!ticket_.isEmpty()&&ticket_!=ticket)))throw std::runtime_error("Out-of-order source snapshot; archive retained");
-            const bool sameTicket=!current_.isEmpty()&&ticket==ticket_;
-            if(sameTicket&&!prefix_.isEmpty()&&lessUnsigned(prefix,prefix_))throw std::runtime_error("Source prefix moved backwards; archive retained");
+            if(!rollover&&(sequence<source.sequence||(sequence==source.sequence&&!source.ticket.isEmpty()&&source.ticket!=ticket)))throw std::runtime_error("Out-of-order source snapshot; archive retained");
+            const bool sameTicket=!source.current.isEmpty()&&ticket==source.ticket;
+            if(sameTicket&&!source.prefix.isEmpty()&&lessUnsigned(prefix,source.prefix))throw std::runtime_error("Source prefix moved backwards; archive retained");
             auto current=frame.value("scopes").toObject().value("ticket").toObject();if(current.isEmpty())return false;
             const auto stats=current.value("statistics").toObject();const auto total=count(stats.value("count_total")),above=count(stats.value("at_or_above_target"));qint64 bands=above;
             const auto bins=stats.value("merit_band_counts").toObject(),thresholds=stats.value("threshold_counts").toObject();
@@ -141,17 +166,17 @@ public:
                 current.insert(key,rows);
             }
             const auto tests=frame.value("tests").toString("0");
-            current.insert("observed_positions",sameTicket?addDecimal(current_.value("observed_positions").toString(),subtractDecimal(prefix,prefix_)):QString("0"));
-            current.insert("observed_tests",sameTicket?addDecimal(current_.value("observed_tests").toString(),subtractDecimal(tests,current_.value("tests").toString("0"))):QString("0"));
-            auto nextBase=base_;if(!sameTicket&&!current_.isEmpty())nextBase=merge(base_,current_);
-            quint64 nextActive=sameTicket?activeNs_:0;const auto oldClock=sameTicket?clockNs_:0;const auto oldEpoch=sameTicket?clockEpoch_:QString{};
+            current.insert("observed_positions",sameTicket?addDecimal(source.current.value("observed_positions").toString(),subtractDecimal(prefix,source.prefix)):QString("0"));
+            current.insert("observed_tests",sameTicket?addDecimal(source.current.value("observed_tests").toString(),subtractDecimal(tests,source.current.value("tests").toString("0"))):QString("0"));
+            auto nextBase=base_;if(!sameTicket&&!source.current.isEmpty())nextBase=merge(base_,source.current);
+            quint64 nextActive=sameTicket?source.activeNs:0;const auto oldClock=sameTicket?source.clockNs:0;const auto oldEpoch=sameTicket?source.clockEpoch:QString{};
             bool clockOk=false;const auto clock=frame.value("compute_time_ns").toString().toULongLong(&clockOk);const auto epoch=frame.value("compute_epoch").toString();
             if(clockOk&&!oldEpoch.isEmpty()&&epoch==oldEpoch&&clock>=oldClock){const auto delta=clock-oldClock;if(delta>std::numeric_limits<quint64>::max()-nextActive)throw std::runtime_error("Invalid active time");nextActive+=delta;}
-            qint64 nextGolds=sameTicket?observedGolds_:0;
-            if(sameTicket&&goldBaseline_){if(above<previousGolds_)throw std::runtime_error("Source Gold counter moved backwards");nextGolds=sum(nextGolds,above-previousGolds_);}
+            qint64 nextGolds=sameTicket?source.observedGolds:0;
+            if(sameTicket&&source.goldBaseline){if(above<source.previousGolds)throw std::runtime_error("Source Gold counter moved backwards");nextGolds=sum(nextGolds,above-source.previousGolds);}
             current.insert("observed_golds",QString::number(nextGolds));current.insert("positions",prefix);current.insert("tests",tests);current.insert("active_time_ns",QString::number(nextActive));
             const bool fullPrefix=prefix!="0"&&frame.value("positions_total").isString()&&prefix==frame.value("positions_total").toString();
-            const bool completed=(sameTicket&&current_.value("completed_tickets")=="1")||frame.value("phase")=="Report ready"||fullPrefix;
+            const bool completed=(sameTicket&&source.current.value("completed_tickets")=="1")||frame.value("phase")=="Report ready"||fullPrefix;
             current.insert("completed_tickets",completed?QString("1"):QString("0"));
             // A complete search duration is supplied by the durable source,
             // not inferred from whether the UI happened to observe prefix0.
@@ -160,31 +185,36 @@ public:
             const auto durationNs=duration.toULongLong(&durationOk);
             const bool sourceMeasured=completed&&timing.value("schema")=="PGN_COMPLETE_SEARCH_TIMING_V1"&&
                 timing.value("ticket_id")==ticket&&durationOk&&durationNs>0&&QString::number(durationNs)==duration;
-            const bool measuredBefore=sameTicket&&current_.value("completed_timed_tickets")=="1";
+            const bool measuredBefore=sameTicket&&source.current.value("completed_timed_tickets")=="1";
             const bool measured=measuredBefore||sourceMeasured;
             current.insert("completed_timed_tickets",measured?QString("1"):QString("0"));
-            current.insert("completed_compute_time_ns",measuredBefore?current_.value("completed_compute_time_ns"):QJsonValue(sourceMeasured?duration:QString("0")));
+            current.insert("completed_compute_time_ns",measuredBefore?source.current.value("completed_compute_time_ns"):QJsonValue(sourceMeasured?duration:QString("0")));
             // Commit only after every counter and histogram has validated.
             // A source-root change is a new producer generation, not a new
             // lifetime history. Retired generations cannot be counted twice.
-            const bool changed=current!=current_||ticket!=ticket_||rollover;
-            if(rollover)retiredStreams_.insert(stream_);
-            base_=nextBase;activeNs_=nextActive;clockNs_=clockOk?clock:oldClock;clockEpoch_=clockOk?epoch:oldEpoch;observedGolds_=nextGolds;previousGolds_=above;goldBaseline_=true;
-            stream_=stream;ticket_=ticket;sequence_=sequence;prefix_=prefix;current_=current;dirty_|=changed;error_.clear();
+            const bool changed=current!=source.current||ticket!=source.ticket||rollover;
+            if(rollover)retiredStreams_.insert(source.stream);
+            if(adopts)sources_.remove({});
+            if(!adopts&&!sources_.contains(device)&&sources_.size()>=maximumSources){const auto oldest=std::find_if(sources_.begin(),sources_.end(),[&](const auto& each){return &each!=&sources_[last_];});nextBase=merge(nextBase,oldest->current);sources_.erase(oldest);}
+            base_=nextBase;source.activeNs=nextActive;source.clockNs=clockOk?clock:oldClock;source.clockEpoch=clockOk?epoch:oldEpoch;source.observedGolds=nextGolds;source.previousGolds=above;source.goldBaseline=true;
+            source.stream=stream;source.ticket=ticket;source.sequence=sequence;source.prefix=prefix;source.current=current;sources_.insert(device,source);last_=device;dirty_|=changed;error_.clear();
             if(dirty_&&(!saved_.isValid()||saved_.elapsed()>=5000))flush();return true;
         }catch(const std::exception& e){error_=QString::fromUtf8(e.what());return false;}
     }
-    QJsonObject currentScope()const{return current_;}
-    bool retiredSource(const QString& source)const{return source!=stream_&&retiredStreams_.contains(source);}
-    bool currentSource(const QJsonObject& frame)const{return !current_.isEmpty()&&ticket_==frame.value("ticket_id").toString()&&stream_==frame.value("stream_id").toString();}
+    QJsonObject currentScope()const{return sources_.value(last_).current;}
+    bool retiredSource(const QString& source)const{return retiredStreams_.contains(source)&&std::none_of(sources_.cbegin(),sources_.cend(),[&](const auto& each){return each.stream==source;});}
+    bool currentSource(const QJsonObject& frame)const{const auto source=sources_.value(last_);return !source.current.isEmpty()&&source.ticket==frame.value("ticket_id").toString()&&source.stream==frame.value("stream_id").toString();}
     QJsonObject scope()const{
         try{
-            auto history=merge(base_,current_);
+            QVector<QJsonObject> parts{base_};
+            for(auto each=sources_.cbegin();each!=sources_.cend();++each)if(each.key()!=last_)parts.append(each->current);
+            parts.append(sources_.value(last_).current);
+            QJsonObject history;for(const auto& part:parts)history=merge(history,part);
             if(!ticketScopedTiming_||history.isEmpty())return history;
             const auto stats=history.value("statistics").toObject();
             const auto observed=count(stats.value("at_or_above_target"));
             QSet<QString> gold;
-            for(const auto& part:{base_,current_}){
+            for(const auto& part:parts){
                 for(const auto* table:{"best","recent"})for(const auto& entry:part.value(table).toArray()){
                     const auto row=entry.toObject();
                     bool ok=false;
@@ -223,7 +253,10 @@ public:
     void flush(){
         if(file_.isEmpty()||!dirty_||!error_.isEmpty())return;
         QJsonArray retired;auto generations=retiredStreams_.values();std::sort(generations.begin(),generations.end());for(const auto& value:generations)retired.append(value);
-        QJsonObject state{{"retired_streams",retired},{"schema","PGN_MINING_SCOPE_ARCHIVE_V1"},{"stream_id",stream_},{"ticket_id",ticket_},{"prefix",prefix_},{"sequence",sequence_},{"clock_ns",QString::number(clockNs_)},{"clock_epoch",clockEpoch_},{"base",base_},{"current",current_}};
+        auto state=sources_.value(last_).written(last_);
+        state.insert("schema","PGN_MINING_SCOPE_ARCHIVE_V1");state.insert("retired_streams",retired);state.insert("base",base_);
+        QJsonArray others;for(auto each=sources_.cbegin();each!=sources_.cend();++each)if(each.key()!=last_)others.append(each->written(each.key()));
+        if(!others.isEmpty())state.insert("other_sources",others);
         if(ticketScopedTiming_)state.insert("completion_timing_source","durable_ticket");
         if(!retiredCompletionTiming_.isEmpty())state.insert("retired_completion_timing",retiredCompletionTiming_);
         const auto bytes=QJsonDocument(state).toJson(QJsonDocument::Compact);
