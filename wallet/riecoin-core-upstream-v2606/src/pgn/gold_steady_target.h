@@ -27,9 +27,10 @@ inline constexpr int64_t Window{3600}, Spacing{600}; // The last hour; one Gold 
 inline constexpr int64_t AuditTime{180}, SettledWindow{7200};
 // The dates of blocks are those their miners write. A block dated long before it was found, then an honest one: the time
 // they skipped stays in the window and the tickets that fill it fall out of it. What lies just before such a window went
-// far faster than the window itself: it is then read as well, up to four hours. (Simulated, half of the network dating its
-// blocks as early as it can: +87 % for it without this, +18 % with it, +161 % under the count of one hour.)
-inline constexpr int64_t WidestWindow{2 * SettledWindow}, FarFaster{2};
+// three times faster than the window itself, or more: it is then read as well, up to four hours. (Simulated, half of the
+// network dating its blocks as early as it can: +90 % for it without this, +22 % with it, +161 % under the count of one
+// hour. At twice, two thirds of the network leaving would read the same way and keep the target high for two hours more.)
+inline constexpr int64_t WidestWindow{2 * SettledWindow}, FarFaster{3};
 inline constexpr unsigned ObservedGaps{15400}, ObservedTickets{2557};
 inline constexpr unsigned Reference{2500};   // Merit 25, in hundredths.
 inline constexpr unsigned P{120};

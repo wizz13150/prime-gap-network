@@ -93,7 +93,8 @@ int main()
     Need(Branch{}.Add(200, 600, 6, 2812).Add(13, 600, 12, 2822).Merit(true), 2884, "settled, twice the power");
     Need(Branch{}.Add(200, 600, 6, 2812).Add(36, 600, 3000, 3377).Add(13, 600, 6, 3377).Merit(true), 3100, 3400, "settled, 500 times the network left two hours ago: read over four");
     Need(Branch{}.Add(200, 600, 6, 2812).Add(36, 600, 3000, 3377).Add(25, 600, 6, 3377).Merit(true), 2822, "settled, four hours ago");
-    Need(Branch{}.Add(200, 600, 11, 2866).Add(13, 600, 6, 2822).Merit(true), 2822, "settled, nearly half of the network left two hours ago");
+    Need(Branch{}.Add(200, 600, 12, 2884).Add(13, 600, 6, 2822).Merit(true), 2822, "settled, half of the network left two hours ago");
+    Need(Branch{}.Add(200, 600, 17, 2916).Add(13, 600, 6, 2822).Merit(true), 2822, "settled, nearly two thirds");
     // Six blocks dated as early as their miners could, then an honest one: an hour is skipped at the start of the window.
     Need(Branch{}.Add(200, 600, 6, 2812).Add(6, 1, 6, 2812).Add(1, 4194, 6, 2812).Add(7, 600, 6, 2812).Merit(true), 2822, 2835, "settled, an hour skipped by false dates");
     Need(Branch{}.Add(200, 600, 6, 2812).Add(3, -5, 0, 2812).Merit(true), 2822, "settled, dates that go back");
