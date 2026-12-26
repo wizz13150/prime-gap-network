@@ -87,8 +87,10 @@ int main(int argc, char** argv) {
         reply({height, row.value("hash").toString(), row.value("previous").toString(), row.value("coinbase").toString()}, {});
     };
 
-    // One person who mined two of the recorded blocks and every other range, on another computer.
-    sources.identity = [](std::function<void(QJsonObject)> consume) {
+    // One person who mined two of the recorded blocks and every other range, on another computer. The first reading comes
+    // back empty, as while the node starts: the next blocks read must ask again.
+    sources.identity = [known = std::make_shared<bool>(false)](std::function<void(QJsonObject)> consume) {
+        if (!std::exchange(*known, true)) return consume({});
         const QJsonObject best{{"gap", 1482}, {"merit", 31.9}, {"block", 31}};
         QJsonArray tickets;
         for (int number = 1; number < 100000; number += 2) tickets.append(number);

@@ -7,6 +7,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -231,6 +232,9 @@ class RemoteDevices(unittest.TestCase):
         self.assertEqual(alex.corpora[wizz], (new.peer_meta['epoch'], said))
         alex._message(('late', 1), old, dict(kind='corpus', corpus=dict(said, lists=3)), world.now)
         self.assertEqual(alex.corpora[wizz][1], said)
+        before = service.Exchange(new.opened - 5, wizz, False, tls=SimpleNamespace(version=2))  # the same, from Beta 150
+        alex._heard(before, dict(late), world.now)
+        self.assertEqual(alex.corpora[wizz], (new.peer_meta['epoch'], said))
         alex.corpora.pop(wizz)  # it came back in a version without an extra corpus
         alex._message(('late', 1), old, dict(kind='corpus', corpus=said), world.now)
         self.assertNotIn(wizz, alex.corpora)

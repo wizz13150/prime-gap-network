@@ -50,7 +50,7 @@ public:
     }
 
     // What this person has on the chain since its first block, whichever computer mined it: for the Number Lens.
-    // `blocks` are the heights of its Golds: a block publishes gaps of its miner only.
+    // `blocks` are the heights of its Golds, `tickets` the numbers of its ranges: a block publishes gaps of every miner.
     QJsonObject identity(const Ask& ask) const
     {
         const auto opened = open(ask.file);

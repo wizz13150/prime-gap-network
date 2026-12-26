@@ -858,10 +858,11 @@ class DeviceService:
             raise ValueError('Repeated device greeting')
         exchange.local |= value['local']
         # Opened again, perhaps in an older version or without an extra corpus: what it said before is over.
-        if exchange.tls.version < 3:
-            self.corpora.pop(exchange.device, None)
-        elif previous is None and not self._outrun(exchange) and self.corpora.get(exchange.device, (None,))[0] != value['epoch']:
-            self.corpora[exchange.device] = value['epoch'], None
+        if not self._outrun(exchange):
+            if exchange.tls.version < 3:
+                self.corpora.pop(exchange.device, None)
+            elif previous is None and self.corpora.get(exchange.device, (None,))[0] != value['epoch']:
+                self.corpora[exchange.device] = value['epoch'], None
         if any(device == self.me for device, _ in value['removed']):
             if exchange.granted is not None:
                 self._remove(exchange.device, self.wall(), spread=False)

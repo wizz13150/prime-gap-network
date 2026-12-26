@@ -120,11 +120,15 @@ protected:
             if (!owner) return;
             owner->identityRead_ = true;
             if (!reading.isEmpty()) {
-                owner->tickets_.emplace();
-                owner->golds_.clear();
-                for (const auto& number : reading.value("tickets").toArray()) owner->tickets_->insert(QString::number(number.toInteger()));
-                for (const auto& height : reading.value("blocks").toArray()) owner->golds_.insert(height.toInt());
+                QSet<QString> tickets;
+                QSet<int> golds;
+                for (const auto& number : reading.value("tickets").toArray()) tickets.insert(QString::number(number.toInteger()));
+                for (const auto& height : reading.value("blocks").toArray()) golds.insert(height.toInt());
+                if (owner->tickets_ != tickets || owner->golds_ != golds) ++owner->identityRevision_;
+                owner->tickets_ = std::move(tickets);
+                owner->golds_ = std::move(golds);
                 reading.insert("channel", "identity");
+                reading.insert("revision", owner->identityRevision_);
                 owner->present(reading);
             }
             owner->analyseMine();
@@ -503,7 +507,7 @@ protected:
                 present({{"channel", channel}, {"source", "mine"}, {"status", "unavailable"}, {"error", "This computer does not know your mining address yet."}});
             return;
         }
-        const auto key = QStringLiteral("%1|%2|%3").arg(shownGaps_.tip).arg(tickets_->size()).arg(golds_.size());
+        const auto key = shownGaps_.tip + QLatin1Char('|') + QString::number(identityRevision_);
         if (key == std::exchange(mineKey_, key)) {
             for (const auto& packet : minePackets_) present(packet);
             return;  // those still being computed arrive by themselves
@@ -721,6 +725,7 @@ protected:
                     owner->askAgain(owner->gapsAgain_, owner->gapsTimer_, &LensHost::readChainExtremes, 10000);
                     return;
                 }
+                owner->tellIdentity();  // whose the gaps of the new blocks are
                 owner->presentGaps(snapshot, [owner, snapshot] { if (owner) owner->analyseChain(snapshot); });
             });
     }
@@ -1247,6 +1252,7 @@ private:
     std::optional<QSet<QString>> tickets_;  // the ranges of this person on the chain, from every computer; unknown at first
     QSet<int> golds_;                       // and the blocks their Golds made
     bool identityRead_{};
+    int identityRevision_{};                // grows with each change of the two sets above
     QString mineKey_;                       // the block and the ranges the packets below were made for
     QList<QJsonObject> minePackets_;
     std::shared_ptr<science::PublishedGapIndex> gapIndex_;  // cached blocks: later reads start at the last one
