@@ -411,6 +411,7 @@ class RecoveryTests(unittest.TestCase):
         bench.now = 3.1
         service.transfer()
         for _ in range(100):
+            self.f.gpu()  # Horizon says again and again that the card is free
             service.advance()
             if service.phase == 'complete':
                 break
