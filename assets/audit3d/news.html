@@ -39,7 +39,7 @@ b,strong,h1,h2,h3{font-weight:600}small,.sm{font-size:13px;color:var(--dim)}
 .tool[aria-pressed=true]{color:#e8fffb;background:#124742;border-color:var(--mint);font-weight:600}
 .dot{width:7px;height:7px;border-radius:50%;background:var(--mint);display:inline-block;flex:none}
 .dot.off{background:#fc6678;box-shadow:0 0 0 2px #03151c,0 0 0 3px #8f4250}
-#frame{height:clamp(715px,calc(var(--vh)*100),1080px);min-width:760px;max-width:1540px;margin:auto;display:flex;flex-direction:column;background:#010b10}
+#frame{height:clamp(715px,calc(var(--vh)*100),1080px);min-width:760px;display:flex;flex-direction:column;background:#010b10}
 header,.foot{flex:none}
 .titlebar{height:34px;background:#01090e;padding:0 10px 0 6px;font-size:12px;gap:7px}
 .tools{display:flex;gap:6px;align-items:center;margin:auto}
@@ -260,7 +260,7 @@ tr.editing td:first-child,tr.confirming td:first-child{box-shadow:inset 3px 0 #f
 @media(max-height:574px),(max-width:990px){#frame{height:auto;min-height:calc(var(--vh)*100)}#history{min-height:280px}#list{max-height:480px}}
 @media(prefers-reduced-motion:reduce){*,*:after,*:before{animation:none!important;transition:none!important}}
 /* The bars of Horizon above and below this page take 171 px of the window, 156 px in a low one. */
-#frame{height:clamp(544px,100vh,909px)}
+#frame{height:max(544px,100vh)}
 /* Dialogs sit in the middle of the window of Horizon, not of this page. */
 #detail{bottom:97px}
 @media(max-height:706px){:root{--vh:calc((100vh + 156px)/100)}#frame{height:max(559px,100vh)}#detail{bottom:90px}}
