@@ -206,6 +206,17 @@ class RemoteDevices(unittest.TestCase):
         self.assertTrue(shown['online'])
         self.assertIsNone(shown['corpus'])
 
+    def test_a_late_greeting_of_the_old_run_takes_nothing_back(self):
+        world = self.world()
+        self.pair(world)
+        self.look(world)
+        alex, wizz = world.alex.service, world.wizz.service.me
+        old = next(each for each in alex.exchanges.values() if each.device == wizz and each.peer_meta)
+        said = dict(state='on', lists=1200, audited=1500)
+        alex.corpora[wizz] = 'f' * 16, said  # the new run has already greeted and spoken
+        alex._heard(old, dict(old.peer_meta, name='WIZZ 2'), world.now)
+        self.assertEqual(alex.corpora[wizz], ('f' * 16, said))
+
     def test_a_computer_still_in_beta_150_keeps_its_link_and_says_nothing_of_the_corpus(self):
         for behind in ('ALEX', 'WIZZ'):
             world = self.world()
