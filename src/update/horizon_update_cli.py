@@ -144,6 +144,8 @@ def run(request,*,repositories=REPOSITORIES,fetcher=None,lifecycle_factory=None,
     fields='schema action context cache'
     if action not in ('recover','rollback'):fields+=' selected'
     if action=='recover':fields+=' installation_store'
+    # Optional: the Horizon opened again after the cut, closed in order before anything is restored.
+    if action=='recover' and 'activation' in request:fields+=' activation'
     if action in ('prepare_install','install','rollback'):fields+=' base_cohort installation_store'
     if action=='retire_installations':fields+=' base_cohort'
     if action=='release_notes':fields+=' release_version release_sequence'
@@ -170,7 +172,7 @@ def run(request,*,repositories=REPOSITORIES,fetcher=None,lifecycle_factory=None,
         lifecycle=None
         def restore(previous,failed):
             nonlocal lifecycle
-            lifecycle=recovery_factory(store)
+            lifecycle=recovery_factory(store,**{key:request[key] for key in ('activation',) if key in request})
             return lifecycle(previous,failed)
         try:
             native=getattr(recovery_factory,'lifecycle_class',None)

@@ -1104,21 +1104,25 @@ class CohortStore:
             self._prune_retired(selected)
             return True
 
-    def _lifecycle_never_recorded(self,lifecycle_journal,transaction):
-        """True when the native lifecycle frame of this attempt was never written.
+    def _nothing_changed(self,lifecycle_journal,transaction):
+        """True when this attempt was cut before it changed any file.
 
-        The platform lifecycle records its frame before it stops anything.
-        A missing frame, or one left by an earlier installation, proves that
-        no process was stopped and no profile was changed.
+        The platform lifecycle records its frame before it stops anything. A
+        missing frame, or one left by an earlier installation, proves that the
+        running programs were never touched. The profiles are saved in the
+        frame before the first of them is written: up to 'drained', Horizon was
+        only asked to close, and the version opened since then is whole.
         """
         if lifecycle_journal is None:return False
         path=self.root/lifecycle_journal
-        if not path.exists():return True
-        frame=stage._json(stage._read_plain(path,stage.MAX_MANIFEST))
+        frame=stage._json(stage._read_plain(path,stage.MAX_MANIFEST)) if path.exists() else None
         # Two pre-upgrade records have no activation_id and keep the original
-        # comparison. Never ignore a matching frame after shutdown started.
-        return (frame.get('before')!=transaction['before'] or
-                frame.get('activation_id')!=transaction.get('activation_id'))
+        # comparison.
+        if (frame is None or frame.get('before')!=transaction['before'] or
+                frame.get('activation_id')!=transaction.get('activation_id')):
+            return transaction['state']=='prepared'
+        return (transaction['state']in ('prepared','starting_candidate') and
+                frame.get('state')in ('prepared','draining','drained') and frame.get('profiles')==[])
 
     def recover_previous(self,restore_and_verify,*,lifecycle_journal=None):
         """Recover an interrupted transaction without losing its original frame.
@@ -1160,13 +1164,11 @@ class CohortStore:
                 stage.require(current['cohort']==str(previous)and current['inventory_sha256']==before['inventory_sha256'],
                     'Recovered selector no longer matches previous code')
                 return current
-            # Interrupted between the transaction and the lifecycle frame: the
-            # running programs were never touched, so there is nothing to
-            # restore. Close the transaction instead of asking the platform
-            # for a frame that does not exist.
-            untouched=(transaction['state']=='prepared'and current['cohort']==str(previous)and
+            # Cut before any file changed: there is nothing to restore. Close
+            # the transaction and leave the running Horizon alone.
+            untouched=(current['cohort']==str(previous)and
                 current['inventory_sha256']==before['inventory_sha256']and
-                self._lifecycle_never_recorded(lifecycle_journal,transaction))
+                self._nothing_changed(lifecycle_journal,transaction))
             recovery_path=self.root/'recovery.json';identity=stage.sha(raw)
             recovery=None
             if not untouched and recovery_path.exists():

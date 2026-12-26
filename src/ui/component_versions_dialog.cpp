@@ -127,7 +127,7 @@ public:
    const auto color=index.data(Qt::ForegroundRole).value<QBrush>().color();
    auto shade=color;
    shade.setAlpha(32);
-   const int width=qMin(area.width(),metrics.horizontalAdvance(content)+18);
+   const int width=qMin(area.width(),metrics.horizontalAdvance(content)+20);
    const QRect pill(area.x(),area.center().y()-10,width,21);
    painter->setRenderHint(QPainter::Antialiasing);
    painter->setPen(Qt::NoPen);
@@ -809,19 +809,29 @@ void ComponentVersionsDialog::renderNotes()
 }
 void ComponentVersionsDialog::resizeEvent(QResizeEvent* event){
  QDialog::resizeEvent(event);
- // While files come in, the fifth column shows how far they are: the versions give it their room.
- const auto compactRows=[this]{return components_->columnCount()==5;};
  if(components_&&event->oldSize().width()!=event->size().width()){
-  const bool compact=width()<740;
-  components_->setColumnWidth(0,compact?166:200);
-  components_->setColumnWidth(1,compact?102:compactRows()?124:250);
-  components_->setColumnWidth(2,compact?104:136);
-  if(components_->columnCount()==5){
-   components_->setColumnHidden(2,compact);
-   components_->setColumnWidth(3,180);
-  }
+  arrangeColumns();
   updateStatusExtent();
  }
+}
+void ComponentVersionsDialog::arrangeColumns(){
+ // While files come in, the fifth column shows how far they are: the versions give it their room, never a digit.
+ const bool compact=width()<740,receiving=components_->columnCount()==5;
+ auto font=components_->font();
+ font.setPixelSize(13);
+ const QFontMetrics metrics(font);
+ const auto longest=[&](int column){
+  int text=0;
+  for(int row=0;row<components_->rowCount();++row)
+   if(const auto* item=components_->item(row,column))text=qMax(text,metrics.horizontalAdvance(item->data(ItemPresentation).toString()));
+  return text+20;
+ };
+ components_->setColumnWidth(0,compact?166:200);
+ components_->setColumnWidth(1,compact||receiving?longest(1):250);
+ components_->setColumnWidth(2,qMax(compact?104:136,longest(2)));
+ if(!receiving)return;
+ components_->setColumnHidden(2,compact);
+ components_->setColumnWidth(3,180);
 }
 void ComponentVersionsDialog::setStatus(const QString& message){
  status_->setText(message);
@@ -950,7 +960,7 @@ void ComponentVersionsDialog::presentProgress(const QJsonObject& value){
    :QString("%1 / %2%3").arg(done).arg(total).arg(stage=="prepare"?" files":"");
   bar->setFormat(bar==progress_?labels.value(stage)+" · %p% · "+amount:amount);bar->setToolTip(labels.value(stage)+" · "+amount);}else{bar->setRange(0,0);bar->setFormat(labels.value(stage));}};
  if(component.isEmpty()){set(progress_);setStatus(labels.value(stage));}
- else{const int row=ids.indexOf(component);if(row>=0){components_->setColumnCount(5);components_->setColumnWidth(1,width()<740?102:124);components_->setColumnWidth(3,180);components_->setColumnHidden(2,width()<740);components_->setHorizontalHeaderItem(4,new QTableWidgetItem("Progress"));auto* cell=components_->cellWidget(row,4);auto* bar=cell?cell->findChild<QProgressBar*>():nullptr;if(!bar){auto* frame=new QWidget;
+ else{const int row=ids.indexOf(component);if(row>=0){components_->setColumnCount(5);arrangeColumns();components_->setHorizontalHeaderItem(4,new QTableWidgetItem("Progress"));auto* cell=components_->cellWidget(row,4);auto* bar=cell?cell->findChild<QProgressBar*>():nullptr;if(!bar){auto* frame=new QWidget;
    auto* inside=new QHBoxLayout(frame);inside->setContentsMargins(8,5,8,5);
    bar=new QProgressBar(frame);bar->setObjectName("pgn-component-row-progress");bar->setMinimumWidth(95);
    bar->setAlignment(Qt::AlignCenter);
@@ -1079,6 +1089,7 @@ void ComponentVersionsDialog::updateRows(){
   state->setToolTip(local.value("reason").toString()+"\nLast successful check: "+published_.value("checked_at_utc").toString("not available"));
   components_->setItem(index,3,state);
  }
+ arrangeColumns();
  prepare_->setEnabled(!busy_&&!updateRestartRequired()&&!selected().isEmpty());
  updateNotesControls();
 }
@@ -1182,7 +1193,8 @@ void ComponentVersionsDialog::prepareSelected(){
  // The first time, verify the update helper off the UI thread, then check everything again.
  if(!service_){withUpdateService([this]{prepareSelected();});return;}
  if(recoveryNeeded_){
-  preparedRequest_=request("recover",{});
+  try{preparedRequest_=request("recover",{});preparedRequest_.insert("activation",pgn::update::currentUpdateActivation(context_.applicationRoot,context_.mutableDataRoot));}
+  catch(const std::exception& error){setStatus(QString::fromUtf8(error.what()));return;}
   installPrepared();
   return;
  }

@@ -18,8 +18,8 @@ class AbsentProcess:
 
 
 class NativeRecovery:
-    def __init__(self,store):
-        self.store=store;self.handles=[];self.life=None
+    def __init__(self,store,activation=None):
+        self.store=store;self.activation=activation;self.handles=[];self.life=None
         self.transaction=stage._json(stage._read_plain(store.root/'transaction.json',stage.MAX_MANIFEST))
         self.frame_raw=stage._read_plain(store.root/self.lifecycle_class.journal_name,stage.MAX_MANIFEST)
         self.frame=stage._json(self.frame_raw);frame=self.frame
@@ -116,6 +116,24 @@ class NativeRecovery:
         except ProcessAbsentError:return AbsentProcess(identity)
         self.handles.append(process);return process
 
+    def _running_ui(self,previous,failed,old,new):
+        """The Horizon the user opened again after the cut, which asks for this recovery."""
+        activation=self.activation
+        if activation is None:return None
+        native=self.lifecycle_class
+        stage._keys(activation,'schema ui_pid ui_birth application_root data_root')
+        stage.require(activation['schema']==native.activation_schema,'Invalid native activation context')
+        code=stage._plain_chain(self.store.context['protected_roots'][0])
+        files={previous:old,failed:new}.get(code)
+        stage.require(files is not None,'Running Horizon is outside the interrupted update')
+        running=self._process(dict(pid=activation['ui_pid'],birth=activation['ui_birth'],executable=str(code/native.ui_relative)),
+                              files[native.ui_relative.casefold()]['sha256'])
+        if running.exited():return None
+        state=self.ipc(running,'--inspect-owned')
+        stage.require(state.get('pgn_update_genesis')==self.store.context['genesis_hash'] and
+                      state.get('pgn_update_data_root')==self.data.as_posix(),'Running Horizon uses another network or data folder')
+        return running
+
     def __call__(self,previous,failed):
         frame=self.frame;old=self.store.source_inventory(previous)[1];new=inventory(failed)[1]
         external=self._external_core(previous,failed)
@@ -144,6 +162,8 @@ class NativeRecovery:
             stage.require(Path(frame['new_UI']['executable'])==failed/self.lifecycle_class.ui_relative,'Updated UI code path differs')
             updated=self._process(frame['new_UI'],new[self.lifecycle_class.ui_relative.casefold()]['sha256'])
         live=[p for p in (original,updated)if p is not None and not p.exited()]
+        running=self._running_ui(previous,failed,old,new)
+        if running is not None and all(p.identity()!=running.identity() for p in live):live.append(running)
         stage.require(len(live)<=1,'Multiple owned interfaces are active; recovery retained')
         owner_path=self.core_runtime/'wallet-owned.json';owner_raw=None;core=None;cores=[]
         core_relative=self.lifecycle_class.core_relative

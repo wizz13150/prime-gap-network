@@ -61,6 +61,43 @@ class WindowsRecoveryTests(unittest.TestCase):
   result=self.call();self.assertEqual(result['cohort'],str(self.previous));self.assertEqual(self.profile.read_bytes(),self.original)
   self.assertEqual(self.launches,[self.previous]);self.assertEqual(path.read_bytes(),original_frame)
   self.assertEqual(self.call(),result);self.assertEqual(len(self.launches),1)
+ def reopened(self,code):
+  """Horizon 400 and its Core 401, opened from the given folder after the cut."""
+  self.fixture.store.context['protected_roots']=[str(code),str(self.fixture.user)]
+  owner=json.loads(self.owner.read_bytes());owner.update(pid='401',birth='999',executable=str(code/'Core/pgn-core.exe'),
+   executable_sha256=inventory(code)[1]['core/pgn-core.exe']['sha256']);self.owner.write_text(json.dumps(owner))
+  self.live|={400,401};self.drained=[]
+  def drain(ui,core):self.drained.append((ui.pid,core.pid));self.live-={400,401}
+  state=dict(pgn_update_genesis='5'*64,pgn_update_data_root=self.fixture.user.as_posix())
+  activation=dict(schema='PGN_WINDOWS_UPDATE_ACTIVATION_V1',ui_pid=400,ui_birth='998',application_root=str(self.fixture.root),data_root=str(self.fixture.user))
+  adapter=recovery.WindowsRecovery(self.fixture.store,activation)
+  with patch.object(recovery,'graceful_update_drain',drain),patch.object(recovery,'owned_ipc',return_value=state):
+   try:return self.fixture.store.recover_previous(adapter,lifecycle_journal='windows-lifecycle.json')
+   finally:adapter.close()
+ def restored_after_reopening(self,code):
+  self.assertEqual(self.reopened(code)['cohort'],str(self.previous))
+  self.assertEqual(self.drained,[(400,401)]);self.assertEqual(self.launches,[self.previous])
+  self.assertEqual(self.profile.read_bytes(),self.original)
+ def test_previous_horizon_opened_again_after_the_cut_is_closed_in_order_then_restored(self):
+  self.restored_after_reopening(self.previous)
+ def test_new_horizon_opened_after_the_cut_is_closed_in_order_then_the_previous_restored(self):
+  self.restored_after_reopening(self.failed)
+ def test_another_copy_of_horizon_is_neither_closed_nor_used(self):
+  other=self.fixture.root/'other-copy';other.mkdir()
+  import shutil;shutil.copytree(self.previous,other,dirs_exist_ok=True)
+  with self.assertRaisesRegex(ValueError,'outside the interrupted update'):self.reopened(other)
+  self.assertEqual(self.drained,[]);self.assertFalse(self.launches)
+ def test_a_cut_while_horizon_was_closing_leaves_the_reopened_horizon_alone(self):
+  for state,transaction in (('prepared','prepared'),('draining','prepared'),('drained','prepared'),('drained','starting_candidate')):
+   with self.subTest(state=state,transaction=transaction):
+    self.frame.update(state=state,profiles=[]);self.save_frame()
+    path=self.fixture.store.root/'transaction.json';value=json.loads(path.read_bytes())
+    value.update(state=transaction,restoration_completed=False);_write(path,value)
+    before=self.profile.read_bytes()
+    self.assertEqual(self.reopened(self.previous)['cohort'],str(self.previous))
+    self.assertEqual((self.drained,self.launches,self.live),([],[],{400,401}));self.assertEqual(self.profile.read_bytes(),before)
+    value=json.loads(path.read_bytes());self.assertEqual((value['state'],value['restoration_completed']),('recovered_previous',True))
+    self.fixture.store.require_resolved_transaction()
  def test_orphan_original_core_without_receipt_is_not_ignored_or_stopped(self):
   self.owner.unlink();self.live.add(200)
   with self.assertRaisesRegex(ValueError,'owned Core'):self.call()

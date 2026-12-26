@@ -50,6 +50,7 @@ private:
  friend struct ComponentVersionsDialogTest;
  void setStatus(const QString&);
  void updateStatusExtent();
+ void arrangeColumns();
  void fitContentHeight();
  void followDetachedInstall(pgn::update::DetachedComponentInstall,bool recovering);
  void updateRows();void prepareSelected();void installPrepared();void setBusy(bool);void updateRecovery();
