@@ -15,7 +15,7 @@ const element = (tag = "div") => new Proxy({tag, children: [], dataset: {}, styl
   getBoundingClientRect: () => ({left: 0, top: 0, width: 980, height: 300}), focus() {}, insertAdjacentHTML() {}, append() {}, replaceChildren() {}, toggleAttribute() {}, dispatchEvent() {}, hasAttribute: () => false},
   {get: (t, k) => k in t ? t[k] : undefined, set: (t, k, v) => { t[k] = v; return true; }});
 const plateOf = id => Object.assign(element("section"), {querySelector: sel => parts[id + sel] ??= Object.assign(element("div"), {querySelector: s2 => parts[id + sel + s2] ??= element("input")})});
-const document = {readyState: "complete", body: element("body"), createElement: tag => element(tag), createElementNS: (n, tag) => element(tag), addEventListener() {}, getElementById: () => null, querySelectorAll: () => [], dispatchEvent() {},
+const document = {readyState: "complete", body: element("body"), createElement: tag => tag === "canvas" ? {getContext: () => ({measureText: text => ({width: 7 * text.length})})} : element(tag), createElementNS: (n, tag) => element(tag), addEventListener() {}, getElementById: () => null, querySelectorAll: () => [], dispatchEvent() {},
   querySelector: sel => { const m = /data-chart="([^"]+)"/.exec(sel); return m ? (svgs[m[1]] ??= Object.assign(element("svg"), {dataset: {chart: m[1]}, closest: () => plateOf(m[1])})) : null; }};
 const win = {addEventListener() {}, innerWidth: 1200, innerHeight: 800, location: {hash: ""}, pgnLensChannel: () => true,
   pgnLive: {status: "ready", meta: {genesis: "ab".repeat(32), range_origin: "1000000000000", ticket_width: "1000000000", range_limit: "9999999999999999", height: 200}, rows: []}};
@@ -252,6 +252,7 @@ win.pgnLensChannel({channel: "published", source: "chain", status: "ready", gene
       meta: {genesis: "ab".repeat(32), range_origin: String(O), ticket_width: String(W), range_limit: "9999999999999999", height: N, waiting: 0, disclosed: N},
       rows: Array.from({length: N}, (_, i) => ({a: start(i), b: start(i + 1), registered: i + 1, settled: Math.min(N, i + 2 + i % 3), audits: ["passed", "passed"], passed: true, ticket: String(i + 1), request: hash(i), root: hash(i), owner: ""}))});
     const S = win.pgnScience.store.chain;
+    context.publishedBlocks = new Set();  // the Golds of the person, told by the page beside these views
     context.exports = {"firsts-csv": ["firsts.csv", "text/csv", "Gap\n2\n"]};
     vm.runInContext(block('const C = {mine:'), context, {filename: "number-lens.html"});
     check(win.pgnScience.store.chain !== S, "the views of the page itself did not load");

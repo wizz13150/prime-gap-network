@@ -65,6 +65,7 @@ const stale = /27,?637|2,455|previous test chain|synthetic|simulated coverage|te
     if (shots) { const {result} = await send("Page.captureScreenshot", {format: "png"}); fs.mkdirSync(shots, {recursive: true}); fs.writeFileSync(path.join(shots, "start-here.png"), Buffer.from(result.data, "base64")); }
     await run(`document.querySelector("#start-corpus button").click()`);
     check(await run(`document.documentElement.classList.contains("corpus-open") && document.querySelector('#lens-rail [data-key=corpus]').getAttribute("aria-current") === "true"`), "start: the page of the extra corpus does not open");
+    if (shots) await sleep(1200);  // the program draws that page and takes its picture
     await run(`document.querySelector('#lens-rail [data-key=start]').click()`);
     check(!await run(`document.documentElement.classList.contains("corpus-open")`), "start: the views do not come back");
 

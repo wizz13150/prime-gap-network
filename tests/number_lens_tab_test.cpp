@@ -108,6 +108,22 @@ int main(int argc, char** argv) {
     window.move(-30000, -30000);
     window.show();
     window.setCurrentWidget(view);
+    // The page of the extra corpus is drawn by Qt over the browser: its own pictures, in an ordinary and in a small window.
+    if (const auto folder = qEnvironmentVariable("PGN_LENS_PICTURES"); !folder.isEmpty()) {
+        auto* wait = new QTimer(view);
+        QObject::connect(wait, &QTimer::timeout, view, [=, &window] {
+            if (!corpus->isVisible()) return;
+            wait->stop();
+            for (const int width : {1380, 1100}) {
+                window.resize(width, 620);
+                QCoreApplication::processEvents();
+                std::cout << "extra corpus at " << width << ": " << corpus->x() << "," << corpus->y() << " " << corpus->width() << "x" << corpus->height() << std::endl;
+                corpus->grab().save(folder + QString("/extra-corpus-%1.png").arg(width));
+            }
+            window.resize(1380, 620);
+        });
+        wait->start(100);
+    }
     QTimer::singleShot(15 * 60 * 1000, &app, &QCoreApplication::quit);  // never outlives its test
     return app.exec();
 }
