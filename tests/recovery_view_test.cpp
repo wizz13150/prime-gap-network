@@ -284,6 +284,14 @@ int main(int argc, char** argv)
     check(table->rowCount() == 28, "verified local list closes its hole");
     proof.frames(QStringLiteral("49a-03-verified-list"));
 
+    state.ownLists = 2609;
+    state.tickets->at(3).source = RecoverySource::Available;
+    state.tickets->at(3).sourceName = "Your miner";
+    view.present(state);
+    proof.png(QStringLiteral("20-own-lists"));
+    state.ownLists = 0;
+    view.present(state);
+
     push("recoveryStart")->click();
     check(starts == 1 && requested.scope == RecoveryScope::All && stops == 0, "Start requests only the all plan");
     state.phase = RecoveryPhase::Running;
@@ -456,10 +464,10 @@ int main(int argc, char** argv)
     proof.settle();
 
     push("recoveryRefresh")->click();
-    large.refreshStep = "Comparing lists";
+    large.refreshStep = "Comparing the chain with your lists";
     view.present(large);
     check(refreshes == 1 && starts == 4 && resumes == 1 && stops == 1, "Refresh delegates only");
-    check(push("recoveryRefresh")->property("pgn_loading_step") == QStringLiteral("Comparing lists"), "outline follows the real refresh step");
+    check(push("recoveryRefresh")->property("pgn_loading_step") == QStringLiteral("Comparing the chain with your lists"), "outline follows the real refresh step");
     QTextStream(stdout) << QStringLiteral("%1 PNGs | 20,000 tickets: mount %2 ms, live mean %3 ms, worst %4 ms (30 updates, snapshot mean %5 ms)")
         .arg(proof.count()).arg(mount / 1e6, 0, 'f', 2).arg(total / 30e6, 0, 'f', 2)
         .arg(worst / 1e6, 0, 'f', 2).arg(submit / 30e6, 0, 'f', 2) << Qt::endl;

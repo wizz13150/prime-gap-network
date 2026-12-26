@@ -13,8 +13,12 @@ import time
 
 from extra_corpus_runtime import _json_bytes, _read_object, _snapshot, _write_object, pump_replication
 from extra_corpus_store import CorpusDriveUnavailable, CorpusStore, CorpusWriterBusy
-from extra_corpus_verification import centile_fingerprints, read_reference
+from extra_corpus_verification import (
+    LocalGapsUnavailable, centile_fingerprints, find_local_ticket_folders, local_centiles, local_ticket_roots,
+    read_reference, verify_centile,
+)
 from pgn_session import atomic_bytes
+from self_reservations import native_ticket_id
 
 
 _RUNNING = ('running', 'resumed')
@@ -153,14 +157,31 @@ def _service_lock(path):
         yield
 
 
-RECHECK = 600  # seconds: the lists on the disk are read again at least this often
+RECHECK = 600  # seconds: the chain and the drive are looked at again at least this often
+OWN_TURN = 0.2  # seconds given at a time to the lists of this computer's miner
+OWN_SHOWN = 30  # seconds between two writings of what this reading found
+
+
+class _BlockOnce:
+    """The reports of one block are read one after the other: the block itself is asked once."""
+
+    def __init__(self, rpc):
+        self.rpc, self.asked, self.block = rpc, None, None
+
+    def call(self, method, params):
+        if method != 'getblock':
+            return self.rpc.call(method, params)
+        if params != self.asked:
+            self.block, self.asked = self.rpc.call(method, params), params
+        return self.block
 
 
 class RecoveryService:
     def __init__(self, path, root, genesis, rpc, scan, compute, *, clock=time.monotonic,
-                 replication=None, executor=None, closing=None):
+                 replication=None, executor=None, closing=None, local_roots=()):
         self.path, self.root, self.genesis = Path(path), Path(root), genesis
         self.rpc, self.scan, self.compute, self.clock = rpc, scan, compute, clock
+        self.own_blocks = _BlockOnce(rpc)
         self.job_path = self.path.with_name('state-job.json')
         self.device_path = self.path.with_name('state-devices.json')
         self.rate_path = self.path.with_name('state-rates.json')
@@ -185,6 +206,11 @@ class RecoveryService:
         self.closing = closing or Event()
         self.store = self.active = None
         self._discovery = None
+        self.local_roots, self.own_roots = local_roots, ()
+        self.own = deque()  # tickets of this computer's miner whose lists are still to be read
+        self.own_read = {}  # those read since the start: the hundredths their folder could not give
+        self.own_reading = None
+        self._own_shown_at = 0
         self._encoded_rows = {}
         self._ticket_bytes = self._last_header = None
         self._command_check_at = self._nodes_at = 0
@@ -251,12 +277,89 @@ class RecoveryService:
         self.reports = {(identity.physical_request, identity.owner, identity.a2): report
                         for identity, report in inventory.reports.items()} if inventory else {}
         self.reference_key = self.reference = None
+        self.find_own()
         if self.phase in _RUNNING:
             if inventory is None:
                 self.stop('Scan incomplete')
             else:
                 self.configure_queue()
         self.publish()
+
+    def find_own(self):
+        """The tickets this computer's miner computed, the newest first. A folder is read once, whatever the chain does."""
+        self.own_reading = None
+        self.own_roots = local_ticket_roots(self.local_roots)
+        waiting = []
+        for key, report in self.reports.items():
+            row = self.rows[key]
+            if row['local']:
+                continue
+            if key in self.own_read:
+                row['unavailable'] = sorted(self.own_read[key].difference(row['verified']))
+                self._encoded_rows.pop(key, None)
+            elif report.inclusion_block is not None:
+                ticket = native_ticket_id(report.identity.physical_request)
+                if any((root / 'tickets' / ticket).is_dir() for root in self.own_roots):
+                    row.update(source='available', sourceName='Your miner')
+                    self._encoded_rows.pop(key, None)
+                    waiting.append(key)
+        self.own = deque(sorted(waiting, key=lambda key: self.reports[key].inclusion_height, reverse=True))
+        self.show_own()
+
+    def show_own(self):
+        """Every row may have changed: the snapshot is written again, no more often than this needs."""
+        self._own_shown_at = self.clock() + OWN_SHOWN
+        self._ticket_bytes = None
+        self.state['ownLists'] = len(self.own)
+
+    def read_own(self):
+        """A short turn at the lists of this computer's miner. Mining, audits and orders never wait for it."""
+        if not self.own or self.closing.is_set():
+            return
+        if self.store is None:
+            self.store = self._open_store().__enter__()
+        ends = time.monotonic() + OWN_TURN
+        while self.own and time.monotonic() < ends:
+            key = self.own[0]
+            self.own_reading = self.own_reading or self._read_own(key)
+            if next(self.own_reading, key) is not key:
+                continue
+            self.own_reading = None
+            self.own.popleft()
+            row = self.rows[key]
+            row.update(source=None, sourceName='')
+            self._encoded_rows.pop(key, None)
+            self._source(self.reports[key], row)
+        if not self.own or self.clock() >= self._own_shown_at:
+            self.show_own()
+            self.publish()
+
+    def _read_own(self, key):
+        """Check, then commit, each hundredth the miner kept of one ticket. Yields between two of them."""
+        report, row = self.reports[key], self.rows[key]
+        reference = read_reference(self.own_blocks, report)
+        if reference is None:
+            row['unavailable'] = sorted(_CENTILES.difference(row['verified']))
+            return
+        lacking = set()
+        for folder in find_local_ticket_folders(report, self.own_roots):
+            try:
+                for index, gaps in enumerate(local_centiles(folder, report.start, report.end)):
+                    if index + 1 in row['verified']:
+                        continue
+                    if gaps is None:
+                        lacking.add(index + 1)
+                        continue
+                    result = self.store.write_centile(
+                        report.identity, index, gaps, lambda _, at, pairs: verify_centile(reference, at, pairs))
+                    self._keep(row, index + 1, result)
+                    if result in ('saved', 'present') and self.replication is not None:
+                        self.replication.committed(report.identity, index, announce=False)
+                    yield
+            except LocalGapsUnavailable:
+                continue
+        self.own_read[key] = frozenset(lacking)
+        row['unavailable'] = sorted(lacking.difference(row['verified']))
 
     def save_job(self):
         _write_object(self.job_path, self.job)
@@ -388,16 +491,20 @@ class RecoveryService:
             self.stop('Recovery paused for mining or GPU unavailable')
 
     def _update_row(self, row, index, result):
+        self._keep(row, index, result)
+        self._dirty_row(row)
+
+    def _keep(self, row, index, result):
         field = {'saved': 'verified', 'present': 'verified', 'conflict': 'conflicts',
                  'invalid': 'conflicts', 'unavailable': 'unavailable'}[result]
         row[field] = sorted(set(row[field]) | {index})
         if field == 'verified':
             row['unavailable'] = [other for other in row['unavailable'] if other != index]
             row['local'] = len(row['verified']) == 100
-        self._dirty_row(row)
+        self._encoded_rows.pop(_key(row), None)
 
     def _source(self, report, row, *, discovery=False):
-        if self.replication is None:
+        if self.replication is None or row.get('sourceName') == 'Your miner':
             return
         source, reserved = self.replication.source(report.identity, discovery=discovery)
         centiles = sorted(index + 1 for index in reserved)
@@ -595,6 +702,13 @@ class RecoveryService:
         except (OSError, RuntimeError, ValueError):
             return False
 
+    def reading_chain(self, read, total):
+        now = self.clock()
+        if total > 1 and now >= self._nodes_at:
+            self._nodes_at = now + 1
+            self.state['refreshStep'] = f'Reading the chain: block {read} of {total}'
+            self.publish()
+
     def run(self):
         self.publish()
         next_scan = compared = self.clock()
@@ -611,10 +725,12 @@ class RecoveryService:
                 asked, self.refresh_requested = self.refresh_requested, False
                 self.close_store()
                 if asked:  # the comparison made every minute stays silent
-                    self.state['refreshStep'] = 'Comparing lists'
+                    self.state['refreshStep'] = 'Comparing the chain with your lists'
                     self.publish()
+                held = {key: (row['verified'], row['conflicts']) for key, row in self.rows.items()}
                 try:
-                    self.scan(self.scanned, self.replication)
+                    self.scan(self.scanned, replication=self.replication, held=held if self.inventory else None,
+                              progress=self.reading_chain if asked else None)
                 finally:
                     if self.state.get('refreshStep'):
                         self.state['refreshStep'] = ''
@@ -623,6 +739,7 @@ class RecoveryService:
                 next_scan = compared + 60
             try:
                 self.transfer()
+                self.read_own()
             except (OSError, sqlite3.Error, ValueError, RuntimeError):
                 self.close_store()
                 self.refresh_requested = True
@@ -675,7 +792,8 @@ def serve(path, root, genesis, rpc, scan, bundle, local_roots=(), closing=None):
             replication = Replication(rpc, genesis, miner=RetainedMinerReports(genesis, local_roots))
             with ThreadPoolExecutor(max_workers=1) as executor:
                 service = RecoveryService(path, root, genesis, rpc, scan, compute.compute,
-                                          replication=replication, executor=executor, closing=closing)
+                                          replication=replication, executor=executor, closing=closing,
+                                          local_roots=local_roots)
                 try:
                     service.run()
                 finally:

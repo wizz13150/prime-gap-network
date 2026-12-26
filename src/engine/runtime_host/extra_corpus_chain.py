@@ -175,7 +175,7 @@ def _winning(payload):
     return reader.take(32)[::-1].hex(), reader.take(32).hex()
 
 
-def _read_awards(rpc, genesis, tip, height, entries, previous):
+def _read_awards(rpc, genesis, tip, height, entries, previous, progress):
     rules = rules_for(genesis)
     by_request, anchors = defaultdict(list), {}
     dated_events = defaultdict(list)
@@ -208,6 +208,8 @@ def _read_awards(rpc, genesis, tip, height, entries, previous):
     if not entries:
         return
     for at in range(height, first - 1, -1):
+        if progress is not None:
+            progress(height - at + 1, height - first + 1)
         _require(anchors.get(at, block_hash) == block_hash, "A ticket event is on another branch")
         block = rpc.call("getblock", [block_hash, 1])
         _require(block["hash"] == block_hash and block["height"] == at, "A block of the inventory is unavailable")
@@ -259,7 +261,7 @@ def _append_award(event, colour, lower, gap, height, block, format):
         rows.append(value)
 
 
-def read_inventory(rpc, genesis, *, page_size=100, previous=None):
+def read_inventory(rpc, genesis, *, page_size=100, previous=None, progress=None):
     """Return one all-or-nothing snapshot, safe to publish only while its anchor is active."""
     _number(page_size, 1, 100)
     _hash(genesis)
@@ -280,7 +282,7 @@ def read_inventory(rpc, genesis, *, page_size=100, previous=None):
                          (report.start, report.end, report.ticket_number), "Conflicting report range")
                 entries.append((report, event, scientific))
         _require(height != 0 or tip == genesis, "Empty chain has a foreign anchor")
-        _read_awards(rpc, genesis, tip, height, entries, previous)
+        _read_awards(rpc, genesis, tip, height, entries, previous, progress)
         for report, event, _ in entries:
             # Events are newest first. A re-audit does not duplicate the report.
             reports[report.identity].metadata.setdefault("audit_date", event["audit_date"])

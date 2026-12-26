@@ -98,6 +98,7 @@ inline ui::RecoveryState readRecoveryState(const QJsonObject& snapshot, Recovery
         state.devices.push_back(std::move(candidate));
     }
     state.refreshStep = snapshot.value("refreshStep").toString().toStdString();
+    state.ownLists = recoveryUnsigned(snapshot.value("ownLists")).value_or(0);
     state.freeBytes = recoveryUnsigned(snapshot.value("freeBytes"));
     auto millis = snapshot.value("measuredHundredthTime").toDouble();
     const auto rate = snapshot.value("rateCentilesPerSecond").toDouble();

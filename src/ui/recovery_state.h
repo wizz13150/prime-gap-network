@@ -95,6 +95,7 @@ struct RecoveryState {
     std::optional<std::uint64_t> freeBytes;
     std::vector<RecoveryTransfer> transfers; // Observed events, with increasing serials across readings.
     std::string refreshStep; // Empty while no refresh is in progress.
+    std::uint64_t ownLists{}; // Tickets of this computer's miner whose lists are still to be read.
     std::string status;
     bool canStart{true};
     std::string workStatus;

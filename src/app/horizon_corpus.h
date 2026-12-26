@@ -182,6 +182,8 @@ inline std::optional<std::uint64_t> freeSpaceFor(QString folder){
  return std::uint64_t(std::max<qint64>(0,disk.bytesAvailable()));
 }
 
+inline constexpr qint64 RecoveryStateBytes=64*1024*1024; // some 90,000 tickets, as in extra_corpus_runtime.py
+
 inline void startLocalCorpus(QObject* owner,wallet::CoreRuntime* core,QWidget* walletView,QWidget* canvas,const QString& installation,
                             const QString& genesis,const QStringList& localRoots){
  if(!core||!walletView)return;
@@ -291,11 +293,11 @@ inline void startLocalCorpus(QObject* owner,wallet::CoreRuntime* core,QWidget* w
   owner->setProperty("pgn_extra_corpus",!usable?"Folder unavailable":worker->state()==QProcess::Running?"On":"Starting");
   if(canvas)publishRecoveryDevices(owner,canvas);
   const QFileInfo snapshotFile(state);
-  if(local->view&&snapshotFile.isFile()&&snapshotFile.size()<=16*1024*1024
+  if(local->view&&snapshotFile.isFile()&&snapshotFile.size()<=RecoveryStateBytes
      &&(snapshotFile.lastModified()!=local->modified||snapshotFile.size()!=local->size)){
    QFile file(state);
    if(file.open(QIODevice::ReadOnly)){
-    const auto json=QJsonDocument::fromJson(file.read(16*1024*1024+1));
+    const auto json=QJsonDocument::fromJson(file.read(RecoveryStateBytes+1));
     if(json.isObject()){
      local->snapshot=readRecoveryState(json.object(),&local->reservations);
      local->view->present(local->snapshot);

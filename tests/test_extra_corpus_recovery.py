@@ -1,6 +1,7 @@
 """Voluntary recovery exercised with disk storage, fake Core and inert compute."""
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+import json
 from pathlib import Path
 import os
 import subprocess
@@ -20,6 +21,7 @@ from extra_corpus_runtime import _snapshot, _ticket_state, _write_object, main
 from extra_corpus_store import CorpusStore
 from extra_corpus_verification import read_reference, verify_centile
 from extra_corpus_wire import decode, parse_mask
+from self_reservations import native_ticket_id
 
 GPU = 'GPU-12345678-1234-1234-1234-123456789abc'
 GAPS = ranges([(START + 1, 1500)])
@@ -50,8 +52,10 @@ class Fixture:
         with CorpusStore(self.root, GENESIS) as store:
             return store.read_coverage(self.report.identity, self.verify)
 
-    def scan(self, publish):
-        publish(_snapshot([_ticket_state(self.report, self.coverage(), set())]), self.inventory)
+    def scan(self, publish, **_):
+        coverage = self.coverage()
+        publish(_snapshot([_ticket_state(self.report, {index + 1 for index in coverage.verified},
+                                         {index + 1 for index in coverage.conflicts})]), self.inventory)
 
     def compute(self, report, index, device, should_continue):
         assert report == self.report and device == GPU and should_continue()
@@ -63,9 +67,9 @@ class Fixture:
         _write_object(self.path.with_name('state-devices.json'), dict(expires=time.time() + 8,
                       devices=[dict(id=GPU, name='Simulated', architecture=86, idle=idle)]))
 
-    def service(self, compute=None):
+    def service(self, compute=None, local_roots=()):
         service = RecoveryService(self.path, self.root, GENESIS, self.rpc, self.scan,
-                                  compute or self.compute, clock=lambda: self.now)
+                                  compute or self.compute, clock=lambda: self.now, local_roots=local_roots)
         self.scan(service.scanned)
         return service
 
@@ -152,7 +156,7 @@ def hold_service(directory):
 def served_until_horizon_ends(directory, scan_seconds):
     folder = Path(directory)
 
-    def scan(*_):
+    def scan(*_, **__):
         (folder / 'ready').touch()
         time.sleep(float(scan_seconds))
 
@@ -162,6 +166,50 @@ def served_until_horizon_ends(directory, scan_seconds):
 
 
 class RecoveryTests(unittest.TestCase):
+    def test_the_lists_of_this_miner_are_read_once_and_never_hold_the_service(self):
+        with TemporaryDirectory() as directory:
+            fixture = Fixture(directory)
+            miner = Path(directory) / 'miner'
+            (miner / 'tickets' / native_ticket_id(fixture.report.identity.physical_request)).mkdir(parents=True)
+            kept = [None if index == 7 else gaps for index, gaps in enumerate(GAPS)]
+            kept[9] = ((START + 1, 1500),)
+            folders = []
+
+            def folder(report, roots):
+                folders.append(report)
+                return roots[:1]
+
+            with patch('extra_corpus_recovery.find_local_ticket_folders', side_effect=folder), \
+                 patch('extra_corpus_recovery.local_centiles', side_effect=lambda *_: iter(kept)), \
+                 patch('extra_corpus_recovery.OWN_TURN', 0):
+                service = fixture.service(local_roots=(miner,))
+                row = next(iter(service.rows.values()))
+                self.assertEqual((service.state['ownLists'], row['sourceName'], row['verified']), (1, 'Your miner', []))
+                with patch('extra_corpus_recovery.OWN_TURN', 1e-9):
+                    service.read_own()
+                self.assertTrue(0 < len(row['verified']) < 98)
+                fixture.start(service)  # the card does not compute what this miner already has
+                service.advance()
+                self.assertEqual(fixture.computed, [])
+                service.close_store()
+                held = fixture.coverage().verified
+                fixture.scan(service.scanned)  # a block arrives in the middle: what is committed is not read again
+                row = next(iter(service.rows.values()))
+                self.assertEqual(len(row['verified']), len(held))
+                with patch('extra_corpus_recovery.OWN_TURN', 30):
+                    service.read_own()
+                self.assertEqual((len(row['verified']), row['conflicts'], row['unavailable']), (98, [10], [8]))
+                self.assertEqual((service.state['ownLists'], row['source'], row['sourceName']), (0, None, ''))
+                written = json.loads(fixture.path.read_text())
+                self.assertEqual((written['ownLists'], len(written['tickets'][0]['verified'])), (0, 98))
+                read = len(folders)
+                service.close_store()
+                fixture.scan(service.scanned)
+                service.read_own()
+                self.assertEqual((len(folders), service.state['ownLists']), (read, 0))
+                self.assertEqual(next(iter(service.rows.values()))['unavailable'], [8])
+                service.close_store()
+
     def test_the_service_ends_with_horizon_even_during_a_long_reading(self):
         for scan_seconds in ('0', '60'):
             with self.subTest(scan_seconds=scan_seconds), TemporaryDirectory() as directory:

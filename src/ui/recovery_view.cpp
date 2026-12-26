@@ -789,7 +789,7 @@ void RecoveryView::Display::setState(RecoveryState next)
     if (ticketsChanged || phaseChanged || issueChanged || peersChanged || rateChanged
         || previous.devices != state.devices || previous.activeDevice != state.activeDevice
         || previous.freeBytes != state.freeBytes || previous.refreshStep != state.refreshStep
-        || previous.status != state.status || previous.workStatus != state.workStatus) showFacts();
+        || previous.ownLists != state.ownLists || previous.status != state.status || previous.workStatus != state.workStatus) showFacts();
     if (ticketsChanged) showHoles();
     else if (workChanged) updateWorkRows(previous.work);
     if (peersChanged
@@ -857,6 +857,9 @@ void RecoveryView::Display::showFacts()
     } else if (state.phase == RecoveryPhase::Complete) {
         message = QStringLiteral("Selected work complete.");
         tone = mint;
+    } else if (state.ownLists) {
+        message = QStringLiteral("Reading your miner's lists: %1 left.").arg(number(state.ownLists));
+        tone = blue;
     } else if (state.peers && std::ranges::any_of(*state.peers, [](const auto& peer) { return peer.incoming.has_value(); })) {
         message = QStringLiteral("Receiving lists.");
         tone = blue;
@@ -865,7 +868,7 @@ void RecoveryView::Display::showFacts()
         message = count == 1 ? QStringLiteral("1 list is missing.") : QStringLiteral("%1 lists are missing.").arg(number(count));
         tone = amber;
     } else if (!state.refreshStep.empty()) {
-        message = QStringLiteral("Comparing the chain with your lists…");
+        message = text(state.refreshStep) + u'…';
     } else if (state.tickets) {
         message = QStringLiteral("Local coverage is still unknown.");
     }

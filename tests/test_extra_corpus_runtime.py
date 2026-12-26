@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from test_extra_corpus_chain import FixtureRpc, GENESIS, numbered_block, report
 from test_extra_corpus_verification import END, HEIGHT, NUMBER, OWNER, REQUEST, START, ranges, specimen
-from extra_corpus_runtime import main, scan_local
+from extra_corpus_runtime import _write_object, main, scan_local
 from extra_corpus_store import CorpusStore
 
 
@@ -18,16 +18,21 @@ class CorpusRuntimeTests(unittest.TestCase):
         self.root.mkdir()
         self.state = Path(scratch) / 'recovery' / 'state.json'
 
-    def scan(self, rpc, *sources):
-        return scan_local('full_node', True, self.root, GENESIS, self.state, rpc, sources)
+    def scan(self, rpc, **known):
+        published = []
+
+        def publish(state, _):
+            _write_object(self.state, state)
+            published.append(state)
+
+        scan_local(self.root, GENESIS, self.state, rpc, publish, **known)
+        return published[-1]
 
     def test_opt_out_and_light_role_do_not_read(self):
         for role, enabled in (('full_node', False), ('light_miner', True)):
             with self.subTest(role=role), patch('extra_corpus_store.CorpusStore') as store:
-                self.assertIsNone(scan_local(role, enabled, None, GENESIS, None, None))
-                for action in ('scan', 'serve'):
-                    self.assertEqual(main([action, '--role', role, '--root', str(self.root), '--genesis', GENESIS]
-                                          + (['--enabled'] if enabled else [])), 0)
+                self.assertEqual(main(['serve', '--role', role, '--root', str(self.root), '--genesis', GENESIS]
+                                      + (['--enabled'] if enabled else [])), 0)
                 store.assert_not_called()
         self.assertFalse(self.state.parent.exists())
         self.assertEqual(list(self.root.iterdir()), [])
@@ -49,17 +54,24 @@ class CorpusRuntimeTests(unittest.TestCase):
                 return super().call(method, params)
 
         rpc = Core([row, rival], height=HEIGHT)
-        local = [gaps[index] if index in (0, 3, 97) else None for index in range(100)]
-        original_source = lambda report, _roots: (self.root,) if report.identity == scientific.identity else ()
-        with patch('extra_corpus_verification.find_local_ticket_folders', side_effect=original_source), \
-             patch('extra_corpus_verification.local_centiles', return_value=iter(local)):
-            saved = self.scan(rpc, self.root)
+        self.assertEqual([ticket['verified'] for ticket in self.scan(rpc)['tickets']], [[], []])
+        with CorpusStore(self.root, GENESIS) as store:
+            for index in (0, 3, 97):
+                store.write_centile(scientific.identity, index, gaps[index], lambda *_: True)
+            store.write_centile(scientific.identity, 5, ((START + 1, 1500),), lambda *_: False)
+        read = []
+        saved = self.scan(rpc, progress=lambda *at: read.append(at))
+        self.assertEqual(read[-1][0], read[-1][1])
         self.assertIsNone(saved['status'])
         original, competing = saved['tickets']
         self.assertEqual(original['id'], competing['id'])
         self.assertNotEqual(original['report'], competing['report'])
         self.assertEqual(original['verified'], [1, 4, 98])
+        self.assertEqual(original['conflicts'], [6])
         self.assertFalse(original['local'])
+        key = tuple(original['report'])
+        self.assertEqual(self.scan(rpc, held={key: ([2], [])})['tickets'][0]['verified'], [2])
+        self.assertEqual(self.scan(rpc)['tickets'], saved['tickets'])
         self.assertEqual(competing['verified'], [])
         with CorpusStore(self.root, GENESIS) as store:
             self.assertEqual(store.load_inventory()[0], numbered_block(HEIGHT))
