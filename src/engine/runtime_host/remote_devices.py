@@ -174,7 +174,7 @@ class DeviceStore:
                     raise ValueError('This order number belongs to another order')
                 return False
             self.db.execute("INSERT INTO orders VALUES (?,?,?,?,'asked','',?)", (identity, device, card, action, now))
-            self.db.execute('DELETE FROM orders WHERE id IN (SELECT id FROM orders ORDER BY at DESC,id LIMIT -1 OFFSET ?)', (MAX_ORDERS,))
+            self.db.execute('DELETE FROM orders WHERE id IN (SELECT id FROM orders ORDER BY rowid DESC LIMIT -1 OFFSET ?)', (MAX_ORDERS,))
             return True
 
     def settle_order(self, identity, state, reason):

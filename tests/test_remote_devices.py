@@ -1,11 +1,13 @@
 """Two computers of one person over a small PGN network: how they meet, what each may do, and everything that is refused."""
 import json
 from pathlib import Path
+import random
 import secrets
 import sqlite3
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 for part in ('runtime_host', 'gold'):
@@ -13,7 +15,10 @@ for part in ('runtime_host', 'gold'):
 
 import remote_device_service as service
 from remote_device_service import ACCESS_OFF, DeviceService
-from remote_device_wire import ACCEPT, CLOSE, DATA, OFFER, OPEN, REGISTER, SIZE, canonical, frame, parse_frame
+from remote_device_wire import (ACCEPT, CIRCUIT_BYTES, CIRCUIT_SECONDS, CLOSE, DATA, FRAGMENT, HEADER, LOCAL,
+                                LOCAL_CIRCUIT_BYTES, LOCAL_CIRCUIT_SECONDS, MAX_APP, MAX_DEPTH, MAX_DOCUMENT, MAX_FIELDS,
+                                OFFER, OPEN, REGISTER, SIZE, DeviceRelay, PinnedTLS, Pulse, canonical, frame,
+                                parse_canonical, parse_frame)
 from remote_devices import DeviceStore
 
 NETWORK = '55' * 32
@@ -32,16 +37,26 @@ class World:
     def add(self, name, subject='', cards=(), directory=None):
         directory = directory or Path(self.test.enterContext(tempfile.TemporaryDirectory()))
         node = type('Node', (), {})()
-        node.events, node.directory, node.peers, node.name, node.silent, node.said = [], directory, {}, name, False, self.now
+        node.events, node.card_times, node.directory, node.peers = [], [], directory, {}
+        node.name, node.silent, node.paused, node.said = name, False, False, self.now
+
+        def emit(value):
+            node.events.append(json.loads(canonical(value)))
+            if value['event'] == 'cards':
+                node.card_times.append(self.now)
+
         node.service = DeviceService(directory, NETWORK, lambda peer, raw: self.send(name, peer, raw),
-                                     lambda value: node.events.append(json.loads(canonical(value))),
-                                     elapsed=lambda: self.now, wall=lambda: self.date)
+                                     emit, elapsed=lambda: self.now, wall=lambda: self.date)
         self.nodes[name] = node
         self.test.addCleanup(node.service.close)
         node.service.command(dict(op='me', name=name, subject=subject))
         node.cards = [dict(id=card, name=label, mining=False, stopping=False, view=dict(speed=42)) for card, label in cards]
-        node.service.command(dict(op='cards', cards=node.cards))
+        self.publish(node)
         return node
+
+    @staticmethod
+    def publish(node):
+        node.service.command(json.loads(canonical(dict(op='cards', cards=node.cards))))
 
     def join(self, first, second):
         for here, there in ((first, second), (second, first)):
@@ -54,21 +69,31 @@ class World:
         self.queue.append((source, target, raw))
         return True
 
+    def skip_time(self, seconds):
+        self.now += seconds
+        self.date += seconds
+        self.run(0.05)
+
     def run(self, seconds):
         end = self.now + seconds
+        step = 0.05 if seconds <= 1 else 0.1
         while self.now < end:
-            self.now += 0.05
-            self.date += 0.05
+            self.now += step
+            self.date += step
             for name, node in tuple(self.nodes.items()):
+                if node.paused:
+                    continue
                 if not node.silent and self.now - node.said >= 1:  # Horizon says its cards every second
                     node.said = self.now
-                    node.service.command(dict(op='cards', cards=node.cards))
+                    self.publish(node)
                 node.service.tick(tuple(node.peers))
             for _ in range(6):
+                if not self.queue:
+                    break
                 moving, self.queue = self.queue, []
                 for source, target, raw in moving:
                     raw = self.wire(source, target, raw)
-                    if raw is None or target not in self.nodes:
+                    if raw is None or target not in self.nodes or self.nodes[target].paused:
                         continue
                     self.seen.append(raw)
                     peer = next(key for key, value in self.nodes[target].peers.items() if value == source)
@@ -81,12 +106,17 @@ class World:
         events, peers, cards, subject = node.events, node.peers, node.cards, node.service.subject
         fresh = self.add(name, subject, directory=node.directory)
         fresh.peers, fresh.cards = peers, cards
-        fresh.service.command(dict(op='cards', cards=cards))
+        self.publish(fresh)
         return fresh
 
 
 def last(node, kind):
     return next((each for each in reversed(node.events) if each['event'] == kind), None)
+
+
+def streams(node, device):
+    return {link: exchange.tls for link, exchange in node.service.exchanges.items()
+            if exchange.device == device and exchange.tls is not None and exchange.tls.authenticated}
 
 
 class RemoteDevices(unittest.TestCase):
@@ -110,12 +140,12 @@ class RemoteDevices(unittest.TestCase):
         world.run(4)
         return first, second
 
-    def pair(self, world, rights=((A_CARD, True),), first='ALEX', second='WIZZ'):
+    def pair(self, world, rights=((A_CARD, True),), first='ALEX', second='WIZZ', reverse=()):
         first, second = self.meet(world, first, second)
         self.assertEqual([last(node, 'state')['step'] for node in (first, second)], ['compare', 'compare'])
         for node in (first, second):
             node.service.command(dict(op='compared', same=True))
-        first.service.command(dict(op='allow', cards=[]))
+        first.service.command(dict(op='allow', cards=[dict(id=card, see=True, command=command) for card, command in reverse]))
         second.service.command(dict(op='allow', cards=[dict(id=card, see=True, command=command) for card, command in rights]))
         world.run(8)
         self.assertEqual([last(node, 'state')['step'] for node in (first, second)], ['linked', 'linked'])
@@ -196,7 +226,7 @@ class RemoteDevices(unittest.TestCase):
         self.assertEqual(last(third, 'state')['step'], 'code')
         world.run(45)
         self.assertIn('Nobody answered', last(third, 'state')['problem'])
-        world.run(560)
+        world.skip_time(560)
         self.assertEqual(last(alex, 'state')['step'], 'failed')
 
     def test_the_code_of_this_computer_or_half_a_code_is_said_at_once(self):
@@ -216,7 +246,7 @@ class RemoteDevices(unittest.TestCase):
         world.run(5)
         self.assertEqual(last(wizz, 'state')['step'], 'waiting')
         self.assertEqual(len(last(wizz, 'state')['computers']), 1)
-        world.run(605)
+        world.skip_time(605)
         self.assertEqual((last(wizz, 'state')['step'], wizz.service.store.links()), ('failed', {}))
 
     def test_giving_up_while_waiting_links_nothing(self):
@@ -249,13 +279,74 @@ class RemoteDevices(unittest.TestCase):
         self.assertEqual((cards[A_CARD]['name'], cards[A_CARD]['view'], cards[A_CARD]['command']), ('RTX 3090', dict(speed=42), False))
         self.assertIsNone(last(world.wizz, 'order'))
 
-    def test_a_right_that_is_withdrawn_stops_at_the_next_reading(self):
+    def test_a_right_that_is_withdrawn_disappears_in_an_open_session(self):
         world = self.world()
         alex, wizz = self.pair(world)
         self.assertTrue(self.look(world))
+        before, = streams(world.alex, wizz)
         world.wizz.service.command(dict(op='allow', device=alex, cards=[]))
-        self.assertEqual(self.look(world), {})
+        world.run(0.9)
+        self.assertEqual(last(world.alex, 'cards')['cards'], [])
+        self.assertIn(before, streams(world.alex, wizz))
         self.assertEqual(self.ask(world, 'stop'), [])
+
+    def test_a_minute_of_watching_has_one_tls_handshake_and_five_second_pulses(self):
+        for relay in (False, True):
+            with self.subTest(relay=relay):
+                world = self.world(relay)
+                _, wizz = self.pair(world)
+                world.run(2)
+                world.alex.card_times.clear()
+                completed = []
+                handshake = PinnedTLS.handshake
+
+                def count(tls):
+                    ready = tls.authenticated
+                    result = handshake(tls)
+                    if result and not ready:
+                        completed.append(tls)
+                    return result
+
+                with patch.object(PinnedTLS, 'handshake', count):
+                    self.assertTrue(self.look(world))
+                    world.run(60)
+                    if not relay:
+                        world.run(CIRCUIT_SECONDS - 55)  # bypassing a third party also bypasses its shorter lifetime
+                self.assertEqual(len(completed), 2)  # one completion at each end of the circuit
+                self.assertEqual(len(streams(world.alex, wizz)), 1)
+                times = world.alex.card_times
+                self.assertGreaterEqual(len(times), 12)
+                gaps = [b - a for a, b in zip(times, times[1:])]
+                self.assertLessEqual(max(gaps), 5.2)
+                self.assertGreaterEqual(min(gaps[1:]), 4.9)
+                self.assertTrue(all(row['age_ms'] < 2000 and len(row['cards']) == 1 for row in world.alex.events
+                                    if row['event'] == 'cards' and row['cards'] and row['cards'][0]['view']))
+                world.alex.service.command(dict(op='watch', on=False))
+                world.run(0.9)
+                self.assertFalse(streams(world.alex, wizz))
+
+    def test_card_changes_reconstruct_complete_views_and_remove_fields(self):
+        world = self.world()
+        self.pair(world, rights=((A_CARD, True), (B_CARD, False)))
+        first, second = world.wizz.cards
+        first['view'].update(busy=92, work=dict(done='1000', total='9000', old='yes'))
+        world.publish(world.wizz)
+        self.assertEqual(set(self.look(world)), {A_CARD, B_CARD})
+        del first['view']['busy']
+        del first['view']['work']['old']
+        first['view']['work']['done'] = '1100'
+        world.wizz.cards = [first]
+        world.publish(world.wizz)
+        world.run(1.1)
+        cards = last(world.alex, 'cards')['cards']
+        self.assertEqual(len(cards), 1)
+        self.assertEqual(cards[0]['view'], dict(speed=42, work=dict(done='1100', total='9000')))
+        world.wizz.cards.append(second)
+        world.publish(world.wizz)
+        world.run(1.1)
+        cards = {row['id']: row for row in last(world.alex, 'cards')['cards']}
+        self.assertEqual(set(cards), {A_CARD, B_CARD})
+        self.assertEqual(cards[B_CARD]['view'], dict(speed=42))
 
     def test_both_know_who_the_other_is(self):
         world = self.world()
@@ -275,33 +366,250 @@ class RemoteDevices(unittest.TestCase):
         world.alex.events.clear()
         self.assertTrue(self.look(world, 30))
 
+    def test_registration_is_sparse_and_a_restarted_core_neighbour_gets_it_immediately(self):
+        world = self.world()
+        _, wizz = self.pair(world)
+        self.assertTrue(self.look(world))
+        registered = []
+
+        def watch(source, target, raw):
+            if (source, target, parse_frame(raw)[0]) == ('WIZZ', 'stranger', REGISTER):
+                registered.append(world.now)
+            return raw
+
+        with patch.object(world, 'wire', watch):
+            world.run(60)
+            self.assertTrue(1 <= len(registered) <= 4)
+            self.assertTrue(all(b - a >= 15 for a, b in zip(registered, registered[1:])))
+            world.restart('stranger')
+            for node in (world.alex, world.wizz):
+                old_peer, = node.peers
+                node.peers[old_peer + 1] = node.peers.pop(old_peer)
+            before = world.now
+            old, = streams(world.alex, wizz)
+            world.run(4)
+        self.assertLess(registered[-1] - before, 0.3)
+        self.assertGreater(registered[-1], before)
+        self.assertNotIn(old, streams(world.alex, wizz))
+        self.assertEqual(last(world.alex, 'cards')['cards'][0]['view'], dict(speed=42))
+
+    def test_a_core_neighbour_is_preferred_even_with_a_third_party(self):
+        world = self.world()
+        world.join('ALEX', 'WIZZ')
+        _, wizz = self.pair(world)
+        self.assertTrue(self.look(world))
+        self.assertFalse(world.nodes['stranger'].service.relay.circuits)
+        self.assertTrue(any(LOCAL in (circuit.client[0], circuit.host[0]) for node in (world.alex, world.wizz)
+                            for circuit in node.service.relay.circuits.values()))
+        self.assertEqual(len(streams(world.alex, wizz)), 1)
+
+    def test_the_foreign_relay_rolls_over_before_spending_its_budget(self):
+        world = self.world()
+        _, wizz = self.pair(world)
+        rng = random.Random(27)
+        self.assertTrue(self.look(world))
+        old, = streams(world.alex, wizz)
+        world.alex.card_times.clear()
+        budgets = []
+        relay = world.nodes['stranger'].service.relay
+        close = relay._close
+
+        def record(circuit, **kwargs):
+            budgets.append((world.now, circuit.expires, tuple(circuit.used)))
+            return close(circuit, **kwargs)
+
+        with patch.object(relay, '_close', record):
+            for count in range(55):
+                world.wizz.cards[0]['view']['work'] = dict(count=count, sample=rng.randbytes(2300).hex())
+                world.publish(world.wizz)
+                world.run(1.05)
+                self.assertLess(last(world.alex, 'cards')['age_ms'], 2000)
+        self.assertNotIn(old, streams(world.alex, wizz))
+        self.assertTrue(budgets)
+        self.assertGreater(max(max(used) for _, _, used in budgets), CIRCUIT_BYTES // 3)
+        self.assertTrue(all(now < expires and max(used) <= CIRCUIT_BYTES for now, expires, used in budgets))
+        times = world.alex.card_times
+        self.assertTrue(all(b - a <= 1.25 for a, b in zip(times, times[1:])))
+        self.assertEqual(last(world.alex, 'cards')['cards'][0]['view']['work']['count'], 54)
+
+    def test_the_foreign_relay_also_rolls_over_a_quiet_session_before_its_deadline(self):
+        world = self.world()
+        _, wizz = self.pair(world)
+        self.assertTrue(self.look(world))
+        old, = streams(world.alex, wizz)
+        world.alex.card_times.clear()
+        world.alex.events.clear()
+        world.run(CIRCUIT_SECONDS + 4)
+        self.assertNotIn(old, streams(world.alex, wizz))
+        self.assertEqual(len(streams(world.alex, wizz)), 1)
+        times = world.alex.card_times
+        self.assertGreaterEqual(len(times), CIRCUIT_SECONDS // 5)
+        self.assertTrue(all(b - a <= 5.2 for a, b in zip(times, times[1:])))
+        self.assertTrue(all(row['age_ms'] < 2000 and row['cards'][0]['view'] == dict(speed=42)
+                            for row in world.alex.events if row['event'] == 'cards'))
+
+    def test_a_staged_replacement_cannot_restore_a_card_revoked_on_the_old_stream(self):
+        world = self.world()
+        _, wizz = self.pair(world)
+        self.assertTrue(self.look(world))
+        here = world.alex.service
+        active = here.exchanges[here.sessions[wizz]]
+        staged = service.Exchange(world.now, wizz, server=False, peer_meta=dict(active.peer_meta))
+        seq = active.seq + 1
+        with patch.object(here, '_write'):
+            here._snapshot(staged, dict(kind='full', seq=seq, cards=list(active.seen_cards.values()), age_ms=0), world.now)
+        revoked = dict(kind='revoke', seq=seq + 1, base=active.seen_base, drop=[A_CARD], revoke=[])
+        here._snapshot(active, revoked, world.now)
+        here._present(active, world.now)
+        self.assertEqual(last(world.alex, 'cards')['cards'], [])
+        emitted = len(world.alex.events)
+        here._present(staged, world.now)
+        self.assertEqual(here.remote[wizz], {})
+        self.assertEqual(len(world.alex.events), emitted)
+
+    def test_relay_enforces_time_and_byte_limits_per_direction(self):
+        for client, duration, budget in ((1, CIRCUIT_SECONDS, CIRCUIT_BYTES),
+                                         (LOCAL, LOCAL_CIRCUIT_SECONDS, LOCAL_CIRCUIT_BYTES)):
+            with self.subTest(client=client):
+                now, sent = 0, []
+                relay = DeviceRelay(lambda peer, data: sent.append((peer, parse_frame(data))) or True, elapsed=lambda: now)
+                token, tag, body = b'c' * 16, b't' * 16, b'x' * FRAGMENT
+
+                def open_circuit():
+                    relay.receive(2, frame(REGISTER, tag))
+                    relay.receive(client, frame(OPEN, token, tag))
+                    host = sent[-1][1][1]
+                    relay.receive(2, frame(ACCEPT, host))
+                    return host
+
+                host = open_circuit()
+                for sequence in range(budget // FRAGMENT):
+                    relay.receive(client, frame(DATA, token, body, sequence))
+                    relay.receive(2, frame(DATA, host, body, sequence))
+                self.assertEqual(relay.circuits[client, token].used, [budget, budget])
+                relay.receive(2, frame(DATA, host, b'x', budget // FRAGMENT))
+                self.assertFalse(relay.circuits)
+                self.assertEqual([row[1][0] for row in sent[-2:]], [CLOSE, CLOSE])
+                open_circuit()
+                relay.receive(client, HEADER.pack(1, DATA, token, 0))
+                self.assertFalse(relay.circuits)
+                open_circuit()
+                now = duration - 0.01
+                relay.expire()
+                self.assertTrue(relay.circuits)
+                now = duration
+                relay.expire()
+                self.assertFalse(relay.circuits)
+
+    def test_both_watch_each_other_and_a_third_device_stays_independent(self):
+        world = self.world()
+        world.alex.cards = [dict(id=B_CARD, name='RTX 3060 ALEX', mining=False, stopping=False, view=dict(busy=21))]
+        world.publish(world.alex)
+        world.srv = world.add('SRV')
+        world.join('SRV', 'stranger')
+        alex, wizz = self.pair(world, reverse=((B_CARD, False),))
+        self.pair(world, first='SRV', second='WIZZ')
+        for node in (world.alex, world.wizz, world.srv):
+            node.service.command(dict(op='watch', on=True))
+        world.run(8)
+        self.assertEqual(world.alex.service.remote[wizz][A_CARD]['view'], dict(speed=42))
+        self.assertEqual(world.wizz.service.remote[alex][B_CARD]['view'], dict(busy=21))
+        self.assertEqual(world.srv.service.remote[wizz][A_CARD]['view'], dict(speed=42))
+        world.alex.service.command(dict(op='watch', on=False))
+        world.wizz.cards[0]['view']['speed'] = 43
+        world.publish(world.wizz)
+        world.run(1.1)
+        self.assertEqual(world.wizz.service.remote[alex][B_CARD]['view'], dict(busy=21))
+        self.assertEqual(world.srv.service.remote[wizz][A_CARD]['view'], dict(speed=43))
+
     # ---- Orders ------------------------------------------------------------------------------------------------------
     def test_start_and_stop_reach_the_card_once(self):
         world = self.world()
-        self.pair(world)
+        _, wizz = self.pair(world)
         self.look(world)
-        orders = self.ask(world, 'start')
+        stream, = streams(world.alex, wizz)
+        orders = self.ask(world, 'start', seconds=0.25)
         self.assertEqual([(each['card'], each['action'], each['name']) for each in orders], [(A_CARD, 'start', 'ALEX')])
+        self.assertEqual(world.wizz.service.store.order(orders[0]['id'])['state'], 'asked')
         world.wizz.service.command(dict(op='order_result', id=orders[0]['id'], done=True, reason='Mining'))
-        world.run(3)
+        world.run(0.25)
         self.assertEqual((last(world.alex, 'receipt')['id'], last(world.alex, 'receipt')['state']), ('local', 'done'))
+        self.assertIn(stream, streams(world.alex, wizz))
         world.wizz.cards[0].update(mining=True)
-        world.wizz.service.command(dict(op='cards', cards=world.wizz.cards))
+        world.publish(world.wizz)
         world.run(4)
         self.assertTrue(last(world.alex, 'cards')['cards'][0]['mining'])
         self.assertEqual([each['action'] for each in self.ask(world, 'stop')], ['start', 'stop'])
 
-    def test_a_start_decided_on_an_old_state_is_refused_and_a_stop_is_not(self):
+    def test_an_order_decided_on_an_old_state_is_refused_until_the_card_is_current(self):
         world = self.world()
         self.pair(world)
         self.look(world)
         world.wizz.cards[0].update(mining=True)
-        world.wizz.service.command(dict(op='cards', cards=world.wizz.cards))
-        self.assertEqual(self.ask(world, 'start', seconds=1.5), [])
-        self.assertIn('changed meanwhile', last(world.alex, 'receipt')['reason'])
-        world.wizz.cards[0].update(mining=False)
-        world.wizz.service.command(dict(op='cards', cards=world.wizz.cards))
-        self.assertEqual([each['action'] for each in self.ask(world, 'stop', seconds=1.5)], ['stop'])
+        world.publish(world.wizz)
+        for action in ('start', 'stop'):
+            world.alex.service.command(dict(op='order', device=world.wizz.service.me, card=A_CARD, action=action, id=action))
+        world.run(0.25)
+        self.assertIsNone(last(world.wizz, 'order'))
+        refused = {row['id']: row['reason'] for row in world.alex.events if row['event'] == 'receipt'}
+        self.assertTrue(all('changed meanwhile' in refused[action] for action in ('start', 'stop')))
+        world.run(1.1)
+        self.assertEqual([each['action'] for each in self.ask(world, 'stop', seconds=0.25)], ['stop'])
+
+    def test_an_order_without_a_watcher_opens_an_exchange(self):
+        world = self.world()
+        _, wizz = self.pair(world)
+        self.assertTrue(self.look(world))
+        world.alex.service.command(dict(op='watch', on=False))
+        world.run(1)
+        self.assertFalse(streams(world.alex, wizz))
+        self.assertEqual([each['action'] for each in self.ask(world, 'stop', seconds=2)], ['stop'])
+
+    def test_core_poll_is_quiet_for_a_session_and_fast_while_an_order_is_pending(self):
+        world = self.world()
+        _, wizz = self.pair(world)
+        self.assertTrue(self.look(world))
+        here = world.alex.service
+
+        class EndOfSecond(Exception):
+            pass
+
+        class SimulatedCore:
+            def __init__(self):
+                self.polls = []
+
+            def call(self, operation, args=None):
+                if operation == 'getpeerinfo':
+                    return [dict(id=peer, services=hex(service.SERVICE_BIT)) for peer in world.alex.peers]
+                if operation == 'pgndevicepoll':
+                    self.polls.append(world.now)
+                    return []
+                if operation == 'pgndevicesend':
+                    return True
+                raise AssertionError(operation)
+
+        def measure():
+            start = world.now
+            rpc = SimulatedCore()
+
+            def sleep(seconds):
+                world.now += seconds
+                if world.now - start >= 1 - 1e-8:
+                    raise EndOfSecond
+
+            with (patch.object(service, 'DeviceService', return_value=here), patch.object(here, 'close'),
+                  patch.object(service.threading, 'Thread'), patch.object(service.time, 'sleep', sleep),
+                  patch.object(service, 'elapsed_seconds', lambda: world.now), self.assertRaises(EndOfSecond)):
+                service.serve(rpc, world.alex.directory, NETWORK, (), here.emit)
+            return rpc.polls
+
+        calm = measure()
+        self.assertTrue(1 <= len(calm) <= 10)
+        self.assertTrue(all(b - a >= 0.099 for a, b in zip(calm, calm[1:])))
+        here.command(dict(op='order', device=wizz, card=A_CARD, action='stop', id='local'))
+        pending = measure()
+        self.assertGreater(len(pending), 10)
+        self.assertTrue(any(0.019 <= b - a <= 0.021 for a, b in zip(pending, pending[1:])))
 
     def test_a_horizon_that_stopped_talking_does_not_look_alive_elsewhere(self):
         world = self.world()
@@ -360,6 +668,16 @@ class RemoteDevices(unittest.TestCase):
         self.assertIsNone(last(world.wizz, 'order'))
         self.assertEqual(world.wizz.service._obey('ee' * 32, order)['state'], 'refused')
 
+    def test_orders_do_not_reach_horizon_if_the_journal_cannot_be_written(self):
+        world = self.world()
+        alex, _ = self.pair(world)
+        target = world.wizz.service
+        with patch.object(target.store, 'open_order', side_effect=sqlite3.OperationalError('disk is full')):
+            for action in ('start', 'stop'):
+                order = dict(id=secrets.token_hex(16), card=A_CARD, action=action, revision=target.revisions[A_CARD])
+                self.assertEqual(target._obey(alex, order)['state'], 'refused')
+        self.assertIsNone(last(world.wizz, 'order'))
+
     def test_an_order_for_a_computer_that_is_off_is_given_up(self):
         world = self.world()
         self.pair(world)
@@ -367,7 +685,12 @@ class RemoteDevices(unittest.TestCase):
         node = world.nodes.pop('WIZZ')
         world.alex.service.command(dict(op='order', device=node.service.me, card=A_CARD, action='start', id='local'))
         world.run(50)
-        self.assertIn('Nothing was asked', last(world.alex, 'receipt')['reason'])
+        receipt = last(world.alex, 'receipt')
+        if receipt['state'] == 'unknown':
+            self.assertIn('No answer', receipt['reason'])
+        else:
+            self.assertEqual(receipt['state'], 'refused')
+            self.assertIn('Nothing was asked', receipt['reason'])
         world.nodes['WIZZ'] = node
         world.run(30)
         self.assertIsNone(last(node, 'order'))
@@ -375,12 +698,19 @@ class RemoteDevices(unittest.TestCase):
     # ---- Taking away -------------------------------------------------------------------------------------------------
     def test_stop_all_holds_without_a_network_and_after_a_restart(self):
         world = self.world()
-        self.pair(world)
+        _, wizz = self.pair(world)
         self.assertTrue(self.look(world))
+        old, = streams(world.alex, wizz)
         (world.wizz.directory / ACCESS_OFF).touch()  # Horizon writes it itself, whatever the state of this service
-        self.assertEqual(self.look(world), {})
+        world.run(0.9)
+        self.assertEqual(last(world.alex, 'cards')['cards'], [])  # its last word
+        self.assertNotIn(old, streams(world.alex, wizz))
+        heard = len(world.alex.card_times)
+        world.run(5)
+        self.assertEqual(len(world.alex.card_times), heard)
         self.assertEqual(self.ask(world, 'stop'), [])
         world.wizz = world.restart('WIZZ')
+        world.alex.events.clear()
         self.assertEqual(self.look(world, 30), {})
         self.assertTrue(last(world.wizz, 'state')['off'])
         (world.wizz.directory / ACCESS_OFF).unlink()
@@ -390,11 +720,14 @@ class RemoteDevices(unittest.TestCase):
         world = self.world()
         alex, wizz = self.pair(world)
         self.look(world)
+        old, = streams(world.alex, wizz)
         world.wizz.service.command(dict(op='remove', device=alex))
         self.assertEqual(last(world.wizz, 'unlinked')['subject'], ALEX)
         world.alex.events.clear()
+        world.run(0.9)
+        self.assertNotIn(old, streams(world.alex, wizz))
         world.run(30)
-        self.assertIsNone(last(world.alex, 'cards'))
+        self.assertFalse(any(row['cards'] for row in world.alex.events if row['event'] == 'cards'))
         self.assertEqual(last(world.alex, 'unlinked')['subject'], WIZZ)
         self.assertEqual((world.alex.service.store.links(), world.wizz.service.store.untold(world.date)), ({}, {}))
         self.pair(world)  # and it can be added again
@@ -474,12 +807,185 @@ class RemoteDevices(unittest.TestCase):
         self.assertFalse(present())
 
     # ---- Hostile neighbours ------------------------------------------------------------------------------------------
+    def test_bad_messages_close_an_authenticated_stream_and_the_next_starts_full(self):
+        world = self.world()
+        alex, wizz = self.pair(world)
+        self.assertTrue(self.look(world))
+
+        def raw(tls, body):
+            tls.session.write(SIZE.pack(len(body)) + body)
+
+        def flood(tls):
+            for _ in range(64):
+                tls.write(Pulse(0))
+
+        depth = b'[' * (MAX_DEPTH + 1) + b'0' + b']' * (MAX_DEPTH + 1)
+        fields = b'[' + b'0,' * MAX_FIELDS + b'0]'
+        for document in (depth, fields):
+            with self.assertRaisesRegex(ValueError, 'too complex'):
+                parse_canonical(document, MAX_DOCUMENT)
+        bad = {
+            'wrong base': lambda tls: tls.write(dict(kind='delta', base=10**9, seq=999999, age_ms=0,
+                                                    add={}, change={}, drop=[A_CARD])),
+            'oversize': lambda tls: tls.session.write(SIZE.pack(MAX_APP + 1)),
+            'depth': lambda tls: raw(tls, depth),
+            'field count': lambda tls: raw(tls, fields),
+            'cadence': flood,
+        }
+        for label, inject in bad.items():
+            with self.subTest(label=label):
+                old, = streams(world.alex, wizz)
+                sender, = streams(world.wizz, alex).values()
+                inject(sender)
+                world.run(0.4)
+                self.assertNotIn(old, streams(world.alex, wizz))
+                self.assertIn(wizz, world.alex.service.store.links())
+                world.alex.events.clear()
+                world.run(16)
+                self.assertEqual(last(world.alex, 'cards')['cards'][0]['view'], dict(speed=42))
+                self.assertEqual(len(streams(world.alex, wizz)), 1)
+
+    def test_cut_empty_reordered_repeated_and_altered_frames_close_a_live_stream(self):
+        world = self.world()
+        _, wizz = self.pair(world)
+        self.assertTrue(self.look(world))
+        for name in ('cut', 'empty', 'reordered', 'repeated', 'altered'):
+            with self.subTest(name=name):
+                old = world.alex.service.sessions[wizz]
+                changed = []
+
+                def wire(source, target, raw):
+                    kind, token, sequence, body = parse_frame(raw)
+                    if (source, target, kind, token) != ('stranger', 'ALEX', DATA, old[1]) or changed:
+                        return raw
+                    changed.append(raw)
+                    if name == 'cut':
+                        return frame(DATA, token, body[:-1], sequence)
+                    if name == 'empty':
+                        return raw[:HEADER.size]
+                    if name == 'reordered':
+                        return frame(DATA, token, body, sequence + 1)
+                    if name == 'repeated':
+                        world.queue.append((source, target, raw))
+                        return raw
+                    return frame(DATA, token, body[:-1] + bytes([body[-1] ^ 1]), sequence)
+
+                with patch.object(world, 'wire', wire):
+                    world.wizz.cards[0]['view']['speed'] += 1
+                    world.publish(world.wizz)
+                    world.run(2 if name != 'cut' else 8)
+                    self.assertTrue(changed)
+                    self.assertNotIn(old, streams(world.alex, wizz))
+                    self.assertIn(wizz, world.alex.service.store.links())
+                world.run(16)
+                self.assertEqual(last(world.alex, 'cards')['cards'][0]['view'], world.wizz.cards[0]['view'])
+                self.assertEqual(len(streams(world.alex, wizz)), 1)
+
+    def test_a_network_that_stalls_for_seconds_neither_ends_the_session_nor_empties_the_screen(self):
+        world = self.world()
+        _, wizz = self.pair(world)
+        self.assertTrue(self.look(world))
+        old, = streams(world.alex, wizz)
+        held, wire = [], world.wire
+
+        def stalled(source, target, raw):
+            if target == 'ALEX' and raw is not None:
+                held.append((source, target, raw))
+                return None
+            return wire(source, target, raw)
+
+        world.alex.events.clear()
+        with patch.object(world, 'wire', stalled):
+            for speed in range(100, 105):
+                world.wizz.cards[0]['view']['speed'] = speed
+                world.publish(world.wizz)
+                world.run(1)
+        self.assertGreater(len(held), 3)
+        world.queue[:0] = held  # in their order, before what follows them
+        world.run(2)
+        self.assertIn(old, streams(world.alex, wizz))
+        self.assertEqual(last(world.alex, 'cards')['cards'][0]['view'], world.wizz.cards[0]['view'])
+        self.assertTrue(all(row['cards'] for row in world.alex.events if row['event'] == 'cards'))
+
+    def test_an_order_never_leaves_after_the_view_that_was_clicked_is_grey(self):
+        for cut, arrives in ((4, True), (20, False)):
+            world = self.world()
+            self.pair(world)
+            self.assertTrue(self.look(world))
+            wire = world.wire
+            world.wizz.events.clear()
+            world.wire = lambda source, target, raw: None
+            world.alex.service.command(dict(op='order', device=next(iter(world.alex.service.store.links())), card=A_CARD, action='stop', id='late'))
+            world.run(cut)
+            world.wire = wire
+            world.run(40)
+            self.assertEqual(any(row['event'] == 'order' for row in world.wizz.events), arrives, cut)
+
+    def test_stop_all_remote_access_ends_every_session_whatever_the_node_does(self):
+        world = self.world()
+        self.pair(world)
+        self.assertTrue(self.look(world))
+        here = world.wizz.service
+        (here.directory / service.ACCESS_OFF).touch()
+        with patch.object(here, 'core_send', side_effect=service.CoreRpcUnavailable('silent')):
+            for _ in range(3):
+                try:
+                    here.tick(here.peers[1:])
+                except service.CoreRpcUnavailable:
+                    pass
+        self.assertFalse(here.exchanges)
+        self.assertFalse(here.sessions)
+
+    def test_a_stolen_private_profile_gives_nothing(self):
+        """Somebody else types the private profile code of this person: the same public identity, on a computer of theirs."""
+        world = self.world()
+        alex, wizz = self.pair(world)
+        thief = world.add('THIEF', ALEX, [('c3' * 16, 'RTX')])
+        world.join('THIEF', 'stranger')
+        world.join('THIEF', 'WIZZ')
+        world.alex.events.clear()
+        world.wizz.events.clear()
+
+        def tries():
+            thief.service.command(dict(op='watch', on=True))
+            for device in (wizz, alex):
+                for action in ('start', 'stop'):
+                    thief.service.command(dict(op='order', device=device, card=A_CARD, action=action, id='x'))
+            world.run(20)
+            self.assertFalse([row for row in world.wizz.events if row['event'] in ('order', 'linked')])
+            self.assertFalse([row for row in thief.events if row['event'] == 'cards'])
+            self.assertFalse([row for row in thief.events if row['event'] == 'receipt' and row['state'] != 'refused'])
+            self.assertNotIn(thief.service.me, world.wizz.service.store.links())
+        tries()
+        # Worse: they also have the secret and the certificate of the link. The key of a linked computer is still missing.
+        real = world.alex.service.store.links()[wizz]
+        thief.service.store.link(real.pem, real.secret, 'WIZZ', WIZZ, [], world.date)
+        tries()
+
+    def test_a_silent_peer_times_out_and_can_wake_into_a_fresh_snapshot(self):
+        world = self.world()
+        _, wizz = self.pair(world)
+        self.assertTrue(self.look(world))
+        old, = streams(world.alex, wizz)
+        last_data = world.alex.card_times[-1]
+        world.wizz.paused = True
+        world.run(25)
+        self.assertNotIn(old, streams(world.alex, wizz))
+        self.assertTrue(all(at <= last_data or not row['cards'] or row['age_ms'] >= 15000
+                            for at, row in zip(world.alex.card_times, (row for row in world.alex.events if row['event'] == 'cards'))))
+        world.wizz.cards[0]['view']['speed'] = 77
+        world.wizz.paused = False
+        world.run(16)
+        self.assertEqual(last(world.alex, 'cards')['cards'][0]['view'], dict(speed=77))
+        self.assertLess(last(world.alex, 'cards')['age_ms'], 2000)
+        self.assertEqual(len(streams(world.alex, wizz)), 1)
+
     def test_no_greeting_stops_the_service(self):
-        for greeting in (dict(v=1, certificate=1), dict(v=1, certificate=[]), dict(v=1, certificate='x'), dict(v=1, certificate=None), [], 1, 'x', None,
-                         dict(v=1, certificate='\u00e9'), dict(v=[], certificate='')):
-            for server in (True, False):
+        for server in (True, False):
+            world = self.world()
+            for greeting in (dict(v=1, certificate=1), dict(v=1, certificate=[]), dict(v=1, certificate='x'), dict(v=1, certificate=None),
+                             [], 1, 'x', None, dict(v=1, certificate='\u00e9'), dict(v=[], certificate='')):
                 with self.subTest(greeting=greeting, server=server):
-                    world = self.world()
                     here, token, value = world.wizz.service, bytes([7]) * 16, greeting
                     here.command(dict(op='add'))
                     if server:
@@ -502,7 +1008,7 @@ class RemoteDevices(unittest.TestCase):
         for change in (dict(removed=[[wizz, 10**30]]), dict(removed=[[wizz, -1]]), dict(removed=[[wizz]]), dict(removed=[1]), dict(removed={}),
                        dict(removed=[[[], 1]]), dict(name=[]), dict(subject=[]), dict(v=2), dict(sender=[]), dict(extra=1)):
             with self.subTest(change):
-                world.wizz.service._greeting = lambda exchange, change=change: dict(honest(exchange), **change)
+                world.wizz.service._greeting = lambda link, exchange, change=change: dict(honest(link, exchange), **change)
                 world.run(6)
                 self.assertIn(wizz, world.alex.service.store.links())
         world.wizz.service._greeting = honest
@@ -546,24 +1052,40 @@ class RemoteDevices(unittest.TestCase):
                 self.assertIn(last(world.alex, 'state')['computers'][1]['online'], (True,))
 
     def test_one_neighbour_never_takes_every_place(self):
-        world = self.world()
-        alex, wizz = self.pair(world)
+        world, alex, wizz, srv = self.three()
         here = world.wizz.service
         tag = service.inbound_tag(here.store.links()[alex].secret, wizz)
+        other = service.inbound_tag(here.store.links()[srv].secret, wizz)
         here.exchanges.clear()
+        here.offers.clear()
         here.core_send = lambda peer, raw: True
         for k in range(40):
             here.receive(9, frame(OFFER, bytes([k]) * 16, tag))
         self.assertEqual(len(here.exchanges), service.MAX_OFFERS)
-        here.receive(8, frame(OFFER, b'x' * 16, tag))
+        here.receive(9, frame(OFFER, b'x' * 16, other))
+        self.assertNotIn((9, b'x' * 16), here.exchanges)
+        here.receive(8, frame(OFFER, b'x' * 16, other))
         self.assertIn((8, b'x' * 16), here.exchanges)
+        # The same computer, offered without end by one neighbour, is still met through another one.
+        here.receive(8, frame(OFFER, b'y' * 16, tag))
+        self.assertIn((8, b'y' * 16), here.exchanges)
 
     def test_the_code_is_known_by_a_relay_before_everything_else(self):
         world = self.world()
         self.pair(world)
         here = world.wizz.service
+        tried = []
+
+        def watch(source, target, raw):
+            kind, tag, _, _ = parse_frame(raw)
+            if source == 'WIZZ' and kind == REGISTER:
+                tried.append(tag)
+            return raw
+
         here.command(dict(op='add'))
-        self.assertEqual(here._inbound(here.store.links(), {})[0], here.meeting.tag)
+        with patch.object(world, 'wire', watch):
+            world.run(0.3)
+        self.assertEqual(tried[0], here.meeting.tag)
 
     def test_what_a_computer_writes_is_never_a_layout(self):
         world = self.world()
@@ -572,29 +1094,29 @@ class RemoteDevices(unittest.TestCase):
         self.assertEqual(last(world.alex, 'state')['computers'][1]['name'], 'img src=//xWIZZ')
 
     def test_altered_replayed_and_reordered_frames_give_nothing(self):
-        world = self.world()
-        self.pair(world)
         for name in ('altered', 'replayed', 'reordered'):
-            with self.subTest(name):
+            with self.subTest(name=name):
+                world = self.world()
+                self.pair(world)
                 world.alex.events.clear()
-                held = []
+                replayed = set()
 
-                def wire(source, target, raw, name=name):
-                    if source != 'stranger' or parse_frame(raw)[0] != DATA:
+                def wire(source, target, raw):
+                    kind, token, sequence, body = parse_frame(raw)
+                    if source != 'stranger' or kind != DATA:
                         return raw
                     if name == 'altered':
                         return raw[:-1] + bytes([raw[-1] ^ 1])
                     if name == 'replayed':
-                        world.queue.append((source, target, raw))
+                        if raw not in replayed:
+                            replayed.add(raw)
+                            world.queue.append((source, target, raw))
                         return raw
-                    held.append(raw)
-                    return held.pop(0) if len(held) > 1 else None
+                    return frame(DATA, token, body, sequence + 1)
 
                 world.wire = wire
                 self.look(world, 20)
-                self.assertIsNone(last(world.alex, 'cards'))
-                world.wire = lambda source, target, raw: raw
-                world.run(16)
+                self.assertFalse(any(row['cards'] for row in world.alex.events if row['event'] == 'cards'))
 
     def test_noise_changes_nothing(self):
         world = self.world()
@@ -612,12 +1134,13 @@ class RemoteDevices(unittest.TestCase):
         world.join('impostor', 'stranger')
         impostor.service.store.link(world.wizz.service.credential.pem, secret, 'x', '', [], world.date)
         # Its certificate is not the one that was compared; TLS refuses it whatever it says.
-        impostor.service._inbound = lambda *_: []
+        world.wire = lambda source, target, raw: None if source == 'impostor' and parse_frame(raw)[0] == REGISTER else raw
         tag = service.inbound_tag(secret, wizz)
         before = len(world.wizz.events)
+        world.run(0.2)
         for _ in range(4):
             impostor.service.next_open.clear()
-            impostor.service._open(wizz, tag, (1,), world.now)
+            impostor.service._open(wizz, tag, world.now)
             world.run(2)
         self.assertIsNone(last(impostor, 'cards'))
         self.assertFalse(any(each['event'] in ('order', 'linked') for each in world.wizz.events[before:]))

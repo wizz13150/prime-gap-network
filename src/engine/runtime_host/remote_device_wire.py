@@ -27,14 +27,26 @@ HEADER = Struct('!BB16sI')
 FRAGMENT = 4096
 MAX_APP = 32768     # on the wire, compressed
 MAX_DOCUMENT = 262144
-CIRCUIT_SECONDS = 15
-CIRCUIT_BYTES = 64 * 1024
-RESERVATION_SECONDS = 15
+MAX_DEPTH = 24
+MAX_FIELDS = 4096
+CIRCUIT_SECONDS = 120
+CIRCUIT_BYTES = 128 * 1024
+LOCAL_CIRCUIT_SECONDS = 600
+LOCAL_CIRCUIT_BYTES = 4 * 1024 * 1024
+RESERVATION_SECONDS = 60
 MAX_CIRCUITS = 32
 MAX_RESERVATIONS = 256
 MAX_PER_PEER = 10
 SIZE = Struct('!I')
-ALPN = 'pgn-dev/1'
+COMPRESSED = 1 << 31
+ALPN = 'pgn-dev/2'
+JSON_MARKS = re.compile(rb'\\.|["{}\[\],:]')
+
+
+@dataclass(frozen=True)
+class Pulse:
+    age_ms: int
+
 
 if sys.platform == 'win32':
     _ticks = ctypes.WinDLL('kernel32').GetTickCount64
@@ -56,12 +68,25 @@ def canonical(value):
 def parse_canonical(raw, limit):
     if type(raw) is not bytes or len(raw) > limit:
         raise ValueError('Invalid document size')
-    try:
-        value = json.loads(raw)
-        if raw != canonical(value):
-            raise ValueError('Noncanonical document')
-    except (RecursionError, UnicodeError) as error:
-        raise ValueError('Invalid document') from error
+    depth = fields = 0
+    quoted = False
+    for match in JSON_MARKS.finditer(raw):
+        mark = match.group()
+        if mark == b'"':
+            quoted = not quoted
+        elif not quoted:
+            if mark in (b'{', b'['):
+                depth += 1
+                fields += 1
+            elif mark in (b'}', b']'):
+                depth -= 1
+            elif mark in (b',', b':'):
+                fields += 1
+            if not 0 <= depth <= MAX_DEPTH or fields > MAX_FIELDS:
+                raise ValueError('Device document is too complex')
+    value = json.loads(raw.decode('ascii'))
+    if raw != canonical(value):
+        raise ValueError('Noncanonical document')
     return value
 
 
@@ -94,11 +119,18 @@ def parse_frame(raw):
     return kind, token, sequence, raw[HEADER.size:]
 
 
+def invalid_endpoint(peer, raw):
+    if type(raw) is bytes and len(raw) >= HEADER.size:
+        return peer, HEADER.unpack_from(raw)[2]
+    return None
+
+
 @dataclass
 class Circuit:
     client: tuple
     host: tuple
     expires: float
+    budget: int
     accepted: bool = False
     sequence: list = field(default_factory=lambda: [0, 0])
     used: list = field(default_factory=lambda: [0, 0])
@@ -129,9 +161,17 @@ class DeviceRelay:
         try:
             kind, token, sequence, body = parse_frame(raw)
         except ValueError:
+            circuit = self.circuits.get(invalid_endpoint(peer, raw))
+            if circuit is not None:
+                self._close(circuit)
             return
         self.expire()
         now = self.elapsed()
+        endpoint = peer, token
+        circuit = self.circuits.get(endpoint)
+        if circuit is not None and kind not in (ACCEPT, DATA, CLOSE):
+            self._close(circuit)
+            return
         if kind == REGISTER:
             reservation = self.reservations.get(token)
             if reservation is not None and reservation[0] != peer:
@@ -141,9 +181,7 @@ class DeviceRelay:
                 return
             self.reservations[token] = peer, now + RESERVATION_SECONDS
             return
-        endpoint = peer, token
-        circuit = self.circuits.get(endpoint)
-        if kind == OPEN and circuit is None:
+        if kind == OPEN:
             reservation = self.reservations.get(body)
             if reservation is None or reservation[0] == peer or len(self.circuits) >= 2 * MAX_CIRCUITS:
                 self.send(peer, frame(CLOSE, token))
@@ -157,10 +195,12 @@ class DeviceRelay:
             if host in self.circuits or not self.send(host_peer, frame(OFFER, host[1], body)):
                 self.send(peer, frame(CLOSE, token))
                 return
-            circuit = Circuit(endpoint, host, now + CIRCUIT_SECONDS)
+            local = LOCAL in (peer, host_peer)
+            circuit = Circuit(endpoint, host, now + (LOCAL_CIRCUIT_SECONDS if local else CIRCUIT_SECONDS),
+                              LOCAL_CIRCUIT_BYTES if local else CIRCUIT_BYTES)
             self.circuits[endpoint] = self.circuits[host] = circuit
             return
-        if circuit is None or kind not in (ACCEPT, DATA, CLOSE):
+        if circuit is None:
             return
         from_client = endpoint == circuit.client
         destination = circuit.host if from_client else circuit.client
@@ -172,7 +212,7 @@ class DeviceRelay:
             circuit.accepted = True
         elif kind == DATA and circuit.accepted:
             side = int(not from_client)
-            if sequence != circuit.sequence[side] or circuit.used[side] + len(body) > CIRCUIT_BYTES:
+            if sequence != circuit.sequence[side] or circuit.used[side] + len(body) > circuit.budget:
                 self._close(circuit)
                 return
             circuit.used[side] += len(body)
@@ -310,7 +350,8 @@ class PinnedTLS:
         self.session = context.wrap_bio(self.incoming, self.outgoing, server_side=server)
         self.authenticated = False
         self.buffer = bytearray()
-        self.received = False
+        self.length = None
+        self.compressed = False
 
     def handshake(self):
         if self.authenticated:
@@ -329,43 +370,59 @@ class PinnedTLS:
     def write(self, value):
         if not self.authenticated:
             raise ValueError('Device TLS authentication incomplete')
+        if type(value) is Pulse:
+            self.session.write(SIZE.pack(0) + SIZE.pack(value.age_ms))
+            return
         data = canonical(value)
         if len(data) > MAX_DOCUMENT:
             raise ValueError('Device document too long')
-        data = zlib.compress(data, 6)
+        compressed = zlib.compress(data, 6)
+        flag = 0
+        if len(compressed) < len(data):
+            data, flag = compressed, COMPRESSED
         if len(data) > MAX_APP:
             raise ValueError('Device document too long')
-        self.session.write(SIZE.pack(len(data)) + data)
+        self.session.write(SIZE.pack(len(data) | flag) + data)
+
+    def _fill(self, size):
+        while len(self.buffer) < size:
+            try:
+                chunk = self.session.read(min(FRAGMENT, size - len(self.buffer)))
+            except ssl.SSLWantReadError:
+                return False
+            if not chunk:
+                raise ValueError('Device TLS stream closed')
+            self.buffer.extend(chunk)
+        return True
 
     def read(self):
         if not self.authenticated:
             return None
-        while True:
-            try:
-                chunk = self.session.read(FRAGMENT)
-            except ssl.SSLWantReadError:
-                break
-            if not chunk:
-                break
-            self.buffer.extend(chunk)
-            if self.received or len(self.buffer) > MAX_APP + SIZE.size:
-                raise ValueError('Excess device TLS data')
-        if len(self.buffer) < SIZE.size:
+        if self.length is None:
+            if not self._fill(SIZE.size):
+                return None
+            header, = SIZE.unpack(self.buffer)
+            self.buffer.clear()
+            self.compressed = bool(header & COMPRESSED)
+            self.length = header & ~COMPRESSED
+            if self.length > MAX_APP or not self.length and self.compressed:
+                raise ValueError('Invalid device TLS length')
+        if not self._fill(self.length or SIZE.size):
             return None
-        size, = SIZE.unpack_from(self.buffer)
-        length = len(self.buffer) - SIZE.size
-        if not 0 < size <= MAX_APP or length > size:
-            raise ValueError('Invalid device TLS length')
-        if length < size:
-            return None
-        inflate = zlib.decompressobj()
-        try:
-            data = inflate.decompress(bytes(self.buffer[SIZE.size:]), MAX_DOCUMENT)
-        except zlib.error as error:
-            raise ValueError('Invalid device document') from error
-        if not inflate.eof or inflate.unused_data:
-            raise ValueError('Invalid device document')
-        message = parse_canonical(data, MAX_DOCUMENT)
+        data = bytes(self.buffer)
         self.buffer.clear()
-        self.received = True
+        length, self.length = self.length, None
+        if not length:
+            return Pulse(SIZE.unpack(data)[0])
+        if self.compressed:
+            inflate = zlib.decompressobj()
+            try:
+                data = inflate.decompress(data, MAX_DOCUMENT + 1)
+            except zlib.error as error:
+                raise ValueError('Invalid device document') from error
+            if len(data) > MAX_DOCUMENT or not inflate.eof or inflate.unused_data or inflate.unconsumed_tail:
+                raise ValueError('Invalid device document')
+        message = parse_canonical(data, MAX_DOCUMENT)
+        if message is None:
+            raise ValueError('Invalid device document')
         return message
