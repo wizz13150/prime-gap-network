@@ -1179,6 +1179,10 @@ show(location.hash.slice(1));
   // A long packet comes in parts, in order (lensCalls, src/ui/number_lens_bridge.h). A page opened in the middle of one
   // has not seen its beginning and leaves the rest aside.
   let parts=[],had=0;
+  // The scripts below add their own channels while the page is still being read. A packet that comes before the last of them
+  // waits: on a busy computer the state of the extra corpus was lost, and its line never showed (Alex, 26 Dec 2026).
+  let early=document.readyState==="loading"?[]:null;
+  if (early) addEventListener("load",()=>{const packets=early;early=null;for (const packet of packets) window.pgnNumberLensApply(packet);},{once:true});
   window.pgnNumberLensPart=(text,at,size)=>{
     if (at===0) {parts=[];had=0;}
     if (at!==had) return false;
@@ -1189,6 +1193,7 @@ show(location.hash.slice(1));
     return window.pgnNumberLensApply(whole);
   };
   window.pgnNumberLensApply=packet=>{
+    if (early) {early.push(packet);return true;}
     if (typeof packet==="string") {try {packet=JSON.parse(packet);} catch {return false;}}
     if (packet && typeof packet.channel==="string") return window.pgnLensChannel(packet);
     if (!["loading","ready","unavailable"].includes(packet?.status)) return false;
