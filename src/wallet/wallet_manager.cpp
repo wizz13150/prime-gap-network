@@ -148,7 +148,7 @@ void WalletManager::activate(const QString& genesis,const QString& chain,const Q
  genesis_=genesis;chain_=chain;dataDirectory_=QDir::cleanPath(directory);service_=display_=service;stateFile_=state;
  ready_=true;busy_=selecting_=displayOperation_=refreshWanted_=readingList_=false;
  wallets_={};startupUncertain_.clear();mainAfterOpen_.reset();readPreferences();
- restoreDisplay_=true;loadStartupMain_=true;
+ restoreDisplay_=true;loadStartupMain_=true;startupUnanswered_=false;startupTries_=0;
  refresh();
 }
 bool WalletManager::begin(){
@@ -165,6 +165,7 @@ void WalletManager::refresh(){
  const auto token=epoch_;const QPointer<WalletManager> weak(this);
  const auto fail=[weak](const QString& reason){
   weak->busy_=weak->readingList_=false;
+  if(weak->restoreDisplay_)weak->retryStartupDisplay();
   weak->notice_.clear();weak->changed(reason);
  };
  transport_("listwallets",{}, {},[weak,token,detailsToken,fail](QJsonValue loaded,QString error){
@@ -238,6 +239,7 @@ void WalletManager::selectVerified(const QString& name,bool save,bool makeMain,s
  transport_("getwalletinfo",{},walletEndpoint(name),[weak,token,name,save,makeMain,selected=std::move(selected)](QJsonValue value,QString error){
   if(!weak||weak->epoch_!=token)return;weak->busy_=weak->selecting_=false;
   const auto identity=value.toObject().value("walletname");
+  if(!error.isEmpty()&&!save&&!makeMain)weak->retryStartupDisplay();
   if(!error.isEmpty()||!identity.isString()||identity.toString()!=name){weak->changed(error.isEmpty()?"Loaded wallet identity did not match the selection.":error);return;}
   if(makeMain){weak->storeMain(name,false);return;}
   weak->displayWalletChanged(name);
@@ -250,6 +252,7 @@ void WalletManager::selectVerified(const QString& name,bool save,bool makeMain,s
 void WalletManager::select(const QString& name,std::function<void()> selected)
 {
  if(!isLoaded(name)){changed("Open the wallet before selecting it.");return;}
+ startupUnanswered_=false;
  if(name==display_){if(selected)selected();return;}
  selectVerified(name,true,false,std::move(selected));
 }
@@ -395,12 +398,15 @@ void WalletManager::setMain(const QString& name)
 {
  if(!ready_||!hasWallet(name)){changed("Connect PGN Core and select a wallet to make it main.");return;}
  if(busy())return;
+ startupUnanswered_=false;
  if(isLoaded(name))selectVerified(name,false,true);
  else operate("loadwallet",name,false,true);
 }
 void WalletManager::setMiningMain()
 {
- if(!busy())storeMain({},true);
+ if(busy())return;
+ startupUnanswered_=false;
+ storeMain({},true);
 }
 void WalletManager::restoreStartupDisplay()
 {
@@ -421,6 +427,23 @@ void WalletManager::restoreStartupDisplay()
  const auto name=mainWallet_?mainWallet_:savedDisplay_;
  if(!miningMain_&&name&&*name!=display_&&isLoaded(*name))selectVerified(*name,false);
  else if(refreshWanted_&&!busy()){refreshWanted_=false;refresh();}
+}
+
+// Core may leave a question of the opening without an answer, on a busy computer: the main wallet is asked for again.
+// Once somebody has chosen a wallet, that choice stays.
+void WalletManager::retryStartupDisplay()
+{
+ constexpr int Tries=10;
+ if(startupTries_>=Tries)return;
+ startupUnanswered_=true;
+ const int wait=2000*(1<<std::min(startupTries_++,4));
+ QTimer::singleShot(wait,this,[this,token=epoch_]{
+  if(epoch_!=token||!startupUnanswered_)return;
+  if(busy()){retryStartupDisplay();return;}
+  startupUnanswered_=false;
+  restoreDisplay_=true;
+  refresh();
+ });
 }
 
 void WalletManager::readWalletDetails(QStringList names,quint64 token)
@@ -595,7 +618,7 @@ void WalletManager::operate(const QString& method,const QString& name,bool creat
   if(!weak||weak->epoch_!=token)return;weak->busy_=false;
   const auto opened=value.toObject().value("name");
   if(!error.isEmpty()||!opened.isString()||(makeMain&&opened.toString()!=name)){
-   weak->restoreDisplay_=false;
+   if(std::exchange(weak->restoreDisplay_,false)&&!error.isEmpty()&&!error.startsWith("Core RPC error ("))weak->retryStartupDisplay();
    weak->changed(error.isEmpty()?QString("Core did not confirm the wallet name. Refresh before retrying."):error);
    return;
   }

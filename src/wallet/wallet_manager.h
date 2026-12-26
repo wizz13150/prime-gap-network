@@ -84,6 +84,7 @@ private:
  void rememberBalance(const QString& name,QJsonObject& fields,qint64 observed);
  void saveBalanceSnapshots();
  void restoreStartupDisplay();
+ void retryStartupDisplay();
  QString pathForWallet(const QString& name)const;
  QString folderForWallet(const QString& name)const;
  bool begin();
@@ -97,7 +98,8 @@ private:
  bool balancesChanged_{};
  QSet<QString> removed_,closedExternal_,startupUncertain_;
  std::optional<QString> mainWallet_,savedDisplay_,mainAfterOpen_;
- bool miningMain_{},restoreDisplay_{},loadStartupMain_{},readingList_{};
+ bool miningMain_{},restoreDisplay_{},loadStartupMain_{},startupUnanswered_{},readingList_{};
+ int startupTries_{};
  bool ready_{},busy_{},selecting_{},displayOperation_{},refreshWanted_{};
  quint64 epoch_{},displayGeneration_{},walletDetailsGeneration_{};
 };

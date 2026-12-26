@@ -12,6 +12,7 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFutureWatcher>
 #include <QJsonDocument>
 #include <QMessageBox>
 #include <QPointer>
@@ -24,6 +25,7 @@
 #include <QTimer>
 #include <QUuid>
 #include <QVariant>
+#include <QtConcurrent/QtConcurrentRun>
 
 namespace pgn::app {
 
@@ -182,6 +184,31 @@ inline std::optional<std::uint64_t> freeSpaceFor(QString folder){
  return std::uint64_t(std::max<qint64>(0,disk.bytesAvailable()));
 }
 
+// The folder of the extra corpus as its disk answers. A disk at full work, or a drive that left, can take many seconds:
+// it is asked away from the window (Alex, 26 Dec 2026: Horizon stood still for up to 48 s).
+class CorpusFolder final : public QObject {
+public:
+ CorpusFolder(QObject* parent,std::function<void()> read):QObject(parent){
+  connect(&m_reading,&QFutureWatcherBase::finished,this,[this,read=std::move(read)]{
+   m_facts=m_reading.result();
+   m_age.start();
+   read();
+  });
+ }
+ // Nothing until this very folder has been read once.
+ struct Facts {QString folder,problem;std::optional<std::uint64_t> free;};
+ std::optional<Facts> look(const QString& folder){
+  const bool known=m_age.isValid()&&m_facts.folder==folder;
+  if(!m_reading.isRunning()&&(!known||m_age.hasExpired(5000)))
+   m_reading.setFuture(QtConcurrent::run([folder]{return Facts{folder,validateExtraCorpusDirectory(folder),freeSpaceFor(folder)};}));
+  return known?std::optional(m_facts):std::nullopt;
+ }
+private:
+ QFutureWatcher<Facts> m_reading;
+ Facts m_facts;
+ QElapsedTimer m_age;
+};
+
 inline constexpr qint64 RecoveryStateBytes=64*1024*1024; // some 90,000 tickets, as in extra_corpus_runtime.py
 
 inline void startLocalCorpus(QObject* owner,wallet::CoreRuntime* core,QWidget* lens,QWidget* canvas,const QString& installation,
@@ -203,6 +230,7 @@ inline void startLocalCorpus(QObject* owner,wallet::CoreRuntime* core,QWidget* l
   qint64 retryAfter{};
   ui::RecoveryState snapshot;
   RecoveryReservations reservations;
+  CorpusFolder* folder{};
  };
  const auto local=std::make_shared<LocalRecovery>();
  const auto issue=[owner,local](const QString& action,QJsonObject scope=QJsonObject{},const QString& device=QString{}){
@@ -251,6 +279,7 @@ inline void startLocalCorpus(QObject* owner,wallet::CoreRuntime* core,QWidget* l
   local->pages->addWidget(local->view);
   ui::setNumberLensCorpus(lens,local->pages);
  }
+ local->folder=new CorpusFolder(worker,[again=std::weak_ptr(refresh)]{if(const auto act=again.lock())(*act)();});
  auto* clock=new QTimer(worker);
  clock->setInterval(1000);
  clock->setTimerType(Qt::CoarseTimer);
@@ -264,7 +293,7 @@ inline void startLocalCorpus(QObject* owner,wallet::CoreRuntime* core,QWidget* l
    if(worker->state()!=QProcess::NotRunning)worker->kill();
    if(!closing&&local->pages){
     const auto folder=extraCorpusDirectory(settings);
-    local->setup->present(QDir::toNativeSeparators(folder),freeSpaceFor(folder),validateExtraCorpusDirectory(folder));
+    if(const auto facts=local->folder->look(folder))local->setup->present(QDir::toNativeSeparators(folder),facts->free,facts->problem);
     local->pages->setCurrentWidget(local->setup);
    }
    owner->setProperty("pgn_recovery_state_file",QVariant{});
@@ -287,10 +316,11 @@ inline void startLocalCorpus(QObject* owner,wallet::CoreRuntime* core,QWidget* l
    local->snapshot.canStart=false;
    if(local->view)local->view->present(local->snapshot);
   }
-  const bool usable=validateExtraCorpusDirectory(location).isEmpty();
+  const auto facts=local->folder->look(location);
+  const bool usable=facts&&facts->problem.isEmpty();
   owner->setProperty("pgn_recovery_state_file",state);
-  owner->setProperty("pgn_extra_corpus",!usable?"Folder unavailable":worker->state()==QProcess::Running?"On":"Starting");
-  if(lens)ui::setNumberLensCorpusState(lens,!usable?"No folder":worker->state()==QProcess::Running?"On":"Starting");
+  owner->setProperty("pgn_extra_corpus",facts&&!usable?"Folder unavailable":worker->state()==QProcess::Running?"On":"Starting");
+  if(lens)ui::setNumberLensCorpusState(lens,facts&&!usable?"No folder":worker->state()==QProcess::Running?"On":"Starting");
   if(canvas)publishRecoveryDevices(owner,canvas);
   const QFileInfo snapshotFile(state);
   if(local->view&&snapshotFile.isFile()&&snapshotFile.size()<=RecoveryStateBytes
@@ -312,6 +342,7 @@ inline void startLocalCorpus(QObject* owner,wallet::CoreRuntime* core,QWidget* l
    return;
   }
   if(!core->syncLocalCorpusPreference(true))return;
+  if(!facts)return;
   auto arguments=corpusArguments("serve",genesis,location);
   arguments<<"--role"<<"full_node"<<"--enabled"<<"--state"<<state
            <<"--bundle"<<QDir(installation).filePath("EngineRuntime")

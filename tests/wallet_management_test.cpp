@@ -178,6 +178,20 @@ int main(int argc,char** argv){
  {
   WalletManager restarted(transport);restarted.activate(QString(64,'b'),"test",directory,"service",state);wait(restarted);
   require(restarted.mainWallet()==savings&&restarted.displayWallet()==savings);
+  // On a busy computer a question of the opening stays without an answer (Alex, 26 Dec 2026: "PGN" shown, not his main wallet).
+  for(const auto* silent:{"listwallets","getwalletinfo"})for(const bool chosen:{false,true}){
+   int silences=1;
+   WalletManager slow([&](const QString& method,const QJsonArray& params,const QString& wallet,WalletReply done){
+    if(method==silent&&silences){--silences;QTimer::singleShot(0,&app,[done=std::move(done)]{done({},"Core did not answer in time");});return;}
+    transport(method,params,wallet,std::move(done));});
+   slow.activate(QString(64,'b'),"test",directory,"service",state);wait(slow);
+   require(slow.mainWallet()==savings&&slow.displayWallet()=="service");
+   if(chosen){slow.refresh();wait(slow);slow.select(watched);wait(slow);}
+   QElapsedTimer patience;patience.start();
+   while(patience.elapsed()<2600)app.processEvents(QEventLoop::AllEvents,20);
+   wait(slow);
+   require(slow.displayWallet()==(chosen?watched:savings));
+  }
   WalletManager otherGenesis(transport);otherGenesis.activate(QString(64,'c'),"main",directory,"service",state);wait(otherGenesis);
   require(!otherGenesis.mainWallet()&&!otherGenesis.isMiningMain()&&otherGenesis.displayWallet()=="service");
  }
