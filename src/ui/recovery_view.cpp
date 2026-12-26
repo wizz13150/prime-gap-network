@@ -89,7 +89,7 @@ QString estimatedTime(std::optional<std::uint64_t> hundredths,
 
 QString text(const std::string& value) { return QString::fromStdString(value); }
 // A ticket number is a name: its digits stay together. Only amounts are grouped.
-QString ticketName(RecoveryTicketId id) { return QStringLiteral("Ticket %1").arg(id); }
+QString ticketName(RecoveryTicketId id) { return QStringLiteral("Range %1").arg(id); }
 
 QString reportName(const RecoveryReportKey& key)
 {
@@ -471,7 +471,7 @@ RecoveryView::Display::Display(RecoveryView* owner, Actions callbacks)
     holeCount = label(unknown, 14, true, amber, true);
     holeHeader->addWidget(holeCount, 0, Qt::AlignRight);
     holeLayout->addLayout(holeHeader);
-    holesTable = new ExplorerTable("recoveryHoles", {QStringLiteral("Ticket"), QStringLiteral("Status")}, 27);
+    holesTable = new ExplorerTable("recoveryHoles", {QStringLiteral("Range"), QStringLiteral("Status")}, 27);
     holesTable->setAccessibleName(QStringLiteral("Missing lists"));
     holesTable->horizontalHeader()->hide();
     holesTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
@@ -621,8 +621,8 @@ RecoveryView::Display::Display(RecoveryView* owner, Actions callbacks)
         for (auto* control : controls) row->addWidget(control);
         inputs->addWidget(page);
     };
-    zoneFirst = field(QStringLiteral("First ticket"), "recoveryFirstTicket");
-    zoneLast = field(QStringLiteral("Last ticket"), "recoveryLastTicket");
+    zoneFirst = field(QStringLiteral("First range"), "recoveryFirstTicket");
+    zoneLast = field(QStringLiteral("Last range"), "recoveryLastTicket");
     inputRow({zoneFirst, label(QStringLiteral("to"), 12, false, dim), zoneLast});
     dateFirst = field(QStringLiteral("YYYY-MM-DD"), "recoveryFirstDate", true);
     dateFirst->setAccessibleName(QStringLiteral("First date"));
@@ -1086,7 +1086,7 @@ void RecoveryView::Display::showPeers()
 void RecoveryView::Display::showWork()
 {
     workStack->setCurrentWidget(state.work ? workDetails : workEmpty);
-    workTitle->setText(state.work ? QStringLiteral("Rebuilding ticket %1").arg(state.work->ticket.number) : QStringLiteral("Rebuilding"));
+    workTitle->setText(state.work ? QStringLiteral("Rebuilding range %1").arg(state.work->ticket.number) : QStringLiteral("Rebuilding"));
     workTitle->setToolTip(state.work ? reportName(state.work->ticket) : QString{});
     saved->setText(state.work && state.work->saved ? QStringLiteral("%1 of 100").arg(*state.work->saved) : unknown);
     color(saved, mismatch(state.work) ? rust : mint);
@@ -1713,8 +1713,8 @@ RecoverySetupView::RecoverySetupView(std::function<void()> chooseFolder, std::fu
         inside->addWidget(body, 1);
         steps->addWidget(frame, 1);
     };
-    step(gap, QStringLiteral("Every large gap"), QStringLiteral("The exact place and size of each gap of merit 21 or more, for every audited ticket."));
-    step(checked, QStringLiteral("Checked against the chain"), QStringLiteral("A list is kept only if its fingerprint is the one the chain already holds for this ticket."));
+    step(gap, QStringLiteral("Every large gap"), QStringLiteral("The exact place and size of each gap of merit 21 or more, for every audited range."));
+    step(checked, QStringLiteral("Checked against the chain"), QStringLiteral("A list is kept only if its fingerprint is the one the chain already holds for this range."));
     step(shared, QStringLiteral("Shared between full nodes"), QStringLiteral("Your node asks the others first. Your card computes a list again only when you start it, and only if nobody has it."));
     layout->addLayout(steps);
     layout->addSpacing(16);

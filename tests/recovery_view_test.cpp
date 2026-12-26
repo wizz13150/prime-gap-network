@@ -205,7 +205,7 @@ void checkRuntimeProjection()
     const auto firstLabel = holes->item(0, 0)->text();
     const auto secondLabel = holes->item(1, 0)->text();
     const auto thirdLabel = holes->item(2, 0)->text();
-    check(firstLabel.startsWith("Ticket 4103") && thirdLabel.startsWith("Ticket 4131")
+    check(firstLabel.startsWith("Range 4103") && thirdLabel.startsWith("Range 4131")
           && firstLabel != secondLabel, "a ticket number stays whole and duplicates have distinct captions");
     check(holes->item(0, 1)->toolTip().contains(QStringLiteral("2–3")), "sparse holes remain inspectable");
 
