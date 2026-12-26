@@ -1287,6 +1287,12 @@ void RecoveryView::Display::paintBandTiles(QPainter& p, const QRectF& rect, cons
             p.setPen(QPen(amber, 1.25));
             p.drawRoundedRect(tile.adjusted(-.35, -.35, .35, .35), 1.25, 1.25);
             p.setPen(Qt::NoPen);
+            if (bin.present) {  // several tickets share a tile: the part already here fills it from the bottom
+                const auto inside = tile.adjusted(.6, .6, -.6, -.6);
+                const auto part = std::max(1.4, inside.height() * bin.present / (bin.present + bin.missing + bin.unknown));
+                p.setBrush(green);
+                p.drawRect(QRectF(inside.left(), inside.bottom() - part, inside.width(), part));
+            }
         }
     }
 }
