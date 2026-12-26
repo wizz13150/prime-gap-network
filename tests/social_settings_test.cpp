@@ -327,5 +327,16 @@ int main(int argc,char** argv){
         expect(w.dialog->styleSheet().contains("#020f15")&&w.dialog->minimumWidth()>=860,"The window does not wear Horizon's background");
         const auto image=w.dialog->grab().toImage();expect(image.pixelColor(4,4)==QColor("#020f15"),"The window's background is not Horizon's");
     }
+    // ---- One person, one line, whatever the codes that speak for it (Alex, 26 Dec 2026: every owner was there twice).
+    {
+        const auto older=member('4');World twice({wizz,rob,ben});
+        twice.people={{older,"Wizz",{},{}},{guest,"gapfan",{},{}},{wizz,QString::fromUtf8("Wizz \u00b7 9fd0b2d3...8a6671"),{},{}},{rob,"Rob44444uk",{},{}},{ben,"Benxy",{},{}}};
+        Opened w(twice,wizz);w.page(1);auto* list=w.get<QListWidget>("pgn-social-member-list");
+        expect(list->count()==5,"Two codes nobody linked were taken for one person");
+        const QString person(64,'9');w.dialog->setRules(twice.state,twice.people,{{older,person},{wizz,person}});QApplication::processEvents();
+        expect(list->count()==4&&!w.row("pgn-social-member-list",older),"A person with two codes has two lines");
+        auto* mine=w.row("pgn-social-member-list",wizz);expect(mine&&mine->text()=="Wizz\nOwner","An owner's line does not carry its name alone and its rank");
+        w.dialog->openMember(older);expect(list->currentItem()&&list->currentItem()->data(Qt::UserRole).toString()==wizz,"The older code does not open the line of its person");
+    }
     std::printf("social settings: %d checks passed\n",checks);return 0;
 }

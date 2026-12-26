@@ -59,6 +59,9 @@ public:
     void setLeaderboardOwnerReader(std::function<void(std::function<void(QString,QString)>)> reader);
     // The address this Horizon mines with: its leaderboard row is marked "You".
     void setOwnMiningAddress(const QString& address);
+    // Every chat code this computer has written with: they are one person here, shown on one line.
+    void setOwnCodes(QSet<QString> codes){ownCodes_=std::move(codes);}
+    QString ownName()const{return selfName_;}
     // Called with this person's rows each time today's leaderboard arrives (the Mining band).
     void setOwnMinersListener(std::function<void(QVector<social::Miner>)> listener);
     void refreshPublicNames();
@@ -175,6 +178,7 @@ private:
     void renderMembers();           // people of the channel and miners at work, from data already loaded
     void nameFromChain(social::Snapshot& snapshot);   // a person the node names only by their script takes the name of their miner
     QHash<QString, QString> memberAliases_, memberNames_, memberColors_;
+    QSet<QString> ownCodes_;
     void projectPeople(social::Snapshot& snapshot);
     social::ChainCards chainCards_;  // what the chain did while this Horizon watched (light mode)
     std::function<std::optional<QVector<social::RankedRange>>(qint64)> rankedRangeReader_;RankedRangesTable* ranges_{};QWidget *rankingRows_{},*rangeRows_{};QLabel* rangesNote_{};

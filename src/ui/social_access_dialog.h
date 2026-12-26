@@ -23,16 +23,17 @@ class SocialAccessDialog final:public QDialog {
 public:
     using Rules=std::shared_ptr<const social::gov::State>;
     SocialAccessDialog(social::Identity identity,Rules rules,QVector<social::Participant> people,social::Services services,
-        QString channel,QString member,QWidget* parent=nullptr);
+        QString channel,QString member,QWidget* parent=nullptr,QHash<QString,QString> aliases={});
     // What the chat just read: the window follows it while it is open, without touching what is being typed.
-    void setRules(Rules rules,QVector<social::Participant> people);
+    void setRules(Rules rules,QVector<social::Participant> people,QHash<QString,QString> aliases={});
     void openMember(const QString& id);
     void openChannel(const QString& id);
     // Called once a decision was read back, so that the chat reads again at once.
     std::function<void()> decided;
 private:
     social::Identity identity_;Rules rules_;QVector<social::Participant> people_;social::Services services_;
-    QHash<QString,QString> names_;mutable QHash<QString,QString> shown_;QSet<QString> added_;QStringList all_;
+    QHash<QString,QString> names_;mutable QHash<QString,QString> shown_;QSet<QString> added_;QStringList all_,codes_;
+    QHash<QString,QString> aliases_,shownAs_;   // a code and the person it speaks for; a code and the one its line carries
     QPushButton* working_{};   // the amber outline of a read in progress, while a decision is signed and applied
     bool busy_{},settling_{};quint64 generation_{};Rules settledFrom_;QString roleExpected_,roomExpected_;
     QListWidget* nav_{};QStackedWidget* pages_{};QLabel *status_{},*standing_{},*partial_{};

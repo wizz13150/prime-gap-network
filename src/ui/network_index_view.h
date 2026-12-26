@@ -174,7 +174,7 @@ struct NetworkIndexPicture {
         if (lightUsed < 0) return QStringLiteral("Not measured");
         // Each one holds two connections, at two nodes: the counts under the rings add up to these, not to the miners.
         return lightUsed ? QStringLiteral("%1 connection%2, 2 each \u00b7 %3 open").arg(lightUsed).arg(lightUsed == 1 ? "" : "s").arg(lightPlaces - lightUsed)
-                         : QStringLiteral("%1 connections open to them").arg(lightPlaces);
+                         : QStringLiteral("%1 connections open to Light Miners").arg(lightPlaces);
     }
     QString spoken() const {
         QStringList lines{sentence};
@@ -268,6 +268,7 @@ inline NetworkIndexPicture networkIndexPicture(const QJsonObject& index)
 class NetworkIndexView final : public QWidget {
 public:
     std::function<QString(const QString&)> nodeName;
+    std::function<QString()> ownName;  // the public name of this computer's owner
     static constexpr double Margin = 20;
     static constexpr int RefreshWidth = 176;  // "Asking the nodes…" fits in it: the button keeps its place while it reads
     explicit NetworkIndexView(QWidget* parent) : QWidget(parent)
@@ -595,9 +596,9 @@ private:
             text(p, {x + 20, y - 1, w, 18}, label, 12, soft());
             x += 20 + w + 18;
         };
-        key(teal(), QStringLiteral("used by a node"));
-        key(amber(), QStringLiteral("used by a Light Miner"));
-        if (ownLimit_ >= 0) key(open(), QStringLiteral("open to them"));
+        key(teal(), QStringLiteral("node"));
+        key(amber(), QStringLiteral("Light Miner"));
+        if (ownLimit_ >= 0) key(open(), QStringLiteral("kept open for Light Miners"));
         key(track(), QStringLiteral("free"));
         p.setPen(Qt::NoPen);
         p.setBrush(teal());
@@ -657,6 +658,13 @@ private:
         return name;
     }
 
+    // This computer's node carries the name of its owner, like any other, and says that it is this one.
+    QString thisComputer() const
+    {
+        const auto name = ownName ? ownName().section(QStringLiteral(" \u00b7 "), 0, 0).trimmed() : QString{};
+        return name.isEmpty() ? QStringLiteral("This computer") : name + QStringLiteral(" \u00b7 this computer");
+    }
+
     // One segment of the ring is one connection the node can hold.
     void drawNode(QPainter& p, const NetworkIndexNode& node, const QPointF& at, double radius, bool above, double nameWidth, const NetworkIndexNode* past = nullptr, double moves = 1)
     {
@@ -685,7 +693,7 @@ private:
         if (node.used >= 0)
             text(p, {at.x() - radius, at.y() + radius * .1, 2 * radius, radius * .45}, QStringLiteral("connected"), radius >= 39 ? 11 : radius > 30 ? 10 : 8, soft(), Qt::AlignCenter);
         const auto known = shownName(node.owner);
-        const auto name = node.own ? QStringLiteral("Your node") : known.isEmpty() ? QStringLiteral("Node …%1").arg(node.owner.right(6)) : known;
+        const auto name = node.own ? thisComputer() : known.isEmpty() ? QStringLiteral("Node …%1").arg(node.owner.right(6)) : known;
         const double under = above ? at.y() - radius - 56 : at.y() + radius + 8;
         text(p, {at.x() - nameWidth / 2, under, nameWidth, 17}, name, 13, node.own ? QColor("#fff1b8") : ink(), Qt::AlignCenter, QFont::DemiBold);
         text(p, {at.x() - nameWidth / 2, under + 16, nameWidth, 15}, placesText(node, nameWidth < 150), 11, node.own ? ink() : soft(), Qt::AlignCenter);
@@ -803,6 +811,7 @@ public:
         resize(width(), height() + 48);
     }
     void setNodeName(std::function<QString(const QString&)> name) { view_->nodeName = std::move(name); }
+    void setOwnName(std::function<QString()> name) { view_->ownName = std::move(name); }
     void present(const QJsonObject& index, qint64 receivedAgeMs)
     {
         const auto picture = networkIndexPicture(networkIndexShown(index, receivedAgeMs));

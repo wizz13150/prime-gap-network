@@ -440,7 +440,7 @@ int main(int argc,char** argv){
             auto response=snapshot(req);for(int n=0;n<amount;++n){auto m=miners()[1];m.id=QString("page-miner-%1").arg(count++);response.miners.append(m);}response.nextCursor=QString("cursor-%1").arg(page+1);pending.last().reply(response,{});
             check(find<QTableWidget>(paged,"pgn-social-miners")->rowCount()==count,"Bounded page append failed");
             if(page<5){const int before=pending.size();find<QPushButton>(paged,"pgn-social-more-3")->click();find<QPushButton>(paged,"pgn-social-more-3")->click();check(pending.size()==before+1,"More overlaps reads");}}
-        const int before=pending.size();check(count==500&&!find<QPushButton>(paged,"pgn-social-more-3")->isEnabled(),"500-row buffer cap missing");
+        const int before=pending.size();check(count==500&&!find<QPushButton>(paged,"pgn-social-more-3")->isEnabled()&&find<QPushButton>(paged,"pgn-social-more-3")->isHidden(),"500-row buffer cap missing, or a button that loads nothing stays");
         find<QPushButton>(paged,"pgn-social-more-3")->click();check(pending.size()==before,"Read exceeded buffer cap");
     }
     {

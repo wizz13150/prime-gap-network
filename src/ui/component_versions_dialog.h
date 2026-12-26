@@ -66,7 +66,6 @@ private:
  void fetchNotes();
  void prefetchOfferedNotes();
  void startNotesRequest(const QString&,qint64);
- bool useLatestNotes();
  void renderNotes();
  void presentNotesFailure();
  void updateProgressSteps(const QString& stage={});
@@ -93,8 +92,8 @@ private:
  QPointer<QFutureWatcher<PreparedDeployment>> notesDeploymentWatcher_;
  QMap<QString,QJsonArray> notesByRelease_;
  QJsonObject notesOffer_;
- QString notesRelease_,notesDisplayRelease_,notesFrom_,notesInFlight_,notesError_,installedNotesRelease_;
- qint64 notesSequence_{},installedNotesSequence_{};
+ QString notesRelease_,notesFrom_,notesInFlight_,notesError_;
+ qint64 notesSequence_{};
  bool notesInstalled_{};
  int overviewHeight_{};
  QByteArray inventoryProfileIdentity_,preparedProfileIdentity_;

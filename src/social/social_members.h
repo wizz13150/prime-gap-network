@@ -1,6 +1,7 @@
 #pragma once
 #include "social/social_data.h"
 #include <QHash>
+#include <QRegularExpression>
 #include <algorithm>
 #include <limits>
 
@@ -27,6 +28,13 @@ inline bool unnamedMiner(const QString& name, const QString& id) {
     const auto text = name.trimmed();
     return text.isEmpty() || text == id ||
         (text.startsWith(QStringLiteral("Miner ")) && (id.isEmpty() || text.contains(id.left(8))));
+}
+
+// The name alone, without the end of the key that tells two people of the same name apart.
+inline QString bareName(const QString& name) {
+    static const QRegularExpression key(QStringLiteral("\\s\u00b7\\s[0-9a-f]{8}(?:\\.{3}|\u2026)[0-9a-f]{6}$"));
+    auto bare = name;
+    return bare.remove(key);
 }
 
 inline QVector<MemberRow> memberRows(const MembersInput& in) {

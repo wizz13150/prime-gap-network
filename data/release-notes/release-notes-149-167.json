@@ -13,7 +13,8 @@
       "Social · Merit records are split into three threads: all time, this week and today.",
       "Social · A click on a miner of the leaderboard opens its sheet: its Golds day by day over 7 days, 30 days or all time, its last Golds and its best one.",
       "Social · A miner can change its public name in PROFILE and keep its history, its Golds and its payments.",
-      "Windows and updates · The Changelog button of the update window shows what each version brings, before you install it."
+      "Windows and updates · The Changelog button of the update window shows what each version brings, before you install it.",
+      "Updates · The Changelog button is always there: what changed in the version you run and in the ones before it. When an update is offered, What's new gathers every version still to come."
     ],
     "improved": [
       "Home · The loading screen follows each real step of the launch and stays alive while the window is being built.",
@@ -33,7 +34,10 @@
       "Windows and updates · The update window closes at once, even while a check is running.",
       "Windows and updates · Every window wears the same dark frame, every question has the same look and every Refresh button is the same.",
       "Windows and updates · Every part that opens under a line has its own background, so it stands apart from the list.",
-      "Windows and updates · Dates and hours are written the same way everywhere: your local time, or UTC when it is named."
+      "Windows and updates · Dates and hours are written the same way everywhere: your local time, or UTC when it is named.",
+      "Network · Your node carries your name, and the legend says which connections are kept open for Light Miners.",
+      "Leaderboard · A click leaves no frame and no lit row behind it, and Load more shows only when there is more to load.",
+      "Social · One person has one line in Members and in Chat settings, whichever of their computers they write from."
     ],
     "fixed": [
       "Number Lens (tab 03) · A long read no longer leaves the page waiting without an end.",

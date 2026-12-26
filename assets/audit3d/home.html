@@ -22,7 +22,7 @@ body{background:#010609;font:14px/1.35 "Segoe UI",sans-serif;font-variant-numeri
 button,input,select{font:inherit;color:inherit;font-variant-numeric:tabular-nums}
 button{border:0;background:none;cursor:pointer;padding:0;text-align:inherit;border-radius:6px;position:relative}
 button:disabled{cursor:default}
-button:not(:disabled):hover{background-color:#10353c;color:#fff}
+button:not(:disabled):hover{background-color:#10353c}
 button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid #ffcf8a;outline-offset:2px;z-index:2}
 button:not(:disabled):active{filter:brightness(1.23)}
 svg{display:block;flex:none}svg.ico{width:18px;height:18px}
@@ -187,9 +187,7 @@ dialog::backdrop{background:#00090db8}
 .modes{display:flex;align-items:center;margin-left:auto;gap:6px}
 .modes .tool{height:28px;font-size:13px;border-color:#30717b;color:#b8dadd}
 .modes .tool[aria-pressed=true]{color:var(--mint);border-color:#69efc5;background:#0e3938}
-#auto{font-size:12px;padding:4px 7px;color:#96b9bb;display:flex;align-items:center;gap:4px}
-#auto[aria-pressed=true]{color:var(--mint)}#auto .dot{width:5px;height:5px;background:currentColor}
-#auto[aria-pressed=false] .dot{background:none;border:1px solid currentColor}
+.modes .tool:hover{border-color:var(--mint)}
 .mine .heading{gap:9px}.mine-body{grid-template-rows:minmax(0,1.14fr) minmax(0,1fr)}
 .focus-area{position:relative}.diagram small{position:absolute;bottom:0}
 .localstats button{padding-block:1px}.localstats strong{font-size:clamp(20px,calc(var(--vh)*2.85),30px)}
@@ -390,7 +388,8 @@ const dayOf=i=>i===2?'Through '+day(D.now):day(midnight()-86400*i);
 // What Horizon last said. A reading without a value shows a dash, never a zero.
 const blank=()=>({now:Math.floor(Date.now()/1000),spans:[{},{},{}],mining:{audits:[]},node:{},wallet:{},payments:[],ranks:[],unit:'PGN'});
 let D=blank(),started=false;
-const state={manual:null,period:0,get mode(){return this.manual||(D.mining.running?'gpu':'node')}};
+// The view follows this computer: Mining while it mines, Full node otherwise. A click shows the other one until mining starts or stops.
+const state={other:false,period:0,get mode(){return !!D.mining.running!==this.other?'gpu':'node'}};
 const span=(i=state.period)=>D.spans[i]||{};
 const hours=(i=state.period)=>{
  const values=span(i).hours;if(!values)return null;
@@ -404,12 +403,10 @@ const difficulty=()=>known(D.difficulty)?Number(D.difficulty.toFixed(4)).toStrin
 const who=r=>r?.mine?(D.name||'You'):r?.name||'Unnamed miner';
 
 const refGlyph=()=>svg('0 0 14 14','<path d="M2.6 5.2A4.8 4.8 0 1 1 2.2 7.6M2.2 2.4v3h3" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" fill="none"/>','ico');
-let risen=0; // the place this miner took from another one
 function rankRows(){
- // This miner and the one just ahead, or the one it has just passed; the first two when it is not ranked.
- const all=D.ranks||[],mine=all.findIndex(r=>r.mine),passed=mine>=0&&all[mine].rank===risen&&mine+1<all.length;
- const from=Math.max(0,passed?mine:mine-1);
- return all.slice(from,from+2);
+ // The first three; a miner further down takes the third line with its own place.
+ const all=D.ranks||[],mine=all.findIndex(r=>r.mine);
+ return mine>2?[all[0],all[1],all[mine]]:all.slice(0,3);
 }
 const ranks=()=>rankRows().map(r=>`<span data-rank="${safe(r.owner)}" class="${r.mine?'self':''}"><i>#${r.rank}</i><b>${safe(who(r))}</b><em>${r.mine?'7d':''}</em></span>`).join('');
 function minersCaption(){
@@ -519,8 +516,7 @@ function glance(){
 const modeLabel=()=>state.mode==='node'?'Full node':D.mining.running?safe(D.mining.device||'Mining'):'Miner idle';
 function mining(){
  return `<section class="panel mine"><div class="heading"><h2>${ic('mine')}Mining</h2><span class="meta" id="modeLabel">${dot(!D.mining.running&&state.mode==='gpu')}${modeLabel()}</span>${glance()}
- <div class="modes" role="group" aria-label="Computer view"><div class="segment"><button class="tool" data-mode="gpu" aria-pressed="${state.mode==='gpu'}">Mining</button><button class="tool" data-mode="node" aria-pressed="${state.mode==='node'}">Full node</button></div>
- <button id="auto" aria-pressed="${!state.manual}" title="Follow this computer’s mining status">${dot()}Auto</button></div><button class="btn" data-go="mining">Open Mining</button></div>
+ <div class="modes" role="group" aria-label="Computer view"><div class="segment"><button class="tool" data-mode="gpu" aria-pressed="${state.mode==='gpu'}">Mining</button><button class="tool" data-mode="node" aria-pressed="${state.mode==='node'}">Full node</button></div></div><button class="btn" data-go="mining">Open Mining</button></div>
  <div class="mine-body">${computer()}${chart()}</div></section>`;
 }
 
@@ -760,10 +756,9 @@ function finding(tier){
  },()=>{dial.style.visibility='';el.remove()});
 }
 function setMode(mode){
- const before=state.mode;state.manual=mode;post({action:'mode',value:mode||'auto'});
- if(before!==state.mode)updatePanel();
- $('#auto').setAttribute('aria-pressed',String(!state.manual));
- say((mode?'Manual · ':'Auto · ')+(state.mode==='gpu'?'Mining':'Full node'));
+ if(mode===state.mode)return;
+ state.other=!state.other;updatePanel();
+ say(mode==='gpu'?'Mining':'Full node');
 }
 function updatePanel(){
  finish('found');coords.forEach((_,i)=>finish('peer'+(i+1)));
@@ -813,12 +808,15 @@ function rankChange(places){
  const hovered=box.closest('button').matches(':hover');
  box.innerHTML=ranks();
  const rows=[...box.children],mine=box.querySelector('.self');if(!mine)return;
- if(rows[1]&&!hovered){
+ // This miner climbs from its former line; those it passed come down one line.
+ const at=rows.indexOf(mine),from=Math.min(rows.length-1,at+places);
+ if(from>at&&!hovered){
   const step=rows[1].offsetTop-rows[0].offsetTop;
   animate('rank',620,u=>rows.forEach((r,i)=>{
+   if(i<at||i>from)return;
    const t=standard(u);
-   r.style.transform=`translateY(${(i?-1:1)*step*(1-t)}px)`;
-   if(i)r.style.opacity=soft((Math.abs(t-.5)-.28)/.22);
+   r.style.transform=`translateY(${(i===at?from-at:-1)*step*(1-t)}px)`;
+   if(i>at)r.style.opacity=soft((Math.abs(t-.5)-.28)/.22);
   }),()=>rows.forEach(r=>{r.style.opacity='';r.style.transform=''}));
  }
  sweep(mine,1600);
@@ -840,7 +838,6 @@ function updateStrip(old){
   roll(el.querySelector('.num'),value);swap(el.querySelector('.caption'),caption);
  }
  const place=(D.ranks||[]).find(r=>r.mine)?.rank,up=known(place)&&known(old.place)&&place<old.place?old.place-place:0;
- if(up)risen=place;
  const next=ranks();
  if(next===old.ranks)return;
  if(up)rankChange(up);else $('.rankbox').innerHTML=next;
@@ -948,7 +945,7 @@ window.pgnAuditApply=next=>{
  const old=remember();
  if(next.chain)chain=next.chain;
  D={...blank(),...chain,...next,mining:{audits:[],...next.mining},node:{...next.node},wallet:{...next.wallet}};
- if(!started)state.manual=next.mode||null;
+ if(!!old.data.mining.running!==!!D.mining.running)state.other=false;
  const known=started&&!next.quiet&&!document.hidden;started=true;
  if(!known)draw();
  else{updateNotice(old);updateStrip(old);updateMine(old);updateWallet(old);updateNews(old)}
@@ -1049,7 +1046,7 @@ document.addEventListener('click',e=>{
  if(data.open){show(data.open);return}
  if(data.hour!=null){selectBar(b);show('hour'+data.hour);return}
  if(b.id==='refresh'){refresh();return}
- if(data.mode||b.id==='auto'){setMode(data.mode||null);return}
+ if(data.mode){setMode(data.mode);return}
  if(data.period!=null)changePeriod(+data.period);
 });
 document.addEventListener('pointermove',e=>{

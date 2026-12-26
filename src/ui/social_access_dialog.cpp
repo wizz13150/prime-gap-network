@@ -1,4 +1,5 @@
 #include "ui/social_access_dialog.h"
+#include "social/social_members.h"
 #include "ui/social_face_moderation.h"
 #include "ui/social_light_style.h"
 #include "social/social_governance.h"
@@ -135,7 +136,7 @@ QMessageBox* SocialBanQuestion(QWidget* parent,const QString& who,std::function<
     QObject::connect(go,&QPushButton::clicked,box,[yes=std::move(yes),purge]{yes(purge->isChecked());});
     return box;
 }
-SocialAccessDialog::SocialAccessDialog(social::Identity identity,Rules rules,QVector<social::Participant> people,social::Services services,QString channel,QString member,QWidget* parent)
+SocialAccessDialog::SocialAccessDialog(social::Identity identity,Rules rules,QVector<social::Participant> people,social::Services services,QString channel,QString member,QWidget* parent,QHash<QString,QString> aliases)
     :QDialog(parent),identity_(std::move(identity)),services_(std::move(services)){
     setObjectName("pgn-social-access-dialog");setWindowTitle("Chat settings");setStyleSheet(sheet());resize(1000,660);setMinimumSize(860,560);
     auto* root=new QHBoxLayout(this);root->setContentsMargins(16,12,16,12);root->setSpacing(16);
@@ -157,10 +158,11 @@ SocialAccessDialog::SocialAccessDialog(social::Identity identity,Rules rules,QVe
     auto* close=key("Close","pgn-social-settings-close");foot->addWidget(close);connect(close,&QPushButton::clicked,this,&QDialog::close);body->addLayout(foot);
     root->addLayout(body,1);
     connect(nav_,&QListWidget::currentRowChanged,pages_,&QStackedWidget::setCurrentIndex);nav_->setCurrentRow(0);
-    setRules(std::move(rules),std::move(people));
+    setRules(std::move(rules),std::move(people),std::move(aliases));
     if(!member.isEmpty())openMember(member);else if(!channel.isEmpty())openChannel(channel);
 }
-void SocialAccessDialog::setRules(Rules rules,QVector<social::Participant> people){
+void SocialAccessDialog::setRules(Rules rules,QVector<social::Participant> people,QHash<QString,QString> aliases){
+    aliases_=std::move(aliases);
     const bool moved=settling_&&rules&&rules!=settledFrom_;
     rules_=rules?std::move(rules):std::make_shared<const gov::State>(gov::defaults({}));people_=std::move(people);
     names_.clear();shown_.clear();for(const auto& person:people_)names_.insert(person.id,person.name);
@@ -170,14 +172,16 @@ void SocialAccessDialog::setRules(Rules rules,QVector<social::Participant> peopl
 void SocialAccessDialog::openMember(const QString& id){
     if(!gov::memberText(id))return;
     if(!names_.contains(id))added_.insert(id);
-    member_=id;memberRolesDirty_=false;nav_->setCurrentRow(1);gather();fillMembers();
+    gather();member_=shownAs_.value(id,id);memberRolesDirty_=false;nav_->setCurrentRow(1);fillMembers();
 }
 void SocialAccessDialog::openChannel(const QString& id){
     if(!rules_->rooms.contains(id)||roomDirty_)return;
     room_="c:"+id;nav_->setCurrentRow(2);fillRooms();
 }
 QString SocialAccessDialog::name(const QString& id)const{
-    auto it=shown_.constFind(id);if(it==shown_.cend())it=shown_.insert(id,SocialDisplayName(id,names_.value(id)));return *it;
+    auto it=shown_.constFind(id);if(it==shown_.cend()){
+        const auto given=names_.value(id);it=shown_.insert(id,SocialDisplayName(id,rules_->owner(id)?social::bareName(given):given));}
+    return *it;
 }
 QStringList SocialAccessDialog::everyone()const{return all_;}
 // Everyone these settings may name: the owners, who wrote in the chat, who holds a role or a sanction, who was added here.
@@ -192,8 +196,10 @@ void SocialAccessDialog::gather(){
     for(const auto& id:added_)add(id);
     // Highest first, then by name: the order of the members column.
     QHash<QString,int> rank;for(const auto& id:out)rank.insert(id,rules_->rank(id));
-    std::sort(out.begin(),out.end(),[&](const QString& a,const QString& b){const int x=rank.value(a),y=rank.value(b);return x!=y?x>y:QString::compare(name(a),name(b),Qt::CaseInsensitive)<0;});
-    all_=out;
+    std::stable_sort(out.begin(),out.end(),[&](const QString& a,const QString& b){const int x=rank.value(a),y=rank.value(b);return x!=y?x>y:QString::compare(name(a),name(b),Qt::CaseInsensitive)<0;});
+    // One person, one line, whatever the codes that speak for it: the line carries the code with the highest rank.
+    codes_=out;all_.clear();shownAs_.clear();QHash<QString,QString> kept;
+    for(const auto& id:out){const auto person=aliases_.value(id,id);if(!kept.contains(person)){kept.insert(person,id);all_<<id;}shownAs_.insert(id,kept.value(person));}
 }
 // Why the network would refuse this decision from this identity; empty when it would count. The interface offers
 // nothing else than what this says.
@@ -873,7 +879,7 @@ void SocialAccessDialog::checkLog(){
 }
 void SocialAccessDialog::fillLog(){
     // The log names members by the two ends of their identity; show their name when it is known.
-    QHash<QString,QString> shortNames;for(const auto& id:everyone())shortNames.insert(gov::shortMember(id),name(id));
+    QHash<QString,QString> shortNames;for(const auto& id:codes_)shortNames.insert(gov::shortMember(id),name(id));
     static const QRegularExpression token(QString::fromUtf8("0014[0-9a-f]{4}\u2026[0-9a-f]{6}"));
     // The chosen line stays chosen while the chat reads again. A line is known by its decision and its place among
     // the lines of that decision, counted from the latest: the oldest lines leave a full log, never the latest.

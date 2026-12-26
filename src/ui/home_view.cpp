@@ -62,10 +62,6 @@ HomeView::HomeView(Actions actions, QWidget* parent) : QWidget(parent), actions_
         const auto action = command.value("action").toString();
         if (action == "open") {
             if (actions_.open) actions_.open(command.value("target").toString(), command.value("id").toString());
-        } else if (action == "mode") {
-            const auto value = command.value("value").toString();
-            mode_ = value == "gpu" ? HomeMode::Mining : value == "node" ? HomeMode::FullNode : HomeMode::Auto;
-            if (actions_.mode) actions_.mode(mode_);
         } else if (action == "refresh" && actions_.refresh) {
             actions_.refresh();
         }
@@ -129,14 +125,11 @@ void HomeView::present(QJsonObject reading)
     else sent_ = chain;
     if (quiet_) packet.insert("quiet", true);
     quiet_ = false;
-    if (mode_ != HomeMode::Auto) packet.insert("mode", mode_ == HomeMode::Mining ? "gpu" : "node");
     page_->surface->present(packet);
     // The chain has answered: one more moment for the page to draw it.
     if (ready_ && packet.value("read").toBool()) QTimer::singleShot(120, this, [this] { settled(); });
 #endif
 }
-
-void HomeView::setMode(HomeMode preference) { mode_ = preference; }
 
 void HomeView::showEvent(QShowEvent* event)
 {

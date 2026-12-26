@@ -7,7 +7,6 @@
 
 namespace pgn::ui {
 
-enum class HomeMode { Auto, Mining, FullNode };
 
 // What the tray card says of this computer, of the chain and of the day.
 struct HomeState {

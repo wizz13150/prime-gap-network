@@ -314,7 +314,9 @@ public:
     std::function<void(QString,QString)> onProfileAction;
     explicit LeaderboardTable(QWidget* parent=nullptr):QTableWidget(0,12,parent){setColumnHidden(11,true);setProperty("leaderboardHoverRow",-1);{auto* rows=new LeaderboardDelegate(this);rows->opens=true;setItemDelegate(rows);}setShowGrid(false);setMouseTracking(true);setFrameShape(QFrame::NoFrame);setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);setMinimumHeight(100);
         verticalHeader()->setMinimumSectionSize(LeaderboardRowHeight);verticalHeader()->setDefaultSectionSize(LeaderboardRowHeight);
-        connect(this,&QTableWidget::cellClicked,this,[this](int row,int){toggleProfile(row);});
+        // A click leaves neither a frame nor a lit row behind it; the keyboard still moves through the rows after Tab.
+        setFocusPolicy(Qt::TabFocus);
+        connect(this,&QTableWidget::cellClicked,this,[this](int row,int){toggleProfile(row);clearSelection();});
         connect(verticalScrollBar(),&QScrollBar::valueChanged,this,[this]{moved();});
     }
     void showLargestGap(bool show){setColumnHidden(11,!show);layoutColumns();updateGeometry();}

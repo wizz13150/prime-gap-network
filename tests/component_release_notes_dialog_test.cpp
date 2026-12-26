@@ -61,7 +61,7 @@ int main(int argc, char** argv) {
     QFile notesFile(QString::fromLocal8Bit(argv[1]));
     require(notesFile.open(QIODevice::ReadOnly),"Read publication fixture");
     const auto history = QJsonDocument::fromJson(notesFile.readAll()).array();
-    require(history.size() == 7,"Expected all seven publication releases");
+    require(history.size() >= 7,"Expected the publication releases");
     const QJsonObject notes{{"schema","PGN_RELEASE_NOTES_VIEW_V1"},{"publisher_authenticated",true},
                             {"release_version","148"},{"sequence",166},{"release_notes",history}};
     QJsonArray local, remote;
@@ -110,6 +110,7 @@ int main(int argc, char** argv) {
     auto* text = dialog.findChild<QTextBrowser*>("pgn-components-notes-text");
     auto* retry = dialog.findChild<QPushButton*>("pgn-components-notes-retry");
     require(whatsNew&&installed&&download&&search&&text&&retry,"Find stable controls");
+    require(installed->isVisible()&&whatsNew->text()=="What's new in 148","The changelog button is always there, beside the offer");
     require(whatsNew->isVisible()&&download->isEnabled(),"Update actions visible before notes load");
     auto wrong = notes;
     wrong["publisher_authenticated"] = false;
@@ -165,15 +166,20 @@ int main(int argc, char** argv) {
     key(text,Qt::Key_Escape);
     require(whatsNew->hasFocus()&&download->isVisible(),"Escape returns focus to What's new");
 
+    // No update server, no recognised installation (a private build): the notes of the running version are still there.
+    const auto running = history.at(0).toObject().value("version").toString();
     pgn::ui::ComponentVersionsDialog portable(context);
     portable.show();
-    portable.presentLocal({{"manifest_state","valid"},{"release_version","144"},{"components",local}});
-    portable.presentPublished(catalog);
-    portable.presentReleaseNotes(notes);
-    portable.findChild<QPushButton*>("pgn-components-installed-notes")->click();
+    auto* changelog = portable.findChild<QPushButton*>("pgn-components-installed-notes");
+    require(changelog->isVisible(),"The changelog waits for nothing");
+    portable.presentLocal({{"manifest_state","invalid"},{"components",local}});
+    require(changelog->isVisible()&&!portable.findChild<QPushButton*>("pgn-components-whats-new")->isVisible(),"No offer, and the changelog stays");
+    capture(portable,"overview-without-offer");
+    changelog->click();
     const auto portableText=portable.findChild<QTextBrowser*>("pgn-components-notes-text")->toPlainText();
-    require(portableText.contains("PGN Horizon Beta 144 · Gold Testnet")&&
-            !portableText.contains("PGN Horizon Beta 145 · Gold Testnet"),"Portable installed version uses signed history");
+    require(portableText.indexOf("PGN Horizon Beta "+running)>=0&&portableText.indexOf("PGN Horizon Beta "+running)<portableText.indexOf("PGN Horizon Beta 145")
+            &&!portable.findChild<QPushButton*>("pgn-components-notes-retry")->isVisible(),"The running version comes first, then the ones before it");
+    capture(portable,"changelog");
     portable.close();
 
     const auto store = pgn::update::updateStateDirectory(context.genesisHash)+"/installation";
@@ -209,8 +215,7 @@ int main(int argc, char** argv) {
     require(installedAfter&&installedAfter->isVisible(),"Installed notes appear after reopening without a fresh catalogue");
     installedAfter->click();
     const auto after = reopened.findChild<QTextBrowser*>("pgn-components-notes-text")->toPlainText();
-    require(after.contains("PGN Horizon Beta 148")&&after.contains("PGN Horizon Beta 145")&&!after.contains("Before installing"),
-            "Installed version retains the same release interval");
+    require(after.contains("PGN Horizon Beta "+running)&&!after.contains("Before installing"),"The changelog of what is installed");
     capture(reopened,"installed-notes");
     std::cout << "PASS " << checks << " release note checks; four releases, keyboard, copy, unavailable and installed history\n";
 }

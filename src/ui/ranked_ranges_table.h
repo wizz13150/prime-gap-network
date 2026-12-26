@@ -25,7 +25,7 @@ public:
     // Whether the miners' table shows its Largest gap column: its Miner column is narrower then, and so is this one.
     std::function<bool()> minersShowGap;
     explicit RankedRangesTable(QWidget* parent=nullptr):QTableWidget(0,12,parent){
-        setObjectName("pgn-social-record-ranges");setAccessibleName("The 100 best ranges by rosette points");setProperty("leaderboardHoverRow",-1);setItemDelegate(new LeaderboardDelegate(this));
+        setObjectName("pgn-social-record-ranges");setFocusPolicy(Qt::TabFocus);setAccessibleName("The 100 best ranges by rosette points");setProperty("leaderboardHoverRow",-1);setItemDelegate(new LeaderboardDelegate(this));
         auto* header=new LeaderboardHeader(this);setHorizontalHeader(header);header->setObjectName("pgn-social-record-ranges-header");header->setAccessibleName("Record ranges columns");header->setFocusPolicy(Qt::NoFocus);header->setSectionsClickable(false);
         header->captions=QStringList{"Miner","Difficulty","Points","Best merit","Date","Range start","Ticket"};header->groups=QStringList{"","GOLD","","","","",""};
         setHorizontalHeaderLabels({"Miner","Gold difficulty","Points","Best merit","Date","Range start","Quadrigantium","Gold","Silver","Bronze","Rust","Ticket"});

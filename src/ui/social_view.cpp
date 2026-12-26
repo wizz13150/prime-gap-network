@@ -763,7 +763,7 @@ void SocialView::updateAccess(){
     account_->setText(identity_.valid()?SocialDisplayName(identity_.subject):"Identity not selected");account_->setToolTip(safeTip(identity_.subject));
     network_->setText(identity_.valid()?"Selected PGN network":"Network not selected");network_->setToolTip(safeTip(identity_.genesis));
     for(int i=0;i<4;++i){auto& p=pages_[i];p.refresh->setEnabled(connected&&(i==3||!p.busy));
-        const int count=i==3?p.miners.size():p.entries.size();p.more->setEnabled(connected&&!p.busy&&!p.nextCursor.isEmpty()&&(i==0||count<LoadedLimit));
+        const int count=i==3?p.miners.size():p.entries.size();p.more->setEnabled(connected&&!p.busy&&!p.nextCursor.isEmpty()&&(i==0||count<LoadedLimit));if(i)p.more->setVisible(!p.nextCursor.isEmpty()&&count<LoadedLimit);
         if(i==3 && p.leaderboardSaved)continue;
         p.count->setText(p.loaded?QString("%1 %2 loaded").arg(count).arg(nouns[i]):QString{});
         if(i==0&&chatSaved_){pageState(0,"saved",savedChatStatus());continue;}
@@ -1144,7 +1144,7 @@ void SocialView::filter(int i){
         else p.count->setText(!p.loaded?QString{}:query.isEmpty()?QString("%1 message%2 loaded").arg(messages).arg(messages==1?"":"s")+(p.away?QString::fromUtf8(" · older part of the conversation"):QString{})+(messages>0&&p.nextCursor.isEmpty()&&!p.busy?QString::fromUtf8(" · start of the channel"):QString{}):QString("%1 of %2 messages match").arg(matching).arg(messages));}
     else p.count->setText(p.loaded?QString("%1 of %2 %3 loaded").arg(visible).arg(total).arg(nouns[i]):QString{});
     if(i==3&&p.loaded)p.count->setText(p.count->text()+" · Sorted by "+p.ranking->horizontalHeaderItem(sortColumn_)->text()+(sortDescending_?" (descending)":" (ascending)"));
-    p.more->setEnabled(identity_.valid()&&bool(services_.read)&&!p.busy&&!p.nextCursor.isEmpty()&&(i==0||total<LoadedLimit));
+    p.more->setEnabled(identity_.valid()&&bool(services_.read)&&!p.busy&&!p.nextCursor.isEmpty()&&(i==0||total<LoadedLimit));if(i)p.more->setVisible(!p.nextCursor.isEmpty()&&total<LoadedLimit);
 }
 namespace {
 constexpr qint64 LeaderboardFreshSeconds = 30;
@@ -1587,7 +1587,9 @@ bool SocialView::revealLeaderboardOperator(const QString& id){
         auto* item=page.ranking->item(row,0);
         if(!item||item->data(Qt::UserRole).toString()!=owner->id)continue;
         if(!page.search->text().isEmpty())page.search->clear();
+        // Lit long enough to be seen, then as any other row.
         page.ranking->setCurrentItem(item);
+        QTimer::singleShot(2500,page.ranking,&QTableWidget::clearSelection);
         page.ranking->scrollToItem(item,QAbstractItemView::PositionAtTop);
         auto* scroll=page.ranking->verticalScrollBar();
         const auto top=scroll->value()+page.ranking->rowViewportPosition(row);
@@ -1647,7 +1649,7 @@ void SocialView::scanLeaderboardForOwner(const QString& id,social::ReadRequest r
         }else if(!snapshot.nextCursor.isEmpty()){
             auto next=request;next.cursor=snapshot.nextCursor;
             QTimer::singleShot(0,weak,[weak,id,next,generation]{if(weak)weak->scanLeaderboardForOwner(id,next,generation);});
-        }else weak->pageState(3,"ready","This PC has not mined, so it has no row. If you mine on another PC, import its private profile code here: open your profile at the top right.");
+        }else weak->pageState(3,"ready","No row for this profile yet. You mine on another computer? Copy its private profile code, then Import it here: your profile, at the top right.");
     });
 }
 void SocialView::refreshPublicNames(){
@@ -1889,7 +1891,7 @@ void SocialView::present(int i,const social::Snapshot& received,bool append,qint
         }
         renderList(i);if(i==0)static_cast<SocialChatList*>(p.list)->goLive();if((p.detail||p.thread)&&!p.selectedId.isEmpty()){if(i==2&&!append){++p.threadGeneration;p.threadBusy=false;}showDetail(i,true);}}
     p.refresh->setEnabled(identity_.valid()&&bool(services_.read));
-    const int total=i==3?p.miners.size():p.entries.size();p.more->setEnabled(!p.nextCursor.isEmpty()&&(i==0||total<LoadedLimit));
+    const int total=i==3?p.miners.size():p.entries.size();p.more->setEnabled(!p.nextCursor.isEmpty()&&(i==0||total<LoadedLimit));if(i)p.more->setVisible(!p.nextCursor.isEmpty()&&total<LoadedLimit);
     // The return to the latest messages was asked while another page was on its way.
     if(i==0&&p.rejoin&&!p.busy)QTimer::singleShot(0,this,[this]{if(pages_[0].rejoin&&!pages_[0].busy)read(0);});
     if(i==0&&data.connection){const auto& state=*data.connection;network_->setText(state.networkLabel);network_->setToolTip(safeTip(identity_.genesis));pageState(i,state.connectedPeers?"loaded":"ready",state.connectedPeers?QString("Connected · %1 peer%2").arg(state.connectedPeers).arg(state.connectedPeers==1?"":"s"):"Waiting for a peer connection");}
@@ -2015,7 +2017,7 @@ void SocialView::chatDirectory(const social::Snapshot& data){
     channels_->setToolTip(data.channels?"Only channels supplied by the authenticated service.":"Channel directory unavailable.");
     rules_=data.governance;people_=data.people;
     SocialFaces::shared().set(data.faces,rules_,memberAliases_);
-    if(accessDialog_)if(auto* dialog=dynamic_cast<SocialAccessDialog*>(accessDialog_.data()))dialog->setRules(rules_,people_);
+    if(accessDialog_)if(auto* dialog=dynamic_cast<SocialAccessDialog*>(accessDialog_.data()))dialog->setRules(rules_,people_,memberAliases_);
     chatParticipants_=data.participants;renderMembers();
 }
 void SocialView::nameFromChain(social::Snapshot& data){
@@ -2049,6 +2051,8 @@ void SocialView::projectPeople(social::Snapshot& data){
         const bool aFirst=a.size()!=b.size()?a.size()>b.size():a<b;
         parent.insert(aFirst?b:a,aFirst?a:b);
     };
+    // The codes this computer wrote with before its profile was imported or renewed are the same person here.
+    for(const auto& code:ownCodes_)join(code,identity_.subject);
     for(auto it=data.verifiedNativePeople.cbegin();it!=data.verifiedNativePeople.cend();++it)join(it.key(),it.value());
     if(rules)for(auto it=rules->ownerCodes.cbegin();it!=rules->ownerCodes.cend();++it)
         if(rules->owner(it.key()))join(it.key(),it.value());
@@ -2117,6 +2121,7 @@ void SocialView::renderMembers(){
     for(auto& person:in.participants){
         const auto key=memberAliases_.value(person.id,person.id);
         if(memberNames_.contains(key))person.name=memberNames_.value(key);
+        if(rules_&&rules_->owner(person.id))person.name=social::bareName(person.name);
     }
     const auto rows=social::memberRows(in);const int people=social::memberCount(rows);
     memberCount_->setText(chatParticipants_||people?QString::fromUtf8("Members \u00b7 %1").arg(people):QString("Members unavailable"));
@@ -2385,7 +2390,7 @@ void SocialView::openAccess(QString member,QString channel){
         if(!member.isEmpty())open->openMember(member);else if(!channel.isEmpty())open->openChannel(channel);
         open->raise();open->activateWindow();return;}
     // A window of its own, child of Horizon's window and not of this tab: it wears the house's style, not the chat's.
-    auto* dialog=new SocialAccessDialog(identity_,rules_,people_,services_,channel,member,window());dialog->setAttribute(Qt::WA_DeleteOnClose);accessDialog_=dialog;
+    auto* dialog=new SocialAccessDialog(identity_,rules_,people_,services_,channel,member,window(),memberAliases_);dialog->setAttribute(Qt::WA_DeleteOnClose);accessDialog_=dialog;
     const QPointer<SocialView> weak(this);dialog->decided=[weak]{if(weak)weak->read(0);};dialog->show();
 }
 // ---- Deciding from the chat itself. The same rule that judges the network says what is offered here. ----

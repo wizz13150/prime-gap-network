@@ -1695,7 +1695,7 @@ target_include_directories(pgn-component-updates-dialog-test PRIVATE src)
 target_compile_features(pgn-component-updates-dialog-test PRIVATE cxx_std_20)
 target_link_libraries(pgn-component-updates-dialog-test PRIVATE pgn-wallet-view)
 add_test(NAME component-updates-dialog COMMAND pgn-component-updates-dialog-test)
-add_executable(pgn-component-release-notes-dialog-test tests/component_release_notes_dialog_test.cpp)
+add_executable(pgn-component-release-notes-dialog-test tests/component_release_notes_dialog_test.cpp assets/pgn.qrc)
 target_link_libraries(pgn-component-release-notes-dialog-test PRIVATE pgn-wallet-view)
 target_compile_features(pgn-component-release-notes-dialog-test PRIVATE cxx_std_20)
 add_test(NAME component-release-notes-dialog COMMAND pgn-component-release-notes-dialog-test

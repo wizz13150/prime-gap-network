@@ -54,6 +54,15 @@ QString megabytes(qint64 bytes)
  return bytes < 10000 && bytes > 0 ? QStringLiteral("<0.01 MB")
     : QLocale::c().toString(double(bytes) / 1000000.0, 'f', 2) + QStringLiteral(" MB");
 }
+// The notes of this version and of the ones before it, inside the application (assets/pgn.qrc), newest first.
+const QJsonArray& runningNotes()
+{
+ static const auto notes=[]{
+  QFile file(QStringLiteral(":/frontier/release-notes.json"));
+  return file.open(QIODevice::ReadOnly)?QJsonDocument::fromJson(file.readAll()).array():QJsonArray{};
+ }();
+ return notes;
+}
 QString notesKey(const QString& version, qint64 sequence)
 {
  return version + '/' + QString::number(sequence);
@@ -293,6 +302,11 @@ ComponentVersionsDialog::ComponentVersionsDialog(ComponentVersionsContext contex
  dressDialogButton(whatsNew_);
  whatsNew_->hide();
  headline->addWidget(whatsNew_);
+ installedNotes_=new QPushButton("Changelog");
+ installedNotes_->setObjectName("pgn-components-installed-notes");
+ installedNotes_->setToolTip("What changed in this version of Horizon and in the ones before it");
+ dressDialogButton(installedNotes_);
+ headline->addWidget(installedNotes_);
  refresh_=new QPushButton("Check for updates");
  refresh_->setObjectName("pgn-components-check");
  dressRefreshButton(refresh_);
@@ -321,12 +335,6 @@ ComponentVersionsDialog::ComponentVersionsDialog(ComponentVersionsContext contex
  componentsLabel->setProperty("horizonDialogText","section");
  componentsHeader->addWidget(componentsLabel);
  componentsHeader->addStretch();
- installedNotes_=new QPushButton("Installed version");
- installedNotes_->setObjectName("pgn-components-installed-notes");
- installedNotes_->setToolTip("Show the signed notes for the installed release");
- dressDialogButton(installedNotes_);
- installedNotes_->hide();
- componentsHeader->addWidget(installedNotes_);
  selectAll_=new QPushButton("Select available updates");
  selectAll_->setObjectName("pgn-components-select-all");
  dressDialogButton(selectAll_);
@@ -555,16 +563,6 @@ void ComponentVersionsDialog::updateNotesControls()
  const auto installed=localSnapshot_.value("release_version").toString();
  const auto available=published_.value("release_version").toString();
  const bool ownCatalogue=matchesNotesChain(context_.genesisHash,published_.value("genesis"));
- if(installed!=installedNotesRelease_){
-  installedNotesRelease_=installed;
-  installedNotesSequence_=0;
- }
- if(!installed.isEmpty()){
-  const auto manifestSequence=localSnapshot_.value("sequence").toInteger();
-  if(manifestSequence>0)installedNotesSequence_=manifestSequence;
-  else if(ownCatalogue&&installed==available&&published_.value("sequence").toInteger()>0)
-   installedNotesSequence_=published_.value("sequence").toInteger();
- }
  bool hasUpdate=false;
  for(int row=0;row<components_->rowCount();++row){
   const auto* state=components_->item(row,3);
@@ -575,15 +573,15 @@ void ComponentVersionsDialog::updateNotesControls()
  versionHeading_->setText(hasOffer&&!available.isEmpty()?
     QStringLiteral("Horizon %1 → %2").arg(installed.isEmpty()?QStringLiteral("—"):installed,available)
     : installed.isEmpty()?QStringLiteral("Horizon"):QStringLiteral("Horizon %1").arg(installed));
+ whatsNew_->setText(available.isEmpty()?QStringLiteral("What's new"):QStringLiteral("What's new in %1").arg(available));
  whatsNew_->setVisible(hasOffer);
- installedNotes_->setVisible(!installed.isEmpty());
  const auto bytes=published_.value("bundle_download_bytes").toInteger();
  downloadTotal_->setText(bytes>0?QStringLiteral("Shared package up to %1. Cached files can reduce transfer.").arg(megabytes(bytes)):QString{});
  downloadTotal_->setVisible(hasOffer&&bytes>0);
 }
 void ComponentVersionsDialog::openNotes(bool installed)
 {
- const auto& source=installed?localSnapshot_:published_;
+ const auto& source=published_;
  notesInstalled_=installed;
  notesOffer_=installed?QJsonObject{}:source;
  if(!installed){
@@ -593,15 +591,16 @@ void ComponentVersionsDialog::openNotes(bool installed)
    if(selection.contains(item.toObject().value("id").toString()))components.append(item);
   notesOffer_.insert("components",components);
  }
- notesRelease_=source.value("release_version").toString();
- notesDisplayRelease_=notesRelease_;
- notesSequence_=installed?installedNotesSequence_:source.value("sequence").toInteger();
- notesFrom_=localSnapshot_.value("release_version").toString();
+ // The version that runs carries its own notes: they are read with no network and whatever the update server says.
+ const auto running=runningNotes().at(0).toObject().value("version").toString();
+ notesRelease_=installed?running:source.value("release_version").toString();
+ notesSequence_=installed?0:source.value("sequence").toInteger();
+ // What is coming: every version after the one installed. What is here: this version and the ones before it.
+ notesFrom_=installed?QString{}:localSnapshot_.value("release_version").toString(running);
  // The components still to install of a release already here: its own notes, from the version before it.
- if(installed||notesFrom_==notesRelease_)notesFrom_=previousVersion_.value_or(QString{});
+ if(!installed&&notesFrom_==notesRelease_)notesFrom_=previousVersion_.value_or(QString{});
  notesError_.clear();
- if(installed&&notesSequence_<=0)useLatestNotes();
- notesHeading_->setText(installed?QStringLiteral("Installed version · Horizon %1").arg(notesDisplayRelease_)
+ notesHeading_->setText(installed?QStringLiteral("Changelog · Horizon %1").arg(notesRelease_)
      : notesRelease_.isEmpty()?QStringLiteral("What's new"):QStringLiteral("What's new · Horizon %1").arg(notesRelease_));
  overviewHeight_=height();
  overviewPage_->hide();
@@ -623,24 +622,8 @@ void ComponentVersionsDialog::closeNotes()
 void ComponentVersionsDialog::presentNotesFailure()
 {
  notesInFlight_.clear();
- if(notesInstalled_&&!notesPage_->isHidden()&&notesService_&&useLatestNotes()){
-  QTimer::singleShot(0,this,[this]{if(!notesPage_->isHidden())fetchNotes();});
-  return;
- }
  notesError_="Signed release notes are temporarily unavailable.";
  renderNotes();
-}
-bool ComponentVersionsDialog::useLatestNotes()
-{
- if(!matchesNotesChain(context_.genesisHash,published_.value("genesis")))return false;
- const auto available=published_.value("release_version").toString();
- const auto sequence=published_.value("sequence").toInteger();
- const auto comparison=pgn::update::componentVersionComparison(notesDisplayRelease_,available);
- if(!comparison||*comparison>0||sequence<=0||notesKey(notesRelease_,notesSequence_)==notesKey(available,sequence))
-  return false;
- notesRelease_=available;
- notesSequence_=sequence;
- return true;
 }
 void ComponentVersionsDialog::prefetchOfferedNotes()
 {
@@ -652,6 +635,7 @@ void ComponentVersionsDialog::prefetchOfferedNotes()
 void ComponentVersionsDialog::fetchNotes()
 {
  notesError_.clear();
+ if(notesInstalled_){renderNotes();return;}
  const auto key=notesKey(notesRelease_,notesSequence_);
  if(notesByRelease_.contains(key)){renderNotes();return;}
  if(notesRelease_.isEmpty()||notesSequence_<=0){presentNotesFailure();return;}
@@ -733,8 +717,9 @@ void ComponentVersionsDialog::presentReleaseNotes(const QJsonObject& value)
 void ComponentVersionsDialog::renderNotes()
 {
  if(notesPage_->isHidden())return;
- const auto source=notesByRelease_.constFind(notesKey(notesRelease_,notesSequence_));
- const bool loaded=source!=notesByRelease_.constEnd();
+ const auto known=notesByRelease_.constFind(notesKey(notesRelease_,notesSequence_));
+ const bool loaded=notesInstalled_||known!=notesByRelease_.constEnd();
+ const auto source=notesInstalled_?runningNotes():loaded?*known:QJsonArray{};
  const bool loading=!loaded&&(notesDeploymentWatcher_||!notesInFlight_.isEmpty());
  const auto query=notesSearch_->text().trimmed();
  notesRetry_->setVisible(!loaded);
@@ -766,10 +751,10 @@ void ComponentVersionsDialog::renderNotes()
   if(!sizes.isEmpty())html+=QStringLiteral("<p><b>Download sizes</b><br>%1</p>").arg(sizes.join("<br>"));
  }
  int releases=0;
- for(const auto& entry:*source){
+ for(const auto& entry:source){
   const auto note=entry.toObject();
   const auto version=note.value("version").toString();
-  const auto ceiling=pgn::update::componentVersionComparison(version,notesDisplayRelease_);
+  const auto ceiling=pgn::update::componentVersionComparison(version,notesRelease_);
   const auto floor=pgn::update::componentVersionComparison(version,notesFrom_);
   if(!ceiling||*ceiling>0||(floor&&*floor<=0))continue;
   const auto title=note.value("title").toString();
@@ -805,7 +790,7 @@ void ComponentVersionsDialog::renderNotes()
    ++releases;
   }
  }
- if(!releases)html+=query.isEmpty()?QStringLiteral("<p>Signed release notes are unavailable for this version.</p>")
+ if(!releases)html+=query.isEmpty()?QStringLiteral("<p>No release notes for this version.</p>")
     : QStringLiteral("<p>No release notes match “%1”.</p>").arg(query.toHtmlEscaped());
  notesText_->setHtml(QStringLiteral("<body style='color:%1'>%2</body>").arg(panelColor::Text,html));
  if(!query.isEmpty()){
@@ -1034,8 +1019,6 @@ void ComponentVersionsDialog::refreshLocal(){
    retired->deleteLater();
   }
   notesByRelease_.clear();notesInFlight_.clear();
-  installedNotesSequence_=0;
-  installedNotesRelease_.clear();
  }
  const auto profile=context_.profileIdentity;
  if(preparedRequest_.value("action")=="install"&&preparedProfileIdentity_!=profile)invalidatePreparedUpdate();

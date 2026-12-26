@@ -24,9 +24,9 @@ public:
     }
     QSize sizeHint() const override { return {356, Head + 3 * Pitch + Chart + (state_.gold.isEmpty() ? 0 : Line)}; }
 
-    void present(const HomeState& state, HomeMode mode)
+    void present(const HomeState& state)
     {
-        const bool mining = mode == HomeMode::Mining || (mode == HomeMode::Auto && state.mining);
+        const bool mining = state.mining;
         const auto number = [](const std::optional<qint64>& value) {
             return value ? QLocale(QLocale::English).toString(*value) : QStringLiteral("—");
         };

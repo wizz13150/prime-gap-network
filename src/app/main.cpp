@@ -1721,6 +1721,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  pgn::ui::addProfilePictureTool(toolsButton,[weak=QPointer<pgn::ui::SocialView>(social)](QByteArray jpeg,bool remove,auto done){
   if(weak)weak->publishProfilePicture(std::move(jpeg),remove,std::move(done));
   else done(false,"The chat connection changed.");});
+ if(roleSelector)roleSelector->networkOwnName=[weak=QPointer<pgn::ui::SocialView>(social)]{return weak?weak->ownName():QString{};};
  if(roleSelector)roleSelector->networkNodeName=[weak=QPointer<pgn::ui::SocialView>(social)](const QString& end){
   if(!weak||end.size()<8)return QString{};
   const auto names=weak->property("pgn_miner_names").toHash();
@@ -1868,6 +1869,9 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    crypto.verify=[inspectWallet,genesis](QString script,QByteArray message,QString signature,auto done){pgn::ui::verifyWalletSocial(inspectWallet,genesis,script,message,signature,std::move(done));};
    pgn::social::CoreSocialRpc rpc=[inspectWallet](pgn::social::CoreSocialCall call,QJsonArray args,auto done){const auto method=call==pgn::social::CoreSocialCall::SubmitEvent?QString("submitsocialevent"):call==pgn::social::CoreSocialCall::ReadEvents?QString("getsocialevents"):QString("getsocialpeers");pgn::ui::requestWalletSocial(inspectWallet,method,args,std::move(done));};
    const auto outbox=pgn::app::mutableDataRoot(root)+"/social/"+genesis+"/"+script+"/outbox.json";
+   if(socialWeak){   // each code this computer wrote with left its folder beside this one
+    QSet<QString> codes;for(const auto& name:QDir(QFileInfo(outbox).absolutePath()+"/..").entryList({"0014*"},QDir::Dirs|QDir::NoDotAndDotDot))if(name.size()==44&&pgn::social::gov::memberText(name))codes.insert(name);
+    socialWeak->setOwnCodes(std::move(codes));}
    auto* service=new pgn::social::CoreSocialService(std::move(context),std::move(crypto),std::move(rpc),outbox,socialWeak.data());*socialConnection=service;*socialBinding=wanted;
    // The announcements live now, newest first: the banner of Home.
    homeFeed->followNews(service->newsFeed(),[feed=service->newsFeed()]{return feed->rows();});
@@ -2241,7 +2245,6 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  pgn::ui::HomeView::Actions homeActions;
  const auto openNotice=std::make_shared<std::function<void(const pgn::social::news::Link&)>>();
  homeActions.refresh=[homeFeed,roleSelector]{homeFeed->refresh();if(roleSelector&&roleSelector->refreshNetworkIndex)roleSelector->refreshNetworkIndex();};
- homeActions.mode=[homeFeed](auto mode){QSettings().setValue("home/mode",int(mode));homeFeed->schedule();};
  homeActions.open=[openNotice,major,tabs,miningPage,networkWork,inspectWallet,account,homeFeed,social=QPointer(social)](const QString& where,const QString& id){
   const auto walletPage=[inspectWallet,major](int page){
    major->setCurrentIndex(1);
@@ -2271,9 +2274,6 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  };
  auto* home=new pgn::ui::HomeView(std::move(homeActions),major);
  const int homeIndex=major->addWidget(home);
- const auto keptMode=QSettings().value("home/mode").toInt();
- if(keptMode>=int(pgn::ui::HomeMode::Auto)&&keptMode<=int(pgn::ui::HomeMode::FullNode))
-  home->setMode(pgn::ui::HomeMode(keptMode));
  pgn::ui::HomeSummary* traySummary=nullptr;
  if(horizonTray){traySummary=new pgn::ui::HomeSummary;horizonTray->card()->addDashboard(traySummary);}
  const auto homeVisibility=[home=QPointer(home),homeFeed=QPointer(homeFeed),horizonTray=QPointer(horizonTray)]{
@@ -2334,7 +2334,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   readMining();
   const auto now=QDateTime::currentDateTimeUtc();
   if(homeFeed->homeVisible())home->present(homeFeed->packet(now));
-  if(traySummary&&horizonTray->card()->dashboardVisible())traySummary->present(homeFeed->summary(now),home->mode());
+  if(traySummary&&horizonTray->card()->dashboardVisible())traySummary->present(homeFeed->summary(now));
  };
  auto* primaryGroup=new QButtonGroup(&window);primaryGroup->setExclusive(true);primaryGroup->addButton(pgn,0);primaryGroup->addButton(walletButton,1);primaryGroup->addButton(socialButton,2);primaryGroup->addButton(homeButton,homeIndex);
  QObject::connect(primaryGroup,&QButtonGroup::idClicked,major,[major,toolsButton](int id){major->setCurrentIndex(id);toolsButton->show();});
