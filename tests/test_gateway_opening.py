@@ -39,8 +39,9 @@ class Opening(unittest.TestCase):
         node = Node(965, [])
         gateway = self.gateway(node)
         self.assertFalse(self.ready(gateway))   # nobody has answered yet
-        node.neighbours = [None]
-        self.assertFalse(self.ready(gateway))   # connected, no block announced yet
+        for silent in ([None], [-1], [1000, -1, -1], [1000, 965]):  # connected, silent, or as late as this one
+            node.neighbours = silent
+            self.assertFalse(self.ready(gateway), silent)
         node.neighbours = [1000]
         for node.height in range(965, 999, 2):  # one minute of blocks: longer than the wait of a node alone
             self.now += 4

@@ -334,18 +334,19 @@ class LightGateway:
         """Whether a node that opens has the blocks its neighbours have. Core cannot tell by itself: it indexes a block
         with its body only, and leaves its initial download at once when its last block is less than a day old. A
         ticket drawn before the first neighbour answers can be one the network finished while this computer was off.
-        What a neighbour announces is only its word: Horizon's own rule (chain_observation.h), more of them ahead than
-        level. A node alone, or whose neighbours announce blocks that never come, opens after OPENING_SECONDS without a new
-        block. Asked until the first yes only: later blocks are the network's ordinary delay."""
+        What a neighbour announces is only its word: more of them must be level than ahead. A node alone, or whose
+        neighbours announce blocks that never come, opens after OPENING_SECONDS without a new block (the network's own
+        come minutes apart). Asked until the first yes only: later blocks are the network's ordinary delay, and another
+        Core gets another gateway."""
         if not self.opens_with_neighbours or self.__dict__.get("_opened"):
             return True
         opening, now = self.__dict__.get("_opening"), monotonic()
         if opening is None or opening[0] != height:
             opening = self._opening = height, now
         announced = [peer["pgn_announced_height"] for peer in self._call("getpeerinfo")
-                     if type(peer.get("pgn_announced_height")) is int]
+                     if type(peer.get("pgn_announced_height")) is int and peer["pgn_announced_height"] >= 0]
         ahead = sum(blocks > height + 1 for blocks in announced)
-        self._opened = bool(announced) and 2 * ahead <= len(announced) or now - opening[1] >= OPENING_SECONDS
+        self._opened = 2 * ahead < len(announced) or now - opening[1] >= OPENING_SECONDS
         return self._opened
 
     def _read_head(self):
