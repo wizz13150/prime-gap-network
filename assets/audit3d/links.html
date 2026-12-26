@@ -35,7 +35,10 @@ svg{display:block;flex:none}.ico{width:18px;height:18px}.ico.big{width:26px;heig
 .line{display:flex;align-items:center;border-radius:8px;flex:1;min-height:44px;border-top:1px solid #0d333c}.line .go{display:flex;align-items:center;gap:14px;flex:1;min-width:0;padding:0 9px;height:100%}
 .line .ico{color:var(--tint)}.line span{flex:1;min-width:0}.line b,.line small{display:block}.line .where{font-style:normal}.line .out{width:14px;height:14px;color:#5f8f97}.line:hover{background:#0a2a33}.line:hover .out{color:var(--white)}.line .copy{order:-1;display:none}.line:hover .copy{display:flex;order:2;margin-right:8px}
 html,body{height:100%}body{background:var(--base);user-select:none}
-.page{min-height:620px;min-width:900px}
+.page{min-height:640px;min-width:900px}
+body{scrollbar-width:thin;scrollbar-color:#245e69 #04161b}
+@media(max-width:1250px){.line .where{display:none}}
+@media(max-height:720px){.door .go{padding-block:11px 9px;gap:3px}.line{min-height:42px}.half{padding-block:9px 4px}.half .title{margin-bottom:3px}}
 </style>
 </head>
 <body><main class="page"></main>
@@ -51,7 +54,7 @@ const LINKS=[
  {id:'scout',kind:'family',icon:'lens',name:'Prime Gap Scout',what:'Search for prime gaps on your own, without wallet or network.',url:'https://github.com/wizz13150/prime-gap-scout'},
  {id:'rie-miner',kind:'family',icon:'card',name:'Horizon Riecoin Miner',what:'Mines Riecoin with an NVIDIA card.',url:'https://github.com/wizz13150/Horizon-Riecoin-Miner'},
  {id:'riecoin',kind:'family',icon:'coins',name:'Riecoin',what:'Prime constellations. PGN Core is built on Riecoin Core.',url:'https://riecoin.xyz'},
- {id:'gapcoin',kind:'family',icon:'gap',name:'Gapcoin',what:'The first network to mine prime gaps, in 2014. PGN follows its path.',url:'https://gapcoin-project.github.io'},
+ {id:'gapcoin',kind:'family',icon:'gap',name:'Gapcoin',what:'The first to mine prime gaps, in 2014. PGN follows its path.',url:'https://gapcoin-project.github.io'},
  {id:'cuda',kind:'family',icon:'code',name:'prime-gaps-cuda',what:'By Brian Kehrig: the search work on which Scout and Horizon build.',url:'https://github.com/briankehrig/prime-gaps-cuda'},
  {id:'list',kind:'science',icon:'list',name:'Prime Gap List',what:'The reference: the best known gap of every size.',url:'https://github.com/primegap-list-project/prime-gap-list'},
  {id:'cloudygo',kind:'science',icon:'up',name:'Cloudygo',what:'Where a record gap is submitted and checked.',url:'https://primegaps.cloudygo.com/'},
