@@ -250,7 +250,9 @@ class MiningResultsView final:public QWidget {
     void presentStatistics(const science::MiningResults& data,const QMap<quint32,qint64>& cumulative,bool mixed,std::optional<double> target,bool direct,const StatisticAverage& average={}){
         // The difficulty moves from one ticket to the next, so a session often mixes targets. Its tiers then take the
         // current one, and say so: without it no line of a session had a colour any more (Alex, 26 Dec 2026).
-        const auto shown=target?target:mixed?(target_?target_:networkTarget_):std::nullopt;
+        const double ticket=directPacket_.value("target_merit").toDouble();
+        const auto current=ticket>0&&std::isfinite(ticket)?std::optional<double>(ticket):target_?target_:networkTarget_;
+        const auto shown=target?target:mixed?current:std::nullopt;
         const auto tiers=[&](const QString& text){return target||!shown?text:text+QString("\nThese tickets had several Gold targets: the colors follow the current one, merit %1.").arg(*shown,0,'f',1);};
         QHash<QTableWidget*,int> nextRows;
         // A zero is always quiet, even on an award-tier line: a tier colour

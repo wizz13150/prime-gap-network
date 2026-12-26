@@ -18,19 +18,19 @@ static QJsonObject packet(int sequence,int count){
  const QJsonObject row{{"lower_prime",QString("150000000000000000%1").arg(sequence,3,10,QChar('0'))},{"upper_prime","150000000000000001051"},{"gap",1050},{"merit","22.5"}};
  return {{"schema","PGN_HORIZON_MINING_VIEW_V1"},{"genesis",QString(64,'a')},{"stream_id","statistics-real-widget-fixture"},{"ticket_id",QString(64,QChar('b'+sequence))},{"request_id",QString(64,QChar('e'+sequence))},{"local_sequence",sequence},{"work_role","search"},{"phase","Searching"},{"positions","1000"},{"tests","100"},{"compute_time_ns","10000000"},{"compute_epoch","fixture-clock"},{"start","150000000000000000000"},{"end","150000200000000000000"},{"minimum_gap",954},{"bits",68},{"target_merit",29.0},{"scopes",QJsonObject{{"ticket",QJsonObject{{"statistics",stats},{"best",QJsonArray{row}},{"recent",QJsonArray{row}}}}}}};
 }
-// A picture of the panel with the figures of a real miner, for the eye: PGN_STATISTICS_PICTURE=<file.png>.
+// A picture of the panel with the figures of a real miner, in a session of two Gold targets, for the eye: PGN_STATISTICS_PICTURE=<file.png>.
 static void picture(const QString& file){
- const auto real=[](int sequence,double tickets,double luck){
+ const auto real=[](int sequence,double tickets,double luck,double target){
   const auto whole=[&](double each){return qint64(each*tickets*luck+.5);};const auto n=[&](double each){return QString::number(whole(each));};
   // The archive refuses histograms that do not add up to the count: the largest class takes the rest.
   const auto low=whole(527.2)-whole(110.1)-whole(35.9)-whole(12.3)-whole(4)-whole(1.4)-whole(.31)-whole(.27),ordinary=whole(527.2)-whole(.27)-whole(.58)-whole(1.8)-whole(5.5);
-  auto p=packet(sequence,1);p.insert("target_merit",27.5);p.insert("positions",QString::number(qint64(2.5e14*tickets)));p.insert("minimum_gap",976);
-  const QJsonObject stats{{"count_total",n(527.2)},{"statistics_target",27.5},{"at_or_above_target",n(.27)},
+  auto p=packet(sequence,1);p.insert("target_merit",target);p.insert("positions",QString::number(qint64(2.5e14*tickets)));p.insert("minimum_gap",976);
+  const QJsonObject stats{{"count_total",n(527.2)},{"statistics_target",target},{"at_or_above_target",n(.27)},
    {"threshold_counts",QJsonObject{{"976",n(527.2)},{"1000",n(295.6)},{"1100",n(26.5)},{"1200",n(2.45)},{"1300",n(.2)},{"1400",n(.017)},{"1500","0"}}},
    {"merit_band_counts",QJsonObject{{"21",QString::number(low)},{"22",n(110.1)},{"23",n(35.9)},{"24",n(12.3)},{"25",n(4)},{"26",n(1.4)},{"27",n(.31)}}},{"rosette_counts",QJsonObject{{"gold",n(.27)},{"silver",n(.58)},{"bronze",n(1.8)},{"rust",n(5.5)},{"ordinary",QString::number(ordinary)}}}};
   auto scopes=p.value("scopes").toObject();auto ticket=scopes.value("ticket").toObject();ticket.insert("statistics",stats);scopes.insert("ticket",ticket);p.insert("scopes",scopes);return p;};
- QTemporaryDir dir;auto view=std::unique_ptr<QWidget>(pgn::ui::createMiningResultsView(dir.path()));view->show();pgn::ui::presentMiningTicketData(view.get(),real(1,1552,1));settle(view.get());
- view.reset();view.reset(pgn::ui::createMiningResultsView(dir.path()));view->resize(1500,430);view->show();pgn::ui::presentMiningTicketData(view.get(),real(2,38,1.25));settle(view.get());
+ QTemporaryDir dir;auto view=std::unique_ptr<QWidget>(pgn::ui::createMiningResultsView(dir.path()));view->show();pgn::ui::presentMiningTicketData(view.get(),real(1,1552,1,27.5));settle(view.get());
+ view.reset();view.reset(pgn::ui::createMiningResultsView(dir.path()));view->resize(1500,430);view->show();pgn::ui::presentMiningTicketData(view.get(),real(2,2,1.1,28.));pgn::ui::presentMiningTicketData(view.get(),real(3,1,.7,27.5));settle(view.get());
  need(view->grab().save(file),"The picture was not written");
 }
 int main(int argc,char** argv){
