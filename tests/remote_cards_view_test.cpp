@@ -94,6 +94,14 @@ int main(int argc, char** argv)
     check(pgn::ui::miningCardsOfThisComputer(canvas.get()).size() == 1, "cards of another computer are never told as ours");
     check(pgn::ui::remoteMiningCard(canvas.get(), first) && !pgn::ui::remoteMiningCard(canvas.get(), here), "who owns what");
 
+    // An identifier has one owner: this computer first, then the first computer that showed it.
+    pgn::ui::presentRemoteCards(canvas.get(), "clone", "CLONE", 100, {
+        QJsonObject{{"id", here}, {"name", "RTX 4070"}, {"command", true}, {"view", pgn::ui::remoteCardView(lane(mine, false), mine)}},
+        QJsonObject{{"id", first.toUpper()}, {"name", "RTX 3090"}, {"command", true}, {"view", pgn::ui::remoteCardView(lane(far1, false), far1)}}});
+    check(!pgn::ui::remoteMiningCard(canvas.get(), here), "no message takes the place of a card of this computer");
+    pgn::ui::presentRemoteCards(canvas.get(), "clone", {}, 0, {});
+    check(pgn::ui::remoteMiningCard(canvas.get(), first), "nor of a card of another one");
+
     const auto click = [&](const QString& id) {
         const auto place = pgn::ui::miningToggleRect(canvas.get(), id);
         if (place.isEmpty()) return false;
@@ -143,6 +151,15 @@ int main(int argc, char** argv)
     app.processEvents();
     check(obey(here, false) == "done: Already stopped.", "already stopped");
     check(obey(here, true).startsWith("done") && local == 1, "start goes through the local door");
+
+    // The inventory of this computer stops: its last numbers are not told as present ones.
+    const auto told = [&] { return pgn::ui::miningCardsOfThisComputer(canvas.get())[0].toObject()["view"].toObject(); };
+    measure(true);
+    check(told()["watts"].toDouble() == 180, "what is measured is told");
+    sample.stale = true;
+    sample.sequence += 1;
+    pgn::ui::presentResources(canvas.get(), sample);
+    check(!told().contains("watts") && !told().contains("celsius") && told()["pgn_device_enabled"].toBool(), "what is not measured any more is not");
 
     pgn::ui::presentRemoteCards(canvas.get(), "wizz", {}, 0, {});
     photo("08-removed");

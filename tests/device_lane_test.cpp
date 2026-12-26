@@ -61,6 +61,12 @@ int main()
     lane.Forget(2);
     check(!lane.HasOutbound() && !lane.Queue(2, frame(1, 0)), "nothing left to send");
 
+    for (int peer = 10; peer < 19; ++peer) lane.Connect(peer);
+    for (int i = 0; i < 9 * 32; ++i) lane.Queue(10 + i / 32, frame(5, 1), now);
+    check(!lane.Queue(18, frame(1, 0), now + 15s), "eight neighbours that stopped reading fill the queue");
+    check(lane.Queue(18, frame(1, 0), now + 16s), "for the life of a circuit, not longer");
+    for (int peer = 10; peer < 19; ++peer) lane.Forget(peer);
+
     // Two threads: the network one gives up rather than wait.
     lane.Connect(3);
     std::atomic_bool stop{false};

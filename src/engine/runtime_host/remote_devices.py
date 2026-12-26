@@ -31,10 +31,14 @@ class Link:
     confirmed: bool
 
 
+def plain_text(value, most):
+    """What another computer wrote, as shown: one printable line that no window reads as a layout."""
+    text = ''.join(letter for letter in value if letter.isprintable() and letter not in '<>&') if type(value) is str else ''
+    return text.strip()[:most]
+
+
 def plain_name(value):
-    """A computer's name, as shown: one short printable line."""
-    text = ''.join(letter for letter in value if letter.isprintable()) if type(value) is str else ''
-    return text.strip()[:32] or 'Computer'
+    return plain_text(value, 32) or 'Computer'
 
 
 class DeviceStore:
@@ -50,8 +54,11 @@ class DeviceStore:
                 self.db.execute('''CREATE TABLE IF NOT EXISTS rights (device TEXT NOT NULL REFERENCES links, card TEXT NOT NULL,
                     command INTEGER NOT NULL, PRIMARY KEY(device,card))''')
                 # A removed computer is told once, then forgotten; the removal itself is kept for the other computers.
+                # Not spread: a computer that left by itself. The others are not asked to leave it.
                 self.db.execute('''CREATE TABLE IF NOT EXISTS removals (device TEXT PRIMARY KEY, at REAL NOT NULL,
-                    pem BLOB, secret BLOB)''')
+                    pem BLOB, secret BLOB, spread INTEGER NOT NULL)''')
+                # Each removal acts once here, even when another computer repeats it after the two were linked again.
+                self.db.execute('CREATE TABLE IF NOT EXISTS applied (device TEXT NOT NULL, at REAL NOT NULL, PRIMARY KEY(device,at))')
                 self.db.execute('''CREATE TABLE IF NOT EXISTS orders (id TEXT PRIMARY KEY, device TEXT NOT NULL,
                     card TEXT NOT NULL, action TEXT NOT NULL, state TEXT NOT NULL, reason TEXT NOT NULL, at REAL NOT NULL)''')
                 known = self.db.execute('SELECT network FROM owner').fetchone()
@@ -124,11 +131,12 @@ class DeviceStore:
         row = self.db.execute('SELECT confirmed FROM links WHERE device=?', (device,)).fetchone()
         if row is None:
             return False
-        self.db.execute('UPDATE links SET confirmed=1,seen=?,name=?,subject=? WHERE device=?',
+        # The chat profile is the one that was agreed on: a message never puts another one in its place.
+        self.db.execute("UPDATE links SET confirmed=1,seen=?,name=?,subject=CASE subject WHEN '' THEN ? ELSE subject END WHERE device=?",
                         (now, plain_name(name), subject, device))
         return not row[0]
 
-    def remove(self, device, now):
+    def remove(self, device, at, *, spread=True):
         """This computer refuses the other one from this line on, whatever the network says."""
         with self._transaction():
             row = self.db.execute('SELECT pem,secret,subject FROM links WHERE device=?', (device,)).fetchone()
@@ -136,13 +144,17 @@ class DeviceStore:
                 return None
             self.db.execute('DELETE FROM rights WHERE device=?', (device,))
             self.db.execute('DELETE FROM links WHERE device=?', (device,))
-            self.db.execute('INSERT OR REPLACE INTO removals VALUES (?,?,?,?)', (device, now, row[0], row[1]))
+            self.db.execute('INSERT OR REPLACE INTO removals VALUES (?,?,?,?,?)', (device, at, row[0], row[1], spread))
+            self.db.execute('INSERT OR IGNORE INTO applied VALUES (?,?)', (device, at))
             self.db.execute('''DELETE FROM removals WHERE device IN
                 (SELECT device FROM removals ORDER BY at DESC,device LIMIT -1 OFFSET ?)''', (MAX_REMOVALS,))
         return row[2]
 
     def removals(self):
-        return [[device, at] for device, at in self.db.execute('SELECT device,at FROM removals ORDER BY device')]
+        return [[device, at] for device, at in self.db.execute('SELECT device,at FROM removals WHERE spread ORDER BY device')]
+
+    def applied(self, device, at):
+        return self.db.execute('SELECT 1 FROM applied WHERE device=? AND at=?', (device, at)).fetchone() is not None
 
     def untold(self, now):
         """Removed computers that still believe they are linked: they are told, and get nothing else."""
@@ -167,7 +179,7 @@ class DeviceStore:
     def settle_order(self, identity, state, reason):
         if state not in STATES:
             raise ValueError('Invalid order state')
-        self.db.execute("UPDATE orders SET state=?,reason=? WHERE id=? AND state='asked'", (state, str(reason)[:200], identity))
+        self.db.execute("UPDATE orders SET state=?,reason=? WHERE id=? AND state='asked'", (state, plain_text(reason, 200), identity))
 
     def order(self, identity):
         row = self.db.execute('SELECT id,device,card,action,state,reason FROM orders WHERE id=?', (identity,)).fetchone()

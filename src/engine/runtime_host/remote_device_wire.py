@@ -185,7 +185,8 @@ class DeviceRelay:
 
 
 def _sealed(data, *, open_it=False):
-    """Windows ties the credential to this account on this computer: a copy of the file is useless elsewhere."""
+    """Windows ties the credential to this account on this computer: a copy of the file is useless elsewhere.
+    Elsewhere its directory, closed to the other accounts, is what protects it."""
     if sys.platform != 'win32':
         return data
     from ctypes import wintypes

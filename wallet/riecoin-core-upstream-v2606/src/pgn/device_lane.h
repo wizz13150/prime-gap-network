@@ -27,6 +27,7 @@ inline constexpr std::size_t MAX_PENDING_PER_PEER{32};
 inline constexpr auto RECEIVE_INTERVAL = std::chrono::milliseconds{15};
 inline constexpr int RECEIVE_BURST{32};
 inline constexpr auto SEND_INTERVAL = std::chrono::milliseconds{10};
+inline constexpr auto OUTBOUND_LIFE = std::chrono::seconds{15};
 
 inline bool ValidFrame(std::string_view frame)
 {
@@ -44,6 +45,7 @@ inline bool ValidFrame(std::string_view frame)
 struct Message {
     std::int64_t peer;
     std::string frame;
+    std::chrono::steady_clock::time_point at{};
 };
 
 class Lane {
@@ -67,12 +69,14 @@ public:
 
     bool HasOutbound() const { return m_has_outbound.load(std::memory_order_relaxed); }
 
-    bool Queue(std::int64_t peer, std::string_view frame)
+    bool Queue(std::int64_t peer, std::string_view frame, Clock::time_point now = Clock::now())
     {
         if (!ValidFrame(frame)) return false;
         std::lock_guard lock{m_mutex};
+        // A circuit lasts no longer than this: a neighbour that stopped reading keeps no place from the others.
+        while (!m_outbound.empty() && now - m_outbound.front().at > OUTBOUND_LIFE) m_outbound.pop_front();
         if (!m_peers.contains(peer) || !HasSpace(m_outbound, peer)) return false;
-        m_outbound.push_back({peer, std::string{frame}});
+        m_outbound.push_back({peer, std::string{frame}, now});
         m_has_outbound.store(true, std::memory_order_relaxed);
         return true;
     }

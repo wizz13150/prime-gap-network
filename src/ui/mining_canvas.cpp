@@ -716,6 +716,8 @@ public:
             return;
         }
         m_resourceTelemetry = snapshot;
+        for (const auto& device : snapshot.devices) m_ownCards.insert(device.deviceId.toLower());
+        std::erase_if(m_remoteCards, [&](const auto& card) { return m_ownCards.contains(card.device.deviceId.toLower()); });
         m_hasResourceTelemetry = snapshot.valid;
         m_resourceInventoryDevices = snapshot.devices;
         m_liveValueStampMs.clear();
@@ -728,10 +730,12 @@ public:
     }
 
     // The cards of this person's other computers (Alex, 26 Dec 2026): one list for each computer, replaced as a whole.
+    // A card of this computer, or already shown by another one, is never taken from a message: an identifier has one owner.
     void setRemoteCards(const QString& computer, std::vector<pgn::ui::RemoteCard> cards)
     {
         std::erase_if(m_remoteCards, [&](const auto& card) { return card.computer == computer; });
         for (auto& card : cards) {
+            if (m_ownCards.contains(card.device.deviceId.toLower()) || remoteCard(card.device.deviceId)) continue;
             recordDeviceSample(card.device, card.lane.sequence, card.lane.observedUtc);
             m_remoteCards.push_back(std::move(card));
         }
@@ -755,6 +759,8 @@ public:
     // What the other computers of this person may show of the cards of this one: exactly what is drawn here.
     QJsonArray cardsOfThisComputer() const
     {
+        // An inventory that no longer moves gives no number: the other computer would show it as a present one.
+        const bool measured = resourceSampleFresh();
         QJsonArray out;
         for (const auto& card : miningLaneCards()) {
             if (card.kind != "GPU") continue;
@@ -762,7 +768,7 @@ public:
             if (!device) continue;
             out.append(QJsonObject{{"id", card.stableId}, {"name", device->name},
                 {"mining", card.snapshot.raw.value("pgn_device_enabled").toBool()}, {"stopping", card.snapshot.raw.value("pgn_device_draining").toBool()},
-                {"view", pgn::ui::remoteCardView(card.snapshot, *device)}});
+                {"view", pgn::ui::remoteCardView(card.snapshot, measured ? *device : FrontierResourceDevice{})}});
         }
         return out;
     }
@@ -903,11 +909,12 @@ public:
 
     // An order of another computer of this person goes through the very doors of the clicks made here, and only two exist:
     // start, and stop after the ticket. `done` says what happened, once.
+    bool obeyingOrder() const { return m_orderAsked; }
     void obeyOrder(const QString& id, bool start, std::function<void(bool, const QString&)> done)
     {
         const auto cards = miningLaneCards();
         const auto card = std::find_if(cards.cbegin(), cards.cend(), [&](const auto& each) { return each.kind == "GPU" && each.stableId.compare(id, Qt::CaseInsensitive) == 0; });
-        if (card == cards.cend() || remoteCard(card->stableId) || !commandable(card->stableId, card->snapshot.raw)) {
+        if (card == cards.cend() || !commandable(card->stableId, card->snapshot.raw)) {
             done(false, "Horizon does not command this card there.");
             return;
         }
@@ -6257,6 +6264,7 @@ private:
     QHash<QString, std::function<void(bool, const QString&)>> m_orders;
     bool m_orderAsked{false};
     std::vector<pgn::ui::RemoteCard> m_remoteCards;
+    QSet<QString> m_ownCards;  // every card this computer has had since Horizon opened
     QTimer* m_remoteAge{};
     QString m_selectedCard;std::function<void(const QString&)> m_cardSelectHandler;QVector<QPair<QRectF,QString>> m_cardSelectHits;
     QString m_draggingBudgetDevice;
@@ -6472,6 +6480,7 @@ QJsonArray miningCardsOfThisComputer(QWidget* widget){return static_cast<Observa
 void obeyMiningOrder(QWidget* widget,const QString& card,bool start,std::function<void(bool,const QString&)> done){
  static_cast<ObservatoryCanvas*>(widget)->obeyOrder(card,start,std::move(done));
 }
+bool obeyingRemoteOrder(QWidget* widget){return static_cast<ObservatoryCanvas*>(widget)->obeyingOrder();}
 void bindRemoteMiningControls(QWidget* widget,std::function<void(const QString&,const QString&,const QString&,bool)> handler){
  static_cast<ObservatoryCanvas*>(widget)->setRemoteControlHandler(std::move(handler));
 }

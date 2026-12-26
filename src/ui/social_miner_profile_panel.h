@@ -233,7 +233,7 @@ public:
 
         // What it found.
         const int fx = x3 + (narrow ? 11 : 16), fw = left + width - fx;
-        text(out, QRect(fx, top, fw, 15), "RECORDED DISCOVERIES", TextMuted, 11, QFont::DemiBold);
+        text(out, QRect(fx, top, fw, 15), "ROSETTES FOUND", TextMuted, 11, QFont::DemiBold);
         for (int i = 0; i < 5; ++i) {
             const QRect cell(fx + i * fw / 5, top + 16, fw / 5, 68);
             const auto& count = p.rosettes[i];

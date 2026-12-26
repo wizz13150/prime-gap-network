@@ -966,6 +966,7 @@ void CoreRuntime::walletRequest(const QString& method,const QJsonArray& params,s
  if(method=="signmessage"&&wallet::reservedStatement(params.at(1).toString())){consume({},"This text is reserved for Horizon's own statements");return;}
  const auto owner=epoch();const auto display=walletManager_->displayGeneration();const auto name=walletManager_->displayWallet();
  if(walletManager_->selecting()){consume({},wallet::refusal::Selecting);return;}
+ if(method=="encryptwallet"&&wallet::signsForTheNode(name)){consume({},"The node signs its tickets with this wallet: a passphrase would stop them.");return;}
  const bool mutating=QStringList{"signmessage","getnewaddress","walletprocesspsbt","sendrawtransaction","walletpassphrase","walletlock","encryptwallet","walletpassphrasechange"}.contains(method);
  if(mutating&&!walletManager_->holdDisplayOperation()){consume({},wallet::refusal::Busy);return;}
  rpc(method,params,[this,owner,display,mutating,consume=std::move(consume)](QJsonValue value,QString error){

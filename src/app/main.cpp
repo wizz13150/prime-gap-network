@@ -3124,7 +3124,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     if(on&&deviceId==device->deviceId&&needsLocalWallet&&!QFileInfo(localWorkKey).isFile()){
      pgn::diagnostics::recordEvent("mining_request_refused",{{"by","device card"},{"reason","no receiving address"}});
      pgn::ui::resolveDeviceControl(canvas,deviceId,id,false,"Set up a receiving address to start mining");
-     if(pgn::ui::showProtectedWalletReceive(inspectWallet)){
+     if(!pgn::ui::obeyingRemoteOrder(canvas)&&pgn::ui::showProtectedWalletReceive(inspectWallet)){
       major->setCurrentWidget(inspectWallet);
       walletButton->setChecked(true);
       toolsButton->show();
@@ -3155,6 +3155,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
      return;
     }
     if(on&&deviceId.compare(device->deviceId,Qt::CaseInsensitive)!=0&&gpuUuid.match(deviceId).hasMatch()){
+     if(pgn::ui::obeyingRemoteOrder(canvas)){pgn::ui::resolveDeviceControl(canvas,deviceId,id,false,"Another card mines there. Choose the card on that computer.");return;}
      QSaveFile choice(QDir(state).filePath("mining-gpu.txt"));
      if(!choice.open(QIODevice::WriteOnly)||choice.write(deviceId.toLatin1()+"\n")<0||!choice.commit()){
       pgn::ui::resolveDeviceControl(canvas,deviceId,id,false,"Could not save the GPU choice");return;

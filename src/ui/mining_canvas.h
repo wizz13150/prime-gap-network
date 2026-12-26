@@ -46,6 +46,7 @@ bool remoteMiningCard(QWidget*,const QString& id);
 QJsonArray miningCardsOfThisComputer(QWidget*);
 // An order of another computer of this person: start, or stop after the ticket, through the doors of the clicks made here.
 void obeyMiningOrder(QWidget*,const QString& card,bool start,std::function<void(bool done,const QString& reason)>);
+bool obeyingRemoteOrder(QWidget*);  // while its door is being opened: such an order moves no other card and opens no window
 void bindRemoteMiningControls(QWidget*,std::function<void(const QString& computer,const QString& card,const QString& request,bool on)>);
 // Several cards mining (voie B): the selected card (empty = none, every card drawn as before) and its click.
 void selectMiningCard(QWidget*,const QString& id);

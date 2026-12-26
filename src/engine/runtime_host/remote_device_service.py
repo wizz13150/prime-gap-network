@@ -15,7 +15,6 @@ from pathlib import Path
 import queue
 import secrets
 import sqlite3
-import ssl
 import sys
 import threading
 import time
@@ -24,16 +23,19 @@ from horizon_core_rpc import CoreRpc, CoreRpcError, CoreRpcUnavailable
 from remote_device_wire import (ACCEPT, CIRCUIT_BYTES, CIRCUIT_SECONDS, CLOSE, DATA, FRAGMENT, LOCAL, OFFER, OPEN, REGISTER,
                                 SIZE, DeviceCredential, DeviceRelay, PinnedTLS, canonical, certificate_fingerprint,
                                 elapsed_seconds, exact_fields, frame, hex_token, parse_canonical, parse_frame)
-from remote_devices import ACTIONS, CONFIRM_SECONDS, DeviceStore, plain_name
+from remote_devices import ACTIONS, CONFIRM_SECONDS, DeviceStore, plain_name, plain_text
 
 SERVICE_BIT = 1 << 27
 MAX_PEERS = 8
+MAX_OFFERS = 4          # by one neighbour at a time: it never takes the place of the others
 REGISTER_INTERVAL = 5
 WATCHED_INTERVAL, IDLE_INTERVAL, RETRY_INTERVAL = 2, 20, 4  # somebody looks at the other computer, nobody does, no answer
 MEETING_INTERVAL = 1    # both persons are in front of their screens
 ONLINE_SECONDS = 60
 CODE_SECONDS = 600
 ORDER_SECONDS = 45      # an order that cannot be delivered is given up: a card never starts long after the click
+HORIZON_SECONDS = 5     # Horizon speaks every second; a longer silence, and a start would wait for it
+LATEST_DATE = 2**53     # the last date that every computer writes alike
 ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'  # Crockford's: no letter that looks like a digit
 ACCESS_OFF = 'remote-access-off'  # Horizon creates and removes this file itself: it needs neither this process nor the network
 VIEW_MAX = 60000
@@ -129,6 +131,7 @@ class DeviceService:
         self.next_open, self.failures, self.home_relay = {}, {}, {}
         self.register_due = 0
         self.remote = {}               # what the other computers said last
+        self.heard_at = {}             # and when, in elapsed time: no clock change makes one look present
         self.outgoing = {}             # device -> orders of this person, not yet settled
         self.settling = {}             # order -> when it was handed to Horizon
         self.last_state = None
@@ -226,20 +229,20 @@ class DeviceService:
         if meeting is not None and meeting.step == 'waiting':
             self._remove(meeting.device, self.wall())
 
-    def _remove(self, device, at, *, answering=None):
-        subject = self.store.remove(device, at)
+    def _remove(self, device, at, *, spread=True, answering=None):
+        subject = self.store.remove(device, at, spread=spread)
         if subject is None:
             return
         for link, exchange in tuple(self.exchanges.items()):
             if exchange.device == device and exchange is not answering:
                 self._close(link)
-        for known in (self.remote, self.outgoing, self.next_open, self.failures, self.home_relay):
+        for known in (self.remote, self.heard_at, self.outgoing, self.next_open, self.failures, self.home_relay):
             known.pop(device, None)
         self.emit(dict(event='unlinked', device=device, subject=subject))
 
     def _order(self, line, now):
         device, card, action = line.get('device'), line.get('card'), line.get('action')
-        seen = self.remote.get(device, {}).get('cards', {}).get(card)
+        seen = self.remote.get(device, {}).get(card)
         if action not in ACTIONS or seen is None or not seen['command']:
             self.emit(dict(event='receipt', id=line.get('id'), state='refused', reason='This computer may not do that there.'))
             return
@@ -313,10 +316,10 @@ class DeviceService:
         self.report()
 
     def _inbound(self, links, untold):
-        tags = [inbound_tag(each.secret, self.me) for each in links.values()] + [inbound_tag(row[1], self.me) for row in untold.values()]
-        if self.meeting is not None and self.meeting.step == 'code':
-            tags.append(self.meeting.tag)
-        return tags
+        # In the order of their need: a relay keeps the first ones only.
+        meeting = [self.meeting.tag] if self.meeting is not None and self.meeting.step == 'code' else []
+        return (meeting + [inbound_tag(each.secret, self.me) for each in links.values()]
+                + [inbound_tag(row[1], self.me) for row in untold.values()])
 
     def _time_out(self, links, now):
         meeting = self.meeting
@@ -345,7 +348,7 @@ class DeviceService:
     def _open(self, device, tag, peers, now):
         if now < self.next_open.get(device, 0) or any(each.device == device and not each.server for each in self.exchanges.values()):
             return
-        # The relay that worked last time, or every node at once: the first that knows the other computer wins.
+        # The relay that worked last time, or every node at once: the first that brings a proven answer wins.
         failures = self.failures.get(device, 0)
         self.failures[device] = failures + 1
         known = self.home_relay.get(device) if not failures else None
@@ -395,7 +398,7 @@ class DeviceService:
                 self._close(link, notify=False)
                 return
             if kind == ACCEPT and not exchange.server and not exchange.accepted:
-                self._accepted(link, exchange)
+                self._accepted(exchange)
             elif kind == DATA and exchange.accepted and sequence == exchange.received:
                 exchange.received += 1
                 exchange.bytes_in += len(body)
@@ -412,15 +415,18 @@ class DeviceService:
                 (self._meet if exchange.device is None else self._talk)(link, exchange)
             if link in self.exchanges:
                 self._flush(link, exchange)
-        except (OSError, ValueError, KeyError, TypeError, ssl.SSLError):
-            self._close(link)
+        except (CoreRpcUnavailable, CoreRpcError):
+            raise  # the node of this computer, not the neighbour
+        except Exception:
+            self._close(link)  # whatever a neighbour sends, only its own circuit ends
 
     def _offered(self, link, tag, now):
-        if sum(each.server for each in self.exchanges.values()) >= 2 * MAX_PEERS:
+        served = [other[0] for other, each in self.exchanges.items() if each.server]
+        if len(served) >= MAX_OFFERS * MAX_PEERS or served.count(link[0]) >= MAX_OFFERS:
             return
         meeting = self.meeting
         if meeting is not None and meeting.step == 'code' and tag == meeting.tag:
-            if any(each.device is None and each.server for each in self.exchanges.values()):
+            if any(each.device is None and each.server and other[0] == link[0] for other, each in self.exchanges.items()):
                 return
             exchange = Exchange(now, None, server=True, accepted=True)
         else:
@@ -436,19 +442,21 @@ class DeviceService:
         if self._send(link[0], frame(ACCEPT, link[1])):
             self.exchanges[link] = exchange
 
-    def _accepted(self, link, exchange):
+    def _accepted(self, exchange):
         exchange.accepted = True
-        for other, each in tuple(self.exchanges.items()):
-            if other != link and each.device == exchange.device and not each.server and not each.accepted:
-                self._close(other)
         if exchange.device is None:
             self._greet(exchange, dict(v=1, certificate=self.credential.pem.decode('ascii')))
             return
         pem, exchange.farewell = self._known(exchange.device)
         if pem is None:
             raise ValueError('This computer was removed')
-        self.home_relay[exchange.device] = link[0]
         exchange.tls = PinnedTLS(self.credential, pem, server=False)
+
+    def _alone(self, link, exchange):
+        """The other computer has answered through this neighbour: the attempts through the others end."""
+        for other, each in tuple(self.exchanges.items()):
+            if other != link and each.device == exchange.device and not each.server:
+                self._close(other)
 
     # ---- The meeting: two computers that only share a code ----------------------------------------------------------
     @staticmethod
@@ -466,7 +474,8 @@ class DeviceService:
         if len(exchange.plain_in) < SIZE.size + size:
             return
         value = parse_canonical(bytes(exchange.plain_in[SIZE.size:]), 4096)
-        if not exact_fields(value, 'v certificate' if exchange.server else 'v certificate commitment') or value['v'] != 1:
+        if (not exact_fields(value, 'v certificate' if exchange.server else 'v certificate commitment') or value['v'] != 1
+                or type(value['certificate']) is not str):
             raise ValueError('Invalid greeting')
         exchange.peer_pem = value['certificate'].encode('ascii')
         peer = certificate_fingerprint(exchange.peer_pem)
@@ -512,12 +521,15 @@ class DeviceService:
         if exchange.server:
             exchange.asked = True  # the last message still leaves; the guest closes when it has read it
         else:
+            self._alone(link, exchange)
             self._close(link)
 
     # ---- Two linked computers ----------------------------------------------------------------------------------------
     def _greeting(self, exchange):
+        # A computer that is linked no longer learns its own removal, and nothing of the others.
+        linked = exchange.device in self.store.links()
         return dict(v=1, network=self.network, sender=self.me, receiver=exchange.device, name=self.name, subject=self.subject,
-                    removed=self.store.removals())
+                    removed=[row for row in self.store.removals() if linked or row[0] == exchange.device])
 
     def _heard(self, exchange, value, names):
         if (not exact_fields(value, 'v network sender receiver name subject removed ' + names) or value['v'] != 1
@@ -527,17 +539,22 @@ class DeviceService:
             raise ValueError('Invalid message')
         if self.elapsed() - exchange.opened >= CIRCUIT_SECONDS:
             raise ValueError('Too late')
-        links = self.store.links()
-        for device, at in value['removed']:
-            if not hex_token(device) or type(at) not in (int, float):
+        for row in value['removed']:
+            if type(row) is not list or len(row) != 2 or not hex_token(row[0]) or type(row[1]) not in (int, float) or not 0 <= row[1] <= LATEST_DATE:
                 raise ValueError('Invalid removal')
-            target = exchange.device if device == self.me else device
-            # An older removal says nothing about a computer that was added again since.
-            if target in links and (device == self.me or links[target].linked_at < at):
-                self._remove(target, at, answering=exchange)  # it is still answered, so that it stops asking
-        if exchange.farewell or exchange.device not in self.store.links():
+        links = self.store.links()
+        if exchange.farewell or exchange.device not in links:
+            return False  # a computer removed here takes nothing away any more
+        if any(device == self.me for device, _ in value['removed']):
+            # That computer left this one. It says nothing about the others, and is still answered, so that it stops asking.
+            self._remove(exchange.device, self.wall(), spread=False, answering=exchange)
             return False
-        self.failures[exchange.device] = 0
+        for device, at in value['removed']:
+            # Each removal acts once, and never on a computer that was added again since.
+            if (device in links and device != exchange.device and links[device].linked_at < min(at, self.wall())
+                    and not self.store.applied(device, at)):
+                self._remove(device, at)
+        self.failures[exchange.device], self.heard_at[exchange.device] = 0, self.elapsed()
         if self.store.heard(exchange.device, value['name'], value['subject'], self.wall()):
             self.emit(dict(event='linked', device=exchange.device, subject=value['subject'], name=plain_name(value['name'])))
             if self.meeting is not None and self.meeting.device == exchange.device:
@@ -559,11 +576,14 @@ class DeviceService:
             self._answer(exchange, value)
         else:
             self._answered(exchange, value)
+            if exchange.device in self.heard_at:
+                self.home_relay[exchange.device] = link[0]
+            self._alone(link, exchange)
             self._close(link)
 
     def _answer(self, exchange, value):
         if not (self._heard(exchange, value, 'watching orders') and type(value['orders']) is list and len(value['orders']) <= 4):
-            exchange.tls.write(dict(self._greeting(exchange), cards=[], has=[], receipts=[], age_ms=0))
+            exchange.tls.write(dict(self._greeting(exchange), cards=[], receipts=[], age_ms=0))
             self.store.told(exchange.device)
             return
         receipts = [self._obey(exchange.device, order) for order in value['orders']]
@@ -573,8 +593,7 @@ class DeviceService:
                       view=self.cards[card]['view'] if value['watching'] is True else None)
                  for card, command in rights.items() if card in self.cards]
         exchange.tls.write(dict(self._greeting(exchange), cards=cards, receipts=receipts,
-                                age_ms=min(int((self.elapsed() - self.cards_at) * 1000), AGE_MAX),
-                                has=[row['name'] for row in self.cards.values()] if rights else []))
+                                age_ms=min(int((self.elapsed() - self.cards_at) * 1000), AGE_MAX)))
 
     def _obey(self, device, order):
         """Every check, then the journal, then Horizon: an order that is not written is not given."""
@@ -594,6 +613,8 @@ class DeviceService:
             return refused('That computer does not allow it.')
         if card not in self.cards:
             return refused('This card is not there any more.')
+        if action == 'start' and self.elapsed() - self.cards_at > HORIZON_SECONDS:
+            return refused('Horizon does not answer on that computer right now.')
         if action == 'start' and order['revision'] != self.revisions[card]:
             return refused('The card changed meanwhile. Look at it, then ask again.')
         try:
@@ -602,11 +623,12 @@ class DeviceService:
             if action == 'start':
                 return refused('That computer cannot write its journal.')
         self.settling[identity] = self.elapsed()
-        self.emit(dict(event='order', id=identity, card=card, action=action, name=self.store.links()[device].name))
+        self.emit(dict(event='order', id=identity, card=card, action=action, name=self.store.links()[device].name,
+                       at_ms=int(self.wall() * 1000)))
         return dict(id=identity, state='asked', reason='')
 
     def _answered(self, exchange, value):
-        if not self._heard(exchange, value, 'cards has receipts age_ms'):
+        if not self._heard(exchange, value, 'cards receipts age_ms'):
             self.store.told(exchange.device)
             return
         if type(value['age_ms']) is not int or not 0 <= value['age_ms'] <= AGE_MAX:
@@ -619,7 +641,7 @@ class DeviceService:
             cards[row['id']] = dict(row, name=plain_name(row['name']), mining=row['mining'] is True,
                                     stopping=row['stopping'] is True, command=row['command'] is True)
         now = self.elapsed()
-        self.remote[exchange.device] = dict(cards=cards, at=now, has=[plain_name(name) for name in value['has'][:16]])
+        self.remote[exchange.device] = cards
         waiting = False
         for receipt in value['receipts'][:4]:
             order = self.outgoing.get(exchange.device, {}).get(receipt['id'])
@@ -629,7 +651,7 @@ class DeviceService:
                 waiting = True
                 continue
             del self.outgoing[exchange.device][receipt['id']]
-            self.emit(dict(event='receipt', id=order['local'], state=receipt['state'], reason=str(receipt['reason'])[:200]))
+            self.emit(dict(event='receipt', id=order['local'], state=receipt['state'], reason=plain_text(receipt['reason'], 200)))
         self.next_open[exchange.device] = now + (1 if waiting else WATCHED_INTERVAL if self.watching else IDLE_INTERVAL)
         self.emit(dict(event='cards', device=exchange.device, name=plain_name(value['name']),
                        age_ms=value['age_ms'] + int((now - exchange.opened) * 1000), cards=list(cards.values())))
@@ -643,10 +665,11 @@ class DeviceService:
         for each in self.store.links().values():
             if not each.confirmed:
                 continue
-            rights, last = self.store.rights(each.device), self.remote.get(each.device)
+            rights, shown = self.store.rights(each.device), self.remote.get(each.device, {})
             computers.append(dict(id=each.device, name=each.name, here=False, subject=each.subject, seen=int(each.seen),
                                   asked=self.store.last_order(each.device),
-                                  online=self.wall() - each.seen < ONLINE_SECONDS, cards=last['has'] if last else [],
+                                  online=now - self.heard_at.get(each.device, -ONLINE_SECONDS) < ONLINE_SECONDS,
+                                  cards=[row['name'] for row in shown.values()],
                                   allowed=[dict(row, see=row['id'] in rights, command=rights.get(row['id'], False)) for row in mine]))
         meeting = self.meeting
         state = dict(event='state', off=self.off(), computers=computers, step=meeting.step if meeting else 'list',
@@ -689,7 +712,7 @@ def serve(rpc, directory, network, source, emit):
                     busy = True
                     try:
                         service.command(json.loads(line))
-                    except (KeyError, TypeError, ValueError) as error:
+                    except (KeyError, TypeError, ValueError, sqlite3.Error) as error:
                         emit(dict(event='problem', text=str(error)[:200]))
             except queue.Empty:
                 pass
@@ -708,6 +731,9 @@ def serve(rpc, directory, network, source, emit):
             except (CoreRpcUnavailable, CoreRpcError, OSError) as error:
                 if isinstance(error, CoreRpcError) and error.code == -32601:
                     raise SystemExit(2)  # an older node: nothing remote exists there
+                time.sleep(1)
+            except sqlite3.Error as error:  # a disk that is full or slow: this register is read again, the service stays
+                emit(dict(event='problem', text=str(error)[:200]))
                 time.sleep(1)
             if busy:
                 awake = now + 5

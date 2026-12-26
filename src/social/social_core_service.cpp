@@ -505,13 +505,17 @@ QMap<QString,QVector<Waiting>> waiting;
  QHash<QString,std::function<void(QString)>> newsPending;
  std::function<void(QString)> newsRefreshing;
  diagnostics::ClockWatch newsClock{2000};
+ QElapsedTimer newsSteady;
  QTimer newsBoundary;
  bool newsDirty{},newsLoaded{},newsSave{},newsDiskFailed{},newsClockGood{true},newsPeers{};
  int newsWrites{};
 
  QString newsPath()const{return decisionsPath.isEmpty()?QString{}:QFileInfo(decisionsPath).absolutePath()+"/news-proofs.json";}
+ // A clock that jumps holds News back until it has been steady for a minute: what is signed bears the right hour, and
+ // nobody has to reopen Horizon after the computer has set its clock right.
  void checkNewsClock(){
-  for(const auto& event:newsClock.observe(diagnostics::readClocks()))if(event.first=="clock_changed")newsClockGood=false;
+  for(const auto& event:newsClock.observe(diagnostics::readClocks()))if(event.first=="clock_changed"){newsClockGood=false;newsSteady.start();}
+  if(!newsClockGood&&newsSteady.hasExpired(60000))newsClockGood=true;
  }
  news::Authority newsRankAt(const QString& actor,qint64 at)const{
   if(actor.isEmpty())return {};
@@ -557,7 +561,7 @@ QMap<QString,QVector<Waiting>> waiting;
   news::View view;view.rank=governance->newsRank(actor);view.rows=newsRows;
   for(auto& row:view.rows){row.removed=row.removed||newsLost(row,now);row.name=displayName(row.author);row.removalRank=governance->newsRank(row.author);}
   view.writable=view.rank&&newsReady()&&!newsDiskFailed&&!governance->muted(actor,now)&&bool(crypto.sign)&&bool(rpc);
-  if(!newsClockGood)view.reason="The system clock changed. Check the time and reopen Horizon.";
+  if(!newsClockGood)view.reason="The clock of this computer has just changed. News opens again once it has been steady for a minute.";
   else if(newsDiskFailed)view.reason="The signed News history could not be saved.";
   else if(!view.rank)view.reason="Your role may no longer post news.";
   else if(governance->muted(actor,now))view.reason="You are timed out.";

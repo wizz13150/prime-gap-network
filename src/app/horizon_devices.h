@@ -87,6 +87,7 @@ private:
     }
     static QString shortName(QString card) { return card.remove("NVIDIA ").remove("GeForce ").trimmed(); }
     QString offFile() const { return QDir(directory_).filePath("remote-access-off"); }
+    bool refused() const { return forbidden_ || QFileInfo::exists(offFile()); }
 
     // Everything is refused as soon as this file exists: it needs neither the service nor the network.
     void access(bool allowed)
@@ -97,7 +98,10 @@ private:
             QSaveFile file(offFile());
             done = file.open(QIODevice::WriteOnly) && file.commit();
         }
-        if (!allowed || done) say({{"op", "forbid"}, {"on", !allowed}});
+        if (!allowed || done) {
+            forbidden_ = !allowed;
+            say({{"op", "forbid"}, {"on", forbidden_}});
+        }
         problem_ = done ? QString() : allowed ? QStringLiteral("Remote access stays off: its file could not be removed from this disk.")
                                               : QStringLiteral("The refusal could not be written on this disk. It holds until Horizon closes.");
         diagnostics::recordEvent(allowed ? "remote_access_allowed" : "remote_access_off", {{"written", done}});
@@ -126,6 +130,7 @@ private:
             again_ = QDateTime::currentMSecsSinceEpoch() + 5000;
             told_ = {};
             watching_.reset();
+            refusalSaid_ = false;
             heard_.clear();
             worker_.setArguments(arguments);
             worker_.start();
@@ -133,6 +138,9 @@ private:
         }
         if (worker_.state() != QProcess::Running) return;
         if (arguments != worker_.arguments()) { worker_.closeWriteChannel(); return; }
+        // Said before the cards, to each service that starts: the refusal holds even when its file could not be written.
+        if (!refusalSaid_) refusalSaid_ = say({{"op", "forbid"}, {"on", forbidden_}});
+        if (!refusalSaid_) return;
         const QJsonObject me{{"op", "me"}, {"name", QSysInfo::machineHostName()}, {"subject", social_ ? social_->ownSubject() : QString{}}};
         if (me != told_ && say(me)) told_ = me;
         QJsonArray cards;
@@ -205,7 +213,10 @@ private:
             diagnostics::recordEvent("remote_order", {{"device", card}, {"action", start ? "start" : "stop after the ticket"}, {"done", done}, {"reason", reason}});
             if (weak) weak->say({{"op", "order_result"}, {"id", id}, {"done", done}, {"reason", reason}});
         };
-        if (QFileInfo::exists(offFile())) settled(false, "Remote access is off on that computer.");
+        // The click is as old as the time this order waited here: a card never starts long after it.
+        const auto waited = QDateTime::currentMSecsSinceEpoch() - line.value("at_ms").toInteger();
+        if (refused()) settled(false, "Remote access is off on that computer.");
+        else if (start && (waited < -5000 || waited > 45000)) settled(false, "Horizon did not answer in time on that computer. Nothing was started.");
         else if (window_->property("pgn_closing").toBool() || window_->property("pgn_update_shutdown").toBool()) settled(false, "Horizon is closing there.");
         else ui::obeyMiningOrder(canvas_, card, start, settled);
     }
@@ -261,7 +272,7 @@ private:
         static const QHash<QString, Step> steps{{"list", Step::List}, {"code", Step::Code}, {"compare", Step::Compare}, {"allow", Step::Allow},
             {"waiting", Step::Waiting}, {"linked", Step::Linked}, {"failed", Step::Failed}};
         ui::ComputersState out;
-        out.accessOff = QFileInfo::exists(offFile()) || state_.value("off").toBool();
+        out.accessOff = refused() || state_.value("off").toBool();
         if (state_.isEmpty()) {
             out.computers = {{"here", QSysInfo::machineHostName(), {}, true, true, {}, {}, {}}};
             out.busy = true;
@@ -318,6 +329,7 @@ private:
     QByteArray heard_;
     QJsonObject state_, told_;
     std::optional<bool> watching_;
+    bool forbidden_{}, refusalSaid_{};
     QHash<QString, QString> asked_;       // request of tab 01 -> card of the other computer
     QHash<QString, QStringList> shown_;   // computer -> its cards in tab 01
     qint64 again_{};

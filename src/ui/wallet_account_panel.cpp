@@ -1703,7 +1703,7 @@ void WalletAccountPanel::presentInfo(const QJsonObject& data)
     lock_->setVisible(!light_ && encrypted && !locked_);
     passphrase_->setText(encrypted ? "Change passphrase…" : "Set a passphrase…");
     passphrase_->setToolTip(encrypted ? "Replace the passphrase of this wallet." : "Ask for a passphrase before this wallet sends coins.");
-    passphrase_->setVisible(!light_ && !watching);
+    passphrase_->setVisible(!light_ && !watching && !wallet::signsForTheNode(walletName_));
     setProperty("pgn_wallet_account_observed", true);
     sendPage_->setSavedPayment(data.value("payment_pending").toBool());
     presentIdentity();
