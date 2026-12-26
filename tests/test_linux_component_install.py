@@ -48,6 +48,19 @@ class LinuxInventoryPathTests(unittest.TestCase):
             _write(root/"components.json",normalized)
             self.assertEqual(inventory(root)[0],normalized)
 
+            # A program that Ubuntu could not start, and a file that no list names.
+            program=root/LINUX_PRIMARY["gpu"]
+            program.chmod(0o600)
+            with self.assertRaisesRegex(stage.StageError,"Linux primary is not executable"):
+                inventory(root)
+            program.chmod(0o755)
+            stray=root/"EngineRuntime"/"stray.so"
+            stray.write_bytes(data)
+            with self.assertRaisesRegex(stage.StageError,"Undeclared cohort files"):
+                inventory(root)
+            stray.unlink()
+            self.assertEqual(inventory(root)[0],normalized)
+
             gpu=normalized["components"][0]
             gpu["files"].append(dict(gpu["files"][0]))
             _write(root/"components.json",normalized)
