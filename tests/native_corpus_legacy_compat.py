@@ -1,4 +1,4 @@
-"""Compile the old peer's actual VERSION and wire checks without running a node."""
+"""Compile the old peer's actual VERSION and wire checks for the extra corpus and the device lane, without running a node."""
 
 import argparse
 import os
@@ -64,7 +64,7 @@ def fixture():
         block(old_peer, "bool PeerManagerImpl::HasAllDesirableServiceFlags"),
         block(old_peer, "ServiceFlags PeerManagerImpl::GetDesirableServiceFlags"),
         "namespace NetMsgType { " + block(current, "inline constexpr const char* PGNCORPUS") + "; }",
-        block(current_net, "bool CConnman::TryPushPgnCorpus"),
+        block(current_net, "bool CConnman::TryPushPgnBackground"),
         TEST,
     ))
 
@@ -135,7 +135,7 @@ struct CNode {
 };
 struct CConnman {
     std::size_t nSendBufferMaxSize{1048576};
-    bool TryPushPgnCorpus(CNode& node, std::vector<unsigned char>& payload);
+    bool TryPushPgnBackground(CNode& node, const char* type_name, std::vector<unsigned char>& payload);
 };
 """
 
@@ -145,7 +145,8 @@ int main()
 {
     constexpr uint64_t role_mask = NODE_PGN_CORPUS | NODE_PGN_CORPUS_MINER;
     static_assert(role_mask == ((1ULL << 28) | (1ULL << 29)));
-    const std::string command = "pgncorpus";
+    static_assert(NODE_PGN_DEVICE == (1ULL << 27));
+    for (const std::string command : {"pgncorpus", "pgndevice"}) {
     assert(std::ranges::find(V2_MESSAGE_IDS, command) == V2_MESSAGE_IDS.end());
 
     CMessageHeader header;
@@ -158,6 +159,7 @@ int main()
     std::span<const uint8_t> view{packet};
     assert(V2Transport::GetMessageType(view) == command);
     assert(view.size() == 1 && view.front() == 42);
+    }
 
     const std::array old_bits{NODE_NETWORK, NODE_BLOOM, NODE_WITNESS,
         NODE_COMPACT_FILTERS, NODE_NETWORK_LIMITED, NODE_P2P_V2};
@@ -168,7 +170,7 @@ int main()
             for (size_t idx = 0; idx < old_bits.size(); ++idx) {
                 if (flags & (1 << idx)) base |= old_bits[idx];
             }
-            for (const auto role : {NODE_PGN_CORPUS, NODE_PGN_CORPUS_MINER, NODE_PGN_CORPUS_LIVE,
+            for (const auto role : {NODE_PGN_DEVICE, NODE_PGN_CORPUS, NODE_PGN_CORPUS_MINER, NODE_PGN_CORPUS_LIVE,
                                     ServiceFlags(NODE_PGN_CORPUS | NODE_PGN_CORPUS_LIVE)}) {
                 const auto services = ServiceFlags(base | role);
                 assert(old_peer.HasAllDesirableServiceFlags(services) ==
@@ -255,14 +257,14 @@ int main()
     CConnman conn;
     std::vector<unsigned char> extra(pgn::corpus::MAX_PAYLOAD, 42);
     node.vSendMsg.push_back(1);
-    assert(!conn.TryPushPgnCorpus(node, extra) && wire.in_flight.empty());
+    assert(!conn.TryPushPgnBackground(node, NetMsgType::PGNCORPUS, extra) && wire.in_flight.empty());
     constexpr int loops{100000};
     const auto sample = [&](bool active) {
         const auto start = std::chrono::steady_clock::now();
         std::atomic<int> ordinary_count{0};
         for (int i = 0; i < loops; ++i) {
             ordinary_count.fetch_add(node.vSendMsg.front(), std::memory_order_relaxed);
-            if (active) transport.Drain(1, [&](auto& data) { return conn.TryPushPgnCorpus(node, data); });
+            if (active) transport.Drain(1, [&](auto& data) { return conn.TryPushPgnBackground(node, NetMsgType::PGNCORPUS, data); });
         }
         assert(ordinary_count == loops);
         return std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - start).count() / loops;
@@ -280,12 +282,12 @@ int main()
     assert(wire.in_flight.empty());
     node.vSendMsg.clear();
     wire.ready = false;
-    assert(!conn.TryPushPgnCorpus(node, extra) && extra.size() == pgn::corpus::MAX_PAYLOAD);
+    assert(!conn.TryPushPgnBackground(node, NetMsgType::PGNCORPUS, extra) && extra.size() == pgn::corpus::MAX_PAYLOAD);
     wire.ready = true;
-    assert(conn.TryPushPgnCorpus(node, extra) && extra.empty());
+    assert(conn.TryPushPgnBackground(node, NetMsgType::PGNCORPUS, extra) && extra.empty());
     assert(wire.in_flight.size() == pgn::corpus::MAX_PAYLOAD);
     extra.push_back(1);
-    assert(!conn.TryPushPgnCorpus(node, extra) && extra.size() == 1);
+    assert(!conn.TryPushPgnBackground(node, NetMsgType::PGNCORPUS, extra) && extra.size() == 1);
     std::cout << "PASS: old service checks (768 permutations), old V1 and V2 command decoding, and bounded new queues\n";
 }
 """

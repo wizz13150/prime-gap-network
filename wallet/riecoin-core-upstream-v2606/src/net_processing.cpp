@@ -6344,8 +6344,8 @@ bool PeerManagerImpl::SendMessages(CNode& node)
         !m_chainman.IsInitialBlockDownload()) {
         m_pgn_corpus->Drain(node.GetId(), [&](auto& bytes) { return m_connman.TryPushPgnBackground(node, NetMsgType::PGNCORPUS, bytes); });
     }
-    if (m_pgn_device.HasOutbound() && !sent_relay && !node.fPauseSend && !node.fDisconnect &&
-        !m_chainman.IsInitialBlockDownload()) {
+    // Also while the chain downloads: a person who has just installed Horizon links that computer first.
+    if (m_pgn_device.HasOutbound() && !sent_relay && !node.fPauseSend && !node.fDisconnect) {
         m_pgn_device.Drain(node.GetId(), [&](auto& bytes) { return m_connman.TryPushPgnBackground(node, NetMsgType::PGNDEVICE, bytes); });
     }
     return true;
