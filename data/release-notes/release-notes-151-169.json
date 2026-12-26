@@ -18,11 +18,14 @@
     ],
     "fixed": [
       "Number Lens (tab 03) · A click no longer draws a green frame around the whole view.",
-      "Your computers · after an update made from the app, the link between your computers and the extra corpus stayed stopped until Horizon was opened again. They now start by themselves.",
+      "Your computers · After an update made from the app, the link between your computers and the extra corpus stayed stopped until Horizon was opened again. They now start by themselves.",
       "Your computers · Home keeps two cards whole in a small window.",
       "Mining (tab 01) · The bars of Statistics start from the left edge, the counts have their own column and a session has its colors again.",
       "Benchmark · Benchmark said that nothing was mining while a card was at work.",
-      "Windows and updates · Ticks and arrows are drawn everywhere, and scroll bars are plain."
+      "Network work (tab 02) · The line about your miners gives their names without a technical key.",
+      "Block explorer · A miner's name stays whole in a narrow window.",
+      "Windows and updates · Ticks and arrows are drawn everywhere, and scroll bars are plain.",
+      "Windows and updates · The setup, the sliders and the graphs no longer draw a white or dotted frame."
     ],
     "impact": {
       "miner": "Read every view of the Number Lens at the size of your window, and see at once a card slowed by heat.",
