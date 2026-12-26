@@ -239,7 +239,7 @@ int main(int argc,char** argv){
         QCoreApplication::sendEvent(walletChart,&event);
     };
     for(const int width:{520,800,1400}){
-        home->resize(width,330);
+        home->resize(width,330);home->resize(width,std::max(330,home->minimumSizeHint().height()));  // a layout gives it no less
         const auto image=draw(home);
         const auto plot=plotFor();
         const auto rate=bounds(), merit=walletChart->property("pgn_merit_plot_bounds").toList();
