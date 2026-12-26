@@ -4924,8 +4924,8 @@ show(location.hash.slice(1));
       const on = corpusState === "On", waits = corpusState === "Starting", pill = byId("start-corpus-state");
       byId("start-corpus").hidden = false; pill.textContent = corpusState; pill.toggleAttribute("data-on", on);
       // Kept by another computer of the same person: said first, so that nobody thinks the lists are lost.
-      const elsewhere = others.filter(c => c.online).map(c => c.name), away = byId("start-corpus-linked");
-      away.innerHTML = others.map(c => '<span class="linked"' + (c.online ? " data-on" : "") + '><b>' + esc(c.name) + "</b>" + (c.online ? "On" : "Not connected") +
+      const elsewhere = others.filter(c => c.state === "On").map(c => c.name), away = byId("start-corpus-linked");
+      away.innerHTML = others.map(c => '<span class="linked"' + (c.state === "On" ? " data-on" : "") + '><b>' + esc(c.name) + "</b>" + esc(c.state) +
         (Number.isFinite(c.lists) ? " · " + fmt.format(c.lists) + (c.audited > 0 ? " of " + fmt.format(c.audited) : "") + " lists" : "") + "</span>").join("");
       byId("start-corpus-text").textContent = on ? "This computer keeps every gap of merit 21 or more of the audited ranges, and shares them with the other nodes that keep them too. Recovery finds the missing lists."
         : waits ? "Horizon is opening the lists kept on this computer." : corpusState === "Off" ? "Your full node can keep every gap of merit 21 or more of the audited ranges, with its exact place, and find the missing lists again. You choose the folder."

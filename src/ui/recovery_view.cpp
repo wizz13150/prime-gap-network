@@ -1774,8 +1774,9 @@ void RecoverySetupView::presentLinked(const std::vector<LinkedCorpus>& computers
         delete item;
     }
     for (const auto& computer : computers) {
-        if (!computer.kept) continue;
-        const auto tone = computer.online ? mint : dim;
+        if (computer.state.isEmpty()) continue;
+        const bool on = computer.said() == QStringLiteral("On");
+        const auto tone = on ? mint : dim;
         auto* frame = card("recoveryLinked");
         auto* row = new QHBoxLayout(frame);
         row->setContentsMargins(18, 14, 18, 14);
@@ -1801,8 +1802,8 @@ void RecoverySetupView::presentLinked(const std::vector<LinkedCorpus>& computers
         });
         bar->setFixedHeight(24);
         row->addWidget(bar, 3, Qt::AlignVCenter);
-        auto* state = label(computer.online ? QStringLiteral("On") : QStringLiteral("Not connected"), 13, true, tone);
-        state->setMinimumWidth(116);
+        auto* state = label(computer.said(), 13, true, tone);
+        state->setMinimumWidth(140);
         state->setAlignment(Qt::AlignCenter);
         row->addWidget(state, 0, Qt::AlignVCenter);
         others_->addWidget(frame);

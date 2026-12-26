@@ -193,6 +193,19 @@ class RemoteDevices(unittest.TestCase):
         self.assertNotIn('WIZZ', self.corpus_seen(world.alex))
         self.assertEqual(world.alex.service.corpora, {})
 
+    def test_what_a_computer_said_of_its_corpus_ends_with_its_run(self):
+        world = self.world()
+        self.pair(world)
+        self.look(world)
+        world.wizz.service.command(dict(op='corpus', corpus=dict(state='on', lists=1200, audited=1500)))
+        world.run(2)
+        self.assertEqual(self.corpus_seen(world.alex)['WIZZ']['lists'], 1200)
+        world.wizz = world.restart('WIZZ')  # opened again, and this time it does not speak of an extra corpus
+        world.run(40)
+        shown = {row['name']: row for row in last(world.alex, 'state')['computers']}['WIZZ']
+        self.assertTrue(shown['online'])
+        self.assertIsNone(shown['corpus'])
+
     def test_a_computer_still_in_beta_150_keeps_its_link_and_says_nothing_of_the_corpus(self):
         for behind in ('ALEX', 'WIZZ'):
             world = self.world()

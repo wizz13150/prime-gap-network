@@ -779,6 +779,9 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  if(updateHealthcheck)pgn::app::holdServicesUntilKept(&window,
   [store=updateState+"/installation",applicationDirectory,installedGenesis]{return pgn::app::updateKept(store,installedGenesis,applicationDirectory);},
   [launch]{if(!launch.installedByUpdater)return;QSettings settings;pgn::app::beginFirstRun(settings,pgn::app::firstRunAfterUpdate(launch));});
+ // The updater decides within five minutes. Held longer, the reason is worth a line in the diagnostics.
+ if(updateHealthcheck)QTimer::singleShot(600000,&window,[&window]{
+  if(window.property(pgn::app::updateOnTrial).toBool())pgn::diagnostics::recordEvent("update_services_held",{{"minutes",10}});});
  window.setProperty("pgn_startup_role",pgn::app::horizonRoleLabel(startupRole.role));
  if(goldOnlyTestnet){
   const auto title=QStringLiteral("PGN Horizon · GOLD TESTNET");
@@ -2320,7 +2323,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   }
   auto corpus=canvas->window()->property("pgn_extra_corpus").toString();
   if(corpus.isEmpty())for(const auto& other:pgn::app::linkedCorpora(canvas->window()))
-   if(other.kept&&other.online){corpus="On "+other.name;break;}
+   if(other.said()=="On"){corpus="On "+other.name;break;}
   homeFeed->corpus(corpus);
   homeFeed->mining(cards,canvas->property("pgn_selected_mining_card").toString(),canvas->property("pgn_network_desired_on").toBool());
  };

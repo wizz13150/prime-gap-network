@@ -236,7 +236,7 @@ class DeviceService:
         self.cards_frame = 0
         self.revisions = {}
         self.corpus = None             # what Horizon says of the extra corpus here
-        self.corpora = {}              # and what the other computers said of theirs
+        self.corpora = {}              # and what the other computers said of theirs, in which of their runs
         self.watching = False
         self.forbidden = False         # the refusal said by Horizon, beside its file: it holds even on a disk that is full
         self.next_open, self.failures, self.home_relay = {}, {}, {}
@@ -852,6 +852,9 @@ class DeviceService:
         if previous == value:
             raise ValueError('Repeated device greeting')
         exchange.local |= value['local']
+        # Opened again, perhaps in an older version or without an extra corpus: what it said before is over.
+        if exchange.tls.version < 3 or self.corpora.get(exchange.device, (value['epoch'],))[0] != value['epoch']:
+            self.corpora.pop(exchange.device, None)
         if any(device == self.me for device, _ in value['removed']):
             if exchange.granted is not None:
                 self._remove(exchange.device, self.wall(), spread=False)
@@ -968,7 +971,7 @@ class DeviceService:
         elif kind == 'order' and exchange.seen_cards is not None:
             self._receive_orders(exchange, value, now)
         elif kind == 'corpus' and exchange.tls.version >= 3 and exact_fields(value, 'kind corpus'):
-            self.corpora[exchange.device] = corpus_row(value['corpus'])
+            self.corpora[exchange.device] = exchange.peer_meta['epoch'], corpus_row(value['corpus'])
         elif kind == 'receipt':
             self._receipt(exchange, value)
         else:
@@ -1305,7 +1308,7 @@ class DeviceService:
             seen = max(each.seen, self.wall() - elapsed) if each.device in self.heard_at else each.seen
             computers.append(dict(id=each.device, name=each.name, here=False, subject=each.subject, seen=int(seen),
                                   asked=self.store.last_order(each.device),
-                                  online=elapsed < ONLINE_SECONDS, corpus=self.corpora.get(each.device),
+                                  online=elapsed < ONLINE_SECONDS, corpus=self.corpora.get(each.device, (None, None))[1],
                                   cards=[row['name'] for row in shown.values()],
                                   allowed=[dict(row, see=row['id'] in rights, command=rights.get(row['id'], False)) for row in mine]))
         meeting = self.meeting

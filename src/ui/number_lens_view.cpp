@@ -107,7 +107,7 @@ protected:
         QJsonArray rows;
         const auto count = [](const std::optional<std::uint64_t>& value) { return value ? QJsonValue(qint64(*value)) : QJsonValue(); };
         for (const auto& computer : linkedCorpora_)
-            if (computer.kept) rows.append(QJsonObject{{"name", computer.name}, {"online", computer.online}, {"lists", count(computer.lists)}, {"audited", count(computer.audited)}});
+            if (!computer.state.isEmpty()) rows.append(QJsonObject{{"name", computer.name}, {"state", computer.said()}, {"lists", count(computer.lists)}, {"audited", count(computer.audited)}});
         return rows;
     }
     void tellIdentity() {

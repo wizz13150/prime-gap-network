@@ -222,7 +222,8 @@ inline std::vector<ui::LinkedCorpus> linkedCorpora(const QObject* owner){
   const auto row=value.toObject(),corpus=row.value("corpus").toObject();
   const auto state=corpus.value("state").toString();
   if(row.value("here").toBool()||state.isEmpty())continue;
-  out.push_back({row.value("name").toString(),row.value("online").toBool(),state=="on"||state=="starting",
+  out.push_back({row.value("name").toString(),row.value("online").toBool(),
+                 state=="on"?"On":state=="starting"?"Starting":state=="no_folder"?"Folder unavailable":"",
                  recoveryUnsigned(corpus.value("lists")),recoveryUnsigned(corpus.value("audited"))});
  }
  return out;
@@ -328,7 +329,9 @@ inline void startLocalCorpus(QObject* owner,wallet::CoreRuntime* core,QWidget* l
    }
    owner->setProperty("pgn_recovery_state_file",QVariant{});
    owner->setProperty("pgn_extra_corpus",QVariant{});
-   if(lens)ui::setNumberLensCorpusState(lens,"Off");
+   // Wanted, and only waiting for the update to be kept: nothing to turn on.
+   if(local->pages&&wanted)local->pages->setCurrentWidget(local->view);
+   if(lens)ui::setNumberLensCorpusState(lens,wanted?"Starting":"Off");
    local->stateFile.clear();
    if(!closing&&core&&worker->state()==QProcess::NotRunning)core->syncLocalCorpusPreference(false);
    return;

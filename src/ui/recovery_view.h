@@ -50,7 +50,8 @@ private:
 struct LinkedCorpus {
     QString name;
     bool online{};
-    bool kept{};  // that computer keeps the lists
+    QString state;  // On, Starting, Folder unavailable; empty when that computer does not keep the lists
+    QString said() const { return online || state.isEmpty() ? state : QStringLiteral("Not connected"); }
     std::optional<std::uint64_t> lists, audited;
     bool operator==(const LinkedCorpus&) const = default;
 };
