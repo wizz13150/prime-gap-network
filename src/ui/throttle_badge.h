@@ -1,13 +1,13 @@
 #pragma once
+#include <QHash>
 #include <QString>
-#include <QStringList>
 namespace pgn::ui {
 // Observed driver limitation only. A mining enable toggle or an unqualified
 // controller must never appear here as evidence of active thermal regulation.
 inline QString throttleBadgeLabel(const QString& observedClass){
- const QStringList known{QStringLiteral("NONE"),QStringLiteral("THERMAL"),
-  QStringLiteral("POWER/CURRENT"),QStringLiteral("HARDWARE"),
-  QStringLiteral("CLOCK/POLICY")};
- return known.contains(observedClass)?QStringLiteral("THROTTLE ")+observedClass:QString{};  // unread: nothing is said
+ static const QHash<QString,QString> words{{QStringLiteral("NONE"),QStringLiteral("FULL SPEED")},{QStringLiteral("THERMAL"),QStringLiteral("SLOWED BY HEAT")},
+  {QStringLiteral("POWER/CURRENT"),QStringLiteral("AT ITS POWER LIMIT")},{QStringLiteral("HARDWARE"),QStringLiteral("SLOWED BY ITS HARDWARE")},
+  {QStringLiteral("CLOCK/POLICY"),QStringLiteral("AT ITS CLOCK LIMIT")}};
+ return words.value(observedClass);  // unread: nothing is said
 }
 }

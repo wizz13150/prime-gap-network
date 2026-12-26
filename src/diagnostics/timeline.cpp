@@ -113,9 +113,12 @@ Said say(const QString& kind, const QJsonObject& d)
     }
     if (kind == "gpu_limit") {
         const auto limit = text(d, "limit");
-        const bool none = limit.isEmpty() || limit == "none";
-        return {G::Gpu, none ? Tone::Normal : Tone::Watch,
-                none ? text(d, "device") + QStringLiteral(" is not limited") : QStringLiteral("%1 is limited: %2").arg(text(d, "device"), limit)};
+        const auto device = text(d, "device");
+        if (limit.isEmpty() || !limit.compare("none", Qt::CaseInsensitive)) return {G::Gpu, Tone::Normal, device + QStringLiteral(" runs at full speed")};
+        if (limit == "THERMAL") return {G::Gpu, Tone::Watch, device + QStringLiteral(" is slowed by heat")};
+        if (limit == "POWER/CURRENT") return {G::Gpu, Tone::Normal, device + QStringLiteral(" is at its power limit")};  // where a working card usually is
+        if (limit == "HARDWARE") return {G::Gpu, Tone::Watch, device + QStringLiteral(" is slowed by its hardware")};
+        return {G::Gpu, Tone::Watch, QStringLiteral("%1 is limited: %2").arg(device, limit)};
     }
     if (kind == "gpu_list") {
         QStringList names;

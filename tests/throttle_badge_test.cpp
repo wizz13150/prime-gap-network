@@ -6,10 +6,11 @@
 #include <iostream>
 int main(int argc,char** argv){
  QGuiApplication application(argc,argv);
- const QStringList classes{"NONE","THERMAL","POWER/CURRENT","HARDWARE","CLOCK/POLICY"};
- for(const auto& reason:classes){
+ const QList<std::pair<QString,QString>> classes{{"NONE","FULL SPEED"},{"THERMAL","SLOWED BY HEAT"},{"POWER/CURRENT","AT ITS POWER LIMIT"},
+  {"HARDWARE","SLOWED BY ITS HARDWARE"},{"CLOCK/POLICY","AT ITS CLOCK LIMIT"}};
+ for(const auto& [reason,words]:classes){
   const auto label=pgn::ui::throttleBadgeLabel(reason);
-  if(label!=QStringLiteral("THROTTLE ")+reason||label.contains("CONTROL"))return 1;
+  if(label!=words)return 1;
   for(int width:{80,120,240}){
    QImage image(width,20,QImage::Format_ARGB32_Premultiplied);image.fill(Qt::black);
    QPainter painter(&image);painter.setPen(Qt::white);painter.setFont(QFont("Monospace",7));

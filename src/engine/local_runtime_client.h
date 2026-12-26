@@ -104,8 +104,9 @@ inline std::optional<FrontierResourceTelemetrySnapshot> localHardwareSnapshot(co
   device.utilizationPercent=number(value,"utilization_percent");device.powerWatts=number(value,"power_watts");device.powerLimitWatts=number(value,"power_limit_watts");
   device.temperatureC=number(value,"temperature_c");device.smClockMhz=number(value,"core_clock_mhz");device.memoryClockMhz=number(value,"memory_clock_mhz");
   device.memoryUsedBytes=value.value("memory_used_bytes").toString();device.memoryTotalBytes=value.value("memory_total_bytes").toString();
-  // No throttle observation is available from this inventory; never invent NONE.
-  device.throttleTelemetryAuthoritative=false;result.devices.append(device);
+  // What the driver says holds the clocks down. An unread limit stays unknown: never invent NONE.
+  if(const auto limit=value.value("clock_limit").toString();!limit.isEmpty()){device.throttleClass=limit.left(32);device.throttleTelemetryAuthoritative=true;}
+  result.devices.append(device);
  }
  return result;
 }
