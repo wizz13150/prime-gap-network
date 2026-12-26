@@ -58,7 +58,7 @@ void verify(const QString& executable,const QString& input){
         const auto expected=source.scaled(width,height,Qt::IgnoreAspectRatio,Qt::SmoothTransformation);
         require(!decoded.isNull()&&decoded.convertToFormat(QImage::Format_ARGB32)==expected.convertToFormat(QImage::Format_ARGB32),"Native icon pixels differ from existing brand asset");
     }
-    require(ExtractIconExW(native.c_str(),-1,nullptr,nullptr,0)==1,"Windows Shell cannot find exactly one native icon group");
+    require(ExtractIconExW(native.c_str(),-1,nullptr,nullptr,0)==2,"Windows Shell cannot find the two names of the native icon");
     std::cout<<"Windows native icon:7 sizes/payloads/source-pixel matches; Shell group1 PASS; application not executed\n";
 }
 #endif

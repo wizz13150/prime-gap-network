@@ -144,7 +144,7 @@ int main(int argc, char** argv) {
         previous = heading;
     }
     require(!before.contains("PGN Horizon Beta 144 · Gold Testnet"),"Installed release is excluded from pending notes");
-    const auto mb = [](double size) {return QLocale().toString(size,'f',2)+" MB";};
+    const auto mb = [](double size) {return QLocale::c().toString(size,'f',2)+" MB";};
     require(before.contains("Before installing")&&before.contains(mb(80.4))&&before.contains(mb(12.3)),
             "Restart and bundle/component sizes are shown");
     require(!text->openExternalLinks()&&!text->openLinks(),"Release notes do not navigate away");
