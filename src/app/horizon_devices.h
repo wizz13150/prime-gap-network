@@ -57,6 +57,8 @@ public:
         if (!worker_.waitForFinished(700)) worker_.kill();
     }
 
+    std::function<bool()> shownElsewhere; // whether the card of the notification area shows them, the window being away
+    std::function<void()> onCards;        // what is known of the cards of the other computers changed, or grew too old
     // The card tab 01 shows changes with what the other computers show here: said after each change.
     std::function<void()> onWork;
     QStringList workingCards() const
@@ -174,7 +176,8 @@ private:
         }
         say({{"op", "cards"}, {"cards", cards}});
         age();
-        const bool watching = canvas_ && canvas_->isVisible() && !window_->isMinimized();
+        // The PGN tab, tab 01 and Home show these cards: they are followed as long as the window is there, whatever its page.
+        const bool watching = (window_->isVisible() && !window_->isMinimized()) || (shownElsewhere && shownElsewhere());
         if (watching != watching_ && say({{"op", "watch"}, {"on", watching}})) watching_ = watching;
     }
 
@@ -200,6 +203,7 @@ private:
                 if (event == "unlinked") {
                     shown_.remove(device);
                     ui::presentRemoteCards(canvas_, device, {}, 0, {});
+                    if (onCards) onCards();
                     follow(device, {}, {}, 0);
                     leave(subject);
                 }
@@ -227,6 +231,7 @@ private:
         if (!measured && ids == shown_.value(device)) return;
         shown_.insert(device, ids);
         ui::presentRemoteCards(canvas_, device, line.value("name").toString(), line.value("age_ms").toInteger(), cards);
+        if (onCards) onCards();
         follow(device, line.value("name").toString(), cards, line.value("age_ms").toInteger());
     }
 
@@ -261,8 +266,10 @@ private:
     }
     void age()
     {
+        bool lost = false;
         for (auto& work : works_)
-            if (!work.old && work.ageMs + work.received.elapsed() > ui::RemoteCard::FreshMs) show(work);
+            if (!work.old && work.ageMs + work.received.elapsed() > ui::RemoteCard::FreshMs) { show(work); lost = true; }
+        if (lost && onCards) onCards();
     }
 
     void obey(const QJsonObject& line)

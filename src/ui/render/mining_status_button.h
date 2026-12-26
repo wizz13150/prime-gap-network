@@ -15,7 +15,7 @@
 inline QVariant MiningCardState(const QString& id,const QString& name,bool active) {
     return QVariantMap{{"id",id},{"name",name},{"active",active}};
 }
-// The PGN tab carries one small graphics card per card of this computer (Alex, 25 Dec 2026: a red dot there read like the
+// The PGN tab carries one small graphics card per card of this person, on this computer or on a linked one (Alex, 25 Dec 2026: a red dot there read like the
 // alert of the Social tab), four at most, in a square. Lit while the card mines, amber while it is on its way, a quiet outline at rest.
 // Its fan turns by one step at each reading of a card that mines: when the readings stop, so does the fan.
 class MiningStatusButton final : public QPushButton {
@@ -79,6 +79,7 @@ private:
     static QColor ink(const QVariantMap& state){return QColor(state.contains("observation")?"#ffad4a":lit(state)?"#69efc5":"#6d929b");}
     static QString caption(const QVariantMap& state){
         if(state.contains("observation"))return state.value("observation").toString();
+        if(state.value("late").toBool())return QStringLiteral("NO SIGNAL");
         return state.value("active").toBool()?QStringLiteral("MINING"):QStringLiteral("INACTIVE");
     }
     // Should there ever be more than four, those that mine or start come first; the tooltip names them all.

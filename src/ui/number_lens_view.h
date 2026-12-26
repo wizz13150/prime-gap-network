@@ -27,8 +27,15 @@ struct NumberLensSources {
     // tickets/<id>/network-report.json are its own reports (shown locally only).
     science::ChainBlockSource blocks;
     QString gapFile;             // those gaps, kept between two starts
+    // What this person has on the chain, from every computer: HomeLedger::identity.
+    std::function<void(std::function<void(QJsonObject)>)> identity;
     QString minerState;
 };
 
 QWidget* createNumberLensViews(NumberLensSources sources, QWidget* parent = nullptr);
+
+// The extra corpus of a full node: a line of the menu, with its state, opens this page in the place of the views.
+void setNumberLensCorpus(QWidget* lens, QWidget* page);
+void setNumberLensCorpusState(QWidget* lens, const QString& state);
+void openNumberLensCorpus(QWidget* lens);
 }

@@ -8,15 +8,46 @@
 #include <QAbstractButton>
 #include <QDynamicPropertyChangeEvent>
 #include <QEvent>
-#include <QIcon>
 #include <QLabel>
 #include <QPainter>
-#include <QPixmap>
 #include <QRegion>
 #include <QVariant>
 #include <QWidget>
 
 namespace pgn::ui {
+// Whether the node is reached: a lamp of its own at the right of the tab, where tab PGN carries its cards
+// (Alex, 26 Dec 2026: on the corner of the drawing it could not be seen).
+class ConnectionLamp final : public QWidget {
+public:
+    explicit ConnectionLamp(QWidget* tab) : QWidget(tab)
+    {
+        setObjectName(tab->objectName() + QStringLiteral("-lamp"));
+        setAttribute(Qt::WA_TransparentForMouseEvents);
+        setAttribute(Qt::WA_NoSystemBackground);
+        setFixedSize(Side, Side);
+        place();
+        show();
+    }
+    void place() { move(parentWidget()->width() - Side - 9, (parentWidget()->height() - Side) / 2); }
+    void light(const QColor& color) { if (color != color_) { color_ = color; update(); } }
+
+protected:
+    void paintEvent(QPaintEvent*) override
+    {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setPen(Qt::NoPen);
+        const QPointF middle(Side / 2., Side / 2.);
+        p.setBrush(motion::faded(color_, .24));
+        p.drawEllipse(middle, 7, 7);
+        p.setBrush(color_);
+        p.drawEllipse(middle, 4.25, 4.25);
+    }
+
+private:
+    static constexpr int Side = 14;
+    QColor color_;
+};
 class PrimaryTabLight final : public QWidget {
 public:
     explicit PrimaryTabLight(QAbstractButton* tab) : QWidget(tab), tab_(tab)
@@ -27,6 +58,7 @@ public:
         resize(tab->size());
         tab->installEventFilter(this);
         online_.change(tab->property("pgn_core_online"));
+        settle();
         count_.change(tab->property("pgn_notification_count"));
         move_.onStep = [this] { step(); };
         move_.onDone = [this] { hide(); if (dot_) dot_->clearMask(); };
@@ -37,13 +69,14 @@ public:
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override
     {
-        if (watched == tab_ && event->type() == QEvent::Resize) resize(tab_->size());
+        if (watched == tab_ && event->type() == QEvent::Resize) { resize(tab_->size()); if (lamp_) lamp_->place(); }
         if (watched != tab_ || event->type() != QEvent::DynamicPropertyChange) return false;
         const auto name = static_cast<QDynamicPropertyChangeEvent*>(event)->propertyName();
         if (name == "pgn_core_online") {
             const auto now = tab_->property("pgn_core_online");
             const auto was = online_.change(now);
-            if (was && was->isValid()) { kind_ = now.toBool() ? Kind::Joined : Kind::Lost; last_ = tab_->icon(); shine(); }
+            settle();
+            if (was && was->isValid()) { kind_ = now.toBool() ? Kind::Joined : Kind::Lost; shine(); }
         } else if (name == "pgn_notification_count") {
             const auto now = tab_->property("pgn_notification_count");
             const auto was = count_.change(now);
@@ -76,24 +109,28 @@ protected:
 private:
     static constexpr int Ms = 900;
     enum class Kind { Joined, Lost, News };
+    void settle()
+    {
+        const auto online = tab_->property("pgn_core_online");
+        if (!online.isValid()) return;
+        if (!lamp_) lamp_ = new ConnectionLamp(tab_);
+        lamp_->light(online.toBool() ? NodeOnline : NodeOffline);
+    }
     void shine()
     {
         if (!motion::Motion::possible(tab_)) return;
         show();
         raise();
         if (dot_) dot_->raise();
+        if (lamp_) lamp_->raise();
         move_.play(Ms, QEasingCurve::Linear);
     }
     void step()
     {
         const double ms = move_.at() * Ms;
-        if (kind_ != Kind::News && !last_.isNull()) {
-            // The lamp of the wallet goes from one colour to the other; its own icon comes back at the end.
-            if (ms >= 260) { tab_->setIcon(last_); last_ = {}; }
-            else {
-                const auto &from = kind_ == Kind::Joined ? NodeOffline : NodeOnline, &to = kind_ == Kind::Joined ? NodeOnline : NodeOffline;
-                tab_->setIcon(tabIcon(TabIcon::Wallet, tab_->iconSize().width(), motion::between(from, to, ms / 260)));
-            }
+        if (kind_ != Kind::News && lamp_) { // from one colour to the other
+            const auto &from = kind_ == Kind::Joined ? NodeOffline : NodeOnline, &to = kind_ == Kind::Joined ? NodeOnline : NodeOffline;
+            lamp_->light(motion::between(from, to, std::min(1., ms / 260)));
         }
         if (dot_ && ms < 220) {
             const double grown = motion::soft(ms / 220);
@@ -104,7 +141,7 @@ private:
     }
     QAbstractButton* tab_;
     QLabel* dot_{};
-    QIcon last_;
+    ConnectionLamp* lamp_{};
     Kind kind_{Kind::Joined};
     motion::Watched<QVariant> online_, count_;
     motion::Motion move_{this};

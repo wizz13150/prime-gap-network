@@ -275,7 +275,7 @@ ComponentVersionsDialog::ComponentVersionsDialog(ComponentVersionsContext contex
  font.setPixelSize(13);
  setFont(font);
  setStyleSheet(dialogStyle()+QStringLiteral(
-   "QTableWidget#pgn-components-table{gridline-color:transparent;}"
+   "QTableWidget#pgn-components-table{gridline-color:transparent;outline:0;}"
    "QTableWidget#pgn-components-table::item{border-bottom:1px solid %1;padding:0 6px;}"
    "QTableWidget#pgn-components-table::indicator{width:13px;height:13px;border:1px solid %2;"
    "border-radius:3px;background:%3;}"
@@ -355,8 +355,8 @@ ComponentVersionsDialog::ComponentVersionsDialog(ComponentVersionsContext contex
  components_->setColumnWidth(2,136);
  components_->setShowGrid(false);
  components_->setEditTriggers(QAbstractItemView::NoEditTriggers);
- components_->setSelectionBehavior(QAbstractItemView::SelectRows);
- components_->setSelectionMode(QAbstractItemView::SingleSelection);
+ // Only read, but for the box of an update: that one is still reached with Tab and ticked with Space.
+ components_->setSelectionMode(QAbstractItemView::NoSelection);
  components_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
  components_->setItemDelegate(new ComponentLineDelegate(components_));
  box->addWidget(components_);
@@ -1057,12 +1057,13 @@ void ComponentVersionsDialog::presentLocal(const QJsonObject& snapshot){
  fitContentHeight();
 }
 void ComponentVersionsDialog::updateRows(){
- const auto chosen=selected();const QSignalBlocker guard(components_);components_->setRowCount(ids.size());
+ const auto chosen=selected();const QSignalBlocker guard(components_);components_->setRowCount(ids.size());bool tickable=false;
  for(int index=0;index<ids.size();++index){QJsonObject local,available;for(const auto& entry:localSnapshot_.value("components").toArray())if(entry.toObject().value("id")==ids[index])local=entry.toObject();for(const auto& entry:published_.value("components").toArray())if(entry.toObject().value("id")==ids[index])available=entry.toObject();
   const bool known=local.value("state")=="matched_local_manifest"||local.value("state")=="reported_local_manifest";const auto comparison=known&&publishedFresh_?pgn::update::componentVersionComparison(local.value("version").toString(),available.value("version").toString()):std::optional<int>{};
-  auto* name=new QTableWidgetItem(names[index]);name->setData(Qt::UserRole,ids[index]);name->setFlags(Qt::ItemIsEnabled|Qt::ItemIsSelectable);const bool update=comparison&&*comparison<0;
+  auto* name=new QTableWidgetItem(names[index]);name->setData(Qt::UserRole,ids[index]);name->setFlags(Qt::ItemIsEnabled);const bool update=comparison&&*comparison<0;
   const bool repair=coreRepairOffered_&&ids[index]=="core"&&comparison&&*comparison==0;
   if(update||repair){
+   tickable=true;
    name->setFlags(name->flags()|Qt::ItemIsUserCheckable);
    name->setCheckState((update&&chosen.isEmpty())||chosen.contains(ids[index])?Qt::Checked:Qt::Unchecked);
   }
@@ -1090,6 +1091,7 @@ void ComponentVersionsDialog::updateRows(){
   components_->setItem(index,3,state);
  }
  arrangeColumns();
+ components_->setFocusPolicy(tickable?Qt::TabFocus:Qt::NoFocus);
  prepare_->setEnabled(!busy_&&!updateRestartRequired()&&!selected().isEmpty());
  updateNotesControls();
 }

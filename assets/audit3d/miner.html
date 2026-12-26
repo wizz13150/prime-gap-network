@@ -322,7 +322,7 @@ function cards(){
   $('#side').innerHTML=`<div class="title"><h3>Recent Golds</h3>${p.list.length?act('all','View all '+p.list.length+' '+ic('right'),'link'):''}</div>`+(p.list.length?tableHead+p.list.slice(0,5).map(blockLine).join(''):'<div class="empty">No Gold recorded for this miner.</div>');
   return;
  }
- const duel=[['Last 100 blocks',m=>m.recent+'%'],['Golds',m=>fmt(m.m[1])],['Rosettes',m=>fmt(m.m.slice(2).reduce((a,b)=>a+Number(b),0))],['Validated positions',m=>compact(m.p)],['Best merit',m=>m.best?.merit.toFixed(3)??'—'],['Current streak',m=>m.run],['Longest streak',m=>m.longest]];
+ const duel=[['Last 100 blocks',m=>m.recent+'%'],['Golds',m=>fmt(m.m[1])],['Rosettes',m=>fmt(m.m.slice(2).reduce((a,b)=>a+Number(b),0))],['Validated positions',m=>compact(m.p)],['Best merit · gap',m=>m.best?m.best.merit.toFixed(2)+' · '+m.best.length:'—'],['Current streak',m=>m.run],['Longest streak',m=>m.longest]];
  $('#side').innerHTML=`<div class="title"><h3>Comparison</h3><button class="link" id="endCompare">Recent Golds ${ic('right')}</button></div>
  <div class="compare labels"><small>At block ${tip}</small><b class="mint">${esc(p.name)}</b><b class="gold">${esc(q.name)}</b></div>`+duel.map(([name,value])=>`<div class="compare"><span class="muted">${name}</span><b>${value(p)}</b><b>${value(q)}</b></div>`).join('');
 }

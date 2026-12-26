@@ -49,6 +49,32 @@ public:
         return q.exec() && q.next() ? q.value(0).toString() : QString{};
     }
 
+    // What this person has on the chain since its first block, whichever computer mined it: for the Number Lens.
+    // `blocks` are the heights of its Golds: a block publishes gaps of its miner only.
+    QJsonObject identity(const Ask& ask) const
+    {
+        const auto opened = open(ask.file);
+        rewards::SqlBase base(opened.get());
+        if (ask.own.isEmpty() || !base.transaction()) return {};
+        const QVariantList own(ask.own.cbegin(), ask.own.cend());
+        const auto mine = QStringLiteral("owner IN(") + QStringList(own.size(), "?").join(',') + ')';
+        const auto numbers = [&](const QString& sql) {
+            Query q(base);
+            q.prepare(sql + mine);
+            for (const auto& owner : own) q.addBindValue(owner);
+            QJsonArray found;
+            if (q.exec()) while (q.next()) found.append(q.value(0).toLongLong());
+            return found;
+        };
+        const auto golds = numbers("SELECT height FROM award WHERE grp=0 AND ");
+        QJsonObject out{{"golds", golds.size()}, {"blocks", golds}, {"ranges", numbers("SELECT COUNT(*) FROM report WHERE ").at(0)},
+            {"rosettes", numbers("SELECT COUNT(*) FROM award WHERE grp=1 AND ").at(0)}};
+        if (const auto row = oneFact(base, ask, "grp<2 AND " + mine + " ORDER BY gap DESC,merit DESC", own)) out["longest"] = *row;
+        if (const auto row = oneFact(base, ask, "grp<2 AND " + mine + " ORDER BY merit DESC,gap DESC", own)) out["best"] = *row;
+        base.rollback();
+        return out;
+    }
+
     // Empty when the file cannot be read. One reading at a time.
     QJsonObject read(const Ask& ask)
     {
@@ -233,7 +259,11 @@ private:
 
         out["ranks"] = ranks(base, ask, firstSince(base, ask.now - 7 * 86400, end), end);
         // The chain's own headlines.
-        if (const auto row = oneFact(base, ask, QStringLiteral("grp=0 AND best IS NOT NULL AND merit>best AND merit>=30.0 ORDER BY height DESC"))) out["record"] = *row;
+        if (auto row = oneFact(base, ask, QStringLiteral("grp=0 AND best IS NOT NULL AND merit>best AND merit>=30.0 ORDER BY height DESC"))) {
+            // The record it beat, with its own gap.
+            if (const auto before = oneFact(base, ask, QStringLiteral("grp=0 AND height<? ORDER BY merit DESC"), {row->value("block").toInt()})) row->insert("bestGap", before->value("gap"));
+            out["record"] = *row;
+        }
         if (const auto row = oneFact(base, ask, QStringLiteral("grp=0 AND first=1 ORDER BY height DESC,position"))) out["first"] = *row;
         QJsonArray golds;
         Query q(base);

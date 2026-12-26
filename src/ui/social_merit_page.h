@@ -295,9 +295,10 @@ protected:
         const int shown=at_>=0?at_:int(steps.size())-1;
         const auto& told=steps[shown].gold;
         {auto mono=face(12,QFont::DemiBold);
-         const auto words=localDateText(told.time)+QString::fromUtf8(" · ")+two(told.merit);
+         const auto figures="gap "+number(told.gap)+QString::fromUtf8(" · ")+two(told.merit);
+         const auto words=localDateText(told.time)+QString::fromUtf8(" · ")+figures;
          const int room=width()-28-QFontMetrics(face(14,QFont::DemiBold)).horizontalAdvance("How the record climbed")-14;
-         line(p,QRect(width()-14-room,11,room,20),QFontMetrics(mono).horizontalAdvance(words)<=room?words:two(told.merit),mono,D::color(D::TextSoft),Qt::AlignRight|Qt::AlignVCenter);}
+         line(p,QRect(width()-14-room,11,room,20),QFontMetrics(mono).horizontalAdvance(words)<=room?words:figures,mono,D::color(D::TextSoft),Qt::AlignRight|Qt::AlignVCenter);}
         const auto [low,high]=range();
         const auto y=[&,low=low,high=high](double merit){return area.bottom()-area.height()*(merit-low)/(high-low);};
         // Ground lines, one merit apart, or wider when the room is short.
@@ -365,7 +366,7 @@ private:
         return found;
     }
     void choose(int at){if(at==at_)return;at_=at;setCursor(at>=0?Qt::PointingHandCursor:Qt::ArrowCursor);update();
-        if(at>=0)setAccessibleDescription(two(period_.steps[at].gold.merit)+", "+whoIs(period_.steps[at].gold.owner,names_).name+", "+localDateText(period_.steps[at].gold.time));}
+        if(at>=0)setAccessibleDescription(two(period_.steps[at].gold.merit)+", gap "+number(period_.steps[at].gold.gap)+", "+whoIs(period_.steps[at].gold.owner,names_).name+", "+localDateText(period_.steps[at].gold.time));}
     motion::Motion grow_;
     social::MeritPeriod period_;
     Names names_;
@@ -408,7 +409,7 @@ public:
         if(!sameView){at_=-1;verticalScrollBar()->setValue(0);}
         measure();
         QStringList told;
-        for(const auto& row:rows_){const auto& gold=row.gold;told<<(row.record?QString{}:QString("close to the record, "))+two(gold.merit)+", "+whoIs(gold.owner,names_).name+", "+place(gold)+", "+localDateText(gold.time);}
+        for(const auto& row:rows_){const auto& gold=row.gold;told<<(row.record?QString{}:QString("close to the record, "))+two(gold.merit)+", gap "+number(gold.gap)+", "+whoIs(gold.owner,names_).name+", "+place(gold)+", "+localDateText(gold.time);}
         setAccessibleName(QString("Records, newest first: %1").arg(records_));setAccessibleDescription(told.join("; "));
         if(more)push_.play(1900,QEasingCurve::Linear);
         viewport()->update();
@@ -417,7 +418,7 @@ public:
 protected:
     void measure(){
         const int whole=Head+int(rows_.size())*(Card+Gap)-Gap+(rows_.size()>records_?Break:0)+12;
-        meritWide_=0;for(const auto& row:rows_)meritWide_=qMax(meritWide_,QFontMetrics(face(20,QFont::DemiBold)).horizontalAdvance(two(row.gold.merit))+4);
+        meritWide_=0;for(const auto& row:rows_)meritWide_=qMax(meritWide_,QFontMetrics(face(20,QFont::DemiBold)).horizontalAdvance(two(row.gold.merit))+7+QFontMetrics(face(12)).horizontalAdvance("gap "+number(row.gold.gap))+4);
         meritWide_=qMax(meritWide_,QFontMetrics(face(12,QFont::DemiBold)).horizontalAdvance("+0.00003")+4);
         verticalScrollBar()->setRange(0,qMax(0,whole-viewport()->height()));
         verticalScrollBar()->setPageStep(viewport()->height());verticalScrollBar()->setSingleStep((Card+Gap)/2);
@@ -495,9 +496,10 @@ protected:
         p.setBrush(Qt::NoBrush);p.setPen(QPen(holds?motion::faded(color,.6):under?D::color(D::BorderStrong):D::color(D::Border),1));p.drawPath(shape);
         const int middle=box.center().y()+1;
         motion::rosette(p,MeritTier::Gold,QPointF(box.left()+23,middle),27);
-        // The merit, and by how much it beat the one before.
+        // The merit with its gap, and by how much it beat the one before.
         const int meritLeft=box.left()+43,meritWide=meritWide_;
-        line(p,QRect(meritLeft,box.top()+9,meritWide,24),two(gold.merit),face(20,QFont::DemiBold),color);
+        const int merit=line(p,QRect(meritLeft,box.top()+9,meritWide,24),two(gold.merit),face(20,QFont::DemiBold),color);
+        line(p,QRect(meritLeft+merit+7,box.top()+14,meritWide-merit-7,18),"gap "+number(gold.gap),face(12),D::color(D::TextSoft));
         line(p,QRect(meritLeft,box.top()+34,meritWide,16),entry.before>=0?over(gold.merit,entry.before):QString("first"),face(12,entry.record&&entry.before>=0?QFont::DemiBold:QFont::Normal),D::color(entry.record&&entry.before>=0?D::Accent:D::TextMuted));
         // Since when, and how long it stood.
         int right=box.right()-13;
@@ -515,7 +517,7 @@ protected:
         const int x=disc.right()+10,room=right-x;
         const int used=line(p,QRect(x,box.top()+10,room,20),who.name,face(14,QFont::DemiBold),D::color(D::Text));
         if(!who.key.isEmpty()&&room-used>100)line(p,QRect(x+used+8,box.top()+11,room-used-8,19),who.key,face(11),D::color(D::TextMuted));
-        line(p,QRect(x,box.top()+33,room,17),"Gap "+number(gold.gap)+QString::fromUtf8(" · ")+place(gold),face(12),D::color(D::TextMuted));
+        line(p,QRect(x,box.top()+33,room,17),place(gold),face(12),D::color(D::TextMuted));
     }
 private:
     motion::Motion push_;

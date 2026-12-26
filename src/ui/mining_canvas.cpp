@@ -1446,7 +1446,7 @@ protected:
 public:
     QJsonArray miningDeviceRates() const {
         QJsonArray result;
-        for(const auto& card:miningLaneCards()){
+        for(const auto& card:personLaneCards()){
             const auto& lane=card.snapshot;
             const auto summary=pgn::ui::summarizeLiveCardRates({&lane},m_pgnFinishedRuns);
             const bool cpu=card.kind=="CPU";
@@ -1491,8 +1491,14 @@ public:
         const auto managed=property("pgn_managed_source_device").toString();
         const bool waiting=property("pgn_light_worker_frame").isValid()&&!managed.isEmpty()&&
             (phase=="Starting"||phase=="Reconnecting"||phase=="Waiting for current telemetry");
-        for(const auto& card:miningLaneCards()){
+        for(const auto& card:personLaneCards()){
             if(card.kind=="CPU"&&property("pgn_gpu_only_control").toBool())continue; // it verifies audits: not a graphics card
+            if(remoteCard(card.stableId)){ // a card of another computer of this person: at rest as soon as nothing is heard of it
+                const bool heard=!card.snapshot.stale;
+                auto state=MiningCardState(card.stableId,card.snapshot.gpuName,heard&&minerLaneLive(card.snapshot)).toMap();
+                if(!heard)state.insert("late",true);
+                result.append(state);continue;
+            }
             const bool active=card.snapshot.raw.contains("legacy_miner_bound")
                 ?card.snapshot.raw.value("legacy_miner_bound").toBool():minerLaneLive(card.snapshot);
             auto state=MiningCardState(card.stableId,card.snapshot.gpuName.isEmpty()?card.label:card.snapshot.gpuName,active);

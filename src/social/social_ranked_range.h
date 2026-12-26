@@ -12,5 +12,6 @@ struct RankedRange {
     int quadrigantium{};                // Quadrigantium rosettes (merit 40), counted apart as in the miners' table
     qint64 targetQ16{-1};               // the Gold merit target its report was judged by, x 65536; -1: not known
     double merit{std::nan("")};         // its best rosette
+    quint64 gap{};                      // the length of that gap
 };
 }

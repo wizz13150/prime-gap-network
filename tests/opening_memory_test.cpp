@@ -160,7 +160,7 @@ struct Horizon {
         work->initialPageReady=[this](const QJsonObject&){return node.answers;};work->rosettesExpected=true;
         work->readRewardsBatch=[this](const QStringList& numbers,const QStringList& requests,std::function<void(NetworkWorkView::RewardsBatch)> done){
             explorer->readTicketsRewards(numbers,requests,[done](QHash<QString,rewards::RewardStore::Ticket> paid,QHash<QString,QList<qint64>> golds,bool read){NetworkWorkView::RewardsBatch b;b.read=read;b.golds=std::move(golds);
-                for(auto it=paid.cbegin();it!=paid.cend();++it){NetworkWorkView::TicketRewards out;out.counts=it->counts;out.goldMerit=it->goldMerit;b.rewards.insert(it.key(),out);}done(b);});};
+                for(auto it=paid.cbegin();it!=paid.cend();++it){NetworkWorkView::TicketRewards out;out.counts=it->counts;out.goldMerit=it->goldMerit;out.goldGap=it->goldGap;b.rewards.insert(it.key(),out);}done(b);});};
         // The rosettes found and not paid yet, from this node's own file: it is read once Horizon knows what is already paid.
         work->readWaitingRosettes=[this,waitingAnswers](const QJsonArray& leases,std::function<void(QHash<QString,QList<int>>)> done){if(!waitingAnswers)return;explorer->readWaitingRosettes(node.folder.filePath("publications.sqlite"),leases,std::move(done));};
         explorer->onRewardsRead=[this]{work->rewardsRead();};work->onShown=[this]{explorer->wantRewards();};work->onChainTip=[this](int tip){explorer->followTip(tip);};

@@ -52,6 +52,7 @@ public:
     }
 
     bool homeVisible() const { return homeVisible_; }
+    bool shown() const { return homeVisible_ || summaryVisible_; }
     void show(bool home, bool summary)
     {
         const bool opened = home && !homeVisible_, seen = opened || (summary && !summaryVisible_);
@@ -66,7 +67,7 @@ public:
     // The readings arrive in bursts while a card works: the page is told at most three times a second.
     void schedule()
     {
-        if ((!homeVisible_ && !summaryVisible_) || publish_.isActive()) return;
+        if (!shown() || publish_.isActive()) return;
         publish_.start(published_.isValid() ? int(std::clamp<qint64>(330 - published_.elapsed(), 0, 330)) : 0);
     }
 
@@ -82,7 +83,7 @@ public:
 
     void readLedger()
     {
-        if (!homeVisible_ && !summaryVisible_ && !warming) return;
+        if (!shown() && !warming) return;
         if (ledgerRead_.isRunning()) { ledgerAgain_ = true; return; }
         auto question = ask ? ask() : ui::HomeLedger::Ask{};
         question.now = QDateTime::currentSecsSinceEpoch();
@@ -97,6 +98,14 @@ public:
         if (!ask) return found({});
         QtConcurrent::run([file = ask().file, height] { return ui::HomeLedger::blockHash(file, height); })
             .then(this, [found = std::move(found)](const QString& hash) { found(hash); });
+    }
+
+    // What this person has on the chain, read beside the interface; empty until the ledger answers.
+    void readIdentity(std::function<void(QJsonObject)> consume)
+    {
+        if (!ask) return consume({});
+        QtConcurrent::run([ledger = ledger_, question = ask()] { return ledger->identity(question); })
+            .then(this, [consume = std::move(consume)](const QJsonObject& reading) { consume(reading); });
     }
 
     // The announcements live in `source`; they leave Home with it, unless another source has spoken since.
@@ -193,6 +202,7 @@ public:
             if (found.ticket != ticket) found = {ticket};
             if (card.frame.value("work_role") != "audit" && card.frame.value("scopes").toObject().contains("ticket")) found = bestOf(card.frame, ticket);
             if (found.gap > 0) row["best"] = found.gap;
+            if (found.merit > 0) row["merit"] = found.merit;
             static const char* const names[]{"", "Rust", "Bronze", "Silver", "Gold"};
             if (found.tier != ui::MeritTier::Ordinary) row["tier"] = names[int(found.tier)];
             best.insert(card.id, found);
@@ -362,7 +372,7 @@ public:
     }
 
 private:
-    struct Best { QString ticket; qint64 gap{}; ui::MeritTier tier{ui::MeritTier::Ordinary}; };
+    struct Best { QString ticket; qint64 gap{}; double merit{}; ui::MeritTier tier{ui::MeritTier::Ordinary}; }; // merit: that of the largest gap
     Best bestOf(const QJsonObject& frame, const QString& ticket) const
     {
         Best out{ticket};
@@ -370,9 +380,10 @@ private:
         const auto target = wanted > 0 ? std::optional(wanted) : std::nullopt;
         for (const auto& item : frame.value("scopes").toObject().value("ticket").toObject().value("best").toArray()) {
             const auto row = item.toObject();
-            out.gap = std::max(out.gap, row.value("gap").toInteger());
-            const auto merit = row.value("merit");
-            out.tier = std::max(out.tier, ui::meritTier(merit.isString() ? merit.toString().toDouble() : merit.toDouble(), target));
+            const auto told = row.value("merit");
+            const auto merit = told.isString() ? told.toString().toDouble() : told.toDouble();
+            if (const auto gap = row.value("gap").toInteger(); gap > out.gap) { out.gap = gap; out.merit = merit; }
+            out.tier = std::max(out.tier, ui::meritTier(merit, target));
         }
         return out;
     }

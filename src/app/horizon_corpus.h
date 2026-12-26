@@ -2,6 +2,7 @@
 
 #include "app/horizon_first_run.h"
 #include "app/horizon_recovery_state.h"
+#include "ui/number_lens_view.h"
 #include "ui/recovery_view.h"
 #include "wallet/core_runtime.h"
 
@@ -19,7 +20,6 @@
 #include <QSaveFile>
 #include <QStackedWidget>
 #include <QStorageInfo>
-#include <QTabWidget>
 #include <QThread>
 #include <QTimer>
 #include <QUuid>
@@ -184,10 +184,9 @@ inline std::optional<std::uint64_t> freeSpaceFor(QString folder){
 
 inline constexpr qint64 RecoveryStateBytes=64*1024*1024; // some 90,000 tickets, as in extra_corpus_runtime.py
 
-inline void startLocalCorpus(QObject* owner,wallet::CoreRuntime* core,QWidget* walletView,QWidget* canvas,const QString& installation,
+inline void startLocalCorpus(QObject* owner,wallet::CoreRuntime* core,QWidget* lens,QWidget* canvas,const QString& installation,
                             const QString& genesis,const QStringList& localRoots){
- if(!core||!walletView)return;
- auto* tabs=walletView->findChild<QTabWidget*>("pgn-wallet-network-tabs");
+ if(!core)return;
  auto* worker=new QProcess(owner);
  worker->setObjectName("pgn-local-corpus-worker");
  worker->setProgram(corpusHost(installation));
@@ -195,7 +194,7 @@ inline void startLocalCorpus(QObject* owner,wallet::CoreRuntime* core,QWidget* w
  worker->setStandardErrorFile(QProcess::nullDevice());
  if(canvas)new CorpusMiningState(worker,owner,canvas);
  struct LocalRecovery {
-  QPointer<QStackedWidget> pages; // the tab: how to turn the extra corpus on, then Recovery itself
+  QPointer<QStackedWidget> pages; // in the Number Lens: how to turn the extra corpus on, then Recovery itself
   ui::RecoverySetupView* setup{};
   QPointer<ui::RecoveryView> view;
   QString stateFile;
@@ -218,13 +217,12 @@ inline void startLocalCorpus(QObject* owner,wallet::CoreRuntime* core,QWidget* w
   }
  };
  const auto refresh=std::make_shared<std::function<void()>>();
- if(tabs){
+ if(lens){
   const auto write=[refresh](const std::function<void(QSettings&)>& change){
    {QSettings settings(horizonSettingsFile(),QSettings::IniFormat);change(settings);settings.sync();}
    (*refresh)();
   };
-  local->pages=new QStackedWidget(tabs);
-  local->pages->setObjectName("pgn-recovery-tab");
+  local->pages=new QStackedWidget(lens);
   local->setup=new ui::RecoverySetupView([write,pages=local->pages]{
    const auto folder=QFileDialog::getExistingDirectory(pages,"Folder of the extra corpus",QFileInfo(extraCorpusDirectory()).absolutePath());
    if(folder.isEmpty())return;
@@ -251,12 +249,12 @@ inline void startLocalCorpus(QObject* owner,wallet::CoreRuntime* core,QWidget* w
   };
   local->view=new ui::RecoveryView(std::move(actions),local->pages);
   local->pages->addWidget(local->view);
-  tabs->addTab(local->pages,"Recovery");
+  ui::setNumberLensCorpus(lens,local->pages);
  }
  auto* clock=new QTimer(worker);
  clock->setInterval(1000);
  clock->setTimerType(Qt::CoarseTimer);
- *refresh=[owner,worker,core=QPointer<wallet::CoreRuntime>(core),
+ *refresh=[owner,worker,lens=QPointer<QWidget>(lens),core=QPointer<wallet::CoreRuntime>(core),
                      canvas=QPointer<QWidget>(canvas),installation,genesis,localRoots,local]{
   QSettings settings(horizonSettingsFile(),QSettings::IniFormat);
   const bool closing=owner->property("pgn_closing").toBool()||owner->property("pgn_update_shutdown").toBool();
@@ -271,6 +269,7 @@ inline void startLocalCorpus(QObject* owner,wallet::CoreRuntime* core,QWidget* w
    }
    owner->setProperty("pgn_recovery_state_file",QVariant{});
    owner->setProperty("pgn_extra_corpus",QVariant{});
+   if(lens)ui::setNumberLensCorpusState(lens,"Off");
    local->stateFile.clear();
    if(!closing&&core&&worker->state()==QProcess::NotRunning)core->syncLocalCorpusPreference(false);
    return;
@@ -291,6 +290,7 @@ inline void startLocalCorpus(QObject* owner,wallet::CoreRuntime* core,QWidget* w
   const bool usable=validateExtraCorpusDirectory(location).isEmpty();
   owner->setProperty("pgn_recovery_state_file",state);
   owner->setProperty("pgn_extra_corpus",!usable?"Folder unavailable":worker->state()==QProcess::Running?"On":"Starting");
+  if(lens)ui::setNumberLensCorpusState(lens,!usable?"No folder":worker->state()==QProcess::Running?"On":"Starting");
   if(canvas)publishRecoveryDevices(owner,canvas);
   const QFileInfo snapshotFile(state);
   if(local->view&&snapshotFile.isFile()&&snapshotFile.size()<=RecoveryStateBytes

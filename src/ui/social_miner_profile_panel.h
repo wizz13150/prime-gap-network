@@ -517,7 +517,8 @@ public:
         line(2, "Golds", profileNumber(a.golds), profileNumber(b.golds));
         line(3, "Rosettes", rosettes(p), rosettes(q));
         line(4, "Validated positions", p.positions.value_or(dash()), q.positions.value_or(dash()));
-        line(5, "Best merit", merit(a.best.merit, 3), merit(b.best.merit, 3));
+        const auto best = [](const auto& gold) { return gold.gap ? QString::number(gold.gap) + QString::fromUtf8(" · ") + merit(gold.merit, 2) : merit(gold.merit, 3); };
+        line(5, QString::fromUtf8("Best gap · merit"), best(a.best), best(b.best));
         line(6, "Current streak", QString::number(a.streak), QString::number(b.streak));
         line(7, "Longest streak", QString::number(a.longest), QString::number(b.longest));
     }

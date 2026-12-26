@@ -328,6 +328,10 @@ svg[data-lens]:focus-visible{outline:2px solid #63dfb3;outline-offset:2px}
 .picked button{margin-left:8px;padding:2px 9px;border:1px solid #27525b;border-radius:4px;background:#061b22;color:#d8f3ee;font:11px "Segoe UI",system-ui,sans-serif;cursor:pointer}
 .picked button:hover{border-color:#63dfb3}
 .lens-picked{stroke:#ffd479!important;stroke-width:2.5px!important;paint-order:stroke;vector-effect:non-scaling-stroke}
+#start-corpus{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:4px 16px;margin:0 0 14px;border-color:#2f7d74;background:linear-gradient(90deg,#0d363b,#081f26 60%)}#start-corpus[hidden]{display:none}
+#start-corpus svg{width:38px;height:38px;fill:none;stroke:#69efc5;stroke-width:1.1}#start-corpus h3{display:flex;align-items:center;gap:10px;margin:0 0 4px}#start-corpus p{margin:0;font-size:13px;line-height:1.5;color:#a7c8d1}
+#start-corpus-state{padding:2px 10px;border:1px solid #2d5b63;border-radius:20px;color:#a7c8d1;font:600 11.5px "Segoe UI",system-ui,sans-serif}#start-corpus-state[data-on]{border-color:#2f9c7c;color:#69efc5}
+#start-corpus .action{min-height:34px;padding:0 18px;border-color:#2f9c7c;background:#0f4a43;color:#e8fffb;font-weight:600}#start-corpus .action:hover{background:#14625a}
 .start-lessons{margin:0 0 14px}.start-lessons p{margin:0 0 8px;font-size:13px;color:#a7c8d1}
 .lesson.compact{padding:8px 14px}.lesson.compact>header{margin:0;align-items:center}
 .rec-pair{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
@@ -375,6 +379,9 @@ tr.gold-row td:first-child{box-shadow:inset 4px 0 0 #ffd479}tr.gold-row td{backg
 #lens-rail .rail-view:hover,#rail-fly .rail-view:hover{background:#0e3038;color:#e8fffb}
 #lens-rail .rail-view[aria-current=page],#rail-fly .rail-view[aria-current=page]{background:#0b3939;color:#f1fffc;box-shadow:none;font-weight:600}
 .rail-folded #lens-rail .rail-views{display:none}
+/* The extra corpus: Horizon draws its page in the place of the views, right of the menu, which stays unfolded. */
+#lens-rail [data-key=corpus] small[data-on]{color:#69efc5}
+.corpus-open{overflow:hidden}.corpus-open #usage-panel,.corpus-open #lens-rail .rail-fold{visibility:hidden}
 /* One thin line above the picture: title, verdict, controls. Everything else of a view waits in the details. */
 .pane:not([hidden]){display:flex;flex-wrap:wrap;align-items:center;gap:9px}
 .pane>*{order:20;flex:1 0 100%;min-width:0;max-width:100%;margin:0!important}
@@ -439,7 +446,7 @@ tr.gold-row td:first-child{box-shadow:inset 4px 0 0 #ffd479}tr.gold-row td{backg
 (() => { const root = document.documentElement; if (typeof window.chrome?.webview?.postMessage !== "function") return;
   root.classList.add("pgn-boot");
   document.addEventListener("DOMContentLoaded", () => root.classList.remove("pgn-boot"), {once: true}); })();
-</script></head><body><a href="#view-panel" class="skip">Skip to active view</a><main class="shell"><header class="mast"><div><h1>Number Lens</h1><p>Explore prime gaps and the evidence behind them.</p></div></header><nav class="subnav" role="tablist" aria-label="Number Lens views"><a role="tab" id="tab-start" data-group="start" href="#start" aria-controls="usage-panel" aria-selected="false" tabindex="-1">Start here</a><a role="tab" id="tab-explore" data-group="explore" href="#barcode" aria-controls="usage-panel" aria-selected="true" tabindex="0">Explore</a><a role="tab" id="tab-inspect" data-group="inspect" href="#gap-section" aria-controls="usage-panel" aria-selected="false" tabindex="-1">Inspect</a><a role="tab" id="tab-models" data-group="models" href="#gap-scale" aria-controls="usage-panel" aria-selected="false" tabindex="-1">Models &amp; records</a><a role="tab" id="tab-compare" data-group="compare" href="#fold" aria-controls="usage-panel" aria-selected="false" tabindex="-1">Compare</a><a role="tab" id="tab-sources" data-group="sources" href="#source-export" aria-controls="usage-panel" aria-selected="false" tabindex="-1">Source + Export</a><a role="tab" id="tab-lessons" data-group="lessons" href="#range-atlas" aria-controls="usage-panel" aria-selected="false" tabindex="-1">Lessons</a><a role="tab" id="tab-tools" data-group="tools" href="#tools" aria-controls="usage-panel" aria-selected="false" tabindex="-1">All tools</a></nav><aside id="lens-rail" aria-label="Tool families"><button type="button" class="rail-fold" data-rail-fold aria-label="Hide the menu" title="Hide the menu"><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M11 4L6 9l5 5"/></svg></button><h2>Number Lens</h2><div id="lens-rail-list"></div></aside><section id="usage-panel" role="tabpanel" aria-labelledby="tab-explore"><div class="viewbar" id="view-bar"><div class="lens-line" id="lens-line"><span class="line-thread"><button type="button" data-step="-1" aria-label="Previous view">‹</button><button type="button" id="line-where"></button><button type="button" data-step="1" aria-label="Next view">›</button></span><button type="button" id="line-verdict" aria-expanded="false" aria-controls="lens-side"><i aria-hidden="true"></i><span></span></button><span class="line-acts"><span class="ctx-pin" id="ctx-pin" hidden><i></i><span id="ctx-pin-text"></span><button type="button" id="ctx-pin-clear" aria-label="Clear the pinned gap">✕</button></span><button type="button" id="line-star" aria-pressed="false" aria-label="Keep in Favourites" title="Keep in Favourites"><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M9 2.2l2.1 4.3 4.7.7-3.4 3.3.8 4.7L9 13l-4.2 2.2.8-4.7L2.2 7.2l4.7-.7z"/></svg></button><button type="button" id="line-details" aria-expanded="false" aria-controls="lens-side">Details</button><button type="button" class="ctx-refresh" id="band-refresh">Refresh</button></span></div><div class="view-tabs" id="view-tabs" role="tablist" aria-label="Views in the selected section"></div></div><p id="export-status" class="truth" data-kind="live" role="status" hidden></p><div id="route-status" role="status" aria-live="polite"></div><div id="inquiry" role="region" aria-label="Question in progress" hidden></div><div class="lens-work"><div id="view-panel" role="tabpanel" aria-label="Active view" tabindex="0"><section class="pane" id="native-barcode" hidden aria-labelledby="title-barcode"><h2 id="title-barcode">Report barcode</h2><p class="lead">Where revealed reports sit on the number line. A blank only means no revealed report covers it.</p><div class="tools" aria-label="Barcode data source"><button id="barcode-reports" type="button" aria-pressed="true">Revealed reports</button><button id="barcode-registry" type="button" aria-pressed="false">Ticket registry</button></div><div id="live-lane"><p id="live-message" class="meta" role="status">Horizon is reading the revealed reports of the current chain.</p><div id="live-content" hidden><div class="tokens" id="live-tokens"></div><div class="grid"><section class="plate"><div class="plate-head"><h3>Arithmetic position</h3><div class="tools"><label for="live-zoom">Window</label><select id="live-zoom"><option value="0">Whole span</option><option value="4096">4,096 tickets</option><option value="1024">1,024 tickets</option><option value="256">256 tickets</option><option value="64">64 tickets</option><option value="32">32 tickets</option><option value="8">8 tickets</option></select><button id="live-prev" type="button" aria-label="Previous window">←</button><button id="live-next" type="button" aria-label="Next window">→</button></div></div><div class="viz-scroll medium" tabindex="0" aria-label="Scrollable barcode of revealed reports"><svg id="live-plot" viewBox="0 0 980 153" role="img" aria-label="Revealed report intervals"></svg></div><div class="keys"><span><i style="--swatch:#69efc5"></i>Revealed · two audits passed</span><span><i style="--swatch:#ffad4a"></i>Revealed · other audit statements</span><span><i class="hatch"></i>No revealed report</span></div><div class="tools"><label for="live-row">Jump to a report</label><select id="live-row"></select><button id="live-refresh" type="button">Refresh</button><button type="button" data-export="disclosures-csv">Export CSV</button><button type="button" data-export="disclosures-json">Export JSON</button></div></section><aside class="aside" id="live-info" aria-live="polite"></aside></div><p class="meta" id="live-manifest"></p></div></div><section class="plate model-desc" id="registry-lane" hidden><div class="plate-head"><h3 id="registry-heading">Ticket registry snapshot unavailable</h3><div class="tools"><button id="registry-full" type="button" hidden>Full span</button><button id="registry-refresh" type="button" hidden>Refresh registry</button></div></div><p id="registry-message" class="meta" role="status">The registry is populated by the verified network connection.</p><p class="meta live" id="registry-manifest" hidden></p><div id="registry-content" class="grid" hidden><div class="stack"><div class="viz-scroll medium" tabindex="0" aria-label="Scrollable registry plot"><svg id="registry-plot" viewBox="0 0 964 198" role="img" aria-label="Stage presence in arithmetic bins"></svg></div><div class="tools"><label for="registry-bin">Bin index</label><input id="registry-bin" type="number" min="1" inputmode="numeric" style="width:6rem"><button id="registry-locate" type="button" >Locate</button><button id="registry-prev" type="button" aria-label="Previous bin">←</button><button id="registry-next" type="button" aria-label="Next bin">→</button><button id="registry-zoom" type="button" hidden>Zoom into this bin</button></div></div><aside class="aside" id="registry-bin-detail" aria-live="polite"></aside></div><div class="keys" aria-label="Expected ticket stages"><span>Assigned</span><span>Pending audits</span><span>Audits assigned</span><span>Audits passed</span><span>Audit failed</span></div></section></section><section class="pane" id="native-fingerprint-live" hidden aria-labelledby="title-fingerprint-live"><h2 id="title-fingerprint-live">Recurrence fingerprint</h2><p class="lead">Revealed tickets, sixteen per row, and how often they come back at each distance.</p><div class="live-view" data-view="fingerprint"></div></section><section class="pane" id="native-disclosure-span" hidden aria-labelledby="title-disclosure-span"><h2 id="title-disclosure-span">Disclosure span</h2><p class="lead">Every revealed report on one ribbon, and the stretches none covers.</p><div class="live-view" data-view="span"></div></section><section class="pane" id="native-two-orders" hidden aria-labelledby="title-two-orders"><h2 id="title-two-orders">Numerical and chain order</h2><p class="lead">The rank of each report on the number line joined to its rank in the chain.</p><div class="tools"><label for="orders-by">Chain order by</label><select id="orders-by"><option value="registered">Registration block</option><option value="settled">Audit settlement block</option></select></div><div class="live-view" data-view="orders"></div></section><section class="pane real" id="native-start" hidden aria-labelledby="title-start"><h2 id="title-start">Start here</h2><p class="lead">Pick a question. Each one leads through a few pictures to its answer, on the real gaps of this chain.</p><div class="start-questions" id="start-questions"></div><div class="lens-context" id="lens-context" aria-label="The network now"><div class="figure"><span>Chain block</span><strong id="band-block">…</strong></div><div class="figure"><span>Revealed tickets</span><strong id="band-tickets">…</strong></div><div class="figure"><span>Published gaps</span><strong id="band-gaps">…</strong></div><div class="figure"><span>Best merit</span><strong id="band-merit">…</strong></div><div class="figure"><span>Your ranges with gaps</span><strong id="band-own">…</strong></div></div><div class="start-steps">
+</script></head><body><a href="#view-panel" class="skip">Skip to active view</a><main class="shell"><header class="mast"><div><h1>Number Lens</h1><p>Explore prime gaps and the evidence behind them.</p></div></header><nav class="subnav" role="tablist" aria-label="Number Lens views"><a role="tab" id="tab-start" data-group="start" href="#start" aria-controls="usage-panel" aria-selected="false" tabindex="-1">Start here</a><a role="tab" id="tab-explore" data-group="explore" href="#barcode" aria-controls="usage-panel" aria-selected="true" tabindex="0">Explore</a><a role="tab" id="tab-inspect" data-group="inspect" href="#gap-section" aria-controls="usage-panel" aria-selected="false" tabindex="-1">Inspect</a><a role="tab" id="tab-models" data-group="models" href="#gap-scale" aria-controls="usage-panel" aria-selected="false" tabindex="-1">Models &amp; records</a><a role="tab" id="tab-compare" data-group="compare" href="#fold" aria-controls="usage-panel" aria-selected="false" tabindex="-1">Compare</a><a role="tab" id="tab-sources" data-group="sources" href="#source-export" aria-controls="usage-panel" aria-selected="false" tabindex="-1">Source + Export</a><a role="tab" id="tab-lessons" data-group="lessons" href="#range-atlas" aria-controls="usage-panel" aria-selected="false" tabindex="-1">Lessons</a><a role="tab" id="tab-tools" data-group="tools" href="#tools" aria-controls="usage-panel" aria-selected="false" tabindex="-1">All tools</a></nav><aside id="lens-rail" aria-label="Tool families"><button type="button" class="rail-fold" data-rail-fold aria-label="Hide the menu" title="Hide the menu"><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M11 4L6 9l5 5"/></svg></button><h2>Number Lens</h2><div id="lens-rail-list"></div></aside><section id="usage-panel" role="tabpanel" aria-labelledby="tab-explore"><div class="viewbar" id="view-bar"><div class="lens-line" id="lens-line"><span class="line-thread"><button type="button" data-step="-1" aria-label="Previous view">‹</button><button type="button" id="line-where"></button><button type="button" data-step="1" aria-label="Next view">›</button></span><button type="button" id="line-verdict" aria-expanded="false" aria-controls="lens-side"><i aria-hidden="true"></i><span></span></button><span class="line-acts"><span class="ctx-pin" id="ctx-pin" hidden><i></i><span id="ctx-pin-text"></span><button type="button" id="ctx-pin-clear" aria-label="Clear the pinned gap">✕</button></span><button type="button" id="line-star" aria-pressed="false" aria-label="Keep in Favourites" title="Keep in Favourites"><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M9 2.2l2.1 4.3 4.7.7-3.4 3.3.8 4.7L9 13l-4.2 2.2.8-4.7L2.2 7.2l4.7-.7z"/></svg></button><button type="button" id="line-details" aria-expanded="false" aria-controls="lens-side">Details</button><button type="button" class="ctx-refresh" id="band-refresh">Refresh</button></span></div><div class="view-tabs" id="view-tabs" role="tablist" aria-label="Views in the selected section"></div></div><p id="export-status" class="truth" data-kind="live" role="status" hidden></p><div id="route-status" role="status" aria-live="polite"></div><div id="inquiry" role="region" aria-label="Question in progress" hidden></div><div class="lens-work"><div id="view-panel" role="tabpanel" aria-label="Active view" tabindex="0"><section class="pane" id="native-barcode" hidden aria-labelledby="title-barcode"><h2 id="title-barcode">Report barcode</h2><p class="lead">Where revealed reports sit on the number line. A blank only means no revealed report covers it.</p><div class="tools" aria-label="Barcode data source"><button id="barcode-reports" type="button" aria-pressed="true">Revealed reports</button><button id="barcode-registry" type="button" aria-pressed="false">Ticket registry</button></div><div id="live-lane"><p id="live-message" class="meta" role="status">Horizon is reading the revealed reports of the current chain.</p><div id="live-content" hidden><div class="tokens" id="live-tokens"></div><div class="grid"><section class="plate"><div class="plate-head"><h3>Arithmetic position</h3><div class="tools"><label for="live-zoom">Window</label><select id="live-zoom"><option value="0">Whole span</option><option value="4096">4,096 tickets</option><option value="1024">1,024 tickets</option><option value="256">256 tickets</option><option value="64">64 tickets</option><option value="32">32 tickets</option><option value="8">8 tickets</option></select><button id="live-prev" type="button" aria-label="Previous window">←</button><button id="live-next" type="button" aria-label="Next window">→</button></div></div><div class="viz-scroll medium" tabindex="0" aria-label="Scrollable barcode of revealed reports"><svg id="live-plot" viewBox="0 0 980 153" role="img" aria-label="Revealed report intervals"></svg></div><div class="keys"><span><i style="--swatch:#69efc5"></i>Revealed · two audits passed</span><span><i style="--swatch:#ffad4a"></i>Revealed · other audit statements</span><span><i class="hatch"></i>No revealed report</span></div><div class="tools"><label for="live-row">Jump to a report</label><select id="live-row"></select><button id="live-refresh" type="button">Refresh</button><button type="button" data-export="disclosures-csv">Export CSV</button><button type="button" data-export="disclosures-json">Export JSON</button></div></section><aside class="aside" id="live-info" aria-live="polite"></aside></div><p class="meta" id="live-manifest"></p></div></div><section class="plate model-desc" id="registry-lane" hidden><div class="plate-head"><h3 id="registry-heading">Ticket registry snapshot unavailable</h3><div class="tools"><button id="registry-full" type="button" hidden>Full span</button><button id="registry-refresh" type="button" hidden>Refresh registry</button></div></div><p id="registry-message" class="meta" role="status">The registry is populated by the verified network connection.</p><p class="meta live" id="registry-manifest" hidden></p><div id="registry-content" class="grid" hidden><div class="stack"><div class="viz-scroll medium" tabindex="0" aria-label="Scrollable registry plot"><svg id="registry-plot" viewBox="0 0 964 198" role="img" aria-label="Stage presence in arithmetic bins"></svg></div><div class="tools"><label for="registry-bin">Bin index</label><input id="registry-bin" type="number" min="1" inputmode="numeric" style="width:6rem"><button id="registry-locate" type="button" >Locate</button><button id="registry-prev" type="button" aria-label="Previous bin">←</button><button id="registry-next" type="button" aria-label="Next bin">→</button><button id="registry-zoom" type="button" hidden>Zoom into this bin</button></div></div><aside class="aside" id="registry-bin-detail" aria-live="polite"></aside></div><div class="keys" aria-label="Expected ticket stages"><span>Assigned</span><span>Pending audits</span><span>Audits assigned</span><span>Audits passed</span><span>Audit failed</span></div></section></section><section class="pane" id="native-fingerprint-live" hidden aria-labelledby="title-fingerprint-live"><h2 id="title-fingerprint-live">Recurrence fingerprint</h2><p class="lead">Revealed tickets, sixteen per row, and how often they come back at each distance.</p><div class="live-view" data-view="fingerprint"></div></section><section class="pane" id="native-disclosure-span" hidden aria-labelledby="title-disclosure-span"><h2 id="title-disclosure-span">Disclosure span</h2><p class="lead">Every revealed report on one ribbon, and the stretches none covers.</p><div class="live-view" data-view="span"></div></section><section class="pane" id="native-two-orders" hidden aria-labelledby="title-two-orders"><h2 id="title-two-orders">Numerical and chain order</h2><p class="lead">The rank of each report on the number line joined to its rank in the chain.</p><div class="tools"><label for="orders-by">Chain order by</label><select id="orders-by"><option value="registered">Registration block</option><option value="settled">Audit settlement block</option></select></div><div class="live-view" data-view="orders"></div></section><section class="pane real" id="native-start" hidden aria-labelledby="title-start"><h2 id="title-start">Start here</h2><p class="lead">Pick a question. Each one leads through a few pictures to its answer, on the real gaps of this chain.</p><div class="start-questions" id="start-questions"></div><div class="lens-context" id="lens-context" aria-label="The network now"><div class="figure"><span>Chain block</span><strong id="band-block">…</strong></div><div class="figure"><span>Revealed tickets</span><strong id="band-tickets">…</strong></div><div class="figure"><span>Published gaps</span><strong id="band-gaps">…</strong></div><div class="figure"><span>Best gap · merit</span><strong id="band-merit">…</strong></div><div class="figure"><span>Your ranges</span><strong id="band-own">…</strong></div></div><div class="plate" id="start-corpus" hidden><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M3 5c0-3 12-3 12 0s-12 3-12 0v8c0 3 12 3 12 0V5M3 9c0 3 12 3 12 0"/></svg><div><h3>Extra corpus<span id="start-corpus-state"></span></h3><p id="start-corpus-text"></p></div><button type="button" class="action"></button></div><div class="start-steps">
 <div class="plate start-step"><h3>Where are the records?</h3><div id="start-gap"></div><a class="action" href="#gap-section-live">Look inside it</a></div>
 <div class="plate start-step"><h3>What have I found?</h3><div id="start-own"></div><a class="action" href="#your-gaps">Your gaps at a glance</a></div>
 <div class="plate start-step"><h3>Is it chance?</h3><div id="start-tests"></div><a class="action" href="#field-test">The six checks</a></div>
@@ -902,28 +909,30 @@ document.addEventListener("click", ev => {
   paintCatalogue();
   byId("tools-catalogue").querySelector('[data-filter="' + catalogueFilter + '"]')?.focus();
 });
-// Start here: the three doors and the questions. Your gaps come from the reports mined on this computer,
-// read only when asked (Extremes per range reads them too).
+// Start here: the three doors and the questions. What you found is told by the chain, whichever of your computers
+// mined it. The complete lists stay on the computer that mined them, read only when asked.
+let identity = null, publishedBlocks = new Set();
+lensChannels.identity = packet => {
+  if (!Array.isArray(packet.blocks) || !Number.isSafeInteger(packet.ranges)) return false;
+  const more = !identity || packet.blocks.length !== identity.blocks.length;
+  identity = packet;
+  if (more) { publishedBlocks = new Set(packet.blocks); window.pgnScienceShow?.(current?.view[0]); }
+  paintStart();
+  return true;
+};
 const esc = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"})[c]);
 function paintStart() {
   const host = byId("start-own"), list = byId("start-questions");
   if (!host || !list) return;
   const own = window.pgnExtremesData?.().own || {status: "waiting"};
-  const n = v => Number.isSafeInteger(v) ? fmt.format(v) : "\u2014";
-  if (own.schema) {
-    const reports = own.counts?.reports, largest = typeof own.largest_gap === "number" && Number.isFinite(own.largest_gap) ? own.largest_gap : null;
-    host.innerHTML = '<div class="tokens">' + [[n(reports), "Reports mined on this computer"], [n(own.tickets), "Ranges with gaps"], [n(own.gaps), "Gaps kept"],
-      [largest === null ? "\u2014" : fmt.format(largest), "Your largest gap"]].map(([v, t]) => "<div><strong>" + v + "</strong><span>" + t + "</span></div>").join("") + "</div>" +
-      "<p>" + (own.status === "ready" ? "These gaps stay on this computer unless a report is revealed." : own.status === "empty" ? "No gap is kept in your reports yet." :
-        "Too few ranges for the comparisons with chance; the numbers above are exact.") + "</p>";
-  } else if (own.status === "unavailable") {
-    host.innerHTML = "<p>" + esc(own.error || "Your reports are unavailable.") + "</p>";
-  } else if (own.status === "loading") {
-    host.innerHTML = "<p>Reading the reports mined on this computer\u2026</p>";
-  } else {
-    host.innerHTML = "<p>Your reports stay on this computer. Horizon reads them only when you ask.</p>" +
-      (window.chrome?.webview ? '<button type="button" id="start-read-own">Read my gaps</button>' : "<p>Open the Number Lens in Horizon to see them.</p>");
-  }
+  const n = v => Number.isSafeInteger(v) ? fmt.format(v) : "\u2014", tokens = rows => '<div class="tokens">' + rows.map(([v, t]) => "<div><strong>" + v + "</strong><span>" + t + "</span></div>").join("") + "</div>";
+  const chain = !identity ? "" : tokens([[n(identity.ranges), "Ranges on the chain"], [n(identity.golds), "Golds"], [n(identity.rosettes), "Rosettes"],
+    ...(identity.longest ? [[n(identity.longest.gap), "Largest gap \u00b7 merit " + Number(identity.longest.merit).toFixed(2)]] : [])]) + "<p>On all your computers, since the first block.</p>";
+  byId("band-own").textContent = identity ? n(identity.ranges) : "\u2026";
+  const asks = window.chrome?.webview ? '<button type="button" id="start-read-own">Read the lists of this computer</button>' : "";
+  host.innerHTML = chain + (!own.schema ? own.status === "loading" ? "<p>Reading the reports mined on this computer\u2026</p>" : own.status === "unavailable" ? "<p>" + esc(own.error || "The reports of this computer are unavailable.") + "</p>" : asks
+    : own.gaps ? "<p>" + n(own.gaps) + " gaps kept on this computer, in " + n(own.tickets) + " ranges." + (own.status === "ready" ? "" : " Too few ranges for the comparisons with chance.") + "</p>"
+    : "<p>No list on this computer: the complete lists stay where the range was mined.</p>");
   if (!list.childElementCount) list.innerHTML = catalogue.questions.map(([text, keys], i) =>
     '<button type="button" class="start-question" data-question="' + i + '"><svg viewBox="0 0 18 18" aria-hidden="true"><path d="' + catalogue.questionIcons[i] + '"/></svg><b>' + esc(text) + "</b><span>" + keys.length + " pictures, then the answer</span><i>›</i></button>").join("");
 }
@@ -3047,12 +3056,6 @@ show(location.hash.slice(1));
   };
   // Views whose scripts come later in the page take their packets first; collect verdicts at the outermost layer,
   // once every script has run.
-  // The figures band: how many of this computer's tickets hold gaps, from the packets themselves.
-  const context = packet => {
-    const own = document.getElementById("band-own");
-    if (!own || packet?.channel !== "extremes" || packet.source !== "own" || packet.status === "loading") return;
-    own.textContent = packet.status !== "unavailable" && Number.isFinite(Number(packet.tickets)) ? Number(packet.tickets).toLocaleString("en-US") : "None here";
-  };
   // The mockup's pin: one gap, named by its exact lower prime, stays at the top of every view and lights up in the
   // views that hold it (Your gaps at a glance, Merit over your ranges). Nothing is invented: the prime comes from Horizon.
   window.pgnLensPin = null;
@@ -3076,7 +3079,6 @@ show(location.hash.slice(1));
     const inner = window.pgnLensChannel;
     window.pgnLensChannel = packet => {
       collect(packet);
-      context(packet);
       return inner(packet);
     };
   };
@@ -4334,7 +4336,7 @@ show(location.hash.slice(1));
   const icons = {fav: "M9 2.2l2.1 4.3 4.7.7-3.4 3.3.8 4.7L9 13l-4.2 2.2.8-4.7L2.2 7.2l4.7-.7z", recent: "M9 2a7 7 0 100 14A7 7 0 009 2M9 5v4l3 2",
     yours: "M4 14l4-5 3 3 5-8", line: "M2 9h14M5 6v6M9 4v10M13 7v4", inside: "M3 9h4M11 9h4M7 5v8M11 5v8", sizes: "M3 15V9M7 15V5M11 15v-8M15 15V3",
     residues: "M9 2a7 7 0 100 14 7 7 0 000-14M9 2v14M2 9h14", rhythms: "M2 9c2-8 3-8 5 0s3 8 5 0 3-8 4 0", shapes: "M4 5l5-2 5 4-2 6-6 1z",
-    network: "M3 4h12M3 9h12M3 14h12M6 4l6 5-4 5", trust: "M9 2l6 3v4c0 4-3 6-6 7-3-1-6-3-6-7V5z", sources: "M4 3h7l3 3v9H4zM9 8v5M7 11l2 2 2-2"};
+    network: "M3 4h12M3 9h12M3 14h12M6 4l6 5-4 5", trust: "M9 2l6 3v4c0 4-3 6-6 7-3-1-6-3-6-7V5z", corpus: "M3 5c0-3 12-3 12 0s-12 3-12 0v8c0 3 12 3 12 0V5M3 9c0 3 12 3 12 0", sources: "M4 3h7l3 3v9H4zM9 8v5M7 11l2 2 2-2"};
   const families = ["yours", "line", "inside", "sizes", "residues", "rhythms", "shapes", "network", "trust", "sources"].filter(f => catalogue.families.some(x => x[0] === f));
   const familyOf = id => catalogue.views[id]?.[0] || null, familyName = f => catalogue.families.find(x => x[0] === f)?.[1] || "";
   const viewsOf = f => [...routes.keys()].filter(k => familyOf(k) === f), title = k => routes.get(k)?.view[1] || "";
@@ -4346,12 +4348,43 @@ show(location.hash.slice(1));
   const row = (key, icon, words, count) => '<button type="button" data-key="' + key + '">' + svg(icon) + '<span class="rail-name">' + esc(words) + "</span>" + (count ? "<small>" + count + "</small>" : "") + "</button>";
   const viewRows = g => inGroup(g).map(k => '<button type="button" class="rail-view" data-view="' + k + '" data-of="' + g + '">' + esc(title(k)) + "</button>").join("");
   const group = g => '<div class="rail-group" data-group="' + g + '">' + row(g, icons[g], groupName(g), own[g] ? 0 : inGroup(g).length) + '<div class="rail-views">' + viewRows(g) + "</div></div>";
-  list.innerHTML = row("start", "M3 9l6-6 6 6M5 8v7h8V8", "Start here") + '<div id="rail-own"></div><p class="sep"></p>' + families.map(group).join("") + '<p class="sep"></p>' +
+  list.innerHTML = row("start", "M3 9l6-6 6 6M5 8v7h8V8", "Start here") + '<div id="rail-corpus"></div><div id="rail-own"></div><p class="sep"></p>' + families.map(group).join("") + '<p class="sep"></p>' +
     row("lessons", "M2 6l7-3 7 3-7 3zM5 8v4l4 2 4-2V8", "Lessons", lessonKeys.filter(k => routes.has(k)).length).replace("<button", "<button data-open-lessons") +
     row("all", "M3 3h5v5H3zM10 3h5v5h-5zM3 10h5v5H3zM10 10h5v5h-5z", "All tools", routes.size);
   const paintOwn = () => { byId("rail-own").innerHTML = (inGroup("fav").length || inGroup("recent").length ? '<p class="sep"></p>' : "") + ["fav", "recent"].filter(g => inGroup(g).length).map(group).join(""); };
   shell.classList.add("railed");
   const fold = byId("lens-rail").querySelector("[data-rail-fold]"), isFolded = () => shell.classList.contains("rail-folded");
+  // Kept by a full node that wants it. Its page is not one of the views: any choice in the menu closes it.
+  const root = document.documentElement, corpusOpen = () => root.classList.contains("corpus-open");
+  let corpusState = "";
+  const showCorpus = open => {
+    if (open !== corpusOpen()) {
+      root.classList.toggle("corpus-open", open);
+      shell.classList.toggle("rail-folded", !open && kept("pgn-lens-rail-folded") === "1");
+      if (open) { inquiry.leave(); scrollTo(0, 0); }
+      mark();
+    }
+    window.chrome?.webview?.postMessage(JSON.stringify({event: "extra-corpus", edge: open ? byId("lens-rail").getBoundingClientRect().right / innerWidth : 0}));
+  };
+  const channels = window.pgnLensChannel;
+  window.pgnLensChannel = packet => {
+    if (packet?.channel !== "extra-corpus") return channels(packet);
+    if (packet.state !== corpusState) {
+      corpusState = packet.state;
+      const on = corpusState === "On", waits = corpusState === "Starting", pill = byId("start-corpus-state");
+      byId("start-corpus").hidden = false; pill.textContent = corpusState; pill.toggleAttribute("data-on", on);
+      byId("start-corpus-text").textContent = on ? "This computer keeps every gap of merit 21 or more of the audited ranges, and shares them with the other nodes that keep them too. Recovery finds the missing lists."
+        : waits ? "Horizon is opening the lists kept on this computer." : corpusState === "Off" ? "Your full node can keep every gap of merit 21 or more of the audited ranges, with its exact place, and find the missing lists again. You choose the folder."
+        : "The folder of the lists cannot be used. Choose another one, or connect its disk again.";
+      byId("start-corpus").querySelector("button").textContent = on || waits ? "Open Recovery" : corpusState === "Off" ? "Turn it on" : "Choose a folder";
+      byId("rail-corpus").innerHTML = row("corpus", icons.corpus, "Extra corpus", esc(corpusState)).replace("<small>", corpusState === "On" ? "<small data-on>" : "<small>");
+      mark();
+    }
+    if (packet.open) showCorpus(true);
+    return true;
+  };
+  byId("start-corpus").querySelector("button").addEventListener("click", () => showCorpus(true));
+  addEventListener("resize", () => { if (corpusOpen()) showCorpus(true); });
   const folded = value => { shell.classList.toggle("rail-folded", value); fold.setAttribute("aria-label", value ? "Show the menu" : "Hide the menu"); fold.title = fold.getAttribute("aria-label"); kept("pgn-lens-rail-folded", value ? "1" : ""); };
   folded(kept("pgn-lens-rail-folded") === "1");
   fold.addEventListener("click", () => folded(!isFolded()));
@@ -4371,7 +4404,8 @@ show(location.hash.slice(1));
   const choose = ev => {
     const view = ev.target.closest("[data-view]"), b = ev.target.closest("[data-key]");
     if (!view && !b) return;
-    inquiry.leave(); shut(); viaLessons = b?.dataset.key === "lessons";  // the lessons script opens the list and the sub-tab
+    if (b?.dataset.key === "corpus") { shut(); return showCorpus(true); }
+    showCorpus(false); inquiry.leave(); shut(); viaLessons = b?.dataset.key === "lessons";  // the lessons script opens the list and the sub-tab
     if (view) return go(view.dataset.view);
     const key = b.dataset.key;
     if (key === "start") go("start");
@@ -4428,7 +4462,7 @@ show(location.hash.slice(1));
   shell.classList.toggle("side-open", kept("pgn-lens-side") === "1");
   const set = (el, key, value) => { if (el[key] !== value) el[key] = value; };
   function mark() {
-    const id = current?.view[0], f = familyOf(id), active = plain.has(id) ? (id === "start" ? "start" : catalogueFamily || "all") : viaLessons ? "lessons" : f;
+    const id = corpusOpen() ? "" : current?.view[0], f = familyOf(id), active = corpusOpen() ? "corpus" : plain.has(id) ? (id === "start" ? "start" : catalogueFamily || "all") : viaLessons ? "lessons" : f;
     for (const b of document.querySelectorAll("#lens-rail-list [data-key]")) b.setAttribute("aria-current", String(b.dataset.key === active));
     for (const b of document.querySelectorAll(".rail-view")) b.setAttribute("aria-current", b.dataset.view === id ? "page" : "false");
     for (const g of list.querySelectorAll(".rail-group")) g.classList.toggle("open", !!own[g.dataset.group] || g.dataset.group === f);
@@ -4727,8 +4761,8 @@ show(location.hash.slice(1));
       fmt.format(x.g) + "</td><td>" + x.merit.toFixed(3) + '</td><td><a href="#gap-section-live" data-open-gap="' + esc(x.lower) +
       '">Draw it</a></td></tr>').join("");
     body.innerHTML = tokens([
-      [best.merit.toFixed(3), "Best merit"],
-      [fmt.format(longest.g), "Longest gap"],
+      [best.merit.toFixed(3), "Best merit \u00b7 gap " + fmt.format(best.g)],
+      [fmt.format(longest.g), "Longest gap \u00b7 merit " + longest.merit.toFixed(3)],
       [fmt.format(gaps.length), own ? "your ranges" : "Tickets on the chain"],
     ]) + '<div class="table-scroll" tabindex="0" aria-label="Records on the current chain"><table><thead><tr><th scope="col">#</th>' +
       '<th scope="col">Lower prime p</th><th scope="col">Upper prime q</th><th scope="col">Δ</th><th scope="col">Merit</th><th scope="col">See</th>' +
@@ -5342,7 +5376,7 @@ show(location.hash.slice(1));
     own: "The reports of this computer, read from its own files.",
     sieve: "Computed on this computer by an exact sieve at the height you chose.",
   };
-  const skip = new Set(["host", "export", "corpus"]);
+  const skip = new Set(["host", "export", "corpus", "extra-corpus"]);
   const seen = new Map();
   let role = "";
 
@@ -5661,7 +5695,7 @@ show(location.hash.slice(1));
   const field = (name, text) => '<label>' + text + '<input name="' + name + '" inputmode="decimal" autocomplete="off" spellcheck="false"></label>';
   function chart(id, o) {
     charts[id] = {h: 300, w: WIDE, pts: [], ...o}; charts[id].h = Math.round(charts[id].h * (o.w && o.w < WIDE ? 1.25 : 1.3));
-    if (charts[id].pts.some(p => p.gap && mine(p.gap)) && o.keys) charts[id].keys = [...o.keys, [C.mine, "Found on this computer, ringed"]];
+    if (charts[id].pts.some(p => p.gap && mine(p.gap)) && o.keys) charts[id].keys = [...o.keys, [C.mine, "Found by you, ringed"]];
     restoreZoom(id);
     return '<section class="plate" data-plate="' + id + '"><div class="plate-head"><h3>' + esc(o.title) + '</h3>' + (o.chance ? '<label class="chance"><input type="checkbox" data-chance="' + id + '"' + (chanceOn(id) ? " checked" : "") + '> Compare with chance</label>' : "") + '<button type="button" data-enlarge aria-pressed="false">Enlarge</button></div>' +
       '<div class="range" data-range="' + id + '" role="group" aria-label="Choose the window shown"><span class="axis-name">' + esc(o.xl) + '</span>' + field("x0", "from") + field("x1", "to") +
@@ -5734,9 +5768,9 @@ show(location.hash.slice(1));
     const pin = window.pgnLensPin, pt = pin && o.pts.find(p => p.gap?.lower === pin.lower), box = head.querySelector(".detail");
     if (box) { box.hidden = !pt; box.innerHTML = pt ? detail(pt.gap) : ""; }
   }
-  // The gaps found on this computer, whatever chain view they appear in, are matched by their lower prime.
+  // Your gaps, whatever view they appear in: a block publishes those of its miner; the lists of this computer are matched by their lower prime.
   let mineFor = null, mineSet = new Set();
-  const mine = g => { const n = store.own.gaps.length; if (mineFor !== n) { mineFor = n; mineSet = new Set(store.own.gaps.map(x => x.lower)); } return g.own || mineSet.has(g.lower); };
+  const mine = g => { const n = store.own.gaps.length; if (mineFor !== n) { mineFor = n; mineSet = new Set(store.own.gaps.map(x => x.lower)); } return g.own || publishedBlocks.has(g.height) || mineSet.has(g.lower); };
   const NOTE = 'font-size="13" font-weight="600" stroke="#081b20" stroke-width="4" stroke-linejoin="round" paint-order="stroke"';
   const TC = {above: "#ffd479", chance: "#69efc5", below: "#7fb8ff", note: "#a7c8d1", check: "#ffad4a", gold: "#ffd479"};
   const noteWidth = text => { const pen = document.createElement("canvas").getContext("2d"); pen.font = "600 13px " + getComputedStyle(document.body).fontFamily; return pen.measureText(text).width; };
@@ -6152,7 +6186,7 @@ show(location.hash.slice(1));
     const reach = window.pgnMost(rows.map(r => r.t), window.pgnMost(list.map(g => g.ticket), 1)), reachAtlas = atlas ? Number((atlas.last - grid().o) / grid().w) : 0, close = reachAtlas > 0 && reachAtlas <= 20 * reach, last = Math.max(reach, close ? reachAtlas : 1) + 1;
     const low = floor(s), top = best(s), pts = list.map(g => ({x: g.at, y: g.merit, get t() { return describe(g); }, gap: g})), st = grid() ? atlasStat(list, s) : null;
     if (st && st.n >= 10) { const tone = toneOf(st.z), m = st.model, expect = n0(Math.round(.05 * st.n)), why = "A ticket is listed because it holds a Gold gap (length " + n0(m.Lg) + " or more) and only " + n0(m.listed) + " of the " + n0(m.revealed) + " revealed tickets do: as if about " + (100 * st.share).toFixed(1) + " % of a range were searched. " + n0(st.above) + " of " + n0(st.n) + " listed tickets rise above the 90 % chance band and " + n0(st.below) + " fall below it (about " + expect + " each way expected).";
-      wanted = {tone, text: tone === "chance" ? ours(s) + " best gaps sit where chance puts them" : tone === "above" ? "More ranges than chance reach above its band: " + ours(s).toLowerCase() + " best gaps run long" : "More ranges than chance fall below its band: " + n0(st.below) + " of " + n0(st.n), sub: why, facts: [[f2(top.merit), "Record merit"], [n0(st.above) + " · " + n0(st.below), "Tickets above · below the band"], [signed(st.z), "Distance from chance"]]}; }
+      wanted = {tone, text: tone === "chance" ? ours(s) + " best gaps sit where chance puts them" : tone === "above" ? "More ranges than chance reach above its band: " + ours(s).toLowerCase() + " best gaps run long" : "More ranges than chance fall below its band: " + n0(st.below) + " of " + n0(st.n), sub: why, facts: [[f2(top.merit), "Record merit · gap " + n0(top.gap)], [n0(st.above) + " · " + n0(st.below), "Tickets above · below the band"], [signed(st.z), "Distance from chance"]]}; }
     const stages = [["assigned", "#a0b4d2", "Assigned"], ["pending_audits", "#e7bc6a", "Pending audits"], ["audits_assigned", "#8acaec", "Audits assigned"], ["audits_passed", "#2f7a64", "Audits passed"], ["audit_failed", C.bad, "Audit failed"]];
     const yLow = Math.floor(low * 2) / 2 - 1.5, near = pts.filter(p => !p.gap.gold), gold = pts.filter(p => p.gap.gold), cells = close ? atlas.bins.flatMap(b => b.values.map((v, i) => v.positions > 0n ? [Number((b.a - grid().o) * 1000n / grid().w) / 1000 + 1, Number((b.b - grid().o) * 1000n / grid().w) / 1000 + 1, stages[i][1]] : null).filter(Boolean)) :
       rows.map(r => [r.t, r.t + 1, "#2f7a64"]), widest = window.pgnMost(cells.map(([a, b]) => b - a), 1);
@@ -6226,7 +6260,7 @@ show(location.hash.slice(1));
     list.forEach((g, i) => { if (!records.length || of(g) > of(records.at(-1).g)) records.push({g, x: at(g, i)}); });
     const end = s.source === "own" ? list.length : s.meta.height || window.pgnMost(s.gaps.map(g => g.height)), low = window.pgnLeast(list.map(of)), top = of(records.at(-1).g);
     const pts = list.slice(0, Most).map((g, i) => ({x: at(g, i), y: of(g), get t() { return describe(g); }, gap: g})), line = records.flatMap((r, i) => [[r.x, i ? of(records[i - 1].g) : low], [r.x, of(r.g)]]).concat([[end + .5, top]]);
-    return tokens([[show(top), by === "merit" ? "Record merit" : "Longest gap"], [n0(records.length), "Times the record was broken"], [s.source === "own" ? "—" : n0(records.at(-1).g.height), "Block of the last record"], [n0(list.length), "Gaps published"]]) +
+    return tokens([[show(top), by === "merit" ? "Record merit · gap " + n0(records.at(-1).g.gap) : "Longest gap · merit " + f2(records.at(-1).g.merit)], [n0(records.length), "Times the record was broken"], [s.source === "own" ? "—" : n0(records.at(-1).g.height), "Block of the last record"], [n0(list.length), "Gaps published"]]) +
       chart("history-" + by, {title: by === "merit" ? "Record merit, block after block" : "Longest gap, block after block", h: 320, x: [0, end + 1], y: [low - (top - low) * .06, top + (top - low) * .08], xl: s.source === "own" ? "Your gaps, along the number line" : "Block", yl: by === "merit" ? "Merit" : "Gap length", xWhole: true, min: .01, pts,
         keys: [[C.gold, "Record"], [C.data, "Published gap"]], draw: (X, Y) => dots(pts, X, Y, 2.2, C.data, .45) + path(line, X, Y, C.gold) + dots(records.map(r => ({x: r.x, y: of(r.g)})), X, Y, 4.5, C.gold)}) + cut(s) +
       table(GapHeads, [...records].reverse().map((r, i) => gapRow(r.g, records.length - i)), "Successive records");
@@ -6280,7 +6314,7 @@ show(location.hash.slice(1));
     const size = 25, pages = Math.max(1, Math.ceil(list.length / size)); order.page = Math.min(order.page, pages - 1);
     const heads = [["", "#"], ["lower", "Lower prime p"], ["", "Next prime q"], ["gap", "Gap"], ["merit", "Merit"], ["ticket", "Ticket"], ["height", "Block"], ["", "Published as"]].map(([k, t]) => k ? '<button type="button" class="sort" data-sort="' + k + '">' + t + (order.key === k ? order.down ? " ↓" : " ↑" : "") + "</button>" : t);
     const top = best(s), long = s.gaps.reduce((a, g) => g.gap > a.gap ? g : a, s.gaps[0]), golds = s.gaps.filter(g => g.gold).length;
-    wanted = {tone: top.gold ? "gold" : "note", text: "Record: a gap of " + n0(top.gap) + " after a prime of " + top.lower.length + " digits, merit " + f2(top.merit) + (top.gold ? ", a Gold gap" : ""), sub: "Chance gives a merit this high to about one prime in " + sci(Math.exp(top.merit)) + ". " + n0(golds) + " of the " + n0(s.gaps.length) + " published gaps are Gold; they are marked in the list.", facts: [[f2(top.merit), "Record merit"], [n0(golds) + " Gold", "Of " + n0(s.gaps.length) + " published gaps"], [n0(long.gap), "Longest gap"]]};
+    wanted = {tone: top.gold ? "gold" : "note", text: "Record: a gap of " + n0(top.gap) + " after a prime of " + top.lower.length + " digits, merit " + f2(top.merit) + (top.gold ? ", a Gold gap" : ""), sub: "Chance gives a merit this high to about one prime in " + sci(Math.exp(top.merit)) + ". " + n0(golds) + " of the " + n0(s.gaps.length) + " published gaps are Gold; they are marked in the list.", facts: [[f2(top.merit), "Record merit · gap " + n0(top.gap)], [n0(golds) + " Gold", "Of " + n0(s.gaps.length) + " published gaps"], [n0(long.gap), "Longest gap"]]};
     return tokens([[n0(s.gaps.length), "Published gaps"], [n0(s.gaps.filter(g => g.gold).length), "Gold gaps"], [f2(top.merit), "Highest merit · gap " + n0(top.gap)], [n0(long.gap), "Longest gap · merit " + f2(long.merit)]]) +
       (list.length ? table(heads, list.slice(order.page * size, (order.page + 1) * size).map((g, i) => gapRow(g, n0(order.page * size + i + 1))), "Published gaps") : verdict("No published gap matches this search.")) +
       '<div class="tools pager"><button type="button" data-page="-1"' + (order.page ? "" : " disabled") + ">Previous</button><span>Page " + n0(order.page + 1) + " of " + n0(pages) + " · " + plural(list.length, "gap") + '</span><button type="button" data-page="1"' + (order.page + 1 < pages ? "" : " disabled") + ">Next</button></div>";
@@ -6402,13 +6436,13 @@ show(location.hash.slice(1));
   }};
 
   verdicts["merit-tail"] = s => { const e = excess(s); if (e.n < 20) return null; const tone = toneOf(e.z), top = best(s), words = tone === "chance" ? "fall as fast as chance predicts" : tone === "above" ? "run higher than chance predicts" : "run lower than chance predicts";
-    return {tone, text: ours(s) + " merits " + words + " (" + signed(e.z) + ")", sub: (s.source === "chain" && sample(s).golds.length ? "Near misses" : "Merits") + " average " + e.seen.toFixed(3) + " above the floor; random primes give " + e.want.toFixed(3) + ". Distance: " + signed(e.z) + ", " + zone(e.z) + ".", facts: [[f2(top.merit), "Record merit"], [signed(e.z), "Distance from chance"], [n0(e.n), "Near misses measured"]]}; };
+    return {tone, text: ours(s) + " merits " + words + " (" + signed(e.z) + ")", sub: (s.source === "chain" && sample(s).golds.length ? "Near misses" : "Merits") + " average " + e.seen.toFixed(3) + " above the floor; random primes give " + e.want.toFixed(3) + ". Distance: " + signed(e.z) + ", " + zone(e.z) + ".", facts: [[f2(top.merit), "Record merit · gap " + n0(top.gap)], [signed(e.z), "Distance from chance"], [n0(e.n), "Near misses measured"]]}; };
   views["merit-tail"] = {needs: "gaps", draw(s) {
     const merits = s.gaps.map(g => g.merit).sort((a, b) => b - a), n = merits.length, top = merits[0], e = excess(s); if (e.n < 20) return short(e.n, 20, "near misses");
     const law = m => e.total * Math.exp(-(m - e.low)), low = merits.at(-1), end = Math.max(top, e.low + Math.log(e.total)) + 1, lg = v => Math.log10(Math.max(.3, v)), by = new Map(s.gaps.map(g => [g.merit, g]));
     const pts = merits.slice(0, 4000).map((m, i) => ({x: m, y: lg(i + 1), t: plural(i + 1, "gap") + " with a merit of " + f2(m) + " or more · expected " + law(m).toFixed(1), gap: by.get(m)})), xs = Array.from({length: 80}, (_, i) => e.low + (end - e.low) * i / 79);
     const band = xs.map(x => [x, lg(law(x) + 2 * Math.sqrt(law(x)))]).concat(xs.map(x => [x, lg(Math.max(.3, law(x) - 2 * Math.sqrt(law(x))))]).reverse()), gold = s.source === "chain" && sample(s).golds.length;
-    return tokens([[n0(n), "Published gaps"], [f2(gold ? low : e.low), gold ? "Lowest merit published" : "Merit above which your reports are complete"], [f2(top), "Highest merit"], gold ? [n0(gold) + " for " + law(e.high).toFixed(1), "Gold gaps, found and expected"] : [law(Math.floor(top)).toFixed(1), "Expected at merit " + Math.floor(top) + " or more"]]) +
+    return tokens([[n0(n), "Published gaps"], [f2(gold ? low : e.low), gold ? "Lowest merit published" : "Merit above which your reports are complete"], [f2(top), "Highest merit · gap " + n0(by.get(top).gap)], gold ? [n0(gold) + " for " + law(e.high).toFixed(1), "Gold gaps, found and expected"] : [law(Math.floor(top)).toFixed(1), "Expected at merit " + Math.floor(top) + " or more"]]) +
       chart("merit-tail", {title: "Gaps at or above each merit", h: 340, recordBy: "x", record: p => "Record · gap " + n0(p.gap.gap) + " · merit " + f2(p.gap.merit), badge: () => ({text: signed(e.z) + " from chance", color: TC[toneOf(e.z)]}), tags: [{x: e.low + (end - e.low) * .22, y: lg(law(e.low + (end - e.low) * .22)), text: "Chance: the exponential law", color: C.pink, dy: -12}], x: [Math.floor(low * 2) / 2, end], y: [-.5, lg(n) + .2], xl: "Merit", yl: "Number of gaps", ylog: true, yf: v => Number.isInteger(v) ? n0(10 ** v) : "", min: .05, pts, keys: [[C.data, "This chain"], [C.pink, "Exponential law (Cramér)"], ["#5aa9e6", "± 2 σ"]], draw: (X, Y) => '<path d="' + band.map(([x, y], i) => (i ? "L" : "M") + X(x).toFixed(1) + " " + Y(y).toFixed(1)).join("") + 'Z" fill="#5aa9e6" fill-opacity=".18"/>' + (gold ? '<path d="M' + X(e.high).toFixed(1) + " 0V" + Y(-.5).toFixed(1) + '" stroke="' + C.gold + '" stroke-dasharray="4 4"/><text class="axis" x="' + (X(e.high) + 6).toFixed(1) + '" y="30">Gold from here</text>' : "") + path(xs.map(x => [x, lg(law(x))]), X, Y, C.pink, 'stroke-dasharray="7 4"') + path(pts.flatMap((p, i) => i ? [[p.x, pts[i - 1].y], [p.x, p.y]] : [[p.x, -.5], [p.x, p.y]]), X, Y, C.data)}) +
       (gold ? meta("A ticket publishes its list because it won a block: the list holds more Gold gaps than chance gives, so the law is measured on the near misses alone.") : "");
   }};
@@ -6610,7 +6644,7 @@ show(location.hash.slice(1));
     const c = store.chain, top = c.gaps.length ? best(c) : null, set = (id, text) => { const e = byId(id); if (e && e.textContent !== text) e.textContent = text; if (e?.tagName === "STRONG") e.toggleAttribute("data-wait", text === "…"); };
     const starting = live.role === "full_node";  // its own node answers late while it starts: Horizon asks again until it does
     set("band-block", live.status === "ready" ? n0(Math.max(live.meta.height, c.status === "ready" && c.meta.genesis === live.meta.genesis ? c.meta.height : 0)) : live.status === "unavailable" && !starting ? "Not connected" : "…");
-    set("band-tickets", live.status === "ready" ? n0(live.rows.length) : "—"); set("band-gaps", c.status === "ready" ? n0(c.gaps.length) : c.status === "unavailable" && !starting ? "Full node only" : "…"); set("band-merit", top ? f2(top.merit) : "—");
+    set("band-tickets", live.status === "ready" ? n0(live.rows.length) : "—"); set("band-gaps", c.status === "ready" ? n0(c.gaps.length) : c.status === "unavailable" && !starting ? "Full node only" : "…"); set("band-merit", top ? n0(top.gap) + " · " + f2(top.merit) : "—");
     const o = store.own, say = (x, where, wait) => x.status === "ready" ? plural(x.gaps.length, "gap") + " in " + plural(x.byTicket.size, "ticket") + where : x.status === "unavailable" ? x.error || "Not available here." : wait;
     set("card-gaps", say(c, ", with both primes, merit and block.", "Reading the blocks of the chain…")); { const e = byId("card-gaps-block"); if (e) { e.hidden = c.status !== "ready"; if (c.status === "ready") set("card-gaps-block", "Read up to block " + n0(c.meta.height) + ". A file always reads the newest blocks first."); } } set("card-own", o.status === "ready" && !o.gaps.length ? "No gap of this computer yet. Those of your first mined range will come here." : say(o, " of this computer.", "Reading your reports…"));
   }

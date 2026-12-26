@@ -131,6 +131,30 @@ int main(int argc,char** argv){QApplication app(argc,argv);size_t checks{};auto 
         view.setTableStages(rows(300),genesis,false);need(last()>=505&&last()<=560,"a filter or another page does not hide the tickets of the others");
         view.setTableStages({},{});view.setSettledFrom(std::nullopt);view.focusActive();
     }
+    {
+        // Alex 26 Dec 2026: the bar stopped at ticket 1024 while tickets were taken up to the 2134th. It covers what can be
+        // drawn: the holes of the chain at block 1240, from the 20th to the 500th one, and no ticket of the old search above.
+        auto done=original;QJsonArray rows;const auto sample=original.value("details").toArray().first().toObject();
+        const auto add=[&](qint64 number){auto row=sample;const auto id=QString("%1").arg(number,64,16,QChar('0'));row.insert("request",id);row.insert("audit_request","f"+id.mid(1));
+            row.insert("ticket_number",QString::number(number));row.insert("start",coordinate(origin+ticketWidth*(number-1)));row.insert("end",coordinate(origin+ticketWidth*number));row.insert("stage","audits_passed");rows.append(row);};
+        QSet<qint64> holes;for(qint64 n=1;n<=2055;++n)if(n==20||(n>550&&(n*7919)%1000<(n-550)/3))holes.insert(n);else add(n);
+        qint64 hole500=0,after=2055;QList<qint64> ordered(holes.cbegin(),holes.cend());std::sort(ordered.begin(),ordered.end());
+        hole500=ordered.size()>=500?ordered[499]:after+500-ordered.size();
+        for(qint64 n=7700;n<=9000;++n)add(n);
+        done.insert("details",rows);done.insert("tracked_assignments",rows.size());done.insert("overlapping_assignments",0);
+        const auto answer=[&](const QString& a,const QString& b,int bins){auto value=project(done,a,b,bins);const auto all=value.value("details").toArray();QJsonArray shown;for(qsizetype i=0;i<std::min<qsizetype>(100,all.size());++i)shown.append(all[i]);
+            value.insert("details",shown);value.insert("details_truncated",all.size()>shown.size());return value;};
+        QString refused;TicketAtlasView bar([&](const QString& a,const QString& b,int bins,auto give){const auto value=answer(a,b,bins);
+            const auto error=pgn::wallet::validateTicketAtlas(value,value.value("genesis").toString(),a,b,bins);if(!error.isEmpty())refused=error;give(value,error);});
+        bar.resize(1200,320);bar.show();settle(400);
+        const auto genesis=done.value("genesis").toString();const auto live=[&](int newest){QJsonArray a;for(const qint64 n:{qint64(20),qint64(newest)})a.append(QJsonObject{{"request",QString(64,n==20?'d':'f')},{"stage",n==20?"audits_passed":"assigned"},{"start",coordinate(origin+ticketWidth*(n-1))},{"end",coordinate(origin+ticketWidth*n)}});return a;};
+        const auto last=[&]{return (AtlasInteger((atlasInteger(QJsonValue(bar.property("pgn_ticket_atlas_end").toString()))-origin)/ticketWidth)).convert_to<qint64>();};
+        bar.setTableStages(live(int(hole500)-20),genesis);bar.setSettledFrom(origin+15*ticketWidth);settle(600);
+        std::cout<<"holes "<<ordered.size()<<", 500th "<<hole500<<", bar ends at "<<last()<<' '<<refused.toStdString()<<'\n';
+        need(refused.isEmpty(),"the counted atlas is valid");
+        need(hole500>1500&&last()>=hole500-20&&last()<=hole500+40,"the bar covers from the first hole to the newest ticket that could be drawn");
+        need(bar.grab().save(out.filePath("atlas-draw.png")),"draw render saved");
+    }
     settle(400);
     {
         // One bin per ticket, on ticket boundaries, while the viewport keeps its own bounds.

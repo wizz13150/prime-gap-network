@@ -3,6 +3,7 @@
 // This program only hosts the tab, off the screen; tests/number_lens_tab_test.cjs opens every view in it and judges
 // what is on the page. Usage: pgn-number-lens-tab-test <chain.qz> <profile folder> [miner folder]
 #include "ui/number_lens_view.h"
+#include "ui/recovery_view.h"
 #include "wallet/core_rpc.h"
 #include "wallet/disclosed_reports.h"
 #include "wallet/public_work_snapshot.h"
@@ -10,6 +11,7 @@
 #include <QApplication>
 #include <QDir>
 #include <QFile>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QStandardPaths>
 #include <QTabWidget>
@@ -85,9 +87,18 @@ int main(int argc, char** argv) {
         reply({height, row.value("hash").toString(), row.value("previous").toString(), row.value("coinbase").toString()}, {});
     };
 
+    // One person who mined two of the recorded blocks, on another computer.
+    sources.identity = [](std::function<void(QJsonObject)> consume) {
+        const QJsonObject best{{"gap", 1476}, {"merit", 31.9}, {"block", 31}};
+        consume({{"ranges", 2442}, {"golds", 2}, {"rosettes", 16716}, {"blocks", QJsonArray{31, 47}}, {"longest", best}, {"best", best}});
+    };
     auto* view = pgn::ui::createNumberLensViews(std::move(sources));
     if (!view) { std::cerr << "FAILED: assets/number-lens.rcc is missing\n"; return 2; }
     // As in Horizon: the window opens on another tab, then the tab is clicked.
+    auto* corpus = new pgn::ui::RecoverySetupView([] {}, [view] { pgn::ui::setNumberLensCorpusState(view, "On"); });
+    corpus->present("D:/PGN corpus", 512ull << 30, {});
+    pgn::ui::setNumberLensCorpus(view, corpus);
+    pgn::ui::setNumberLensCorpusState(view, "Off");
     QTabWidget window;
     window.addTab(new QWidget, "01");
     window.addTab(view, "03");

@@ -142,9 +142,9 @@ inline void drawTabIcon(QPainter& p, TabIcon icon)
     }
 }
 
-// The lamp of the wallet: is the node there? It sits on the corner of the drawing, like the presence of a person.
+// The lamp of the wallet: is the node there?
 inline const QColor NodeOnline("#39dc8a"), NodeOffline("#ff5d6c");
-inline QIcon tabIcon(TabIcon which, int side = 17, const QColor& lamp = {})
+inline QIcon tabIcon(TabIcon which, int side = 17)
 {
     if (which == TabIcon::None) return {};
     QIcon icon;
@@ -157,16 +157,6 @@ inline QIcon tabIcon(TabIcon which, int side = 17, const QColor& lamp = {})
         painter.scale(side / 24., side / 24.);
         painter.setPen(QPen(QColor(shown ? "#69efc5" : "#78b9c6"), 1.75, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
         drawTabIcon(painter, which);
-        if (lamp.isValid()) {
-            const QRectF at(13.4, 13.4, 10.2, 10.2);
-            painter.setCompositionMode(QPainter::CompositionMode_Clear);
-            painter.setPen(Qt::NoPen);
-            painter.setBrush(Qt::black);
-            painter.drawEllipse(at);
-            painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
-            painter.setBrush(lamp);
-            painter.drawEllipse(at.adjusted(1.6, 1.6, -1.6, -1.6));
-        }
         painter.end();
         icon.addPixmap(picture, QIcon::Normal, shown ? QIcon::On : QIcon::Off);
     }

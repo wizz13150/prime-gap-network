@@ -21,7 +21,7 @@ public:
  std::function<void(const QJsonObject&)> onConfirmedActivity;
  // The graph kept on this computer, so that a start draws it at once and reads only the blocks found since.
  void keepTicketSeries(const QString& file,const QString& genesis);
- // The blocks whose Gold beat the best merit of the chain, for the graph: rows [height, merit as shown, colour "#rrggbb"].
+ // The blocks whose Gold beat the best merit of the chain, for the graph: rows [height, merit and gap as shown, colour "#rrggbb"].
  // Sent to the page only when the list changed, and again each time the graph is shown.
  void setRecordBlocks(const QJsonArray& records);
  // What the cards of the network compute, in positions per second, at each time asked: the green curve. The same reading as

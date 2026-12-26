@@ -133,7 +133,7 @@ private:
     PageReader pageReader_;DetailReader detailReader_;QTableWidget* table_;EmptyHint* tableHint_{};QTreeWidget* details_;QLabel* status_;FactLine* summary_;QStackedWidget* statusSlot_{};QLineEdit* search_;TicketScope* scope_{};QPushButton *openBlock_,*copy_;QTimer timer_;QJsonObject snapshot_,selected_;QString selectedId_,block_;int offset_{},renderedOffset_{-1};bool busy_{};QHash<QString,QJsonObject> detailCache_;
     QElapsedTimer lastPageRequest_;
 public:
-    struct TicketRewards { QList<int> counts{0,0,0,0};double goldMerit{-1}; };
+    struct TicketRewards { QList<int> counts{0,0,0,0};double goldMerit{-1};quint64 goldGap{}; }; // of its best Gold
     // The merits, rosettes and Gold blocks of all the tickets of a page at once, read beside the interface and answered
     // later on its thread. read false: the store could not be read now, what is shown stays. When set, readTicketRewards
     // and readGoldBlocks are not used and nothing of the store is read on the interface's thread.
@@ -802,11 +802,12 @@ private:
                 if(col==4)if(auto* ticket=table_->item(row,0))if(const auto ink=item->foreground().color();ticket->data(ticketEdgeRole).value<QColor>()!=ink)ticket->setData(ticketEdgeRole,ink);
             }
             if(table_->columnCount()>7){auto* item=table_->item(row,7);if(!item){item=new WorkTableItem;table_->setItem(row,7,item);item->setTextAlignment(Qt::AlignRight|Qt::AlignVCenter);}
-                const auto merit=rewardsOfTicket(ticketNumber).goldMerit;const auto text=merit<0?QString():QString::number(merit,'f',3);
+                const auto paid=rewardsOfTicket(ticketNumber);const auto merit=paid.goldMerit<0?QString():QString::number(paid.goldMerit,'f',3);
+                const auto text=merit.isEmpty()||!paid.goldGap?merit:QString("%1 · %2").arg(paid.goldGap).arg(merit); // never one without the other (Alex, 26 Dec 2026)
                 // Robert 20 Dec 2026, 22:02: the merit and the rosettes in their own column, right of Range start.
-                if(item->data(gapRosetteMeritRole).toString()!=text){item->setData(gapRosetteMeritRole,text);static_cast<WorkTableItem*>(item)->setNumber(text);}
+                if(item->data(gapRosetteMeritRole).toString()!=text){item->setData(gapRosetteMeritRole,text);static_cast<WorkTableItem*>(item)->setNumber(merit);}
                 if(const auto gold=table_->item(row,0)?table_->item(row,0)->data(Qt::AccessibleDescriptionRole).toString():QString();item->data(Qt::AccessibleDescriptionRole).toString()!=gold){item->setIcon(gold.isEmpty()?QIcon{}:gapRosetteIcon(MeritTier::Gold,false));item->setData(Qt::AccessibleDescriptionRole,gold);}
-                {const auto tip=text.isEmpty()?(meritsRead_?QString("No Gold from this range"):QString("Gold merits are still being read from the chain")):QString("Best Gold merit of this range: %1 (Network › Blocks › Rewards lists every coin it was paid)").arg(text);
+                {const auto tip=text.isEmpty()?(meritsRead_?QString("No Gold from this range"):QString("Gold merits are still being read from the chain")):QString("Best Gold of this range, gap and merit: %1 (Network › Blocks › Rewards lists every coin it was paid)").arg(text);
                     const auto waiting=waitingRosettes_.value(ticketNumber);const auto more=waitingText(waiting,settled(lease));const auto whole=more.isEmpty()?tip:tip+"\n"+more;if(item->toolTip()!=whole)item->setToolTip(whole);
                     QVariantList cells;if(!waiting.isEmpty())for(const int n:waiting)cells<<n;if(item->data(gapRosetteWaitingRole).toList()!=cells)item->setData(gapRosetteWaitingRole,cells);}
                 if(item->data(Qt::UserRole).toString()!=id)item->setData(Qt::UserRole,id);auto flags=item->flags();flags.setFlag(Qt::ItemIsSelectable,!exactSummary);if(item->flags()!=flags)item->setFlags(flags);}

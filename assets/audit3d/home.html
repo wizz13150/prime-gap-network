@@ -105,7 +105,7 @@ h1,h2{display:flex;align-items:center;gap:9px;color:var(--mint);font-size:16px;l
 .card .found{position:absolute;right:2%;bottom:2%;display:grid}.card .about{display:grid;gap:5px;flex:1;min-width:0}
 .card .between{gap:10px;min-width:0}.card .who{font-size:14px;color:#cfeeed;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .card .stage{color:var(--mint);font-size:13px;white-space:nowrap}.card .t-name{font-size:24px;font-weight:600;letter-spacing:-.4px;color:var(--white)}
-.card .when,.card .top{font-size:13px;white-space:nowrap}.card .checks{display:flex;gap:14px;font-size:12px;color:#9ad5ec}
+.card .when,.card .top,.card .rare{font-size:13px;white-space:nowrap}.card .rare{color:#9ad5ec}.card .checks{display:flex;gap:14px;font-size:12px;color:#9ad5ec}
 .card .checks span{display:inline-flex;align-items:center;gap:5px}.card .checks .ico{width:14px;height:14px}
 .four .card .ring{height:100%}.four .card .ring strong{font-size:16px}.four .card .about{gap:1px;line-height:1.22}.four .card .t-name{font-size:18px}
 .four .card .checks{display:none}
@@ -491,9 +491,11 @@ const dial=(p,mark)=>svg('0 0 154 154',`<g transform="rotate(-90 77 77)">${array
  <circle cx="77" cy="77" r="58" fill="#061e25" stroke="#113943" stroke-width="10"/><circle ${mark} cx="77" cy="77" r="58" fill="none" stroke="#69efc5" stroke-width="10" stroke-linecap="${p?'round':'butt'}" pathLength="100" stroke-dasharray="${p||0} 100"/></g>`);
 // Two cards stand side by side, three or four in two rows.
 const cardChecks=c=>[1,2].map(n=>`<span class="${passed(n,c)?'mint':''}">${passed(n,c)?checkMark():ic('audit')}${safe(c.audits?.[n-1]||(c.running?'Waiting':'Idle'))}</span>`).join('');
+const rareAfter=()=>bestMerit(D.mining)&&' · '+bestMerit(D.mining);
+const bestMerit=c=>known(c.merit)?'Merit '+merit(c.merit):'';
 const cardCell=c=>`<button class="card" data-open="card:${safe(c.id)}"><span class="ring">${dial(percent(c),'class="arc"')}<strong>${known(percent(c))?percent(c)+'%':none}</strong><i class="found">${c.tier?medal(c.tier):''}</i></span>
  <span class="about"><span class="between"><b class="who">${safe(c.device)}</b><span class="stage row ${c.running?'':'idle'}">${dot()}<span>${safe(stage(c))}</span></span></span>
- <span class="between"><strong class="t-name">${ticketName(c)}</strong><span class="top">Best &nbsp;<b class="mint">${fmt(c.best)}</b></span></span><span class="when">${left(c)}</span><span class="checks">${cardChecks(c)}</span></span></button>`;
+ <span class="between"><strong class="t-name">${ticketName(c)}</strong><span class="top">Best &nbsp;<b class="mint">${fmt(c.best)}</b></span></span><span class="between"><span class="when">${left(c)}</span><span class="rare">${bestMerit(c)}</span></span><span class="checks">${cardChecks(c)}</span></span></button>`;
 const cardOf=id=>$(`.card[data-open="card:${CSS.escape(id)}"]`);
 function computer(){
  if(state.mode==='node')return `<div class="focus-area" id="modePanel">${action('peers',nodeDiagram()+`<span class="sr">${fmt(D.node.peers)} peers and ${fmt(D.node.light)} Light Miner connections</span>`,'diagram','Inspect connections')}
@@ -504,7 +506,7 @@ function computer(){
  const tier=D.mining.tier;
  return `<div class="focus-area" id="modePanel">${action('ticket',dial(p,'id="progress"')+`<div><strong id="pct">${known(p)?p+'%':none}</strong><small>Cycle</small></div><span id="dialBadge">${tier==='Gold'?medal():''}</span><span id="silverBadge">${tier&&tier!=='Gold'?medal(tier):''}</span>`,'ring','Local cycle progress')}
  <div class="ticket">${action('ticket',ticketName(),'t-name')}<span class="stage row ${D.mining.running?'':'idle'}">${dot()}<span id="stage">${safe(stage())}</span></span>
- ${action('eta',left(),'')}${action('best',`Best gap &nbsp; <b id="best" class="mint">${fmt(D.mining.best)}</b>`,'right')}
+ ${action('eta',left(),'')}${action('best',`Best gap &nbsp; <b id="best" class="mint">${fmt(D.mining.best)}</b> <span id="bestMerit">${rareAfter()}</span>`,'right')}
  <div class="audits">Service audits${[1,2].map(n=>action('audit'+n,(passed(n)?checkMark():ic('audit'))+`Audit ${n} · <span>${safe(auditText(n))}</span>`,passed(n)?'mint':'')).join('')}</div></div></div>`;
 }
 // All days are told by hour of the day; a window of 24 hours from its own first hour.
@@ -538,7 +540,7 @@ function glance(){
 }
 function modeLabel(){
  if(state.mode==='node')return 'Full node';
- if(!D.mining.running)return 'Miner idle';
+ if(!D.mining.running)return D.mining.cards?.some(c=>c.late)?'No signal':'Miner idle';
  const all=D.mining.cards,on=all.filter(c=>c.running).length;
  return several()?on===all.length?`${on} cards mining`:`${on} of ${all.length} cards mining`:safe(D.mining.device||'Mining');
 }
@@ -608,15 +610,15 @@ function measure(gap){
 function headlines(){
  const d=span(0),out=[];
  const gap=d.gap||span(1).gap,old=!d.gap;
- if(gap)out.push({slot:'featured',key:'featured:'+gap.lower,fact:gap,old});
+ if(gap)out.push({slot:'featured',key:'featured:'+gap.lower,fact:gap,old,line:`Largest gap ${old?'of the 24 h before':'in 24 h'} · ${fmt(gap.gap)} · Merit ${merit(gap.merit)}`});
  const paid=D.paid;
  if(paid)out.push({slot:'payout',key:'payout:'+paid.block,title:`Block ${paid.block} paid ${paid.mine?'your':'a'} ${paid.tier}`,sub:`${when(paid.time)} · ${paid.ticket?'Ticket '+safe(paid.ticket):paid.mine?paid.tier:safe(who(paid))} · ${paid.mine?'+':''}${money(paid.amount)} ${D.unit}`,icon:ic('block','gold'),go:['block',paid.block]});
  const mine=d.personal;
- if(mine)out.push({slot:'minegap',key:'minegap:'+mine.lower,title:`Your best in 24 h · ${fmt(mine.gap)}`,sub:`${when(mine.time)} · ${mine.tier} · Merit ${merit(mine.merit)}`,icon:medal(mine.tier)});
+ if(mine)out.push({slot:'minegap',key:'minegap:'+mine.lower,title:`Your best in 24 h · ${fmt(mine.gap)}`,line:`Your best in 24 h · ${fmt(mine.gap)} · Merit ${merit(mine.merit)}`,sub:`${when(mine.time)} · ${mine.tier} · Merit ${merit(mine.merit)}`,icon:medal(mine.tier)});
  const candidate=D.candidate;
- if(candidate)out.push({slot:'candidate',key:'candidate:'+candidate.gap,title:`Record to submit · ${fmt(candidate.gap)}`,sub:`${safe(D.name||'You')} · Local verification passed`,icon:medal('Gold')});
+ if(candidate)out.push({slot:'candidate',key:'candidate:'+candidate.gap,title:`Record to submit · ${fmt(candidate.gap)}`,line:`Record to submit · ${fmt(candidate.gap)} · Merit ${merit(candidate.merit)}`,sub:`Merit ${merit(candidate.merit)} · ${safe(D.name||'You')} · Local verification passed`,icon:medal('Gold')});
  const best=D.record;
- if(best)out.push({slot:'record',key:'record:'+best.block,title:`New merit record · ${merit(best.merit)}`,sub:`${when(best.time)} · ${safe(who(best))} · Block ${best.block}`,icon:medal('Gold')});
+ if(best)out.push({slot:'record',key:'record:'+best.block,title:`New merit record · ${merit(best.merit)}`,line:`New merit record · ${merit(best.merit)} · Gap ${fmt(best.gap)}`,sub:`Gap ${fmt(best.gap)} · ${when(best.time)} · ${safe(who(best))} · Block ${best.block}`,icon:medal('Gold')});
  const first=D.first;
  if(first)out.push({slot:'first',key:'first:'+first.block,title:`New miner · ${safe(who(first))}`,sub:`${when(first.time)} · First Gold · Block ${first.block}`,icon:ic('newminer','mint')});
  const streak=D.streak;
@@ -772,7 +774,7 @@ function finding(tier){
  dial.innerHTML=medal(tier,28);if(!isGold)openMedal(dial.firstChild);
  if(!isGold||reduced())return;
  const el=document.createElement('div');el.className='gem';el.setAttribute('aria-hidden','true');
- el.innerHTML=medal('Gold',80)+`<div class="goldBody"><b>Gold found · ${fmt(D.mining.best)}</b><div class="measure"><i></i><i></i></div><div class="proof-pair"><span>p</span><span>${ticketName()} · Awaiting verification</span><span>p + ${fmt(D.mining.best)}</span></div></div>`;
+ el.innerHTML=medal('Gold',80)+`<div class="goldBody"><b>Gold found · ${fmt(D.mining.best)}${rareAfter()}</b><div class="measure"><i></i><i></i></div><div class="proof-pair"><span>p</span><span>${ticketName()} · Awaiting verification</span><span>p + ${fmt(D.mining.best)}</span></div></div>`;
  $('.ticket').append(el);
  const icon=el.querySelector('svg'),paths=[...icon.querySelectorAll('path')],measure=el.querySelector('.measure'),box=icon.getBoundingClientRect(),to=dial.getBoundingClientRect();
  const moveX=to.left+to.width/2-box.left-box.width/2,moveY=to.top+to.height/2-box.top-box.height/2;
@@ -863,7 +865,7 @@ function updateCards(old){
  D.mining.cards.forEach((c,i)=>{
   const was=old.data.mining.cards[i],cell=cardOf(c.id),part=name=>cell.querySelector(name);
   turnDial(part('.arc'),part('.ring strong'),percent(was),percent(c));
-  swap(part('.stage span'),stage(c));fill(part('.when'),left(c));fill(part('.checks'),cardChecks(c));roll(part('.top b'),fmt(c.best));
+  swap(part('.stage span'),stage(c));fill(part('.when'),left(c));fill(part('.checks'),cardChecks(c));roll(part('.top b'),fmt(c.best));fill(part('.rare'),bestMerit(c));
   if(percent(c)===100&&percent(was)!==100)sweep(cell,1200);
   if(rosettes.indexOf(c.tier)>Math.max(1,rosettes.indexOf(was.tier))){part('.found').innerHTML=medal(c.tier);openMedal(part('.found').firstChild);if(c.tier==='Gold')sweep(cell,1800,true)}
  });
@@ -897,7 +899,7 @@ function updateMine(old){
    swap($('#stage'),stage());
    fill($('[data-open=eta]'),left());
    if(percent()===100&&percent(old.data.mining)!==100)sweep($('.ticket'),1200);
-   roll($('#best'),fmt(D.mining.best));
+   roll($('#best'),fmt(D.mining.best));fill($('#bestMerit'),rareAfter());
   }
   if(!several()){
    if(rosettes.indexOf(D.mining.tier)>Math.max(1,rosettes.indexOf(old.data.mining.tier)))finding(D.mining.tier);
@@ -1008,7 +1010,7 @@ function gapInfo(d,mine){
  if(!d)return ['Gap',mine?'Your largest gap':'Largest gap','<p>None is confirmed in this period yet.</p>'];
  return [periodNames[state.period]+' · Gap',`${fmt(d.gap)} · Merit ${merit(d.merit)}`,measure(d.gap)+table([['Miner',safe(who(d))],['Rosette',d.tier],['Ticket',d.ticket&&safe(d.ticket)],['Block',d.block],['Time',`${day(d.time)} · ${clock(d.time)} UTC`]])+`<p>First prime p</p><code class="prime">${safe(d.lower)}</code>`+blockLink(d.block)];
 }
-const cardInfo=c=>['Mining',ticketName(c),table([['Graphics card',c.device&&safe(c.device)],['Cycle',known(percent(c))?percent(c)+'%':none],['Stage',safe(stage(c))],['Best gap so far',fmt(c.best)],['Rosette',c.tier&&c.tier+' · awaiting verification'],['Service audit 1',safe(auditText(1,c))],['Service audit 2',safe(auditText(2,c))]])+visit('mining','Open Mining')];
+const cardInfo=c=>['Mining',ticketName(c),table([['Graphics card',c.device&&safe(c.device)],['Cycle',known(percent(c))?percent(c)+'%':none],['Stage',safe(stage(c))],['Best gap so far',fmt(c.best)+(bestMerit(c)&&' · '+bestMerit(c))],['Rosette',c.tier&&c.tier+' · awaiting verification'],['Service audit 1',safe(auditText(1,c))],['Service audit 2',safe(auditText(2,c))]])+visit('mining','Open Mining')];
 function inspector(key){
  if(key.startsWith('card:'))return cardInfo(D.mining.cards.find(c=>'card:'+c.id===key)||D.mining);
  const d=span(),name=periodNames[state.period];
@@ -1033,11 +1035,11 @@ function inspector(key){
   case 'wallet':case 'curve':return ['Wallet','Available balance',table([['Available',money(D.wallet.balance)+' '+D.unit],['In the last 24 h',signed(gained())],['Not spendable yet',money(D.wallet.immature)+' '+D.unit]])+(known(D.wallet.balance)?samples().map((t,i)=>kv(clock(t)+' UTC',money(curve()[i]))).reverse().join(''):'')+visit('wallet','Open wallet')];
   case 'immature':return ['Wallet','Immature rewards',kv('Not spendable yet',money(D.wallet.immature)+' '+D.unit)+'<p>A reward can be spent after 100 confirmations. It then joins the available balance.</p>'+visit('wallet','Open wallet')];
   case 'payout':return D.paid?['Block explorer','Block '+D.paid.block,table([['Paid',D.paid.tier],['Miner',safe(who(D.paid))],['Ticket',D.paid.ticket&&safe(D.paid.ticket)],['Amount',money(D.paid.amount)+' '+D.unit],['Time',`${day(D.paid.time)} · ${clock(D.paid.time)} UTC`]])+blockLink(D.paid.block)]:['Block explorer','Latest payment','<p>None yet.</p>'];
-  case 'record':return ['Merit record','New merit record · '+merit(D.record?.merit),table([['Miner',safe(who(D.record))],['Previous highest merit',merit(D.record?.best)],['Gap',fmt(D.record?.gap)],['Time',`${day(D.record.time)} · ${clock(D.record.time)} UTC`]])+blockLink(D.record.block)];
+  case 'record':return ['Merit record','New merit record · '+merit(D.record?.merit),table([['Miner',safe(who(D.record))],['Gap',fmt(D.record?.gap)],['Previous highest merit',merit(D.record?.best)+(D.record?.bestGap?' · Gap '+fmt(D.record.bestGap):'')],['Time',`${day(D.record.time)} · ${clock(D.record.time)} UTC`]])+blockLink(D.record.block)];
   case 'candidate':return ['Record to submit','Gap '+fmt(D.candidate?.gap),table([['Merit',merit(D.candidate?.merit)],['Status','Local verification passed']])+visit('candidate','Open Mining')];
   case 'first':return ['New miner',safe(who(D.first))+' found a first Gold',table([['First Gold','Block '+D.first.block],['Merit',merit(D.first.merit)],['Gap',fmt(D.first.gap)],['Time',`${day(D.first.time)} · ${clock(D.first.time)} UTC`]])+blockLink(D.first.block)];
   case 'streak':return ['Golds in a row',safe(who(D.streak)),table([['Golds in a row',D.streak.count],['Latest','Block '+D.streak.block]])+blockLink(D.streak.block)];
-  case 'allnews':return ['Chain news','All news',headlines().map(h=>jump(h.slot,h.slot==='featured'?`Largest gap ${h.old?'of the 24 h before':'in 24 h'} · ${fmt(h.fact.gap)}`:h.title)).join('')+(D.golds||[]).map(g=>`<button class="listrow" data-go="block" data-id="${g.block}">${medal('Gold')}<span>Block ${g.block} · ${safe(who(g))}</span><span class="value">Merit ${merit(g.merit)} · ${when(g.time)}</span></button>`).join('')];
+  case 'allnews':return ['Chain news','All news',headlines().map(h=>jump(h.slot,h.line||h.title)).join('')+(D.golds||[]).map(g=>`<button class="listrow" data-go="block" data-id="${g.block}">${medal('Gold')}<span>Block ${g.block} · ${safe(who(g))}</span><span class="value">Gap ${fmt(g.gap)} · Merit ${merit(g.merit)} · ${when(g.time)}</span></button>`).join('')];
   case 'target':return ['Network','Difficulty '+difficulty(),table([['Merit a Gold must reach',difficulty()],['Chain height',fmt(D.height)]])+'<p>The chain sets it so that Golds keep their pace.</p>'+visit('ticket','Open Network work')];
   case 'extra':return ['Full node','Extra corpus',kv('On this computer',extra())+'<p>The exact place and size of every large gap of the audited tickets, kept by the full nodes that choose to and shared between them.</p>'+(D.node.full===false?'':visit('recovery','Open Recovery'))];
   case 'verified':case 'checks':case 'light':case 'peers':return ['Full node · '+(D.node.chain||'PGN'),D.node.sync||'This node',table([['Chain height',fmt(D.height)],['Blocks verified · '+scope(),fmt(d.blocks)],['Audit proofs checked · '+scope(),fmt(d.proofs)],['Peers now',fmt(D.node.peers)],['Light Miners served',fmt(D.node.light)]])+visit('network','Open Peers')];

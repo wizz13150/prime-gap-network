@@ -69,7 +69,34 @@ private:
     std::optional<std::pair<Int,Int>> activityBounds_;
     // The tickets the table shows now: a ticket taken since the last block is here before the Core knows it.
     std::optional<std::pair<Int,Int>> tableBounds_;
-    static constexpr int ActiveTicketsShown=1000; // twice the draw of a new ticket (self_reservations.py POOL)
+    // A new ticket is drawn among this many free ones, the lowest (self_reservations.py POOL).
+    static constexpr int DrawnAmong=500;
+    std::optional<Int> drawEnd_;QString drawTip_;std::optional<Int> drawFrom_;bool drawBusy_{};
+    // Where the last ticket that can be drawn ends: the holes are counted from the first one, in bins of a few tickets.
+    void readDrawEnd(int each=8){
+        if(drawBusy_||!settledFrom_||!reader_||snapshot_.isEmpty())return;
+        const auto tip=snapshot_.value("bestblockhash").toString();if(tip==drawTip_&&settledFrom_==drawFrom_)return;
+        const Int origin=pgn::wallet::atlasInteger(snapshot_.value("range_origin")),limit=pgn::wallet::atlasInteger(snapshot_.value("range_limit")),width=pgn::wallet::atlasInteger(snapshot_.value("ticket_width"));
+        if(width<=0||*settledFrom_<origin||*settledFrom_>=limit)return;
+        const Int cell=width*each,start=origin+(*settledFrom_-origin)/width*width;const int bins=std::min(Int(512),Int((limit-start)/cell)).convert_to<int>();
+        if(bins<1)return;
+        // Tickets taken since the last block are not free either, and the Core does not know them yet.
+        int wanted=DrawnAmong;for(const auto& entry:tableStages_)if(entry.toObject().value("stage")!=QStringLiteral("audits_passed"))++wanted;
+        const auto a=text(start),b=text(start+cell*bins);drawBusy_=true;const QPointer<TicketAtlasView> guard(this);
+        reader_(a,b,bins,[guard,a,b,bins,each,cell,width,start,limit,wanted,tip,from=settledFrom_](QJsonObject value,QString error){
+            if(!guard)return;guard->drawBusy_=false;
+            if(!error.isEmpty()||!pgn::wallet::validateTicketAtlas(value,guard->snapshot_.value("genesis").toString(),a,b,bins).isEmpty())return;
+            Int free=0;int at=0;
+            for(const auto& bin:value.value("bins").toArray()){
+                const auto stages=bin.toObject().value("stages").toObject();Int held=0;
+                for(const auto* state:pgn::wallet::AtlasStates)held+=pgn::wallet::atlasInteger(stages.value(state).toObject().value("positions"));
+                ++at;if((free+=std::max(Int(0),Int(each-held/width)))>=wanted)break;
+            }
+            if(free<wanted&&start+cell*bins+cell<=limit&&each<4096)return guard->readDrawEnd(each*8);  // a long stretch already done
+            guard->drawTip_=tip;guard->drawFrom_=from;
+            if(const Int end=start+cell*at;guard->drawEnd_!=end){guard->drawEnd_=end;if(guard->followActive_&&guard->autoFocused_)guard->fitActiveArea(true);}
+        });
+    }
     std::optional<Int> newestSeen_;bool tableWhole_{true};
     std::optional<Int> settledFrom_; // a few tickets before the first missing one (Robert, 20 Dec 2026)
     int embeddedPanSequence_{};
@@ -188,10 +215,10 @@ private:
         // Robert 20 Dec 2026: the settled history before the first missing ticket stays out of the first view.
         if(!wholeHistory_&&settledFrom_&&*settledFrom_<bounds->second){
             bounds->first=std::max(bounds->first,*settledFrom_);
-            // 23 Dec 2026: the search went back to 1.48e20, below everything already done. New tickets are drawn among
-            // the 500 lowest free ones: the view looks no further than twice that, and the old tickets above stay one
-            // click away. It ends at the newest ticket found there, not at that limit (Alex, 24 Dec 2026).
-            const Int width=pgn::wallet::atlasInteger(snapshot_.value("ticket_width")),reach=*settledFrom_+width*ActiveTicketsShown;
+            // 23 Dec 2026: the search went back to 1.48e20, below everything already done: the old tickets above stay one
+            // click away. The view looks up to the last ticket that can be drawn, and one draw further for those taken
+            // before lower ones came back free. It ends at the newest ticket found there (Alex, 24 Dec 2026).
+            const Int width=pgn::wallet::atlasInteger(snapshot_.value("ticket_width")),reach=std::max(drawEnd_.value_or(0),Int(*settledFrom_+width*DrawnAmong))+width*DrawnAmong;
             if(width>0&&bounds->second>reach){
                 // Another page, a filter or a number searched hides tickets that are still there: the end already seen stays.
                 auto end=newestTicketEnd(*settledFrom_,reach);
@@ -259,6 +286,7 @@ private:
                 if(!guard->autoFocused_){if(guard->followActive_)guard->autoFocused_=guard->fitActiveArea(true);}
                 else if(guard->followActive_)guard->fitActiveArea(false);
                 if(guard->readFirst_==guard->first_&&guard->readLast_==guard->last_)guard->startupWarm_=false;
+                guard->readDrawEnd();
             }
             if(guard->pending_)guard->requestSoon();
         });
@@ -439,6 +467,7 @@ public:
     void setSettledFrom(std::optional<Int> from){
         if(from==settledFrom_)return;settledFrom_=from;setProperty("pgn_ticket_atlas_settled_from",from?QString::fromStdString(from->str()):QString());
         if(followActive_&&fitActiveArea(true))autoFocused_=true;
+        readDrawEnd();
     }
     void focusNetworkDomain(){
         if(snapshot_.isEmpty())return;

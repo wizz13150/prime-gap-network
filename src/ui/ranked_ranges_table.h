@@ -27,8 +27,8 @@ public:
     explicit RankedRangesTable(QWidget* parent=nullptr):QTableWidget(0,12,parent){
         setObjectName("pgn-social-record-ranges");setFocusPolicy(Qt::TabFocus);setAccessibleName("The 100 best ranges by rosette points");setProperty("leaderboardHoverRow",-1);setItemDelegate(new LeaderboardDelegate(this));
         auto* header=new LeaderboardHeader(this);setHorizontalHeader(header);header->setObjectName("pgn-social-record-ranges-header");header->setAccessibleName("Record ranges columns");header->setFocusPolicy(Qt::NoFocus);header->setSectionsClickable(false);
-        header->captions=QStringList{"Miner","Difficulty","Points","Best merit","Date","Range start","Ticket"};header->groups=QStringList{"","GOLD","","","","",""};
-        setHorizontalHeaderLabels({"Miner","Gold difficulty","Points","Best merit","Date","Range start","Quadrigantium","Gold","Silver","Bronze","Rust","Ticket"});
+        header->captions=QStringList{"Miner","Difficulty","Points","Best gap","Date","Range start","Ticket"};header->groups=QStringList{"","GOLD","","","","",""};
+        setHorizontalHeaderLabels({"Miner","Gold difficulty","Points","Best gap","Date","Range start","Quadrigantium","Gold","Silver","Bronze","Rust","Ticket"});
         const MeritTier tiers[]{MeritTier::Gold,MeritTier::Silver,MeritTier::Bronze,MeritTier::NearMiss};const char* worth[]{"8 points","4 points","2 points","1 point"};
         {auto* item=horizontalHeaderItem(Quadrigantium);item->setIcon(quadrigantiumRosetteIcon());item->setToolTip(QString::fromUtf8("Quadrigantium — merit 40, counted apart from G/S/B/R"));item->setSizeHint(QSize(LeaderboardAwardWidth,58));}
         for(int k=0;k<4;++k){auto* item=horizontalHeaderItem(Gold+k);item->setIcon(gapRosetteIcon(tiers[k],false));item->setToolTip(item->text()+": "+worth[k]+" each");item->setSizeHint(QSize(LeaderboardAwardWidth,58));}
@@ -67,7 +67,7 @@ public:
             // A count wears the colour of its rosette; none is a quiet zero (as in the miners' table).
             put(row,Quadrigantium,QString::number(r.quadrigantium))->setData(LeaderboardInkRole,r.quadrigantium?QVariant(leaderboardRosetteInk(0)):QVariant{});
             for(int k=0;k<4;++k)put(row,Gold+k,QString::number(r.counts[k]))->setData(LeaderboardInkRole,r.counts[k]?QVariant(leaderboardRosetteInk(1+k)):QVariant{});
-            const bool known=std::isfinite(r.merit);auto* merit=put(row,BestMerit,known?QString::number(r.merit,'f',3):dash);
+            const bool known=std::isfinite(r.merit);auto* merit=put(row,BestMerit,!known?dash:r.gap?QString::number(r.gap)+QString::fromUtf8(" · M")+QString::number(r.merit,'f',2):QString::number(r.merit,'f',3));
             merit->setData(LeaderboardMeritRole,known?QVariant(quint64(r.merit*100.0)):QVariant{});merit->setData(LeaderboardMeritAbove40Role,known&&r.merit>=40.0);
             // Alex, 22 Dec 2026: the merit colours of the miners' table, neutral below 30. A gold 27.6 read as better than a 30.
             for(int col=0;col<12;++col)if(auto* cell=item(row,col))cell->setData(LeaderboardOwnRole,miner.own);}

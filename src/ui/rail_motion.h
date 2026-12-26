@@ -194,7 +194,7 @@ public:
     QString words() const
     {
         const auto merit = QString::number(now_.merit, 'f', 3);
-        return now_.count > 1 ? QString("%1 Golds found · best merit %2").arg(now_.count).arg(merit) : QString("Gold found · merit %1").arg(merit);
+        return now_.count > 1 ? QString("%1 Golds found · best gap %2 · merit %3").arg(now_.count).arg(now_.gap).arg(merit) : QString("Gold found · gap %1 · merit %2").arg(now_.gap).arg(merit);
     }
     motion::Motion& clock() { return motion_; }
 

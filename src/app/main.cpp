@@ -954,11 +954,8 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    networkSummary->setHead(height,state,tipTime);
   };
   const auto displayWalletConnection=[walletButton](bool online,const QString& tooltip){
-   static const auto green=pgn::ui::tabIcon(pgn::ui::TabIcon::Wallet,17,pgn::ui::NodeOnline),red=pgn::ui::tabIcon(pgn::ui::TabIcon::Wallet,17,pgn::ui::NodeOffline);
-   const auto& light=online?green:red;
-   if(walletButton->icon().cacheKey()!=light.cacheKey())walletButton->setIcon(light);
    walletButton->setToolTip(tooltip);
-   walletButton->setProperty("pgn_core_online",online);
+   walletButton->setProperty("pgn_core_online",online); // its lamp follows (PrimaryTabLight)
   };
   const auto catchUp=std::make_shared<pgn::ui::ChainCatchUp>();
    const auto displayNetwork=[networkSummary,displayGoldTestnetHead,displayWalletConnection,networkObservation,catchUp,testnetMode,goldOnlyTestnet,lightStatus,&inspectWallet,homeFeed]{
@@ -1322,6 +1319,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  // Extremes per ticket: this machine's own reports in both modes; the gaps published in blocks on a full node.
  lensSources.genesis=installedGenesis;
  lensSources.minerState=QDir(pgn::app::mutableDataRoot(root)).filePath("light-worker");
+ lensSources.identity=[homeFeed=QPointer(homeFeed)](std::function<void(QJsonObject)> consume){if(homeFeed)homeFeed->readIdentity(std::move(consume));};
  if(useLocalCore){
   lensSources.corpusFolder=pgn::app::mutableDataRoot(root)+"/runtime/number-lens-corpus";
   lensSources.ownPage=[&inspectWallet](int offset,pgn::ui::NumberLensReply reply){pgn::ui::readWalletPublicTicketView(inspectWallet,offset,std::move(reply));};
@@ -1599,7 +1597,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   }
   if(useLocalCore){
    if(startupRole.role==pgn::app::HorizonRole::FullNode&&!updateHealthcheck)
-    pgn::app::startLocalCorpus(&window,pgn::ui::walletNetworkRuntime(inspectWallet),inspectWallet,canvas,root,installedGenesis,
+    pgn::app::startLocalCorpus(&window,pgn::ui::walletNetworkRuntime(inspectWallet),lensViews,canvas,root,installedGenesis,
       {lightState,pgn::app::horizonEngineDirectory(installedGenesis),pgn::app::mutableDataRoot(root)});
    if(auto* hub=pgn::ui::walletNetworkMetrics(inspectWallet);hub&&networkPower){hub->readPower=[networkPower](const std::vector<qint64>& times){return networkPower->at(times);};hub->powerRevision=[networkPower]{return networkPower->revision();};}
    if(roleSelector)pgn::ui::bindWalletPeerNetworkPlaces(inspectWallet,[roleSelector]{
@@ -1701,8 +1699,10 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   socialServices.linkPreview=[linkFetcher](QString url,auto done){if(linkFetcher)linkFetcher->fetch(url,std::move(done));else done(std::nullopt);};
   socialServices.linkPreviewStop=[linkFetcher]{if(linkFetcher)linkFetcher->stop();};}
  auto* social=new pgn::ui::SocialView(socialRoot+"/drafts.json",std::move(socialServices));
- if(useLocalCore&&goldOnlyTestnet&&!updateHealthcheck)
+ if(useLocalCore&&goldOnlyTestnet&&!updateHealthcheck){
   *computers=new pgn::app::HorizonDevices(&window,pgn::ui::walletNetworkRuntime(inspectWallet),canvas,ticketProgressRail,miningResults,social,root,installedGenesis);
+  (*computers)->shownElsewhere=[feed=QPointer(homeFeed)]{return feed&&feed->shown();};
+  (*computers)->onCards=[pgn,canvas]{pgn->present(pgn::ui::miningCardStates(canvas));};}
  // The profile picture of the chat, chosen from the profile window (Alex, 23 Dec 2026): shown in this corner, in the
  // conversation and in the members column, on every computer that shares this chat identity.
  pgn::ui::addProfilePictureTool(toolsButton,[weak=QPointer<pgn::ui::SocialView>(social)](QByteArray jpeg,bool remove,auto done){
@@ -1746,7 +1746,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     if(!weak){pgn::ui::NetworkWorkView::RewardsBatch none;none.read=false;done(none);return;}
     weak->readTicketsRewards(numbers,requests,[done=std::move(done)](QHash<QString,pgn::ui::rewards::RewardStore::Ticket> paid,QHash<QString,QList<qint64>> golds,bool read){
      pgn::ui::NetworkWorkView::RewardsBatch batch;batch.read=read;batch.golds=std::move(golds);
-     for(auto it=paid.cbegin();it!=paid.cend();++it){pgn::ui::NetworkWorkView::TicketRewards out;out.counts=it->counts;out.goldMerit=it->goldMerit;batch.rewards.insert(it.key(),out);}
+     for(auto it=paid.cbegin();it!=paid.cend();++it){pgn::ui::NetworkWorkView::TicketRewards out;out.counts=it->counts;out.goldMerit=it->goldMerit;out.goldGap=it->goldGap;batch.rewards.insert(it.key(),out);}
      done(batch);
     });
    };
@@ -1766,7 +1766,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    explorer->onChainGolds=[weak=QPointer<pgn::ui::SocialView>(social),showRecordBlocks](QVector<pgn::social::ChainGold> golds){
    if(showRecordBlocks){QJsonArray records;
     for(const auto& gold:golds)if(gold.judged&&std::isfinite(gold.merit)&&gold.best>=0&&gold.merit>gold.best&&gold.merit>=pgn::social::MeritRecordFloor)
-     records=QJsonArray{QJsonValue(QJsonArray{gold.height,QString::number(gold.merit,'f',2),pgn::ui::leaderboardMeritColor(quint64(gold.merit*100.0),gold.merit>=40.0).name()})};
+     records=QJsonArray{QJsonValue(QJsonArray{gold.height,QStringLiteral("%1, gap %2").arg(gold.merit,0,'f',2).arg(gold.gap),pgn::ui::leaderboardMeritColor(quint64(gold.merit*100.0),gold.merit>=40.0).name()})};
     showRecordBlocks(records);}
    if(weak)weak->setChainGolds(std::move(golds));};
   // What the Explorer and the rosettes of tab 02 showed before closing is there again before the node answers (Alex, 24 Dec 2026).
@@ -2234,7 +2234,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  pgn::ui::HomeView::Actions homeActions;
  const auto openNotice=std::make_shared<std::function<void(const pgn::social::news::Link&)>>();
  homeActions.refresh=[homeFeed,roleSelector]{homeFeed->refresh();if(roleSelector&&roleSelector->refreshNetworkIndex)roleSelector->refreshNetworkIndex();};
- homeActions.open=[openNotice,major,tabs,miningPage,networkWork,inspectWallet,account,homeFeed,social=QPointer(social)](const QString& where,const QString& id){
+ homeActions.open=[openNotice,major,tabs,miningPage,networkWork,lens,lensViews,inspectWallet,account,homeFeed,social=QPointer(social)](const QString& where,const QString& id){
   const auto walletPage=[inspectWallet,major](int page){
    major->setCurrentIndex(1);
    if(auto* pages=inspectWallet->findChild<QTabWidget*>("pgn-wallet-subtabs"))pages->setCurrentIndex(page);
@@ -2245,12 +2245,12 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   else if(where=="notice"){
    const pgn::social::news::Link link{id.section(':',0,0),id.section(':',1)};
    if(link.valid()&&*openNotice)(*openNotice)(link);
-  }else if(where=="network"||where=="recovery"){
+  }else if(where=="recovery"){
+   major->setCurrentIndex(0);tabs->setCurrentWidget(lens);
+   if(lensViews)pgn::ui::openNumberLensCorpus(lensViews);
+  }else if(where=="network"){
    walletPage(1);
-   if(auto* pages=inspectWallet->findChild<QTabWidget*>("pgn-wallet-network-tabs")){
-    if(where=="network")pages->setCurrentIndex(1);
-    else if(auto* recovery=pages->findChild<QWidget*>("pgn-recovery-tab"))pages->setCurrentWidget(recovery);
-   }
+   if(auto* pages=inspectWallet->findChild<QTabWidget*>("pgn-wallet-network-tabs"))pages->setCurrentIndex(1);
   }else if(where=="block"){
    walletPage(1);
    homeFeed->findBlock(id.toInt(),[inspectWallet](const QString& hash){if(!hash.isEmpty())pgn::ui::inspectWalletBlock(inspectWallet,hash);});

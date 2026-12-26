@@ -55,8 +55,18 @@ const stale = /27,?637|2,455|previous test chain|synthetic|simulated coverage|te
 
     // The figures of the recorded chain: 59 blocks, 165 revealed reports, 59 Gold gaps and 488 near misses.
     check(await until(`document.getElementById("band-gaps")?.innerText === "547"`), "the published gaps of the chain never reached the page");
-    for (const [id, want] of [["band-block", "59"], ["band-tickets", "165"], ["band-gaps", "547"], ["band-merit", "31.90"]]) check(await text(id) === want, `${id} shows "${await text(id)}" instead of ${want}`);
+    for (const [id, want] of [["band-block", "59"], ["band-tickets", "165"], ["band-gaps", "547"], ["band-merit", "1,480 · 31.90"], ["band-own", "2,442"]]) check(await text(id) === want, `${id} shows "${await text(id)}" instead of ${want}`);
     check(await until(`window.pgnGlanceData?.().chain.status === "ready"`), "the analyses of the published gaps never reached the page");
+
+    // Start here: what this person found on every computer, and the extra corpus of the node, to be turned on there.
+    await open("start");
+    check(await until(`/2,442[^]*Ranges on the chain[^]*16,716[^]*1,476[^]*merit 31\\.90/.test(document.getElementById("start-own").innerText)`, 5000), "start: the figures of the person read " + JSON.stringify(await text("start-own")));
+    check(await text("start-corpus-state") === "Off" && /Extra corpus\s*Off/.test(await text("rail-corpus")), "start: the extra corpus does not say that it is off");
+    if (shots) { const {result} = await send("Page.captureScreenshot", {format: "png"}); fs.mkdirSync(shots, {recursive: true}); fs.writeFileSync(path.join(shots, "start-here.png"), Buffer.from(result.data, "base64")); }
+    await run(`document.querySelector("#start-corpus button").click()`);
+    check(await run(`document.documentElement.classList.contains("corpus-open") && document.querySelector('#lens-rail [data-key=corpus]').getAttribute("aria-current") === "true"`), "start: the page of the extra corpus does not open");
+    await run(`document.querySelector('#lens-rail [data-key=start]').click()`);
+    check(!await run(`document.documentElement.classList.contains("corpus-open")`), "start: the views do not come back");
 
     // Every view: opened, filled, with the same order and the same left edge.
     const layouts = new Map();

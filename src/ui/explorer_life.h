@@ -36,7 +36,7 @@ struct BlockLife {
     struct Ticket { QString number,owner,stage;int passed{};QStringList auditors,held;bool operator==(const Ticket&)const=default; };
     struct Payee { QString owner;qint64 coins{},audit{};int golds{},rosettes[3]{};bool waiting{};bool operator==(const Payee&)const=default; };
     int height{};QString hash;bool live{};
-    QString finder,ticket;double merit{std::nan("")};
+    QString finder,ticket;quint64 gap{};double merit{std::nan("")};
     QVector<Ticket> tickets;QVector<Payee> payees;int inscribed[3]{};
     bool operator==(const BlockLife& o)const{return height==o.height&&hash==o.hash&&live==o.live&&finder==o.finder&&ticket==o.ticket&&(merit==o.merit||(std::isnan(merit)&&std::isnan(o.merit)))&&std::equal(inscribed,inscribed+3,o.inscribed)&&tickets==o.tickets&&payees==o.payees;}
 };
@@ -754,7 +754,7 @@ private:
         for (int i = 0; i < n; ++i) { arrived += t >= ticketAt_[i] + TicketMs; for (int k = 0; k < 2; ++k) audited += t >= checkedAt_[i][k]; audits += 2; }
         const auto count = !n ? QString("no ticket settled") : arrived < n ? QString("%1 of %2 tickets").arg(arrived).arg(n) : audited < audits ? QString("%1 · %2 of %3 audits").arg(tickets(n)).arg(audited).arg(audits) : tickets(n) + " settled";
         const bool gold = !life_.finder.isEmpty() && std::isfinite(life_.merit);
-        const auto merit = gold ? QString("merit %1").arg(life_.merit, 0, 'f', 3) : QString();
+        const auto merit = gold ? QString("gap %1 · merit %2").arg(life_.gap).arg(life_.merit, 0, 'f', 3) : QString();
         const int waiting = life_.inscribed[0] + life_.inscribed[1] + life_.inscribed[2];
         p.setFont(ChartTextFont(12));
         p.setPen(QColor("#9fc4c4"));

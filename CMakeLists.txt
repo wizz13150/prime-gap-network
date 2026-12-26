@@ -2120,7 +2120,7 @@ if(WIN32)
  pgn_deploy_audit_assets(pgn-audit-rail-opening-test)
  add_test(NAME audit-rail-opening COMMAND pgn-audit-rail-opening-test)
  # Number Lens, every view, in a real WebView2 fed by a recorded read of the real testnet.
- add_executable(pgn-number-lens-tab-test tests/number_lens_tab_test.cpp)
+ add_executable(pgn-number-lens-tab-test tests/number_lens_tab_test.cpp src/ui/recovery_view.cpp)
  target_include_directories(pgn-number-lens-tab-test PRIVATE src)
  target_compile_features(pgn-number-lens-tab-test PRIVATE cxx_std_20)
  target_link_libraries(pgn-number-lens-tab-test PRIVATE pgn-wallet-view pgn-booking ole32)

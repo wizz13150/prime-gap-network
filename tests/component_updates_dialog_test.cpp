@@ -1,6 +1,7 @@
 #include "ui/component_versions_dialog.h"
 #include <QApplication>
 #include <QMainWindow>
+#include <QMouseEvent>
 #include <QElapsedTimer>
 #include <QCryptographicHash>
 #include <QPushButton>
@@ -129,6 +130,17 @@ int main(int argc,char** argv){
  check(table->rowCount()==4&&table->columnCount()==4);check(download->isEnabled());
  check(table->item(0,0)->checkState()==Qt::Checked);check(!(table->item(1,0)->flags()&Qt::ItemIsUserCheckable));check(table->item(1,3)->text()=="Up to date");
  capture(dialog,"available");
+ // A click on a line does nothing: only the box of an update answers (Alex, 26 Dec 2026).
+ const auto click=[table](const QPoint& at){
+  const auto global=table->viewport()->mapToGlobal(at);
+  QMouseEvent press(QEvent::MouseButtonPress,at,global,Qt::LeftButton,Qt::LeftButton,Qt::NoModifier),release(QEvent::MouseButtonRelease,at,global,Qt::LeftButton,Qt::NoButton,Qt::NoModifier);
+  QApplication::sendEvent(table->viewport(),&press);QApplication::sendEvent(table->viewport(),&release);QCoreApplication::processEvents();
+ };
+ const auto quiet=table->grab().toImage();
+ for(int row=0;row<4;++row)for(int column=row?0:1;column<4;++column)click(table->visualRect(table->model()->index(row,column)).center());
+ check(table->grab().toImage()==quiet&&!table->hasFocus()&&table->selectedItems().isEmpty()&&table->focusPolicy()==Qt::TabFocus);
+ click(table->visualRect(table->model()->index(0,0)).topLeft()+QPoint(13,19));check(table->item(0,0)->checkState()==Qt::Unchecked);
+ table->item(0,0)->setCheckState(Qt::Checked);
  for(int row=0;row<4;++row)if(table->item(row,0)->flags()&Qt::ItemIsUserCheckable)table->item(row,0)->setCheckState(Qt::Unchecked);
  check(!download->isEnabled());dialog.findChild<QPushButton*>("pgn-components-select-all")->click();check(download->isEnabled());
  auto unknown=installed[3].toObject();unknown.insert("state","unidentified");installed[3]=unknown;dialog.presentLocal({{"manifest_state","valid"},{"components",installed}});check(!(table->item(3,0)->flags()&Qt::ItemIsUserCheckable));

@@ -101,7 +101,7 @@ assert.match(info.textContent,/Block 2 .*Settled, 4 h average/);assert.doesNotMa
     graph.receive({action:'period',seconds:0});
     const drawn=()=>{dots.length=0;canvas.onpointerleave();paint();return dots.filter(d=>d.r===2.6||d.r===3.2);};
     assert.ok(drawn().every(d=>d.fill==='#ffd700'),'without records every block is gold');
-    graph.receive({action:'records',records:[[300,'35.86','#ff6474'],[301,'36.10','#ff9aa5'],[2,'31.00','red'],['x','1','#ffffff']]});
+    graph.receive({action:'records',records:[[300,'35.86, gap 1666','#ff6474'],[301,'36.10','#ff9aa5'],[2,'31.00','red'],['x','1','#ffffff']]});
     const all=drawn(), gold=all.filter(d=>d.r===2.6), record=all.filter(d=>d.r===3.2);
     assert.ok(gold.length<600&&gold.every(d=>d.fill==='#ffd700'),'the ordinary blocks stay gold, three pixels apart');
     assert.deepEqual(record.map(d=>d.fill),['#ff6474','#ff9aa5'],'each record is drawn, neighbours included, a colour that is not one is refused');
@@ -109,9 +109,9 @@ assert.match(info.textContent,/Block 2 .*Settled, 4 h average/);assert.doesNotMa
     assert.ok(record[1].x-record[0].x<3,'two records closer than three pixels are both drawn');
     assert.match(info.textContent,/^Block 600 /);assert.doesNotMatch(info.textContent,/Best merit/);assert.ok(!info.ink);
     canvas.onpointermove({offsetX:Math.round(record[0].x),offsetY:80});paint();
-    assert.match(info.textContent,/^Block 300 .*Winner .* · Best merit 35\.86$/);assert.equal(info.ink,'#ff6474');
+    assert.match(info.textContent,/^Block 300 .*Winner .* · Best merit 35\.86, gap 1666$/);assert.equal(info.ink,'#ff6474');
     canvas.onpointermove({offsetX:Math.round(record[0].x),offsetY:30});paint();
-    assert.match(info.textContent,/^Block 300 .*4 h average .* · Best merit 35\.86$/);
+    assert.match(info.textContent,/^Block 300 .*4 h average .* · Best merit 35\.86, gap 1666$/);
     graph.receive({action:'records',records:[]});
     assert.ok(drawn().every(d=>d.fill==='#ffd700'),'a list without records gives the gold back');
 }

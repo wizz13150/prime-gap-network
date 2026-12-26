@@ -153,7 +153,8 @@ inline QVector<ChainCard> chainCardsFromGolds(QVector<ChainGold> golds,const QHa
         const bool known=std::isfinite(gold.merit)&&gold.merit>=0,record=known&&best>=0&&gold.merit>best&&gold.merit>=MeritRecordFloor;
         if(known){best=qMax(best,gold.merit);card.merit=qRound64(gold.merit*100.0);}
         if(record)card.beaten=qRound64(beaten*100.0);
-        const auto merit=known?QString::fromUtf8(" \u00b7 merit %1").arg(meritText(gold.merit)):QString{};
+        // A merit never goes without the length of its gap (Alex, 26 Dec 2026).
+        const auto merit=(gold.gap>0?QString::fromUtf8(" \u00b7 gap %1").arg(gold.gap):QString{})+(known?QString::fromUtf8(" \u00b7 merit %1").arg(meritText(gold.merit)):QString{});
         if(first){
             card.kind=ChainCard::Kind::NewMiner;card.id=QString("card:miner:%1").arg(gold.owner);card.title="New miner";
             card.text=QString::fromUtf8("found a first Gold \u00b7 block %1").arg(gold.height)+merit;

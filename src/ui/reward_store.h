@@ -39,7 +39,7 @@ public:
     struct Totals { qint64 gold{},rosette{},audit{};qint64 golds{},rosettes{},audits{}; qint64 rows()const{return golds+rosettes+audits;} };
     struct Last { int height{};QString hash;QByteArray ledger; };
     // Gold, Silver, Bronze and Rust paid to one ticket, and the best merit of its Golds (below zero when it has none).
-    struct Ticket { QList<int> counts{0,0,0,0};double goldMerit{-1}; };
+    struct Ticket { QList<int> counts{0,0,0,0};double goldMerit{-1};quint64 goldGap{}; }; // of its best Gold
     // One block in one line: its Gold, the rosettes and the coins it pays.
     struct Summary { int height{};QString hash;qint64 time{},target{};bool gold{};QString owner;quint64 gap{};double merit{std::nan("")};int rosettes[3]{};qint64 rosetteCoins{},coins{};
         double searched{};   // positions of the ranges settled in the PowerSeconds before this block, itself included
@@ -208,9 +208,9 @@ public:
         while(q.next())out.insert(q.value(0).toString()+":"+q.value(1).toString());return out;
     }
     Ticket ticket(const QString& number)const{
-        Ticket t;if(!open_||number.isEmpty())return t;SqlQuery q(base());q.prepare("SELECT kind,COUNT(*),MAX(merit) FROM award WHERE ticket_number=? GROUP BY kind");q.addBindValue(number);
+        Ticket t;if(!open_||number.isEmpty())return t;SqlQuery q(base());q.prepare("SELECT kind,COUNT(*),MAX(merit),gap FROM award WHERE ticket_number=? GROUP BY kind");q.addBindValue(number);
         if(q.exec())while(q.next()){const auto kind=Kind(q.value(0).toInt());const int n=q.value(1).toInt();
-            if(groupOf(kind)==Group::Golds){t.counts[0]+=n;if(!q.value(2).isNull())t.goldMerit=std::max(t.goldMerit,q.value(2).toDouble());}
+            if(groupOf(kind)==Group::Golds){t.counts[0]+=n;if(!q.value(2).isNull()&&q.value(2).toDouble()>t.goldMerit){t.goldMerit=q.value(2).toDouble();t.goldGap=q.value(3).toULongLong();}}
             else if(kind==Kind::Silver)t.counts[1]+=n;else if(kind==Kind::Bronze)t.counts[2]+=n;else if(kind==Kind::Rust)t.counts[3]+=n;}
         return t;
     }
@@ -222,12 +222,12 @@ public:
     QVector<RankedRange> bestRanges(qint64 from,int limit)const{
         QVector<RankedRange> out;if(!open_)return out;SqlQuery q(base());q.setForwardOnly(true);
         q.prepare(QString("SELECT r.request,r.owner,r.time,r.points,r.gold,r.silver,r.bronze,r.rust,r.merit,p.ticket_number,p.start,p.end,"
-                          "(SELECT count(*) FROM award a WHERE a.grp=0 AND a.request<>'' AND a.request=r.request AND a.kind=%2),(SELECT b.target FROM block b WHERE b.height=p.target_height) FROM (SELECT * FROM ranked %1ORDER BY points DESC,merit DESC,time LIMIT ?) r "
+                          "(SELECT count(*) FROM award a WHERE a.grp=0 AND a.request<>'' AND a.request=r.request AND a.kind=%2),(SELECT b.target FROM block b WHERE b.height=p.target_height),(SELECT a.gap FROM award a WHERE a.request<>'' AND a.request=r.request ORDER BY a.merit DESC LIMIT 1) FROM (SELECT * FROM ranked %1ORDER BY points DESC,merit DESC,time LIMIT ?) r "
                           "LEFT JOIN report p ON p.request=COALESCE((SELECT o.request FROM report o WHERE o.request=r.request),"
                           "(SELECT t.request FROM report t WHERE t.ticket_request=r.request AND t.ticket_request<>'' ORDER BY t.height LIMIT 1)) ORDER BY r.points DESC,r.merit DESC,r.time").arg(QString::fromLatin1(from>0?"INDEXED BY ranked_time WHERE time>=? ":"INDEXED BY ranked_points ")).arg(int(Kind::Quadrigantium)));
         if(from>0)q.addBindValue(from);q.addBindValue(limit);if(!q.exec())return out;
         while(q.next()){RankedRange r;r.request=q.value(0).toString();r.owner=q.value(1).toString();r.time=q.value(2).toLongLong();r.points=q.value(3).toInt();for(int i=0;i<4;++i)r.counts[i]=q.value(4+i).toInt();
-            if(q.value(8).toDouble()>0)r.merit=q.value(8).toDouble();r.ticketNumber=q.value(9).toString();r.start=q.value(10).toString();r.end=q.value(11).toString();r.quadrigantium=q.value(12).toInt();if(!q.value(13).isNull())r.targetQ16=q.value(13).toLongLong();out.append(r);}
+            if(q.value(8).toDouble()>0)r.merit=q.value(8).toDouble();r.ticketNumber=q.value(9).toString();r.start=q.value(10).toString();r.end=q.value(11).toString();r.quadrigantium=q.value(12).toInt();if(!q.value(13).isNull())r.targetQ16=q.value(13).toLongLong();r.gap=q.value(14).toULongLong();out.append(r);}
         return out;
     }
     // Every block one report found, first Gold and follow-ups, in chain order.
@@ -357,12 +357,12 @@ public:
         if(q.exec())while(q.next())n+=asks(quint64(q.value(0).toLongLong()),q.value(1).toString(),q.value(2).toDouble());return n;
     }
     // The feats of a period, from its Golds read once in chain order.
-    struct Feats { qint64 golds{};int bestHeight{};double best{std::nan("")};QString streakOwner;int streak{},streakEnd{};qint64 fastest{-1},slowest{-1};int fastestHeight{},slowestHeight{};QString day;int dayGolds{},dayHeight{}; };
+    struct Feats { qint64 golds{};int bestHeight{};quint64 bestGap{};double best{std::nan("")};QString streakOwner;int streak{},streakEnd{};qint64 fastest{-1},slowest{-1};int fastestHeight{},slowestHeight{};QString day;int dayGolds{},dayHeight{}; };
     // A day is a day of this zone, the days of 23 and 25 hours included.
     Feats feats(qint64 since,const QTimeZone& zone=QTimeZone::utc())const{
-        Feats f;if(!open_)return f;SqlQuery q(base());q.setForwardOnly(true);q.prepare("SELECT height,time,owner,merit FROM award WHERE grp=0 AND time>? GROUP BY height ORDER BY height");q.addBindValue(since);if(!q.exec())return f;
+        Feats f;if(!open_)return f;SqlQuery q(base());q.setForwardOnly(true);q.prepare("SELECT height,time,owner,merit,gap FROM award WHERE grp=0 AND time>? GROUP BY height ORDER BY height");q.addBindValue(since);if(!q.exec())return f;
         QString last;int run=0,before=0;qint64 at=0,dayFrom=0,dayTo=0,dayKey=0;QMap<qint64,QPair<int,int>> days;
-        while(q.next()){const int h=q.value(0).toInt();const auto time=q.value(1).toLongLong();const auto who=q.value(2).toString();++f.golds;if(!q.value(3).isNull()&&!(q.value(3).toDouble()<=f.best)){f.best=q.value(3).toDouble();f.bestHeight=h;}
+        while(q.next()){const int h=q.value(0).toInt();const auto time=q.value(1).toLongLong();const auto who=q.value(2).toString();++f.golds;if(!q.value(3).isNull()&&!(q.value(3).toDouble()<=f.best)){f.best=q.value(3).toDouble();f.bestHeight=h;f.bestGap=q.value(4).toULongLong();}
             run=who==last&&h==before+1?run+1:1;last=who;if(run>f.streak){f.streak=run;f.streakOwner=who;f.streakEnd=h;}
             // A block may be dated before the one it follows: such a pair says nothing of a speed.
             if(before==h-1&&at>0&&time>at){const auto took=time-at;if(f.fastest<0||took<f.fastest){f.fastest=took;f.fastestHeight=h;}if(took>f.slowest){f.slowest=took;f.slowestHeight=h;}}before=h;at=time;
@@ -371,10 +371,10 @@ public:
         return f;
     }
     // What two miners are compared on.
-    struct Figures { Miner miner;double best{std::nan("")};int streak{};QVector<qint64> golds; };
+    struct Figures { Miner miner;double best{std::nan("")};quint64 bestGap{};int streak{};QVector<qint64> golds; };
     Figures figures(const QString& owner,int tip)const{
-        Figures f;if(!open_||owner.isEmpty())return f;for(const auto& m:miners(tip))if(m.owner==owner)f.miner=m;SqlQuery q(base());q.setForwardOnly(true);q.prepare("SELECT height,time,merit FROM award WHERE grp=0 AND owner=? GROUP BY height ORDER BY height");q.addBindValue(text(owner));
-        int run=0,before=-1;if(q.exec())while(q.next()){const int h=q.value(0).toInt();run=h==before+1?run+1:1;before=h;f.streak=std::max(f.streak,run);f.golds.append(q.value(1).toLongLong());if(!q.value(2).isNull()&&!(q.value(2).toDouble()<=f.best))f.best=q.value(2).toDouble();}
+        Figures f;if(!open_||owner.isEmpty())return f;for(const auto& m:miners(tip))if(m.owner==owner)f.miner=m;SqlQuery q(base());q.setForwardOnly(true);q.prepare("SELECT height,time,merit,gap FROM award WHERE grp=0 AND owner=? GROUP BY height ORDER BY height");q.addBindValue(text(owner));
+        int run=0,before=-1;if(q.exec())while(q.next()){const int h=q.value(0).toInt();run=h==before+1?run+1:1;before=h;f.streak=std::max(f.streak,run);f.golds.append(q.value(1).toLongLong());if(!q.value(2).isNull()&&!(q.value(2).toDouble()<=f.best)){f.best=q.value(2).toDouble();f.bestGap=q.value(3).toULongLong();}}
         std::sort(f.golds.begin(),f.golds.end());return f;
     }
     // The career of a miner, under every key it signs with: one Gold a block, days of UTC. id: its identity in the

@@ -91,7 +91,7 @@ public:
         auto size=QStyledItemDelegate::sizeHint(option,index);const auto merit=index.data(gapRosetteMeritRole).toString();
         if(index.data(gapRosetteCountsRole).isValid()){
             QStyleOptionViewItem opt(option);initStyleOption(&opt,index);
-            size.setWidth(QFontMetrics(option.font).horizontalAdvance(opt.text)+QFontMetrics(option.font).horizontalAdvance(QStringLiteral("28.888"))+4*Slot+28);
+            size.setWidth(QFontMetrics(option.font).horizontalAdvance(opt.text)+QFontMetrics(option.font).horizontalAdvance(QStringLiteral("1888 · 28.888"))+4*Slot+28);
             return size;
         }
         if(!merit.isEmpty())size.rwidth()+=QFontMetrics(option.font).horizontalAdvance(merit)+14;return size;

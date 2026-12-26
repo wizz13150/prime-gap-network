@@ -874,7 +874,7 @@ private:
         optionHead->addWidget(first_run::label(QStringLiteral("OPTIONAL"), "pillAmber", corpusOption_, false));
         option->addLayout(optionHead);
         const auto corpusText = QStringLiteral("The exact place and size of every large gap of the audited tickets, checked and shared between full nodes. "
-                                               "You can change this at any time in Wallet, Network, Recovery.");
+                                               "You can change this at any time in the Number Lens, Extra corpus.");
         option->addWidget(first_run::label(corpusText, "hint", corpusOption_));
         corpus_->setAccessibleDescription(corpusText);
         main->addWidget(corpusOption_);

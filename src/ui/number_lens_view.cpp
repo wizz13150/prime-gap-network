@@ -72,7 +72,54 @@ public:
         });
     }
 
+    // The extra corpus. Its page belongs to the program, not to the browser: it stands over the views, right of the menu.
+    void setCorpus(QWidget* page) {
+        corpusPage_ = page;
+        page->setParent(this);
+        page->setAttribute(Qt::WA_NativeWindow);  // above the window of the embedded browser
+        page->hide();
+        stage_->installEventFilter(this);
+        tellCorpus();
+    }
+    void setCorpusState(const QString& state) {
+        if (std::exchange(corpusState_, state) != state) tellCorpus();
+    }
+    void openCorpus() {
+        corpusAsked_ = true;
+        tellCorpus();
+    }
+
 protected:
+    QWidget* stage_{};  // what shows the page
+
+    bool eventFilter(QObject* watched, QEvent* event) override {
+        if (watched == stage_ && (event->type() == QEvent::Resize || event->type() == QEvent::Move)) placeCorpus();
+        return QWidget::eventFilter(watched, event);
+    }
+    void tellCorpus() {
+        if (!ready_ || !corpusPage_) return;
+        present({{"channel", "extra-corpus"}, {"state", corpusState_}, {"open", std::exchange(corpusAsked_, false)}});
+    }
+    void tellIdentity() {
+        if (!sources_.identity) return;
+        sources_.identity([owner = QPointer<LensHost>(this)](QJsonObject reading) {
+            if (!owner || reading.isEmpty()) return;
+            reading.insert("channel", "identity");
+            owner->present(reading);
+        });
+    }
+    // edge: where the menu ends, as a share of the width of the page. Nothing when the page of the extra corpus is closed.
+    void showCorpus(double edge) {
+        corpusEdge_ = edge;
+        placeCorpus();
+        if (corpusPage_) corpusPage_->setVisible(edge > 0);
+    }
+    void placeCorpus() {
+        if (!corpusPage_ || corpusEdge_ <= 0) return;
+        corpusPage_->setGeometry(stage_->geometry().adjusted(qRound(stage_->width() * corpusEdge_), 0, 0, 0));
+        corpusPage_->raise();
+    }
+
     virtual void present(const QJsonObject& packet) = 0;
     virtual QByteArray pageBytes() const = 0;
     bool shownOnce_{};  // before that, the page is prepared out of sight and answered
@@ -82,6 +129,7 @@ protected:
         present({{"channel", "host"}, {"role", sources_.fullNode ? "full_node" : "light_miner"},
                  {"genesis", sources_.genesis}});
         presentCorpus();
+        tellCorpus();
         refresh();
         refreshDisclosures();
         if (std::exchange(extremesWanted_, false)) refreshExtremes(false);
@@ -124,6 +172,7 @@ protected:
         else if (event == "export-cancel") cancelExport(message.value("op").toInteger());
         else if (event == "export-open") openExport(message.value("op").toInteger(), message.value("saved").toInt(-1), false);
         else if (event == "export-folder") openExport(message.value("op").toInteger(), message.value("saved").toInt(-1), true);
+        else if (event == "extra-corpus") showCorpus(message.value("edge").toDouble());
         else if (event == "open-link") openLink(message.value("url").toString());
         else if (event == "corpus-build") buildCorpus();
         else if (event == "corpus-cancel") { if (corpus_) corpus_->cancel(); }
@@ -655,6 +704,7 @@ protected:
         if (!ready_ || busy_ || (attempted_.isValid() && !attempted_.hasExpired(1500))) return;
         attempted_.start();
         busy_ = true;
+        tellIdentity();
         if (!std::exchange(atlasAgain_, false)) present({{"status", "loading"}});
         presentReading("registry", true);
         const QPointer<LensHost> owner(this);
@@ -1140,6 +1190,10 @@ private:
     }
 
     static constexpr auto ExportFolder = "numberLens/exportFolder";
+    QPointer<QWidget> corpusPage_;
+    QString corpusState_;
+    double corpusEdge_{};
+    bool corpusAsked_{};  // asked before the page was ready
     NumberLensSources sources_;
     QJsonObject data_, snapshot_;
     QJsonObject explored_, shown_;  // ticket registry: the explored range, and what the page shows of it
@@ -1174,6 +1228,10 @@ private:
     QTimer atlasTimer_, disclosuresTimer_, gapsTimer_;
 };
 }
+
+void setNumberLensCorpus(QWidget* lens, QWidget* page) { static_cast<LensHost*>(lens)->setCorpus(page); }
+void setNumberLensCorpusState(QWidget* lens, const QString& state) { static_cast<LensHost*>(lens)->setCorpusState(state); }
+void openNumberLensCorpus(QWidget* lens) { static_cast<LensHost*>(lens)->openCorpus(); }
 }
 #endif
 
@@ -1191,7 +1249,7 @@ public:
         auto* layout = new QVBoxLayout(this);
         layout->setContentsMargins(0, 0, 0, 0);
         addOwnPager(layout);
-        surface_ = new audit3d::Surface(this);
+        stage_ = surface_ = new audit3d::Surface(this);
         surface_->onReady = [this] { pageReady(); };
         surface_->onLensRefresh = [this] { refresh(); };
         surface_->onLensEvent = [this](const QJsonObject& message) { receive(message); };
@@ -1290,7 +1348,7 @@ public:
         auto* layout = new QVBoxLayout(this);
         layout->setContentsMargins(0, 0, 0, 0);
         addOwnPager(layout);
-        view_ = new QWebEngineView(this);
+        stage_ = view_ = new QWebEngineView(this);
         auto* profile = new QWebEngineProfile(this);
         profile->setUrlRequestInterceptor(new LensRequests(profile));
         page_ = new LensPage(profile, this);
