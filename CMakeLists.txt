@@ -1669,6 +1669,7 @@ add_executable(pgn-bit-range-coverage-test tests/bit_range_coverage_test.cpp)
 add_executable(pgn-native-rpc-audit-cache-test tests/native_rpc_audit_cache_test.cpp)
 add_executable(pgn-native-audit-commitment-test tests/native_audit_commitment_test.cpp)
 add_executable(pgn-native-work-duty-test tests/native_work_duty_test.cpp
+    wallet/riecoin-core-upstream-v2606/src/kernel/cs_main.cpp
     wallet/riecoin-core-upstream-v2606/src/uint256.cpp
     wallet/riecoin-core-upstream-v2606/src/crypto/sha256.cpp
     wallet/riecoin-core-upstream-v2606/src/crypto/sha256_sse4.cpp
