@@ -122,16 +122,45 @@ class CorpusStoreTests(unittest.TestCase):
 
     def test_sqlite_full_leaves_previous_commit(self):
         with CorpusStore(self.root, GENESIS) as store:
-            self.assertEqual(store.write_centile(REPORT, 0, (), verify), "saved")
+            store.save_inventory("1" * 64, {REPORT: {}}, [(REPORT, {})])
+            self.assertEqual(store.write_received_centile(REPORT, 0, (), verify), "saved")
             pages, = store._db.execute("PRAGMA page_count").fetchone()
             store._db.execute(f"PRAGMA max_page_count={pages}")
             gaps = [(2**90 + 2 * index + 1, 2048) for index in range(2000)]
             with self.assertRaises(sqlite3.OperationalError) as caught:
-                store.write_centile(REPORT, 1, gaps, verify)
+                store.write_received_centile(REPORT, 1, gaps, verify)
             self.assertEqual(caught.exception.sqlite_errorcode, sqlite3.SQLITE_FULL)
+            self.assertEqual(store.durable_inventory(), {REPORT: frozenset({0})})
         with CorpusStore(self.root, GENESIS) as store:
             self.assertEqual(store.read_centiles(REPORT, verify), {0: ()})
         print("SQLite returned SQLITE_FULL: preceding centile reverified")
+
+    def test_received_centiles_announce_only_committed_active_reports(self):
+        detached = ReportIdentity(GENESIS, REPORT.physical_request, "other-owner", REPORT.a2)
+        gaps = ((1009, 160),)
+
+        def exact(_report, index, received):
+            return received == (gaps if index == 1 else ())
+
+        with CorpusStore(self.root, GENESIS) as store:
+            store.save_inventory("1" * 64, {REPORT: {}}, [(REPORT, {}), (REPORT, {})])
+            self.assertEqual(store.write_received_centile(REPORT, 1, (), exact), "invalid")
+            self.assertEqual(store.write_received_centile(REPORT, 0, (), lambda *_: None), "unavailable")
+            self.assertEqual(store.durable_inventory(), {})
+            self.assertEqual(store.read_coverage(REPORT, exact).conflicts, frozenset())
+            self.assertEqual(store.write_received_centile(REPORT, 1, gaps, exact), "saved")
+            self.assertEqual(store.write_received_centile(REPORT, 0, (), exact), "saved")
+            self.assertEqual(store.write_received_centile(REPORT, 1, gaps, exact), "present")
+            self.assertEqual(store.write_received_centile(detached, 0, (), exact), "saved")
+            self.assertEqual(store.durable_inventory(), {REPORT: frozenset({0, 1})})
+            self.assertEqual(store.read_verified_centile(REPORT, 0, exact), ())
+            self.assertEqual(store.read_verified_centile(REPORT, 1, exact), gaps)
+            self.assertIsNone(store.read_verified_centile(REPORT, 1, lambda *_: False))
+            self.assertIsNone(store.read_verified_centile(REPORT, 2, exact))
+        with CorpusStore(self.root, GENESIS) as store:
+            self.assertEqual(store.durable_inventory(), {REPORT: frozenset({0, 1})})
+            store.save_inventory("2" * 64, {detached: {}}, [(detached, {})])
+            self.assertEqual(store.durable_inventory(), {detached: frozenset({0})})
 
     def test_unplugged_or_replaced_root_never_creates_a_corpus(self):
         with CorpusStore(self.root, GENESIS) as store:

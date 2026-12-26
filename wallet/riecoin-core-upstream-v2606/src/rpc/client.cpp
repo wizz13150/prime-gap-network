@@ -69,6 +69,8 @@ static const CRPCConvertParam vRPCConvertParams[] =
     { "pgnworkpoll", 0, "reply" },
     { "pgnworkpoll", 1, "wait_ms" },
     { "pgnworkpoll", 2, "peer" },
+    { "pgncorpussend", 0, "peer" },
+    { "pgncorpussend", 1, "payload", ParamFormat::STRING },
     { "getpgnticketrequest", 2, "signature", ParamFormat::STRING },
     { "getpgngoldauditseed", 0, "height" },
     { "getpgnworkview", 1, "offset" },

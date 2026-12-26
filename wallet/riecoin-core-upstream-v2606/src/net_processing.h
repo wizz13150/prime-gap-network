@@ -10,6 +10,7 @@
 #include <consensus/amount.h>
 #include <net.h>
 #include <node/txorphanage.h>
+#include <pgn/corpus_transport.h>
 #include <pgn/work_transport.h>
 #include <private_broadcast.h>
 #include <protocol.h>
@@ -99,6 +100,8 @@ public:
         bool private_broadcast{DEFAULT_PRIVATE_BROADCAST};
         //! Enable the optional Work protocol over established peers.
         bool pgn_work_p2p{false};
+        //! Optional extra-corpus role advertised in VERSION.
+        ServiceFlags pgn_corpus_services{NODE_NONE};
     };
 
     static std::unique_ptr<PeerManager> make(CConnman& connman, AddrMan& addrman,
@@ -161,6 +164,8 @@ public:
     virtual bool SendPgnWork(NodeId peer, const pgn::work::RequestId& id, bool reply, std::string payload) = 0;
     virtual std::optional<pgn::work::Message> PollPgnWork(bool reply, std::chrono::milliseconds wait,
         const std::optional<pgn::work::ExchangeId>& filter) = 0;
+    virtual bool SendPgnCorpus(NodeId peer, std::string_view payload) = 0;
+    virtual std::optional<pgn::corpus::Message> PollPgnCorpus() = 0;
 
     /** Set the height of the best block and its time (seconds since epoch). */
     virtual void SetBestBlock(int height, std::chrono::seconds time) = 0;

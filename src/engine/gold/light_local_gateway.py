@@ -10,10 +10,11 @@ import argparse
 from http import HTTPStatus
 import json
 import logging
+import os
 from pathlib import Path
 import ssl
 import sys
-from threading import Event, Thread
+from threading import Event, Lock, Thread
 from time import monotonic
 from types import SimpleNamespace
 
@@ -167,8 +168,28 @@ def main(argv=None):
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.minimum_version = ssl.TLSVersion.TLSv1_2
     tls.load_cert_chain(certificate, key)
+    corpus_enabled = config.protected_work_state is not None and os.environ.get('PGN_CORPUS_MINER') != '0'
+    corpus_stop = Event() if corpus_enabled else None
+    corpus_start_lock = Lock() if corpus_enabled else None
+    corpus_started = False
+
+    def start_corpus():
+        nonlocal corpus_started
+        with corpus_start_lock:
+            if corpus_started or corpus_stop.is_set():
+                return
+            corpus_started = True
+
+        def share():
+            from extra_corpus_miner import RetainedMinerReports, share_light_corpus
+            reports = RetainedMinerReports(config.genesis, (config.protected_work_state,))
+            share_light_corpus(finder, reports, corpus_stop)
+
+        Thread(target=share, name='light-extra-corpus', daemon=True).start()
+
     finder = FullNodeFinder(config.genesis, AddressBook(config.state_root / "nodes.json", config.genesis),
-                            light_gateway_contacts(config.core, config.peers_file))
+                            light_gateway_contacts(config.core, config.peers_file),
+                            corpus_available=start_corpus if corpus_enabled else None)
     with bind(RemoteGateway(finder), tls, config.port) as server:
         def until_horizon_closes():
             if sys.stdin.buffer.readline(32) in (b"", b"stop\n"):
@@ -190,5 +211,7 @@ def main(argv=None):
         except KeyboardInterrupt:
             pass
         finally:
+            if corpus_stop is not None:
+                corpus_stop.set()
             finder.stop()
     return 0

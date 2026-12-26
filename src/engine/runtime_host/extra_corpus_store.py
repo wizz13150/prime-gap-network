@@ -340,6 +340,13 @@ class CorpusStore:
 
     def write_centile(self, report, index, gaps, verify, *, check_tip=None):
         """Return saved, present, conflict, invalid, or unavailable after verification."""
+        return self._write_centile(report, index, gaps, verify, retain_invalid=True)
+
+    def write_received_centile(self, report, index, gaps, verify):
+        """Accept only independently verified network data, without retaining bad payloads."""
+        return self._write_centile(report, index, gaps, verify, retain_invalid=False)
+
+    def _write_centile(self, report, index, gaps, verify, *, retain_invalid):
         # The writer already owns an open connection. Check its exact file ID
         # here and recheck the full volume binding at scan and deletion boundaries.
         if _file_id(_plain(self.path)) != self._database_id:
@@ -354,6 +361,8 @@ class CorpusStore:
         result = verify(report, index, _unpack(encoded))
         if result is None:
             return "unavailable"
+        if result is not True and not retain_invalid:
+            return "invalid"
         db = self._db
         with db:
             db.execute("BEGIN IMMEDIATE")
@@ -403,6 +412,37 @@ class CorpusStore:
     def read_centiles(self, report, verify):
         """Return reverified centiles, including valid rows with zero gaps."""
         return self._verified_rows(report, verify)[0]
+
+    def read_verified_centile(self, report, index, verify):
+        """Read and reverify one durable centile. An empty tuple is a valid list."""
+        if type(index) is not int or not 0 <= index < 100:
+            raise ValueError("Invalid corpus centile")
+        if _file_id(_plain(self.path)) != self._database_id:
+            raise CorpusDriveUnavailable("Corpus drive unavailable")
+        row = self._db.execute("""
+            SELECT centiles.gaps FROM reports JOIN centiles ON centiles.report=reports.id
+            WHERE physical_request=? AND owner=? AND a2=? AND centile=?
+        """, (*self._identity(report), index)).fetchone()
+        if row is None:
+            return None
+        try:
+            gaps = _unpack(row[0])
+        except ValueError:
+            return None
+        return gaps if verify(report, index, gaps) is True else None
+
+    def durable_inventory(self):
+        """List committed centiles for the last complete chain inventory, without reading gaps."""
+        self.assert_available()
+        rows = self._db.execute("""
+            SELECT physical_request, owner, a2, (
+                SELECT group_concat(centile) FROM centiles WHERE report=reports.id
+            )
+            FROM (SELECT DISTINCT report FROM chain_links) AS active
+            JOIN reports ON id=active.report
+        """)
+        return {ReportIdentity(self.genesis, request, owner, a2): frozenset(map(int, indices.split(',')))
+                for request, owner, a2, indices in rows if indices is not None}
 
     def read_coverage(self, report, verify):
         valid, conflicts, unavailable = self._verified_rows(report, verify)

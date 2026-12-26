@@ -39,6 +39,9 @@ TESTNET_MAGIC = bytes.fromhex("b1e64586")  # wallet/.../src/pgn/testnet_definiti
 PROTOCOL = 70016
 USER_AGENT = b"/PGN Light Miner:1/"
 MAX_MESSAGE = 4_000_000
+CORPUS_NODE_SERVICE, CORPUS_MINER_SERVICE = 1 << 28, 1 << 29
+CORPUS_COMMAND = 'pgncorpus'
+CORPUS_MAX_FRAME = 8192
 WORK_VERSION, HELLO, OFFER, REPLY, ACK = 1, 0, 1, 2, 3
 WORK_HEADER = 18
 CONNECT_SECONDS = 4.0
@@ -137,8 +140,13 @@ def read_addresses(command, payload):
 class PeerConnection:
     """One P2P connection to a full node, with its Work exchanges."""
 
-    def __init__(self, host, port, *, timeout=CONNECT_SECONDS, magic=TESTNET_MAGIC, on_addresses=None):
+    _corpus_inbox = None
+
+    def __init__(self, host, port, *, timeout=CONNECT_SECONDS, magic=TESTNET_MAGIC, on_addresses=None,
+                 corpus_inbox=None):
         self.host, self.port, self.magic, self.on_addresses = host, port, magic, on_addresses
+        self.corpus_ready = False
+        self._corpus_inbox = corpus_inbox
         self._write, self._lock = Lock(), Lock()
         self._waiting, self._calls = {}, Condition(Lock())
         self._running = 0
@@ -152,14 +160,15 @@ class PeerConnection:
             raise PeerError("This node cannot be reached") from problem
         try:
             self.socket.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-            self._send("version", struct.pack("<iQq", PROTOCOL, 0, int(time())) + _address_field(host, port)
+            services = CORPUS_MINER_SERVICE if corpus_inbox is not None else 0
+            self._send("version", struct.pack("<iQq", PROTOCOL, services, int(time())) + _address_field(host, port)
                        + _address_field("0.0.0.0", 0) + token_bytes(8) + bytes([len(USER_AGENT)]) + USER_AGENT
                        + struct.pack("<i?", 0, False))
             self._thread = Thread(target=self._run, name="light-peer", daemon=True)
             self._thread.start()
-            # "ready" needs the node's own HELLO answer: a node whose Work places are taken never sends it.
+            # Work waits for HELLO; an auxiliary corpus connection uses the P2P handshake alone.
             if not self.ready.wait(max(0, until - monotonic())) or self.closed.is_set():
-                raise PeerError("This node has no Work place for a Light Miner")
+                raise PeerError("This node did not admit the requested Light Miner connection")
         except OSError:
             self.close()
             raise
@@ -204,18 +213,41 @@ class PeerConnection:
 
     def _message(self, command, payload):
         if command == "version":
-            self._send("sendaddrv2")
+            self.corpus_ready = len(payload) >= 12 and bool(int.from_bytes(payload[4:12], 'little') & CORPUS_NODE_SERVICE)
+            if self._corpus_inbox is not None and not self.corpus_ready:
+                raise PeerError('This node has no extra corpus')
+            if self._corpus_inbox is None:
+                self._send("sendaddrv2")
             self._send("verack")
+            if self._corpus_inbox is not None and self._verack:
+                self.ready.set()
         elif command == "verack" and not self._verack:
             self._verack = True
-            self._send("getaddr")
-            self._send("pgnwork", bytes([WORK_VERSION, HELLO]))
+            if self._corpus_inbox is not None:
+                if self.corpus_ready:
+                    self.ready.set()
+            else:
+                self._send("getaddr")
+                self._send("pgnwork", bytes([WORK_VERSION, HELLO]))
         elif command == "ping":
             self._send("pong", payload)
+        elif self._corpus_inbox is not None:
+            if command == CORPUS_COMMAND and self._verack and 0 < len(payload) <= CORPUS_MAX_FRAME:
+                try:
+                    self._corpus_inbox.put_nowait(payload)
+                except queue.Full:
+                    pass
         elif command in ("addr", "addrv2") and self.on_addresses is not None:
             self.on_addresses(self, read_addresses(command, payload))
         elif command == "pgnwork" and len(payload) >= 2 and payload[0] == WORK_VERSION:
             self._work(payload[1], payload)
+
+    def send_corpus(self, payload):
+        if self._corpus_inbox is None or not self._verack or not self.corpus_ready or self.closed.is_set():
+            raise PeerError('No negotiated extra-corpus connection')
+        if type(payload) is not str or not 0 < len(payload) <= CORPUS_MAX_FRAME or not payload.isascii():
+            raise PeerError('Invalid extra-corpus frame')
+        self._send(CORPUS_COMMAND, payload.encode('ascii'))
 
     def _work(self, kind, payload):
         if kind == HELLO:
@@ -467,7 +499,8 @@ def core_first_contacts(core, *, peers_file=None, timeout=25.0):
 class FullNodeFinder:
     """The full node this Light Miner asks, found and replaced by itself."""
 
-    def __init__(self, genesis, book, first_contacts=(), *, connect=PeerConnection, clock=monotonic):
+    def __init__(self, genesis, book, first_contacts=(), *, connect=PeerConnection, clock=monotonic,
+                 corpus_available=None):
         if not rules_for(genesis).self_reservation:
             raise ValueError("Light Miners find their full node on an issuer-free chain only")
         self.genesis, self.book, self.first_contacts = genesis, book, tuple(first_contacts)
@@ -483,6 +516,8 @@ class FullNodeFinder:
         self._avoid = {}  # (host, port) -> until when: nodes that gave no ticket
         self.found = Event()  # a full node has answered at least once
         self._thread = None
+        self._corpus_available = corpus_available
+        self._corpus_contact = None
 
     # ------------------------------------------------------------ the home node
     def start(self):
@@ -505,6 +540,13 @@ class FullNodeFinder:
         with self._changed:
             self._changed.wait_for(lambda: self._home is not None or self._stop.is_set(), timeout)
             return self._home
+
+    def corpus_peer(self):
+        """Reuse a service advertisement from normal discovery and never probe an old peer."""
+        for connection in (self._home, self._spare):
+            if connection is not None and getattr(connection, 'corpus_ready', False) and not connection.closed.is_set():
+                return connection.host, connection.port
+        return self._corpus_contact
 
     def leave(self, connection, *, avoid=False):
         """This node failed: another one takes its place. avoid: it answers, but serves badly."""
@@ -656,6 +698,9 @@ class FullNodeFinder:
                     with lock:
                         reached.add(node)
                     height = self._status(connection)
+                    if height is not None and self._corpus_available is not None and getattr(connection, 'corpus_ready', False):
+                        self._corpus_contact = connection.host, connection.port
+                        self._corpus_available()
                     if height is None or height <= above:
                         done.wait(.5)  # no full node for us, but its address book is on its way
                     else:
@@ -729,6 +774,9 @@ class FullNodeFinder:
             try:
                 connection = self.connect(*node)
                 height = self._status(connection, homeless=True)
+                if height is not None and self._corpus_available is not None and getattr(connection, 'corpus_ready', False):
+                    self._corpus_contact = connection.host, connection.port
+                    self._corpus_available()
                 if height is not None and height > above:
                     return [(connection, height)]
             except OSError:

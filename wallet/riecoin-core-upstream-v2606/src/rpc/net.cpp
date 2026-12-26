@@ -1369,6 +1369,62 @@ static RPCMethod pgnworkpoll()
     };
 }
 
+static RPCMethod pgncorpussend()
+{
+    return RPCMethod{
+        "pgncorpussend",
+        "Queue one extra-corpus payload on the optional background transport.",
+        {
+            {"peer", RPCArg::Type::NUM, RPCArg::Optional::NO, "Core peer ID"},
+            {"payload", RPCArg::Type::STR, RPCArg::Optional::NO, "Opaque UTF-8 data (1 through 32768 bytes)"},
+        },
+        RPCResult{RPCResult::Type::BOOL, "", "Whether the payload was queued"},
+        RPCExamples{""},
+        [](const RPCMethod& self, const JSONRPCRequest& request) -> UniValue {
+            const auto peer = self.Arg<std::int64_t>("peer");
+            const auto payload = self.Arg<std::string_view>("payload");
+            if (peer < 0 || payload.empty() || payload.size() > pgn::corpus::MAX_PAYLOAD) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid extra-corpus peer or payload size");
+            }
+            auto& peerman = EnsurePeerman(EnsureAnyNodeContext(request.context));
+            return peerman.SendPgnCorpus(peer, payload);
+        },
+    };
+}
+
+static RPCMethod pgncorpuspoll()
+{
+    return RPCMethod{
+        "pgncorpuspoll",
+        "Consume one queued extra-corpus payload without waiting.",
+        {},
+        RPCResults{
+            RPCResult{"message available", RPCResult::Type::OBJ, "", "Queued message", {
+                {RPCResult::Type::NUM, "peer", "Core peer ID"},
+                {RPCResult::Type::STR, "payload", "Opaque UTF-8 data"},
+            }},
+            RPCResult{"no message available", RPCResult::Type::NONE, "", "Empty queue"},
+        },
+        RPCExamples{""},
+        [](const RPCMethod&, const JSONRPCRequest& request) -> UniValue {
+            auto& peerman = EnsurePeerman(EnsureAnyNodeContext(request.context));
+            auto message = peerman.PollPgnCorpus();
+            if (!message) return UniValue::VNULL;
+
+            std::string checked;
+            checked.reserve(message->payload.size());
+            JSONUTF8StringFilter utf8{checked};
+            for (unsigned char ch : message->payload) utf8.push_back(ch);
+            if (!utf8.finalize() || message->payload != checked) return UniValue::VNULL;
+
+            UniValue result{UniValue::VOBJ};
+            result.pushKV("peer", message->peer);
+            result.pushKV("payload", std::move(checked));
+            return result;
+        },
+    };
+}
+
 void RegisterNetRPCCommands(CRPCTable& t)
 {
     static const CRPCCommand commands[]{
@@ -1376,6 +1432,8 @@ void RegisterNetRPCCommands(CRPCTable& t)
         {"network", &getpgnworkpeers},
         {"network", &pgnworksend},
         {"network", &pgnworkpoll},
+        {"network", &pgncorpussend},
+        {"network", &pgncorpuspoll},
         {"network", &ping},
         {"network", &getpeerinfo},
         {"network", &addnode},
