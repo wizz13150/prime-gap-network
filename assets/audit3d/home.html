@@ -594,12 +594,13 @@ function headlines(){
  if(streak)out.push({slot:'streak',key:'streak:'+streak.block,title:`${streak.count} Golds in a row · ${safe(who(streak))}`,sub:`${when(streak.time)} · Up to block ${streak.block}`,icon:medal('Gold')});
  return out;
 }
-function headlineHTML(h){
- if(h.slot==='featured'){const d=h.fact;return action(h.slot,`<span class="kicker">${medal('Gold')} Largest gap ${h.old?'of the 24 h before':'in 24 h'}<time>${clock(d.time)} UTC</time></span>
+function headlineBody(h){
+ if(h.slot==='featured'){const d=h.fact;return `<span class="kicker">${medal('Gold')} Largest gap ${h.old?'of the 24 h before':'in 24 h'}<time>${clock(d.time)} UTC</time></span>
  <strong>${fmt(d.gap)} <em>· Merit ${merit(d.merit)}</em></strong>${measure(d.gap)}
- <small>${safe(who(d))} · ${d.ticket?`Ticket ${safe(d.ticket)} · Both audits passed`:`Block ${d.block}`}</small>`,'feature','View this gap').replace('<button ',`<button data-key="${h.key}" `)}
- return action(h.slot,`${h.icon}<span class="textgroup"><strong>${h.title}</strong><small>${h.sub}</small></span>${ic('arrow','chev')}`,'story','View proof').replace('<button ',`<button data-key="${h.key}" `);
+ <small>${safe(who(d))} · ${d.ticket?`Ticket ${safe(d.ticket)} · Both audits passed`:`Block ${d.block}`}</small>`}
+ return `${h.icon}<span class="textgroup"><strong>${h.title}</strong><small>${h.sub}</small></span>${ic('arrow','chev')}`;
 }
+const headlineHTML=h=>action(h.slot,headlineBody(h),h.slot==='featured'?'feature':'story',h.slot==='featured'?'View this gap':'View proof').replace('<button ',`<button data-key="${h.key}" `);
 const front=()=>headlines().slice(0,5);
 function news(){
  const rows=front();
@@ -615,10 +616,14 @@ function draw(){
  refreshLabel();
 }
 const say=s=>{$('#live').textContent=s};
+// What is under the pointer stays there: an element is written again only when its own words changed. The browser never
+// gives back the text it was given, so the comparison is made with what was written last.
+const written=new WeakMap();
+const fill=(el,html)=>{if(written.get(el)!==html){el.innerHTML=html;written.set(el,html)}};
 // One frame driver. An effect owns its final paint, so another reading can
 // replace one movement without clearing its neighbours.
 const systemCalm=matchMedia('(prefers-reduced-motion: reduce)');
-let raf=0,previousPaint=-Infinity,read=null,lastRead=null;
+let raf=0,previousPaint=-Infinity,read=null;
 const reduced=()=>systemCalm.matches;
 const effects=new Map(),clamp=x=>Math.max(0,Math.min(1,x)),part=(x,a,b)=>clamp((x-a)/(b-a)),soft=x=>(x=clamp(x),x*x*(3-2*x));
 const lerp=(a,b,u)=>a+(b-a)*u;
@@ -764,12 +769,11 @@ function updatePanel(){
  $('#modePanel').outerHTML=computer();$('#modeLabel').innerHTML=dot(!D.mining.running&&state.mode==='gpu')+modeLabel();
  $$('[data-mode]').forEach(b=>b.setAttribute('aria-pressed',String(state.mode===b.dataset.mode)));
 }
-// Horizon reads its sources again; the figure is the time until the new reading is on screen.
+// Horizon reads its sources again: busy until the new reading is on screen.
 function refreshLabel(){
  const b=$('#refresh');if(!b)return;
  b.classList.remove('busy');b.removeAttribute('aria-disabled');b.removeAttribute('aria-busy');b.style.width='';
- b.innerHTML=refGlyph()+(lastRead===null?'Refresh':`Refresh · ${lastRead} ms`);
- b.title=lastRead===null?'Read again':`Last read and display · ${lastRead} ms`;
+ b.innerHTML=refGlyph()+'Refresh';b.title='Read again';
 }
 function busyLabel(){
  const b=$('#refresh');b.classList.add('busy');b.setAttribute('aria-busy','true');b.setAttribute('aria-disabled','true');
@@ -783,11 +787,7 @@ function refresh(){
 function finishRead(next){if(read&&next.refreshed){read.ready=true;read.needsFrame=true;wake()}}
 function paintRefresh(now){
  const r=read,elapsed=Math.max(0,now-r.start);r.needsFrame=false;
- if(r.ready&&!r.measured){
-  if(r.painted)r.measured=Math.max(1,Math.round(performance.now()-r.start));
-  else {r.painted=true;r.needsFrame=true}
- }
- if(r.measured&&(reduced()||elapsed>=450)){lastRead=r.measured;read=null;refreshLabel();say(`Home refreshed · ${lastRead} ms`);return}
+ if(r.ready&&(reduced()||elapsed>=450)){read=null;refreshLabel();say('Home refreshed');return}
  if(elapsed>20000){read=null;refreshLabel();say('Some readings did not answer');return}
  if(!reduced())r.rect.setAttribute('stroke-dashoffset',-100*(elapsed%1600)/1600);
 }
@@ -847,11 +847,11 @@ function updateMine(old){
   if(old.data.mining.running!==D.mining.running)sweep($('.mine .heading'),900);
   else if(old.data.mining.ticket!==D.mining.ticket&&state.mode==='gpu')reveal($('.t-name'),620,true);
  }else{
-  $('#modeLabel').innerHTML=dot(!D.mining.running&&state.mode==='gpu')+modeLabel();
+  fill($('#modeLabel'),dot(!D.mining.running&&state.mode==='gpu')+modeLabel());
   progress(percent(old.data));
   if(state.mode==='gpu'){
    swap($('#stage'),stage());
-   const eta=$('[data-open=eta]');if(eta.innerHTML!==left())eta.innerHTML=left();
+   fill($('[data-open=eta]'),left());
    if(percent()===100&&percent(old.data)!==100)sweep($('.ticket'),1200);
    roll($('#best'),fmt(D.mining.best));
   }
@@ -888,7 +888,7 @@ function updateWallet(old){
  if(!known(D.wallet.balance))return;
  roll($('#digits'),money(D.wallet.balance),620);swap($('#change'),signed(gained())+' in 24 h');
  const line=$('#walletLine'),held=$('.spark').matches(':hover');
- if(line&&!held)$('.spark').outerHTML=spark();
+ if(line&&!held&&spark()!==old.spark)$('.spark').outerHTML=spark();
  const more=$('[data-open=immature] b');roll(more,coins(D.wallet.immature));
  const rows=(D.payments||[]).slice(0,3),had=new Set((old.data.payments||[]).map(p=>p.key)),fresh=rows.filter(p=>!had.has(p.key));
  if(!fresh.length&&rows.map(p=>p.key).join()===(old.data.payments||[]).slice(0,3).map(p=>p.key).join())return;
@@ -913,10 +913,10 @@ function updateNews(old){
  }
  for(const h of rows){
   const el=$(`.stories [data-open="${h.slot}"]`);
-  if(el.dataset.key===h.key){const same=headlineHTML(h);if(el.outerHTML!==same&&!el.matches(':focus'))el.outerHTML=same;continue}
-  const focused=el===document.activeElement;el.outerHTML=headlineHTML(h);
-  if(focused)$(`.stories [data-open="${h.slot}"]`).focus({preventScroll:true});
-  announce(h);
+  const fresh=el.dataset.key!==h.key,html=headlineBody(h);
+  if(!fresh&&html===old.heads[h.slot])continue;
+  el.dataset.key=h.key;el.innerHTML=html;
+  if(fresh)announce(h);
  }
 }
 function announce(h){
@@ -935,7 +935,7 @@ function updateNotice(old){
  else{swap($('#message'),D.notice.text);$('.banner .right').innerHTML=noticeSource()}
  sweep($('.banner'),400,true);
 }
-const remember=()=>({data:D,day:since(),mode:state.mode,hours:hours(),top:scaleTop(),ranks:ranks(),place:(D.ranks||[]).find(r=>r.mine)?.rank,audits:[auditText(1),auditText(2)],lamps:lampsShown(),slots:front().map(r=>r.slot).join(),keys:front().map(r=>r.key)});
+const remember=()=>({data:D,spark:known(D.wallet.balance)?spark():'',day:since(),mode:state.mode,hours:hours(),top:scaleTop(),ranks:ranks(),place:(D.ranks||[]).find(r=>r.mine)?.rank,audits:[auditText(1),auditText(2)],lamps:lampsShown(),slots:front().map(r=>r.slot).join(),keys:front().map(r=>r.key),heads:Object.fromEntries(front().map(r=>[r.slot,headlineBody(r)]))});
 let chain={};
 window.pgnAuditApply=next=>{
  // Nothing is drawn before the chain has answered.

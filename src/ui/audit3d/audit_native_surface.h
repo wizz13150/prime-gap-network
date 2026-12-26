@@ -26,6 +26,7 @@
 #include <shlwapi.h>
 #include <WebView2.h>
 #include "sdk_uuid_mingw.h"
+#include "ui/audit3d/page_bubble.h"
 #include "ui/number_lens_bridge.h"
 
 namespace pgn::audit3d {
@@ -108,6 +109,7 @@ class Surface final:public QWidget{
   auto hr=environment_->CreateWebResourceResponse(stream,200,L"OK",headers.c_str(),&response);stream->Release();if(SUCCEEDED(hr)){hr=args->put_Response(response);response->Release();}return hr;
  }
  void configure(){
+  web_->AddScriptToExecuteOnDocumentCreated(QString::fromUtf8(pgn::ui::PageBubble).toStdWString().c_str(),nullptr);
   ICoreWebView2Controller2* background{};
   if(SUCCEEDED(controller_->QueryInterface(IID_ICoreWebView2Controller2,reinterpret_cast<void**>(&background)))){
    background->put_DefaultBackgroundColor(COREWEBVIEW2_COLOR{255,3,20,27});background->Release();

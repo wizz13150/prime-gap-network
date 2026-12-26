@@ -19,6 +19,7 @@
 #include <QWebEngineUrlScheme>
 #include <QWebEngineUrlSchemeHandler>
 #include <QWebEngineView>
+#include "ui/audit3d/page_bubble.h"
 #include <functional>
 
 namespace pgn::audit3d {
@@ -170,7 +171,7 @@ public:
                     input.send();
                 });
             };
-        )JS") + "\n//# sourceURL=" + entryUrl.toString());
+        )JS") + QString::fromUtf8(pgn::ui::PageBubble) + "\n//# sourceURL=" + entryUrl.toString());
         page_->scripts().insert(bridge);
         page_->message = [this](const QJsonObject& packet) { observe(packet); };
         connect(page_, &QWebEnginePage::loadFinished, this, [this](bool ok) {

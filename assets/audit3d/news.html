@@ -581,17 +581,16 @@ function refreshHistory(){
 }
 function refreshed(answer){
  if(answer.token!==refreshToken)return;
- const lastRead=answer.error?'':Math.round(answer.ms)+' ms';
  refreshTimer=setTimeout(()=>{
-  resetRefresh(lastRead);
-  tell(answer.error||'History refreshed · '+lastRead,!!answer.error);
+  resetRefresh();
+  tell(answer.error||'History refreshed',!!answer.error);
  },reduced()?0:Math.max(0,450-answer.ms));
 }
-function resetRefresh(lastRead=''){
+function resetRefresh(){
  ++refreshToken;clearTimeout(refreshTimer);refresh.style.width='';
  refresh.setAttribute('aria-busy','false');refresh.removeAttribute('aria-disabled');
- refresh.innerHTML=refreshGlyph()+'Refresh'+(lastRead?' · '+lastRead:'');
- refresh.title=lastRead?'Last local read and display · '+lastRead:'Refresh history';
+ refresh.innerHTML=refreshGlyph()+'Refresh';
+ refresh.title='Refresh history';
 }
 function modal(heading,content,ok='',onOK=null,danger=false,scope='Social · News',cancel='Cancel'){
  if(!dialog.open)returnTo=document.activeElement;

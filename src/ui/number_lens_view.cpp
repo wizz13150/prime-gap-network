@@ -1242,6 +1242,7 @@ QWidget* createNumberLensViews(NumberLensSources sources, QWidget* parent) {
 #include <QWebEngineUrlRequestInfo>
 #include <QWebEngineUrlRequestInterceptor>
 #include <QWebEngineView>
+#include "ui/audit3d/page_bubble.h"
 
 namespace pgn::ui {
 namespace {
@@ -1307,8 +1308,7 @@ public:
                 if (typeof message === 'string')
                     console.info('pgn-number-lens:message:' + message);
             }};
-            //# sourceURL=qrc:/number-lens.html
-        )JS"));
+        )JS") + QString::fromUtf8(pgn::ui::PageBubble) + "\n//# sourceURL=qrc:/number-lens.html");
         page_->scripts().insert(bridge);
         page_->message = [this](const QJsonObject& message) {
             if (message.value("event") != "ready") receive(message);
