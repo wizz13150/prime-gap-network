@@ -218,7 +218,7 @@ private:
         if (refused()) settled(false, "Remote access is off on that computer.");
         else if (start && (waited < -5000 || waited > 45000)) settled(false, "Horizon did not answer in time on that computer. Nothing was started.");
         else if (window_->property("pgn_closing").toBool() || window_->property("pgn_update_shutdown").toBool()) settled(false, "Horizon is closing there.");
-        else ui::obeyMiningOrder(canvas_, card, start, settled);
+        else ui::obeyMiningOrder(canvas_, card, start, from, settled);
     }
 
     void answered(const QString& request, bool done, const QString& reason)

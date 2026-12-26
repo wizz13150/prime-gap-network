@@ -910,8 +910,14 @@ public:
     // An order of another computer of this person goes through the very doors of the clicks made here, and only two exist:
     // start, and stop after the ticket. `done` says what happened, once.
     bool obeyingOrder() const { return m_orderAsked; }
-    void obeyOrder(const QString& id, bool start, std::function<void(bool, const QString&)> done)
+    void obeyOrder(const QString& id, bool start, const QString& by, std::function<void(bool, const QString&)> answer)
     {
+        // Whoever sits at this computer reads on the card itself who started or stopped it, and when.
+        const auto done = [this, key = id.toLower(), start, by, answer = std::move(answer)](bool obeyed, const QString& detail) {
+            if (obeyed && !detail.startsWith("Already")) m_askedElsewhere.insert(key, {by, start, QDateTime::currentDateTime()});
+            update();
+            answer(obeyed, detail);
+        };
         const auto cards = miningLaneCards();
         const auto card = std::find_if(cards.cbegin(), cards.cend(), [&](const auto& each) { return each.kind == "GPU" && each.stableId.compare(id, Qt::CaseInsensitive) == 0; });
         if (card == cards.cend() || !commandable(card->stableId, card->snapshot.raw)) {
@@ -935,7 +941,7 @@ public:
             state.enabled = true;
             state.toggleRequestPending = true;
             state.draining = false;
-            m_orders.insert(card->stableId.toLower(), std::move(done));
+            m_orders.insert(card->stableId.toLower(), done);
             m_orderAsked = true;
             requestDeviceControl({card->stableId, card->kind, {}, {}, true});
             m_orderAsked = false;
@@ -1848,6 +1854,7 @@ private:
                 requestDeviceControl({card.stableId, card.kind, {}, {}, true});
             } else if (offersDrain(state)) {
                 state.draining = m_deviceDrainHandler(card.stableId);
+                m_askedElsewhere.remove(card.stableId.toLower());
             }
         }
         update();
@@ -1876,6 +1883,7 @@ private:
         } else if (chosen == later && m_deviceDrainHandler && offersDrain(current)) {
             // LAST TICKET only once Horizon sent the request; the worker's own state then keeps it (Fable audit, B4).
             current.draining = m_deviceDrainHandler(hit.deviceId);
+            m_askedElsewhere.remove(hit.deviceId.toLower());
             update();
         }
     }
@@ -2057,6 +2065,15 @@ private:
         update();
     }
 
+    QString askedElsewhere(const QString& id, const DeviceControlState& control) const
+    {
+        const auto asked = m_askedElsewhere.constFind(id.toLower());
+        if (asked == m_askedElsewhere.cend()) return {};
+        const auto by = asked->by.toUpper(), at = asked->at.toString("HH:mm");
+        if (asked->start) return control.enabled && !control.draining && asked->at.secsTo(QDateTime::currentDateTime()) < 600 ? QString("STARTED BY %1 · %2").arg(by, at) : QString{};
+        return control.enabled && !control.draining ? QString{} : control.enabled ? QString("LAST TICKET · ASKED BY %1 · %2").arg(by, at) : QString("STOPPED BY %1 · %2").arg(by, at);
+    }
+
     void answerOrder(const QString& id, bool done, const QString& detail)
     {
         if (const auto answer = m_orders.take(id.toLower())) answer(done, detail);
@@ -2064,7 +2081,10 @@ private:
 
     void requestDeviceControl(const DeviceControlHit& hit)
     {
-        if (!m_orderAsked) answerOrder(hit.deviceId, false, "Somebody uses this card on that computer.");
+        if (!m_orderAsked) {
+            answerOrder(hit.deviceId, false, "Somebody uses this card on that computer.");
+            m_askedElsewhere.remove(hit.deviceId.toLower());
+        }
         DeviceControlState& state = m_deviceControls[hit.deviceId];
         state.requestId = QUuid::createUuid().toString(QUuid::WithoutBraces);
         const auto* remote = remoteCard(hit.deviceId);
@@ -3826,11 +3846,18 @@ private:
         }
         const auto nativeMinimum=lane.raw.value("pgn_native_min_gap").toString();
         if(!nativeMinimum.isEmpty())state+=QStringLiteral(" · MIN GAP %1").arg(nativeMinimum);if(lane.raw.value("pgn_native_profile_k").toInt()>0)state+=QString(" · K%1").arg(lane.raw.value("pgn_native_profile_k").toInt());
-        if(!control.enabled||deviceKind=="CPU")painter.drawText(QRectF(pod.left() + 12, pod.top() + 27, pod.width() - 24, 13),
+        const QString asked = remote ? QString{} : askedElsewhere(stableDeviceId, control);
+        if(!asked.isEmpty()){
+            const QRectF line(pod.left()+12,pod.top()+27,pod.width()-24,12);
+            painter.setPen(QColor("#ffad4a"));
+            painter.drawText(line,Qt::AlignLeft|Qt::AlignVCenter,QFontMetrics(painter.font()).elidedText(asked,Qt::ElideRight,qFloor(line.width())));
+            m_uiTooltipHits.append({line.intersected(m_deviceStripRect),QStringLiteral("One of your other computers asked this, with your agreement. Your profile, Your computers: see or withdraw it.")});
+        }
+        if(asked.isEmpty()&&(!control.enabled||deviceKind=="CPU"))painter.drawText(QRectF(pod.left() + 12, pod.top() + 27, pod.width() - 24, 13),
                          Qt::AlignLeft | Qt::AlignVCenter, state);
         if(deviceKind=="CPU")m_uiTooltipHits.append({QRectF(pod.left()+12,pod.top()+27,pod.width()-24,13).intersected(m_deviceStripRect),state});
         const qreal ageWidth = remote ? 62 : 0;
-        if(control.enabled&&deviceKind!="CPU")drawThrottleBadge(painter,
+        if(asked.isEmpty()&&control.enabled&&deviceKind!="CPU")drawThrottleBadge(painter,
                           QRectF(pod.left() + 12, pod.top() + 27,
                                  pod.width() - 24 - ageWidth, 11),
                           stableDeviceId);
@@ -6263,6 +6290,8 @@ private:
     std::function<void(const QString&, const QString&, const QString&, bool)> m_remoteControlHandler;
     QHash<QString, std::function<void(bool, const QString&)>> m_orders;
     bool m_orderAsked{false};
+    struct AskedElsewhere { QString by; bool start; QDateTime at; };
+    QHash<QString, AskedElsewhere> m_askedElsewhere;  // the last order of another computer, until this one decides
     std::vector<pgn::ui::RemoteCard> m_remoteCards;
     QSet<QString> m_ownCards;  // every card this computer has had since Horizon opened
     QTimer* m_remoteAge{};
@@ -6477,8 +6506,8 @@ void presentRemoteCards(QWidget* widget,const QString& computer,const QString& n
 }
 bool remoteMiningCard(QWidget* widget,const QString& id){return static_cast<ObservatoryCanvas*>(widget)->remoteCard(id)!=nullptr;}
 QJsonArray miningCardsOfThisComputer(QWidget* widget){return static_cast<ObservatoryCanvas*>(widget)->cardsOfThisComputer();}
-void obeyMiningOrder(QWidget* widget,const QString& card,bool start,std::function<void(bool,const QString&)> done){
- static_cast<ObservatoryCanvas*>(widget)->obeyOrder(card,start,std::move(done));
+void obeyMiningOrder(QWidget* widget,const QString& card,bool start,const QString& by,std::function<void(bool,const QString&)> done){
+ static_cast<ObservatoryCanvas*>(widget)->obeyOrder(card,start,by,std::move(done));
 }
 bool obeyingRemoteOrder(QWidget* widget){return static_cast<ObservatoryCanvas*>(widget)->obeyingOrder();}
 void bindRemoteMiningControls(QWidget* widget,std::function<void(const QString&,const QString&,const QString&,bool)> handler){

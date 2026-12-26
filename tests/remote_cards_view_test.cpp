@@ -136,7 +136,7 @@ int main(int argc, char** argv)
     QString answer;
     const auto obey = [&](const QString& id, bool start) {
         answer = "none";
-        pgn::ui::obeyMiningOrder(canvas.get(), id, start, [&](bool done, const QString& reason) { answer = (done ? "done: " : "no: ") + reason; });
+        pgn::ui::obeyMiningOrder(canvas.get(), id, start, "ALEX", [&](bool done, const QString& reason) { answer = (done ? "done: " : "no: ") + reason; });
         return answer;
     };
     measure(true);
@@ -147,9 +147,11 @@ int main(int argc, char** argv)
     measure(true, true);
     app.processEvents();
     check(obey(here, true).startsWith("no") && !local, "not while it ends its ticket");
+    photo("09-last-ticket-asked");
     measure(false);
     app.processEvents();
     check(obey(here, false) == "done: Already stopped.", "already stopped");
+    photo("10-stopped-by");
     check(obey(here, true).startsWith("done") && local == 1, "start goes through the local door");
 
     // The inventory of this computer stops: its last numbers are not told as present ones.

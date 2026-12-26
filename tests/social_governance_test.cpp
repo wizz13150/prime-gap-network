@@ -337,7 +337,7 @@ static void profilePictures(){
             const auto removal=by(actors[actor],20,{ops::removeFace(targets[target],18)});
             history<<removal;
             const auto state=resolve(history,Owners);
-            need(state.faceShown(targets[target],18)==(actor<=target),"existing portrait rule for the 16 actor/target rank pairs");
+            need(state.faceShown(targets[target],18)==(actor==0||actor<target),"a picture is taken down by the same rank or above, for the 16 actor/target rank pairs");
             need(state.faceShown(targets[target],19),"a later portrait is visible for every rank pair");
         }
     }
@@ -360,7 +360,10 @@ static void profilePictures(){
     need(refusal(s,Bob,ops::removeFace(Eve,50),50).isEmpty(),"a moderator cannot take down a member's picture");
     need(!refusal(s,Eve,ops::removeFace(Dave,50),50).isEmpty(),"a plain member takes down someone's picture");
     need(!refusal(s,Bob,ops::removeFace(Alex,50),50).isEmpty(),"an owner's picture is taken down");
-    need(!refusal(s,Bob,ops::removeFace(Carl,50),50).isEmpty(),"a moderator takes down the picture of another moderator");
+    need(refusal(s,Bob,ops::removeFace(Carl,50),50).isEmpty(),"a moderator cannot take down the picture of another moderator");
+    need(refusal(s,Alex,ops::removeFace(Robert,50),50).isEmpty(),"an owner cannot take down the picture of another owner");
+    {auto both=log;both<<by(Bob,60,{ops::removeFace(Carl,50)})<<by(Carl,70,{ops::allowFace(Carl)})<<by(Alex,60,{ops::removeFace(Robert,50)})<<by(Robert,70,{ops::allowFace(Robert)});
+     const auto after=resolve(both,Owners);need(!after.faceShown(Carl,50)&&!after.faceShown(Robert,50)&&after.rank(Carl)==s.rank(Carl)&&after.owner(Robert),"someone gives back their own picture, or loses a rank with it");}
     need(!refusal(s,Bob,ops::removeFace(Eve,9000000),50).isEmpty()&&!opError(ops::removeFace(Eve,0)).isEmpty(),"a picture not published yet is taken down");
     log<<by(Bob,200,{ops::removeFace(Eve,200)});s=resolve(log,Owners);
     need(!s.faceShown(Eve,150)&&!s.faceShown(Eve,200),"the picture a moderator took down still shows");

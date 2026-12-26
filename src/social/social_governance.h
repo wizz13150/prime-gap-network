@@ -34,7 +34,8 @@
 // stays hidden. Everything else that person decided falls.
 //
 // A right acts from the height of the highest role that carries it, and reaches only what stands strictly below:
-// authority therefore always comes from above, and the state is computed from the top down without any loop.
+// authority therefore always comes from above, and the state is computed from the top down without any loop. A profile
+// picture gives no right: removing one reaches those of the same rank as well.
 namespace pgn::social::gov {
 
 inline const QString& channelId(){static const QString id=QStringLiteral("sys/gov-1");return id;}
@@ -372,7 +373,7 @@ struct State {
     // Is this member's profile picture shown? Not a banned member's, nor one a moderator took down: every Horizon
     // then deletes it from its disk as well.
     bool faceShown(const QString& member,qint64 published)const{
-        if(owners.contains(member))return true;if(bans.contains(member))return false;
+        if(bans.contains(member))return false;
         const auto down=faceless.constFind(member);return down==faceless.cend()||published>*down;}
     // Owners: who each code speaks for, and who was set aside by two of the others.
     struct Ousted{qint64 from{},at{};QStringList voters;QString heir;bool operator==(const Ousted&)const=default;};
@@ -679,9 +680,11 @@ inline QString refusal(const State& s,const QString& actor,const QJsonObject& op
         return {};}
     if(type=="del-")return {};
     if(type=="noface"||type=="noface-"){const auto member=op["m"].toString();
-        if(s.owner(member))return "An owner's picture cannot be removed.";
+        if(member==actor)return "This cannot be done to yourself.";
+        if(s.owner(member)&&!s.owner(actor))return "Only an owner removes an owner's picture.";
         if(type=="noface"&&qint64(op["until"].toDouble())>at+60000)return "A picture not published yet cannot be removed.";
-        return need(perm::Messages,s.rank(member),"This member is not below you.");}
+        // A picture is no authority: this right reaches those of the same rank too (Alex: equal or lower).
+        return need(perm::Messages,s.rank(member)-1,"This member is above you.");}
     if(type=="noreact"){const auto member=op["m"].toString();
         if(member==actor)return "Your own reaction is taken back with a click on it.";
         if(s.owner(member))return "An owner's reaction cannot be removed.";
