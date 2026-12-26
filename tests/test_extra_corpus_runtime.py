@@ -69,8 +69,6 @@ class CorpusRuntimeTests(unittest.TestCase):
         self.assertEqual(original['verified'], [1, 4, 98])
         self.assertEqual(original['conflicts'], [6])
         self.assertFalse(original['local'])
-        key = tuple(original['report'])
-        self.assertEqual(self.scan(rpc, held={key: ([2], [])})['tickets'][0]['verified'], [2])
         self.assertEqual(self.scan(rpc)['tickets'], saved['tickets'])
         self.assertEqual(competing['verified'], [])
         with CorpusStore(self.root, GENESIS) as store:

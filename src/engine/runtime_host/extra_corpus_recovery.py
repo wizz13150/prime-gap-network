@@ -208,7 +208,7 @@ class RecoveryService:
         self._discovery = None
         self.local_roots, self.own_roots = local_roots, ()
         self.own = deque()  # tickets of this computer's miner whose lists are still to be read
-        self.own_read = {}  # those read since the start: the hundredths their folder could not give
+        self.own_read = {}  # what each reading could not give, what differed, and when to read again
         self.own_reading = None
         self._own_shown_at = 0
         self._encoded_rows = {}
@@ -269,15 +269,15 @@ class RecoveryService:
         state = dict(state, peers=self.state.get('peers'), transfers=self.state.get('transfers') or [])
         self.state, self.inventory = state, inventory
         self.rows = {_key(row): row for row in state['tickets'] or ()}
+        self.reports = {(identity.physical_request, identity.owner, identity.a2): report
+                        for identity, report in inventory.reports.items()} if inventory else {}
+        self.find_own()
         if previous != state['tickets']:
             self._ticket_bytes = None
             old_rows = {_key(row): row for row in previous or ()}
             self._encoded_rows = {key: encoded for key, encoded in self._encoded_rows.items()
                                   if key in self.rows and old_rows.get(key) == self.rows[key]}
-        self.reports = {(identity.physical_request, identity.owner, identity.a2): report
-                        for identity, report in inventory.reports.items()} if inventory else {}
         self.reference_key = self.reference = None
-        self.find_own()
         if self.phase in _RUNNING:
             if inventory is None:
                 self.stop('Scan incomplete')
@@ -287,27 +287,34 @@ class RecoveryService:
 
     def find_own(self):
         """The tickets this computer's miner computed, the newest first. A folder is read once, whatever the chain does."""
-        self.own_reading = None
+        if self.own:
+            self.show_own()
+        if self.own_reading is not None:  # cut by this comparison, it goes on at once
+            del self.own_read[self.own[0]]
+            self.own_reading = None
         self.own_roots = local_ticket_roots(self.local_roots)
-        waiting = []
+        kept, waiting = set(), []
+        for root in self.own_roots:
+            try:
+                kept.update(entry.name for entry in os.scandir(root / 'tickets'))
+            except OSError:
+                continue
         for key, report in self.reports.items():
             row = self.rows[key]
             if row['local']:
                 continue
-            if key in self.own_read:
-                row['unavailable'] = sorted(self.own_read[key].difference(row['verified']))
-                self._encoded_rows.pop(key, None)
-            elif report.inclusion_block is not None:
-                ticket = native_ticket_id(report.identity.physical_request)
-                if any((root / 'tickets' / ticket).is_dir() for root in self.own_roots):
-                    row.update(source='available', sourceName='Your miner')
-                    self._encoded_rows.pop(key, None)
-                    waiting.append(key)
+            unavailable, conflicts, again = self.own_read.get(key, ((), (), 0))
+            row['unavailable'] = sorted(set(row['unavailable']).union(unavailable).difference(row['verified']))
+            row['conflicts'] = sorted(set(row['conflicts']).union(conflicts))
+            if (self.clock() >= again and report.inclusion_block is not None
+                    and native_ticket_id(report.identity.physical_request) in kept):
+                row.update(source='available', sourceName='Your miner')
+                waiting.append(key)
         self.own = deque(sorted(waiting, key=lambda key: self.reports[key].inclusion_height, reverse=True))
-        self.show_own()
+        self.state['ownLists'] = len(self.own)
 
     def show_own(self):
-        """Every row may have changed: the snapshot is written again, no more often than this needs."""
+        """Many rows changed: the snapshot is written again, no more often than this needs."""
         self._own_shown_at = self.clock() + OWN_SHOWN
         self._ticket_bytes = None
         self.state['ownLists'] = len(self.own)
@@ -321,10 +328,10 @@ class RecoveryService:
         ends = time.monotonic() + OWN_TURN
         while self.own and time.monotonic() < ends:
             key = self.own[0]
-            self.own_reading = self.own_reading or self._read_own(key)
-            if next(self.own_reading, key) is not key:
+            reading, self.own_reading = self.own_reading or self._read_own(key), None
+            if next(reading, key) is not key:
+                self.own_reading = reading
                 continue
-            self.own_reading = None
             self.own.popleft()
             row = self.rows[key]
             row.update(source=None, sourceName='')
@@ -337,11 +344,14 @@ class RecoveryService:
     def _read_own(self, key):
         """Check, then commit, each hundredth the miner kept of one ticket. Yields between two of them."""
         report, row = self.reports[key], self.rows[key]
+        # The miner may be packing this very folder: what could not be read is tried again later.
+        self.own_read[key] = (), (), self.clock() + RECHECK
         reference = read_reference(self.own_blocks, report)
         if reference is None:
             row['unavailable'] = sorted(_CENTILES.difference(row['verified']))
+            self.own_read[key] = row['unavailable'], (), self.clock() + RECHECK
             return
-        lacking = set()
+        lacking, read = set(), False
         for folder in find_local_ticket_folders(report, self.own_roots):
             try:
                 for index, gaps in enumerate(local_centiles(folder, report.start, report.end)):
@@ -356,10 +366,12 @@ class RecoveryService:
                     if result in ('saved', 'present') and self.replication is not None:
                         self.replication.committed(report.identity, index, announce=False)
                     yield
+                read = True
             except LocalGapsUnavailable:
                 continue
-        self.own_read[key] = frozenset(lacking)
         row['unavailable'] = sorted(lacking.difference(row['verified']))
+        if read:
+            self.own_read[key] = row['unavailable'], row['conflicts'], math.inf
 
     def save_job(self):
         _write_object(self.job_path, self.job)
@@ -703,8 +715,10 @@ class RecoveryService:
             return False
 
     def reading_chain(self, read, total):
+        if self.closing.is_set():
+            raise SystemExit(0)
         now = self.clock()
-        if total > 1 and now >= self._nodes_at:
+        if self.state.get('refreshStep') and total > 1 and now >= self._nodes_at:
             self._nodes_at = now + 1
             self.state['refreshStep'] = f'Reading the chain: block {read} of {total}'
             self.publish()
@@ -727,10 +741,8 @@ class RecoveryService:
                 if asked:  # the comparison made every minute stays silent
                     self.state['refreshStep'] = 'Comparing the chain with your lists'
                     self.publish()
-                held = {key: (row['verified'], row['conflicts']) for key, row in self.rows.items()}
                 try:
-                    self.scan(self.scanned, replication=self.replication, held=held if self.inventory else None,
-                              progress=self.reading_chain if asked else None)
+                    self.scan(self.scanned, replication=self.replication, progress=self.reading_chain)
                 finally:
                     if self.state.get('refreshStep'):
                         self.state['refreshStep'] = ''

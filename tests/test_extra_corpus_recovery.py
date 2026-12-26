@@ -16,10 +16,10 @@ from unittest.mock import patch
 from test_extra_corpus_verification import END, GENESIS, START, ranges, specimen
 from test_extra_corpus_replication import Bench
 from extra_corpus_chain import ChainReport, Inventory
-from extra_corpus_recovery import RecoveryService, closing_with_horizon, serve
+from extra_corpus_recovery import RECHECK, RecoveryService, closing_with_horizon, serve
 from extra_corpus_runtime import _snapshot, _ticket_state, _write_object, main
 from extra_corpus_store import CorpusStore
-from extra_corpus_verification import read_reference, verify_centile
+from extra_corpus_verification import LocalGapsUnavailable, read_reference, verify_centile
 from extra_corpus_wire import decode, parse_mask
 from self_reservations import native_ticket_id
 
@@ -173,19 +173,33 @@ class RecoveryTests(unittest.TestCase):
             (miner / 'tickets' / native_ticket_id(fixture.report.identity.physical_request)).mkdir(parents=True)
             kept = [None if index == 7 else gaps for index, gaps in enumerate(GAPS)]
             kept[9] = ((START + 1, 1500),)
-            folders = []
+            folders, packing = [], [True]
+
+            def lists(*_):
+                if packing.pop() if packing else False:
+                    raise LocalGapsUnavailable('being packed')
+                return iter(kept)
 
             def folder(report, roots):
                 folders.append(report)
                 return roots[:1]
 
             with patch('extra_corpus_recovery.find_local_ticket_folders', side_effect=folder), \
-                 patch('extra_corpus_recovery.local_centiles', side_effect=lambda *_: iter(kept)), \
+                 patch('extra_corpus_recovery.local_centiles', side_effect=lists), \
                  patch('extra_corpus_recovery.OWN_TURN', 0):
                 service = fixture.service(local_roots=(miner,))
                 row = next(iter(service.rows.values()))
                 self.assertEqual((service.state['ownLists'], row['sourceName'], row['verified']), (1, 'Your miner', []))
                 with patch('extra_corpus_recovery.OWN_TURN', 1e-9):
+                    service.read_own()  # the miner is packing this folder: it is read again later
+                    self.assertEqual((service.state['ownLists'], row['source'], row['verified']), (0, None, []))
+                    service.close_store()
+                    fixture.scan(service.scanned)
+                    self.assertEqual(service.state['ownLists'], 0)
+                    fixture.now += RECHECK
+                    fixture.scan(service.scanned)
+                    row = next(iter(service.rows.values()))
+                    self.assertEqual(service.state['ownLists'], 1)
                     service.read_own()
                 self.assertTrue(0 < len(row['verified']) < 98)
                 fixture.start(service)  # the card does not compute what this miner already has
@@ -343,6 +357,7 @@ class RecoveryTests(unittest.TestCase):
                 computing.set()
                 if not release.wait(5):
                     raise RuntimeError('Test did not release its GPU')
+            self.f.gpu()  # Horizon says again and again that the card is free
             return self.f.compute(report, index, device, continue_)
 
         service = self.f.service(compute)

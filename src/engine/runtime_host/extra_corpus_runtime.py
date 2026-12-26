@@ -72,7 +72,7 @@ def _stored_coverage(store):
 
 
 class BackgroundCore:
-    """One loopback request at a time, with a quiet interval between requests."""
+    """One loopback request at a time, then as long a silence: the node keeps half its time for everything else."""
 
     def __init__(self, rpc):
         self.rpc = rpc
@@ -87,12 +87,12 @@ class BackgroundCore:
             raise OSError('Incomplete local Core reply') from error
         finally:
             now = time.monotonic()
-            self.ready_at = now + min(0.25, max(0.015, 3 * (now - began)))
+            self.ready_at = now + min(0.25, now - began)
 
 
 def scan_local(root, genesis, state_file, rpc, publish, *, create_default=False, unavailable_location=False,
-               replication=None, held=None, progress=None):
-    """Compare the chain with the lists on the disk. `held` is what the previous comparison already knew."""
+               replication=None, progress=None):
+    """Compare the chain with the lists on the disk."""
     from extra_corpus_chain import Inventory, ScanIncomplete, read_inventory
     from extra_corpus_store import CorpusDriveUnavailable, CorpusStore, CorpusWriterBusy
 
@@ -131,7 +131,7 @@ def scan_local(root, genesis, state_file, rpc, publish, *, create_default=False,
                 except (OSError, RuntimeError, KeyError, TypeError, ValueError):
                     previous = None
             inventory = read_inventory(rpc, genesis, previous=previous, progress=progress)
-            coverage = held or _stored_coverage(store)
+            coverage = _stored_coverage(store)
             state_tickets = [
                 _ticket_state(report, *coverage.get((key.physical_request, key.owner, key.a2), ()))
                 for key, report in inventory.reports.items()]
