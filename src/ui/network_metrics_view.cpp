@@ -185,6 +185,8 @@ public:
         auto* row=row_=new QHBoxLayout;row->setSpacing(6);
         status_=new QLabel("Waiting for the node's first blocks…");status_->setWordWrap(true);
         status_->setStyleSheet(statusStyle(false));row->addWidget(status_,1);
+        // Two lines at most, whatever the width: its bubble tells the rest, and the graph keeps its height.
+        status_->ensurePolished();status_->setMaximumHeight(2*status_->fontMetrics().lineSpacing()+2);
         chart_=new NetworkSeriesChart(this);
         // One hour needs a 15 s step, which only a local node answers.
         std::vector<std::pair<QString,int>> periods{{"24 h",86400},{"7 d",604800}};
