@@ -517,16 +517,18 @@ private:
     {
         const auto area = map();
         panel(p, area);
-        text(p, {area.left() + 16, area.top() + 10, area.width() - 32, 20}, QStringLiteral("Full nodes and their connections"), 13, ink(), Qt::AlignLeft | Qt::AlignVCenter, QFont::DemiBold);
+        const auto count = qMin<qsizetype>(picture_.nodes.size(), Most);
+        auto title = QStringLiteral("Full nodes and their connections");
+        if (picture_.nodes.size() > count) title += QStringLiteral(" \u00b7 %1 of %2 shown").arg(count).arg(picture_.nodes.size());
+        text(p, {area.left() + 16, area.top() + 10, area.width() - 32, 20}, title, 13, ink(), Qt::AlignLeft | Qt::AlignVCenter, QFont::DemiBold);
         // The rule of the picture keeps to what the title leaves, in the longest words that fit there whole.
-        const double from = area.left() + 16 + widthOf(QStringLiteral("Full nodes and their connections"), 13, QFont::DemiBold) + 24, room = area.right() - 16 - from;
+        const double from = area.left() + 16 + widthOf(title, 13, QFont::DemiBold) + 24, room = area.right() - 16 - from;
         for (const auto& rule : {QStringLiteral("Each segment is a connection, dots move at the pace of the exchanges"),
                                  QStringLiteral("One segment, one connection \u00b7 dots are exchanges"), QStringLiteral("One segment, one connection")})
             if (widthOf(rule, 12) <= room) {
                 text(p, {from, area.top() + 10, room, 20}, rule, 12, soft(), Qt::AlignRight | Qt::AlignVCenter);
                 break;
             }
-        const auto count = qMin<qsizetype>(picture_.nodes.size(), Most);
         if (!count) {
             text(p, area.adjusted(30, 40, -30, -40), picture_.live ? QStringLiteral("This full node does not list the others.") : QStringLiteral("No reading yet"), 14, soft(), Qt::AlignCenter | Qt::TextWordWrap);
             return;
@@ -607,8 +609,6 @@ private:
         p.setBrush(teal());
         for (int d = 0; d < 3; ++d) p.drawEllipse(QPointF(x + 3 + 6 * d, y + 8.5), 2, 2);
         text(p, {x + 24, y - 1, 90, 18}, QStringLiteral("exchanges"), 12, soft());
-        if (picture_.nodes.size() > count)
-            text(p, {area.right() - 116, y - 1, 100, 18}, QStringLiteral("+ %1 more").arg(picture_.nodes.size() - count), 12, soft(), Qt::AlignRight | Qt::AlignVCenter);
     }
 
     // Where each dot is, between the two circles only.

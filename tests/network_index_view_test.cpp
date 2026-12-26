@@ -294,9 +294,11 @@ static void measurements(const QJsonObject& cases, const QString& captures) {
     view->changeMotion().finish();
     check(view->picture().room() == "93 %" && view->picture().roomDetail() == "89 of 96 are free, all nodes together", "four nodes and seven connections");
     auto crowd = four;
-    for (int n = 4; n < 15; ++n) { auto o = nodes.at(n % 4).toObject(); o.insert("own", false); o.insert("saturated", n == 6);
+    for (int n = 4; n < 15; ++n) { auto o = nodes.at(n % 4).toObject(); o.insert("own", false); o.insert("node", QString::number(n)); o.insert("saturated", n == 6);
         o.insert("places", QJsonObject{{"light", QJsonArray{n % 12, 12}}, {"work", QJsonArray{n == 6 ? 24 : n + 6, 24}}}); nodes.append(o); }
     crowd.insert("nodes", nodes);
+    dialog.present(crowd, 5000);
+    view->changeMotion().finish();
     present(crowd, 5000, "quinze");
     dialog.resize(820, 540);
     present(four, 5000, "petite");
