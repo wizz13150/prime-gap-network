@@ -56,6 +56,9 @@ static void rows(){
     check(t[2].groupStart&&!t[2].dayStart,"More than five minutes of silence must open a new group");
     check(t[3].groupStart&&!t[3].own&&!t[4].groupStart,"Another author must open a new group, and then be grouped");
     check(t[5].groupStart&&t[5].dayStart,"A new day must open a day and a group");
+    {auto linked=in;linked.persons={{"b","a"}};const auto one=social::timeline(linked);   // "b" is another computer of the reader
+     check(one[4].person=="a"&&one[4].mine&&!one[4].own&&one[4].authorId=="b"&&!one[4].groupStart&&one[2].mine&&one[2].own&&t[4].person=="b"&&!t[4].mine,"Two linked computers must read as one person, and only this one may correct its messages");
+     linked.entries[3].parents={"m0001"};check(!social::timeline(linked)[3].mentionsMe,"An answer to oneself from another computer is not a mention");}
     in.zone=QTimeZone(14*3600);check(social::timeline(in)[5].dayStart&&!social::timeline(in)[4].dayStart,"Days must be cut in the reader's zone");
     in.zone=QTimeZone(-11*3600);check(social::timeline(in)[0].dayStart&&social::timeline(in)[5].dayStart,"Days must be cut in the reader's zone (west)");
     in.zone=QTimeZone::utc();

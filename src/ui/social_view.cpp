@@ -1,3 +1,4 @@
+#include "ui/date_text.h"
 #include "ui/social_view.h"
 #include "ui/social_links_widget.h"
 #include "ui/social_news_widget.h"
@@ -135,7 +136,7 @@ protected:
 QVBoxLayout* vertical(QWidget* widget,int margin=0){
     auto* layout=new QVBoxLayout(widget);layout->setContentsMargins(margin,margin,margin,margin);layout->setSpacing(6);return layout;
 }
-QString stamp(const QDateTime& value){return value.toUTC().toString("yyyy-MM-dd HH:mm 'UTC'");}
+QString stamp(const QDateTime& value){return localDateText(value.toSecsSinceEpoch());}
 QString safeTip(const QString& value){return "<qt>"+value.left(1000).toHtmlEscaped().replace("\n","<br/>")+"</qt>";}
 QString metadata(const social::Entry& entry){
     QStringList result;if(!entry.author.isEmpty())result<<entry.author;
@@ -764,8 +765,8 @@ void SocialView::updateStatus(){
 }
 void SocialView::updateAccess(){
     const bool connected=identity_.valid()&&bool(services_.read);
-    accountFace_->setSubject(identity_.valid()?identity_.subject:QString{},{});
-    account_->setText(identity_.valid()?SocialDisplayName(identity_.subject):"Identity not selected");account_->setToolTip(safeTip(identity_.subject));
+    accountFace_->setSubject(identity_.valid()?persons_.of(identity_.subject):QString{},{});
+    account_->setText(identity_.valid()?SocialDisplayName(persons_.of(identity_.subject)):"Identity not selected");account_->setToolTip(safeTip(identity_.subject));
     network_->setText(identity_.valid()?"Selected PGN network":"Network not selected");network_->setToolTip(safeTip(identity_.genesis));
     for(int i=0;i<4;++i){auto& p=pages_[i];p.refresh->setEnabled(connected&&(i==3||!p.busy));
         const int count=i==3?p.miners.size():p.entries.size();p.more->setEnabled(connected&&!p.busy&&!p.nextCursor.isEmpty()&&(i==0||count<LoadedLimit));if(i)p.more->setVisible(!p.nextCursor.isEmpty()&&count<LoadedLimit);
@@ -1044,7 +1045,7 @@ void SocialView::openMeritThread(int thread){
 
 void SocialView::renderChat(){
     auto& p=pages_[0];auto* chat=static_cast<SocialChatList*>(p.list);
-    social::TimelineInput input;input.entries=p.entries;input.self=identity_.subject;input.firstNewId=firstNewId_;
+    social::TimelineInput input;input.entries=p.entries;input.self=identity_.subject;input.persons=persons_.heads();input.firstNewId=firstNewId_;
     input.selfNames={selfName_,selfName_.section(QString::fromUtf8(" \u00b7 "),0,0)};const auto channel=chatSaved_&&currentChannel().isEmpty()?savedChannel_:currentChannel();
     if(channel=="records-golds"&&meritThread_>=0)input.entries.clear();
     else{
@@ -1090,7 +1091,7 @@ void SocialView::showHistoryHits(const social::ChatSearchResult& found){
     SocialFaces::shared().watch(menu);
     for(auto hit:found.hits){
         if(const auto known=persons_.name(hit.authorId);!known.isEmpty())hit.author=known;
-        if(hit.author==hit.authorId){const auto miner=miners.constFind(hit.authorId);hit.author=SocialDisplayName(hit.authorId,miner==miners.cend()?QString{}:miner->name);}
+        if(hit.author==hit.authorId){const auto miner=miners.constFind(hit.authorId);hit.author=SocialDisplayName(persons_.of(hit.authorId),miner==miners.cend()?QString{}:miner->name);}
         QString line=hit.excerpt.simplified();if(line.size()>90)line=line.left(89)+QChar(0x2026);
         auto* action=menu->addAction(SocialFaceIcon(hit.authorId,hit.author),QString::fromUtf8("%1  \u00b7  %2  \u2014  %3").arg(hit.author.left(24).replace('&',"&&"),QLocale::c().toString(hit.createdUtc.toLocalTime(),"d MMM yyyy HH:mm"),line.replace('&',"&&")));
         action->setToolTip(safeTip(hit.excerpt));action->setData(hit.id);const auto id=hit.id;
@@ -1831,7 +1832,7 @@ void SocialView::present(int i,const social::Snapshot& received,bool append,qint
          const auto supported=data.leaderboardWindows.isEmpty()?QVector<social::Window>{social::Window::AllTime,social::Window::Day}:data.leaderboardWindows;
          const QStringList periodIds{"total","today","week","month","hour"};for(int n=0;n<5;++n)if(auto* button=findChild<QPushButton*>("pgn-social-period-"+periodIds[n]))button->setVisible(supported.contains(static_cast<social::Window>(n)));
          static_cast<LeaderboardTable*>(p.ranking)->showLargestGap(data.largestGapSupported);if(ranges_)ranges_->layoutColumns();
-         if(data.leaderboardPeriod&&data.leaderboardPeriod->utcStart){const auto start=QDateTime::fromSecsSinceEpoch(*data.leaderboardPeriod->utcStart,Qt::UTC);const auto end=QDateTime::fromSecsSinceEpoch(social::leaderboardWindowEnd(window,*data.leaderboardPeriod->utcStart).value(),Qt::UTC);const auto format=window==social::Window::Hour?QString("yyyy-MM-dd HH:mm"):QString("yyyy-MM-dd");p.windowInfo->setText(start.toString(format)+" → "+end.toString(format)+" · UTC");p.windowInfo->setToolTip("Fixed interval ["+stamp(start)+", "+stamp(end)+"). Canonical block-header time, not physical execution time. Reports and largest gap: disclosure; audits: first PASSED; validated volume: current qualification episode. Anchor: "+data.leaderboardPeriod->anchor);}
+         if(data.leaderboardPeriod&&data.leaderboardPeriod->utcStart){const auto start=QDateTime::fromSecsSinceEpoch(*data.leaderboardPeriod->utcStart,Qt::UTC);const auto end=QDateTime::fromSecsSinceEpoch(social::leaderboardWindowEnd(window,*data.leaderboardPeriod->utcStart).value(),Qt::UTC);const auto format=window==social::Window::Hour?QString("yyyy-MM-dd HH:mm"):QString("yyyy-MM-dd");p.windowInfo->setText(start.toString(format)+" → "+end.toString(format)+" · UTC");p.windowInfo->setToolTip("Fixed interval ["+utcDateText(start.toSecsSinceEpoch())+", "+utcDateText(end.toSecsSinceEpoch())+"). Canonical block-header time, not physical execution time. Reports and largest gap: disclosure; audits: first PASSED; validated volume: current qualification episode. Anchor: "+data.leaderboardPeriod->anchor);}
          else{p.windowInfo->clear();p.windowInfo->setToolTip({});}
          if(append)p.miners+=data.miners;else{p.miners=data.miners;p.leaderboardRankOffset=rankOffset;}
          renderMiners();refreshRankedRanges();}
@@ -1839,7 +1840,7 @@ void SocialView::present(int i,const social::Snapshot& received,bool append,qint
             QSet<QString> old;for(const auto& entry:p.entries)old.insert(entry.id);const auto& tail=p.entries.last();bool fresh=false,own=false;
             QString firstFresh;QDateTime firstFreshTime;
             for(const auto& entry:data.entries)if(!old.contains(entry.id)){fresh=true;
-                const bool newer=entry.createdUtc>tail.createdUtc||(entry.createdUtc==tail.createdUtc&&entry.id>tail.id),mine=entry.authorId==identity_.subject;
+                const bool newer=entry.createdUtc>tail.createdUtc||(entry.createdUtc==tail.createdUtc&&entry.id>tail.id),mine=persons_.same(entry.authorId,identity_.subject);
                 own|=mine&&newer;
                 if(newer&&!mine&&(firstFresh.isEmpty()||entry.createdUtc<firstFreshTime)){firstFresh=entry.id;firstFreshTime=entry.createdUtc;}}
             if(fresh){auto* chat=static_cast<SocialChatList*>(p.list);
@@ -1913,9 +1914,9 @@ void SocialView::present(int i,const social::Snapshot& received,bool append,qint
     if(i==0&&data.connection){const auto& state=*data.connection;network_->setText(state.networkLabel);network_->setToolTip(safeTip(identity_.genesis));pageState(i,state.connectedPeers?"loaded":"ready",state.connectedPeers?QString("Connected · %1 peer%2").arg(state.connectedPeers).arg(state.connectedPeers==1?"":"s"):"Waiting for a peer connection");}
     else if(i==3 && p.leaderboardSaved)pageState(i,"saved","Saved ranking · "+stamp(data.observedUtc));
     // The node hands the ranking out by validated positions: before its last page, another order only ranks what is here.
-    else if(i==3&&p.leaderboardRankOffset>0)pageState(i,"loaded",QString::fromUtf8("Miners %1 to %2 by positions \u00b7 updated %3 UTC").arg(p.leaderboardRankOffset+1).arg(p.leaderboardRankOffset+total).arg(data.observedUtc.toUTC().toString("HH:mm")));
-    else if(i==3&&!p.nextCursor.isEmpty())pageState(i,"loaded",QString::fromUtf8("Ranks among the %1 loaded \u00b7 updated %2 UTC").arg(total==1?QString("1 miner"):QString("%1 miners").arg(total)).arg(data.observedUtc.toUTC().toString("HH:mm")));
-    else pageState(i,total?"loaded":"empty",total||i==3?"Updated "+data.observedUtc.toUTC().toString("HH:mm")+" UTC":"Empty snapshot · "+data.observedUtc.toUTC().toString("HH:mm")+" UTC");
+    else if(i==3&&p.leaderboardRankOffset>0)pageState(i,"loaded",QString::fromUtf8("Miners %1 to %2 by positions \u00b7 updated %3").arg(p.leaderboardRankOffset+1).arg(p.leaderboardRankOffset+total).arg(data.observedUtc.toLocalTime().toString("HH:mm")));
+    else if(i==3&&!p.nextCursor.isEmpty())pageState(i,"loaded",QString::fromUtf8("Ranks among the %1 loaded \u00b7 updated %2").arg(total==1?QString("1 miner"):QString("%1 miners").arg(total)).arg(data.observedUtc.toLocalTime().toString("HH:mm")));
+    else pageState(i,total?"loaded":"empty",(total||i==3?"Updated ":"Empty snapshot · ")+data.observedUtc.toLocalTime().toString("HH:mm"));
 }
 void SocialView::renderMiners(){
     renderMembers(); // the same rows say who is mining
@@ -2015,8 +2016,8 @@ void SocialView::formatDraft(int i,QString tag){
 
 void SocialView::chatDirectory(const social::Snapshot& data){
     QString selfName;if(data.participants)for(const auto& person:*data.participants)if(person.id==identity_.subject){selfName=person.name;break;}
-    selfName_=selfName;account_->setText(SocialDisplayName(identity_.subject,selfName));
-    accountFace_->setSubject(identity_.subject,selfName);
+    selfName_=selfName;account_->setText(SocialDisplayName(persons_.of(identity_.subject),selfName));
+    accountFace_->setSubject(persons_.of(identity_.subject),selfName);
     const auto oldDraft=chatDraftKey();
     bool protectLegacy=false;
     // An unscoped draft may predate channel-aware storage, or have been
@@ -2181,8 +2182,8 @@ void SocialView::replyToMessage(const QString& id){
     if(!replyBar_)return;
     const social::Entry* original=nullptr;for(const auto& entry:pages_[0].entries)if(entry.id==id&&!id.isEmpty()){original=&entry;break;}
     if(!original){chatReplyId_.clear();replyBar_->hide();return;}
-    chatReplyId_=id;const auto text="Replying to "+SocialDisplayName(original->authorId,original->author)+QString::fromUtf8("  \u00b7  ")+social::timelineExcerpt(original->body,120);
-    replyFace_->setSubject(original->authorId,original->author);replyLabel_->setText(text);replyLabel_->setToolTip(safeTip(text));replyBar_->show();if(pages_[0].draft->isEnabled())pages_[0].draft->setFocus(Qt::OtherFocusReason);
+    chatReplyId_=id;const auto text="Replying to "+SocialDisplayName(persons_.of(original->authorId),original->author)+QString::fromUtf8("  \u00b7  ")+social::timelineExcerpt(original->body,120);
+    replyFace_->setSubject(persons_.of(original->authorId),original->author);replyLabel_->setText(text);replyLabel_->setToolTip(safeTip(text));replyBar_->show();if(pages_[0].draft->isEnabled())pages_[0].draft->setFocus(Qt::OtherFocusReason);
 }
 // The link being written: when it is one of a listed site, a line above the box says that its preview will be added
 // when the message is sent. Nothing is asked of any site here: a link that is written and never sent is known to

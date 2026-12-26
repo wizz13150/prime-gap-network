@@ -33,11 +33,11 @@ struct TimelineRow {
     QString id,authorId,author,body;QDateTime time;
     bool bbcode{true},pinned{},own{},edited{};
     QString nameColor;                   // the author's role colour; empty without one
-    QString authorScript;                // of a card: the script its miner is known by in the members list
-    const QString& disc()const{return authorScript.isEmpty()?authorId:authorScript;}   // whose picture and colour
+    QString person;                      // who the author is, whichever of their computers wrote: their name, picture and colour
+    bool mine{};                         // written by the reader, here or on another of their computers
     bool groupStart{true},dayStart{},firstNew{},mentionsMe{};
     Delivery delivery{Delivery::Published};QString deliveryNote;
-    QString replyTo,replyAuthor,replyAuthorId,replyExcerpt;bool replyMissing{};
+    QString replyTo,replyAuthor,replyPerson,replyExcerpt;bool replyMissing{};
     LinkPreview preview;                 // the card under the message for a link it holds; no link, no card
     QVector<Reaction> reactions;         // under the message: each emoji, how many members chose it, whether the reader did
     quint64 reacted()const{quint64 h=0;for(const auto& r:reactions)h=h*131+qHash(r.id)+qHash(r.count.value_or(QString{}))*7+quint64(r.selected)*3+qHash(r.label)*11;return h*59;}
@@ -46,10 +46,10 @@ struct TimelineRow {
     int editing{};                       // its author is correcting it in place: the height kept for the field, the text left undrawn
     // Everything a row displays. Two rows with one stamp paint the same pixels.
     quint64 stamp()const{
-        return qHash(id)^(qHash(author)*3)^(qHash(body)*5)^(quint64(time.toMSecsSinceEpoch())*7)^(qHash(nameColor)*43)^(quint64(edited)*47)
+        return qHash(id)^(qHash(author)*3)^(qHash(body)*5)^(quint64(time.toMSecsSinceEpoch())*7)^(qHash(nameColor)*43)^(quint64(edited)*47)^(qHash(person)*71)^(quint64(mine)*73)
             ^(quint64(groupStart)|quint64(dayStart)<<1|quint64(firstNew)<<2|quint64(mentionsMe)<<3|quint64(pinned)<<4|quint64(own)<<5
               |quint64(replyMissing)<<6|quint64(static_cast<int>(delivery))<<8|quint64(static_cast<int>(kind))<<12|quint64(static_cast<int>(cardKind))<<14)
-            ^(qHash(deliveryNote)*11)^(qHash(replyTo+replyAuthor+replyAuthorId+replyExcerpt)*13)^(qHash(cardTitle)*17)^(qHash(cardTimeFallback)*19)
+            ^(qHash(deliveryNote)*11)^(qHash(replyTo+replyAuthor+replyPerson+replyExcerpt)*13)^(qHash(cardTitle)*17)^(qHash(cardTimeFallback)*19)
             ^(quint64(editing)*53)^(quint64(cardMerit+1)*23)^(quint64(cardBeaten+1)*29)^(quint64(cardHeight+1)*31)^(quint64(cardGap+1)*41)^(quint64(qHashRange(cardRosettes.begin(),cardRosettes.end(),size_t(37)))<<1)^reacted()^(qHash(preview.id+preview.url+preview.title+preview.description+preview.site)*61)^(quint64(qHash(preview.jpeg))*67);
     }
 };
@@ -58,6 +58,7 @@ struct TimelineInput {
     QVector<PendingMessage> pending;     // this channel only
     QVector<ChainCard> cards;
     QString self;                        // the reader's own author id
+    QHash<QString,QString> persons;      // a code to the one that stands for its person, when they have several
     QStringList selfNames;               // names a mention of the reader may use
     QString firstNewId;                  // first message that arrived while reading history
     QTimeZone zone{QTimeZone::systemTimeZone()};  // Qt 6.4 (Ubuntu 24.04) has no QTimeZone::LocalTime
@@ -119,23 +120,25 @@ inline bool timelineMentions(const QString& body,const QStringList& names){
 }
 inline QVector<TimelineRow> timeline(const TimelineInput& in){
     QHash<QString,const Entry*> known;known.reserve(in.entries.size());for(const auto& e:in.entries)known.insert(e.id,&e);
+    const auto person=[&](const QString& code){return in.persons.value(code,code);};
+    const auto me=person(in.self);
     // The line above a reply: who is answered and the first words, or the plain fact that the original is not loaded.
     const auto answer=[&](TimelineRow& row,const QStringList& parents){
         if(parents.isEmpty())return;
         row.replyTo=parents.first();const auto* original=known.value(row.replyTo,nullptr);
         if(!original){row.replyMissing=true;return;}
         row.replyAuthor=original->author.isEmpty()?"Miner "+original->authorId.left(6):original->author;
-        row.replyAuthorId=original->authorId;row.replyExcerpt=timelineExcerpt(original->body);
-        if(!row.own&&!in.self.isEmpty()&&original->authorId==in.self)row.mentionsMe=true;
+        row.replyPerson=person(original->authorId);row.replyExcerpt=timelineExcerpt(original->body);
+        if(!row.mine&&!me.isEmpty()&&row.replyPerson==me)row.mentionsMe=true;
     };
     QVector<TimelineRow> rows;rows.reserve(in.entries.size()+in.pending.size()+in.cards.size());
     for(const auto& e:in.entries){
-        TimelineRow row;row.id=e.id;row.authorId=e.authorId;row.author=e.author;row.body=e.body;row.time=e.createdUtc;
+        TimelineRow row;row.id=e.id;row.authorId=e.authorId;row.person=person(e.authorId);row.mine=!me.isEmpty()&&row.person==me;row.author=e.author;row.body=e.body;row.time=e.createdUtc;
         row.bbcode=e.bbcode;row.pinned=e.pinned;row.own=!in.self.isEmpty()&&e.authorId==in.self;row.nameColor=e.nameColor;row.edited=e.edited;if(e.reactions)row.reactions=*e.reactions;if(e.preview)row.preview=*e.preview;
-        answer(row,e.parents);if(!row.own&&timelineMentions(e.body,in.selfNames))row.mentionsMe=true;rows.append(row);
+        answer(row,e.parents);if(!row.mine&&timelineMentions(e.body,in.selfNames))row.mentionsMe=true;rows.append(row);
     }
     for(const auto& card:in.cards){
-        TimelineRow row;row.kind=TimelineRow::Kind::Card;row.id=card.id;row.authorId=card.minerId;row.author=card.minerName;row.authorScript=card.owner;
+        TimelineRow row;row.kind=TimelineRow::Kind::Card;row.id=card.id;row.authorId=card.minerId;row.author=card.minerName;row.person=person(card.owner.isEmpty()?card.minerId:card.owner);
         row.body=card.text;row.cardTitle=card.title;row.cardKind=card.kind;row.time=card.time;row.bbcode=false;
         row.cardMerit=card.merit;row.cardBeaten=card.beaten;row.cardHeight=card.lastActivityHeight;row.cardRosettes=card.rosettes;row.cardGap=card.gap;
         if(card.kind==ChainCard::Kind::NewMiner&&!card.time.isValid()){
@@ -150,8 +153,8 @@ inline QVector<TimelineRow> timeline(const TimelineInput& in){
     auto waiting=in.pending;
     std::stable_sort(waiting.begin(),waiting.end(),[](const PendingMessage& a,const PendingMessage& b){return a.createdUtc<b.createdUtc;});
     for(const auto& p:waiting){
-        TimelineRow row;row.id="pending:"+p.requestId;row.authorId=in.self;row.author=in.selfNames.value(0);row.body=p.bbcode;row.time=p.createdUtc;
-        row.own=true;row.delivery=p.delivery;row.deliveryNote=p.note;answer(row,p.parents);rows.append(row);
+        TimelineRow row;row.id="pending:"+p.requestId;row.authorId=in.self;row.person=me;row.author=in.selfNames.value(0);row.body=p.bbcode;row.time=p.createdUtc;
+        row.own=row.mine=true;row.delivery=p.delivery;row.deliveryNote=p.note;answer(row,p.parents);rows.append(row);
     }
     const TimelineRow* previous=nullptr;QDateTime opened;
     for(auto& row:rows){
@@ -159,7 +162,7 @@ inline QVector<TimelineRow> timeline(const TimelineInput& in){
         row.dayStart=!previous||previous->time.toTimeZone(in.zone).date()!=day;
         row.firstNew=!in.firstNewId.isEmpty()&&row.id==in.firstNewId;
         row.groupStart=row.kind==TimelineRow::Kind::Card||!previous||previous->kind==TimelineRow::Kind::Card||row.dayStart||row.firstNew
-            ||row.pinned||row.edited||!row.replyTo.isEmpty()||previous->authorId!=row.authorId||previous->time.secsTo(row.time)>TimelineGroupSeconds
+            ||row.pinned||row.edited||!row.replyTo.isEmpty()||previous->person!=row.person||previous->time.secsTo(row.time)>TimelineGroupSeconds
             ||previous->time.secsTo(row.time)<0||opened.secsTo(row.time)>TimelineGroupSpanSeconds;
         if(row.groupStart)opened=row.time;
         previous=&row;

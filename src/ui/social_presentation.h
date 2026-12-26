@@ -1,5 +1,6 @@
 #pragma once
 #include "ui/social_dark.h"
+#include <QHash>
 #include <QFontMetrics>
 #include <QString>
 #include <QColor>
@@ -37,6 +38,9 @@ inline QString SocialAvatarInitials(const QString& id,const QString& profile={})
  name.remove(QRegularExpression(" · [0-9a-f]{8}…[0-9a-f]{6}$"));
  const auto words=name.split(' ',Qt::SkipEmptyParts);return (words.value(0).left(1)+(words.size()>1?words.last().left(1):QString{})).toUpper();
 }
-inline QColor SocialAvatarColor(const QString& id){return SocialDark::avatar(id);}
+// A code to the one that stands for its person, as the chat last proved it: whichever of their codes a screen draws,
+// a person keeps one colour. Written by SocialFaces::set.
+inline QHash<QString,QString>& SocialPersons(){static QHash<QString,QString> all;return all;}
+inline QColor SocialAvatarColor(const QString& id){return SocialDark::avatar(SocialPersons().value(id,id));}
 }
 

@@ -2174,7 +2174,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    dangerText->setObjectName("pgn-diagnostics-danger-text");dangerText->setWordWrap(true);box->addWidget(dangerText);
    outer->insertWidget(outer->indexOf(storage)+1,frame);
    auto* resetRow=new QHBoxLayout;
-   auto* resetButton=new QPushButton("Reset Horizon data",frame);resetButton->setObjectName("pgn-diagnostics-reset-horizon");resetButton->setMinimumHeight(34);
+   auto* resetButton=new QPushButton("Reset Horizon data",frame);resetButton->setObjectName("pgn-diagnostics-reset-horizon");resetButton->setProperty("pgn_danger",true);resetButton->setCursor(Qt::PointingHandCursor);
    resetRow->addWidget(resetButton);resetRow->addStretch();
    auto* resetStatus=new QLabel(frame);resetStatus->setObjectName("pgn-diagnostics-reset-status");resetStatus->setTextFormat(Qt::PlainText);resetStatus->setWordWrap(true);
    resetStatus->setText(window.property("pgn_reset_message").toString());resetStatus->setVisible(!resetStatus->text().isEmpty());

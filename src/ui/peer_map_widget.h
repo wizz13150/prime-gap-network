@@ -1271,7 +1271,14 @@ protected:
             p.drawText(rect(), Qt::AlignLeft | Qt::AlignVCenter, QStringLiteral("Nothing exchanged yet"));
             return;
         }
-        const double nameWidth = 104, valueWidth = 112, barWidth = std::max(30., width() - nameWidth - valueWidth - 12);
+        const auto amounts = [this](size_t kind) { return QStringLiteral("\u2193 %1  \u2191 %2").arg(peerBytesText(received_[kind]), peerBytesText(sent_[kind])); };
+        double nameWidth = 0, valueWidth = 0;
+        for (size_t kind = 0; kind < size_t(PeerExchangeKinds); ++kind) {
+            if (peerAddBytes(received_[kind], sent_[kind]) <= 0) continue;
+            nameWidth = std::max(nameWidth, p.fontMetrics().horizontalAdvance(QString::fromLatin1(PeerExchangeKindList[kind].name)) + 2.);
+            valueWidth = std::max(valueWidth, p.fontMetrics().horizontalAdvance(amounts(kind)) + 2.);
+        }
+        const double barWidth = std::max(30., width() - nameWidth - valueWidth - 12);
         int row = 0;
         for (size_t kind = 0; kind < size_t(PeerExchangeKinds); ++kind) {
             const auto total = peerAddBytes(received_[kind], sent_[kind]);
@@ -1294,8 +1301,7 @@ protected:
             p.setBrush(color);
             p.drawRoundedRect(QRectF(bar.x(), bar.y(), receivedLength, bar.height()), 3, 3);
             p.setPen(QColor(0x9f, 0xc4, 0xc4));
-            p.drawText(QRectF(width() - valueWidth, y, valueWidth, 22), Qt::AlignRight | Qt::AlignVCenter,
-                       QStringLiteral("↓%1 ↑%2").arg(peerBytesText(received_[kind]), peerBytesText(sent_[kind])));
+            p.drawText(QRectF(width() - valueWidth, y, valueWidth, 22), Qt::AlignRight | Qt::AlignVCenter, amounts(kind));
         }
     }
 

@@ -122,7 +122,7 @@ public:
   map_->onFocusChanged=[this](qint64 id){presentDetail(id);};
   map_->onSelected=[this](qint64 id){selectRow(id);};
 
-  table_=new QTableWidget(0,9);table_->setObjectName("pgn-wallet-peers");table_->setHorizontalHeaderLabels({"ID","Connection","Endpoint","Client","Connected since (UTC)","Latency (estimated)","Received","Sent","Role"});
+  table_=new QTableWidget(0,9);table_->setObjectName("pgn-wallet-peers");table_->setHorizontalHeaderLabels({"ID","Connection","Endpoint","Client","Connected since","Latency (estimated)","Received","Sent","Role"});
   auto* sizeDelegate=new TransferSizeDelegate(table_);
   table_->setItemDelegateForColumn(6,sizeDelegate);
   table_->setItemDelegateForColumn(7,sizeDelegate);
@@ -177,7 +177,7 @@ public:
   for(int i=0;i<peers.size();++i){
    const auto p=peers[i].toObject();
    const auto put=[&](int col,QVariant value){auto* item=new QTableWidgetItem;item->setData(Qt::DisplayRole,value);item->setTextAlignment(col==0||(col>=5&&col<=7)?Qt::AlignRight|Qt::AlignVCenter:Qt::AlignLeft|Qt::AlignVCenter);table_->setItem(i,col,item);};
-   put(0,p.value("id").toInteger());put(1,p.value("inbound").toBool()?"Inbound":"Outbound");put(2,p.value("addr").toString());put(3,p.value("subver").toString());put(4,QDateTime::fromSecsSinceEpoch(p.value("conntime").toInteger(),QTimeZone("UTC")).toString("yyyy-MM-dd HH:mm:ss"));
+   put(0,p.value("id").toInteger());put(1,p.value("inbound").toBool()?"Inbound":"Outbound");put(2,p.value("addr").toString());put(3,p.value("subver").toString());put(4,localDateText(p.value("conntime").toInteger(),true));
    const auto ping=p.value("pingtime");put(5,ping.isDouble()&&std::isfinite(ping.toDouble())&&ping.toDouble()>=0?QString("≈ %1 ms").arg(ping.toDouble()*1000,0,'f',1):QString("—"));const auto putTransfer=[&](int col,qint64 bytes){
     put(col,bytes);
     table_->item(i,col)->setToolTip(QString("%1 bytes").arg(bytes));
@@ -191,7 +191,7 @@ public:
   bool kept=false;for(int i=0;i<table_->rowCount();++i)if(table_->item(i,0)->data(Qt::DisplayRole).toLongLong()==selected){table_->setCurrentCell(i,0);table_->selectRow(i);kept=true;break;}
   if(!kept){table_->clearSelection();table_->setCurrentCell(-1,-1);}
   filling_=false;
-  haveSnapshot_=true;const auto count=peers.size()==1?QString("1 connected peer"):QString("%1 connected peers").arg(peers.size());status_->setText(count+QString(" · Updated %1 UTC").arg(QDateTime::currentDateTimeUtc().toString("HH:mm:ss")));setProperty("pgn_peers_stale",false);setProperty("pgn_peer_count",peers.size());
+  haveSnapshot_=true;const auto count=peers.size()==1?QString("1 connected peer"):QString("%1 connected peers").arg(peers.size());status_->setText(count+QString(" · Updated %1").arg(QDateTime::currentDateTime().toString("HH:mm:ss")));setProperty("pgn_peers_stale",false);setProperty("pgn_peer_count",peers.size());
   rebuildMap(true);map_->setSelectedPeer(selected);
  }
 protected:

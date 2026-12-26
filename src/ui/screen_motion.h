@@ -220,6 +220,13 @@ protected:
         p.setPen(QPen(QColor("#17434d"), 1));
         p.setBrush(QColor("#04161b"));
         p.drawRoundedRect(QRectF(rect()).adjusted(.5, .5, -.5, -.5), 5, 5);
+        if (sizes_.isEmpty()) {
+            QFont words(QStringLiteral("Segoe UI"));
+            words.setPixelSize(12);
+            p.setFont(words);
+            p.setPen(QColor("#6f9296"));
+            p.drawText(rect().adjusted(14, 0, -14, 0), Qt::AlignLeft | Qt::AlignVCenter, QStringLiteral("While you record, each second draws one line here."));
+        }
         p.setPen(Qt::NoPen);
         for (int i = std::max(0, int(sizes_.size()) - room()); i < sizes_.size(); ++i) {
             const auto r = lineAt(i);

@@ -25,12 +25,14 @@
       "Loading · Vanity, Console and the memory search show their loading on their button.",
       "Wallet · Every window of the wallet has the same look as the rest of Horizon.",
       "Wallet · Earnings says that a payment covers several audits, no longer one.",
+      "Windows and updates · Diagnostics, Advanced tools: its buttons have the look of the rest of Horizon, and the reset is shown in red.",
       "Social · A profile picture can be taken down by a member of the same rank or above."
     ],
     "fixed": [
       "Mining (tab 01) · With two cards, the tables of the first card no longer freeze when the second one works.",
       "Network Work (tab 02) · The bubble of a ticket stays inside its bar and no longer hides the dates of the graph.",
-      "Social · A person with two computers no longer appears twice in Members and in Chat settings.",
+      "Social · A person with two linked computers is one person everywhere in the chat: messages, members and Chat settings.",
+      "Wallet · Peers shows the time of your PC, and the amounts exchanged are never cut.",
       "Windows and updates · The profile window always opens whole.",
       "Explorer · The coins of a block with many rosettes always fit in their column.",
       "Security · The two former direct links between computers (SSH) are removed. Computers now speak only through the PGN network."

@@ -161,7 +161,7 @@ public:
         const auto f=frame(message,option.rect.width());const auto& r=option.rect;
         if(!message.groupStart)return {r.left(),r.top()+f.body+1,M::TextLeft-8,18};
         const QFontMetrics name(face(15,QFont::DemiBold)),small(face(11));
-        const auto shown=name.elidedText(SocialDisplayName(message.authorId,message.author),Qt::ElideRight,qMax(80,r.width()-M::TextLeft-220));
+        const auto shown=name.elidedText(SocialDisplayName(message.person,message.author),Qt::ElideRight,qMax(80,r.width()-M::TextLeft-220));
         const int left=r.left()+M::TextLeft+name.horizontalAdvance(shown)+2+8;
         return {left,r.top()+f.name-1,small.horizontalAdvance(social::timelineStamp(message.time,QDateTime::currentDateTime(),QTimeZone::systemTimeZone()))+4,M::NameLine};
     }
@@ -189,7 +189,7 @@ public:
         const bool record=message.cardKind==Kind::MeritRecord,known=message.cardMerit>=0;
         const QColor fact=D::color(message.cardKind==Kind::Gold?D::Gold:record?D::Accent:D::Link);
         const QColor merit=known?meritInk(quint64(message.cardMerit),message.cardMerit>=4000):D::color(D::TextSoft);
-        const QColor edge=record&&known?merit:fact,miner=SocialAvatarColor(message.disc());
+        const QColor edge=record&&known?merit:fact,miner=SocialAvatarColor(message.person);
         const auto tint=[](QColor colour,int alpha){colour.setAlpha(alpha);return colour;};
         QPainterPath shape;shape.addRoundedRect(QRectF(card).adjusted(.5,.5,-.5,-.5),10,10);
         painter->fillPath(shape,D::color(hover?D::Raised:D::Surface));
@@ -199,9 +199,9 @@ public:
         painter->save();painter->setClipPath(shape);painter->fillRect(QRect(card.left(),card.top(),4,card.height()),edge);painter->restore();
         // The miner's disc, as everywhere in Social, with the sign of the fact on its edge.
         const int middle=card.top()+card.height()/2;const QRect disc(card.left()+16,middle-19,38,38);
-        if(!SocialDrawFace(painter,disc,message.disc())){   // the miner's profile picture when the chat knows one
+        if(!SocialDrawFace(painter,disc,message.person)){   // the miner's profile picture when the chat knows one
         painter->setPen(Qt::NoPen);painter->setBrush(miner);painter->drawEllipse(disc);
-        painter->setFont(face(14,QFont::DemiBold));painter->setPen(D::color(D::Text));painter->drawText(disc,Qt::AlignCenter,SocialAvatarInitials(message.authorId,message.author));}
+        painter->setFont(face(14,QFont::DemiBold));painter->setPen(D::color(D::Text));painter->drawText(disc,Qt::AlignCenter,SocialAvatarInitials(message.person,message.author));}
         const QPointF c(disc.right()-1,disc.bottom()-3);
         painter->setPen(QPen(tint(edge,170),1));painter->setBrush(D::color(D::Deep));painter->drawEllipse(c,9.5,9.5);
         if(message.cardKind==Kind::Gold)gapRosetteIcon(MeritTier::Gold,false).paint(painter,QRect(qRound(c.x())-7,qRound(c.y())-8,14,17));
@@ -226,7 +226,7 @@ public:
             right-=4*GapRosetteSlot;paintGapRosetteCounts(painter,right,middle,QSize(19,22),message.cardRosettes,face(12));right-=14;}
         // The name, then its key in small, as the leaderboard writes it.
         const int left=card.left()+72,width=qMax(40,right-left);
-        const auto who=SocialDisplayName(message.authorId,message.author);const int cut=who.lastIndexOf(QString::fromUtf8(" \u00b7 "));
+        const auto who=SocialDisplayName(message.person,message.author);const int cut=who.lastIndexOf(QString::fromUtf8(" \u00b7 "));
         const QString key=cut>0?who.mid(cut+3):QString{};
         painter->setFont(face(15,QFont::DemiBold));painter->setPen(D::color(D::Text));
         const auto name=painter->fontMetrics().elidedText(cut>0?who.left(cut):who,Qt::ElideRight,width);const int used=painter->fontMetrics().horizontalAdvance(name)+9;
@@ -379,7 +379,7 @@ public:
             painter->setPen(Qt::NoPen);painter->setBrush(D::color(D::Danger));painter->drawRoundedRect(QRect(r.right()-16-tag,y-8,tag,16),4,4);
             painter->setPen(D::color(D::Deep));painter->drawText(QRect(r.right()-16-tag,y-8,tag,16),Qt::AlignCenter,"NEW");
         }
-        const auto author=SocialDisplayName(message.authorId,message.author);
+        const auto author=SocialDisplayName(message.person,message.author);
         if(message.groupStart){
             const int top=r.top()+f.name;
             if(!message.replyTo.isEmpty()){
@@ -394,7 +394,7 @@ public:
                 }else{
                     painter->setFont(face(12,QFont::DemiBold));painter->setPen(D::color(D::TextSoft));
                     const QRect avatar(area.left(),area.top()+2,16,16);
-                    SocialDrawFaceOrInitials(*painter,avatar,message.replyAuthorId,message.replyAuthor);
+                    SocialDrawFaceOrInitials(*painter,avatar,message.replyPerson,message.replyAuthor);
                     const auto textArea=area.adjusted(22,0,0,0);
                     const auto who=painter->fontMetrics().elidedText(message.replyAuthor,Qt::ElideRight,textArea.width()/3);const int used=painter->fontMetrics().horizontalAdvance(who)+8;
                     painter->drawText(textArea,Qt::AlignLeft|Qt::AlignVCenter,who);
@@ -404,14 +404,14 @@ public:
             }
             const QRect avatar(r.left()+M::AvatarLeft,top,M::Avatar,M::Avatar);
             painter->setOpacity(waiting?.6:1);
-            if(!SocialDrawFace(painter,avatar,message.authorId)){   // their profile picture, or the coloured initials
-            painter->setPen(Qt::NoPen);painter->setBrush(SocialAvatarColor(message.authorId));painter->drawEllipse(avatar);
-            painter->setFont(face(13,QFont::DemiBold));painter->setPen(D::color(D::Text));painter->drawText(avatar,Qt::AlignCenter,SocialAvatarInitials(message.authorId,author));}
+            if(!SocialDrawFace(painter,avatar,message.person)){   // their profile picture, or the coloured initials
+            painter->setPen(Qt::NoPen);painter->setBrush(SocialAvatarColor(message.person));painter->drawEllipse(avatar);
+            painter->setFont(face(13,QFont::DemiBold));painter->setPen(D::color(D::Text));painter->drawText(avatar,Qt::AlignCenter,SocialAvatarInitials(message.person,author));}
             painter->setOpacity(1);
             painter->setFont(face(15,QFont::DemiBold));
             if(!probed_&&parent()){probed_=true;parent()->setProperty("pgn_actual_author_font",SocialActualFont(painter->font()));
                 parent()->setProperty("pgn_actual_body_font",SocialActualFont(face(M::BodyPixels)));}
-            painter->setPen(D::roleColor(message.nameColor,message.own?D::Accent:D::Text));   // a role's colour, as in the members column
+            painter->setPen(D::roleColor(message.nameColor,message.mine?D::Accent:D::Text));   // a role's colour, as in the members column
             const auto name=painter->fontMetrics().elidedText(author,Qt::ElideRight,qMax(80,r.width()-M::TextLeft-220));
             const QRect nameRect(r.left()+M::TextLeft,top-2,painter->fontMetrics().horizontalAdvance(name)+2,M::NameLine);
             painter->drawText(nameRect,Qt::AlignLeft|Qt::AlignVCenter,name);

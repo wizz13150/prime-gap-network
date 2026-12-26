@@ -28,7 +28,7 @@ inline QString WalletTabStyle()
 }
 
 // Give this to the wallet account panel. A button becomes the filled one with
-// setProperty("pgn_primary", true); keep it to one per page.
+// setProperty("pgn_primary", true); keep it to one per page. One that destroys something takes "pgn_danger".
 inline QString WalletAccountStyle()
 {
     return WalletTabStyle() + QStringLiteral(
@@ -40,6 +40,9 @@ inline QString WalletAccountStyle()
         "QPushButton[pgn_primary=\"true\"]{background:#69efc5;color:#04161b;border:1px solid #69efc5;padding:0 26px;}"
         "QPushButton[pgn_primary=\"true\"]:hover{background:#8df5d5;border-color:#8df5d5;}"
         "QPushButton[pgn_primary=\"true\"]:disabled{background:#0a2830;color:#6f9296;border-color:#17434d;}"
+        "QPushButton[pgn_danger=\"true\"]{color:#ff8a96;border-color:#ff6474;}"
+        "QPushButton[pgn_danger=\"true\"]:hover{background:#2a0f16;border-color:#ff8a96;}"
+        "QPushButton[pgn_danger=\"true\"]:disabled{color:#6f9296;border-color:#17434d;background:transparent;}"
         "QLineEdit{font:13px 'Segoe UI';}"
         "QTableWidget{font:13px 'Segoe UI';background:#061b22;alternate-background-color:#0a2830;color:#e8fffb;"
         "gridline-color:#12343d;border:1px solid #17434d;border-radius:8px;selection-background-color:#0d4948;"

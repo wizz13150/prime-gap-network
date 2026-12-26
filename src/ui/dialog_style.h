@@ -101,6 +101,8 @@ inline void dressQuestion(QWidget* window)
     auto* entry = qobject_cast<QInputDialog*>(window);
     if ((!box && !entry) || !window->styleSheet().isEmpty()) return;
     window->setStyleSheet(dialogStyle());
+    // Nothing is destroyed by the Enter key: a question that says nothing about it waits on Cancel.
+    if (box && !box->defaultButton() && box->button(QMessageBox::Cancel)) box->setDefaultButton(QMessageBox::Cancel);
     const auto* standard = box ? box->defaultButton() : nullptr;
     for (auto* buttons : window->findChildren<QDialogButtonBox*>())
         for (auto* each : buttons->buttons()) {

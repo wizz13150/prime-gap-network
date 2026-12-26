@@ -26,6 +26,7 @@ public:
         faces_=std::move(faces);
         rules_=std::move(rules);
         aliases_=std::move(aliases);
+        SocialPersons()=aliases_;
         portrait_.clear();
         cache_.clear();
         if(faces_)for(auto it=faces_->cbegin();it!=faces_->cend();++it){

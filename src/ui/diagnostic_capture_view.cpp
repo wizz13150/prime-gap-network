@@ -2,6 +2,7 @@
 #include "ui/diagnostic_capture_view.h"
 #include "ui/loading_outline.h"
 #include "ui/screen_motion.h"
+#include "ui/wallet_style.h"
 #include "diagnostics/zip_archive.h"
 #include <QtEndian>
 #include <QWidget>
@@ -193,18 +194,16 @@ public:
   auto* description=description_=new QLabel("Record application, network and device status, then save a ZIP. It includes startup events for this session and checks of the known installations.\nWallet files, keys, credentials, audit answers and gap tables are excluded.",this);description->setWordWrap(true);description->setStyleSheet("font-size:13px;color:#a8c7cc;");box->addWidget(description);
   auto* actions=new QHBoxLayout;start_=new QPushButton("Start recording",this);stop_=new QPushButton("Stop",this);save_=new QPushButton("Save ZIP",this);
   start_->setObjectName("pgn-diagnostics-start");stop_->setObjectName("pgn-diagnostics-stop");save_->setObjectName("pgn-diagnostics-save");
-  for(auto* button:{start_,stop_,save_}){button->setMinimumHeight(36);button->setStyleSheet("font-size:12px;padding:6px 16px;");}
-  start_->setStyleSheet("QPushButton{font-size:12px;font-weight:600;padding:6px 16px;background:#e8bf74;color:#091820;border:1px solid #e8bf74;border-radius:7px;}" // lights up under the mouse like its neighbours (Alex, 20 Dec 2026)
-    "QPushButton:hover{background:#f8dba2;border-color:#fff3d6;}QPushButton:pressed{background:#d2a655;border-color:#d2a655;}");start_->setCursor(Qt::PointingHandCursor);
+  save_->setProperty("pgn_primary",true);   // the one the page asks for; every key lights up under the mouse (Alex, 20 Dec 2026)
   start_->setToolTip("Start a new recording. Confirm before replacing retained samples.");stop_->setEnabled(false);save_->setEnabled(false);
   actions->addWidget(start_);actions->addWidget(stop_);actions->addWidget(save_);actions->addStretch();box->addLayout(actions);
   status_=new QLabel(this);status_->setObjectName("pgn-diagnostics-status");status_->setWordWrap(true);status_->setStyleSheet("font-size:13px;color:#91dfbb;padding:14px;background:#071e26;border:1px solid #28515b;border-radius:8px;");box->addWidget(status_);track_=new screens::SampleTrack(this);box->addWidget(track_);state("No recording · no diagnostic file has been created");
   auto* maintenance=new QFrame(this);maintenance->setObjectName("pgn-diagnostics-storage");auto* storageBox=new QVBoxLayout(maintenance);storageBox->setContentsMargins(14,12,14,12);storageBox->setSpacing(10);
-  auto* storageTitle=new QLabel("Storage cleanup",maintenance);storageTitle->setStyleSheet("font-size:15px;font-weight:600;");storageBox->addWidget(storageTitle);
+  auto* storageTitle=new QLabel("Storage cleanup",maintenance);storageTitle->setStyleSheet("font-size:15px;font-weight:600;color:#e8fffb;");storageBox->addWidget(storageTitle);
   auto* storageDescription=new QLabel("Inspect and remove downloaded update files and unused program copies. Wallets, mining results and trusted update history are preserved.",maintenance);storageDescription->setWordWrap(true);storageBox->addWidget(storageDescription);
   auto* storageButtons=new QHBoxLayout;inspectStorage_=new QPushButton("Analyze storage",maintenance);cleanStorage_=new QPushButton("Clean unused files",maintenance);
   inspectStorage_->setObjectName("pgn-diagnostics-storage-inspect");cleanStorage_->setObjectName("pgn-diagnostics-storage-clean");
-  for(auto* button:{inspectStorage_,cleanStorage_}){button->setMinimumHeight(34);button->setEnabled(false);storageButtons->addWidget(button);}storageButtons->addStretch();storageBox->addLayout(storageButtons);
+  for(auto* button:{inspectStorage_,cleanStorage_}){button->setEnabled(false);storageButtons->addWidget(button);}storageButtons->addStretch();storageBox->addLayout(storageButtons);
   storageStatus_=new QLabel("Storage maintenance is not configured.",maintenance);storageStatus_->setObjectName("pgn-diagnostics-storage-status");storageStatus_->setTextFormat(Qt::PlainText);storageStatus_->setWordWrap(true);storageStatus_->setTextInteractionFlags(Qt::TextSelectableByMouse);storageBox->addWidget(storageStatus_);
   scanStatus_=new QLabel(maintenance);scanStatus_->setWordWrap(true);storageBox->addWidget(scanStatus_);
   storageTree_=new pgn::ui::openPart::Tree(maintenance);storageTree_->setObjectName("pgn-storage-folders");
@@ -220,7 +219,8 @@ public:
     item->addChild(folderItem(QFileInfo(folder.path).fileName(),folder));
    }
   });
-  maintenance->setStyleSheet("QFrame#pgn-diagnostics-storage{background:#071e26;border:1px solid #28515b;border-radius:8px;}");
+  setStyleSheet(WalletAccountStyle()+"QFrame#pgn-diagnostics-storage{background:#071e26;border:1px solid #28515b;border-radius:8px;}");
+  for(auto* button:findChildren<QPushButton*>())button->setCursor(Qt::PointingHandCursor);
   box->addWidget(maintenance);
   box->addStretch(1);
   // By what they are, not by position: Horizon adds its danger zone right under the storage panel.

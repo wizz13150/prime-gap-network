@@ -60,9 +60,6 @@ QLabel[pgnRole="problem"]{font:12px 'Segoe UI';color:#ffbd69;}
 QFrame[pgnCard="true"]{background:#061b22;border:1px solid #17434d;border-radius:10px;}
 QFrame[pgnDanger="true"]{background:#1f0a10;border:1px solid #ff6474;border-radius:8px;}
 QFrame[pgnDanger="true"] QLabel[pgnRole="section"]{color:#ff8a96;}
-QPushButton[pgn_danger="true"]{color:#ff8a96;border-color:#ff6474;}
-QPushButton[pgn_danger="true"]:hover{background:#2a0f16;border-color:#ff8a96;}
-QPushButton[pgn_danger="true"]:disabled{color:#6f9296;border-color:#17434d;background:transparent;}
 QPushButton[pgn_small="true"]{min-height:28px;padding:0 10px;}
 QLineEdit,QComboBox{min-height:28px;background:#041418;color:#e8fffb;border:1px solid #1d4b52;border-radius:8px;padding:0 9px;font:13px 'Segoe UI';selection-background-color:#0d4948;}
 QLineEdit:focus,QComboBox:focus{border-color:#4bc9b0;}

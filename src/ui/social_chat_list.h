@@ -27,7 +27,7 @@ class SocialChatList final:public QListWidget {
     QPushButton* pill_{};
     void placePill(){if(!pill_)return;pill_->adjustSize();pill_->move((width()-pill_->width())/2,height()-pill_->height()-12);pill_->raise();}
     static void fill(QListWidgetItem* item,const social::TimelineRow& row){
-        const auto name=SocialDisplayName(row.authorId,row.author);
+        const auto name=SocialDisplayName(row.person,row.author);
         // The text is what search and assistive tools read; the delegate paints the row itself.
         if(row.kind==social::TimelineRow::Kind::Card){
             auto text=row.cardTitle+QString::fromUtf8(" · ")+name+" "+row.body;
