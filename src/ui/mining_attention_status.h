@@ -159,6 +159,13 @@ inline bool miningNoLocalGpu(const MiningStatusLine& line)
  return line.text==QLatin1String("NVIDIA driver not found")||line.text==QLatin1String("No compatible NVIDIA GPU");
 }
 
+// The cards of a linked computer leave tab 01 with its link: say who is missing, not that nothing mines.
+inline QString miningNoGpuTitle(const QStringList& silent)
+{
+ if(silent.isEmpty())return QStringLiteral("This computer does not mine · no NVIDIA GPU");
+ return QStringLiteral("No NVIDIA GPU here · ")+silent.join(QStringLiteral(", "))+(silent.size()==1?QStringLiteral(" is"):QStringLiteral(" are"))+QStringLiteral(" not connected");
+}
+
 // An empty line means an ordinary state, which keeps its ordinary short caption.
 inline MiningStatusLine miningStatusLine(const QJsonObject& frame,const QString& stage,const QString& startup)
 {

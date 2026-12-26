@@ -191,6 +191,13 @@ private:
             if (event == "state") {
                 state_ = line;
                 window_->setProperty("pgn_linked_corpora", line.value("computers").toArray());
+                QStringList silent;
+                for (const auto& each : line.value("computers").toArray())
+                    if (!each.toObject().value("online").toBool()) silent << each.toObject().value("name").toString();
+                if (canvas_ && canvas_->property("pgn_silent_computers").toStringList() != silent) {
+                    canvas_->setProperty("pgn_silent_computers", silent);
+                    if (rail_) rail_->update();
+                }
                 show();
                 settle();
             } else if (event == "cards") present(line);

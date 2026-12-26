@@ -900,7 +900,7 @@ void MiningTicketProgress::paintEvent(QPaintEvent*){
  const auto line=miningStatusLine(frame_,canvas_&&!elsewhere?canvas_->property("pgn_local_runtime_stage").toString():QString{},
                                   canvas_&&!elsewhere?canvas_->property("pgn_local_runtime_status").toString():QString{});
  if(!frame_.contains("bits")&&!audit&&miningNoLocalGpu(line))
-  title.replace(QStringLiteral("Network work · awaiting assignment"),QStringLiteral("This computer does not mine · no NVIDIA GPU"));
+  title.replace(QStringLiteral("Network work · awaiting assignment"),miningNoGpuTitle(canvas_->property("pgn_silent_computers").toStringList()));
  const bool attention=line.problem;
  const auto auditCompletion=auditCompletionStatus(frame_);
  const QString status=!line.text.isEmpty()?line.text:

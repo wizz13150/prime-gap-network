@@ -8140,7 +8140,7 @@ show(location.hash.slice(1));
   window.pgnScienceShow = id => { const result = shown?.(id); show(); return result; };
   window.pgnLensChannel = packet => {
     const result = previous(packet);
-    if (packet?.source === "own" && packet.status === "unavailable") { failed = typeof packet.error === "string" && meta ? packet.error.slice(0, 200) : ""; turning = false; }
+    if (packet?.channel === "extremes" && packet.source === "own" && packet.status === "unavailable") { failed = typeof packet.error === "string" && meta ? packet.error.slice(0, 200) : ""; turning = false; }
     else if (packet?.channel === "published" && packet.source === "own" && packet.status === "ready" && packet.meta && Number.isSafeInteger(packet.meta.page)) { meta = packet.meta; failed = ""; turning = false; }
     else if (packet?.channel !== "extremes") return result;
     requestAnimationFrame(show);

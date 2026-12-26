@@ -190,6 +190,9 @@ int main(int argc, char** argv)
     const auto noGpu = [](const char* startup) { return miningNoLocalGpu(miningStatusLine(QJsonObject{{"phase", "Paused"}}, "gpu_unavailable", startup)); };
     check(noGpu("NVIDIA driver utility not found") && noGpu("No compatible NVIDIA GPU"), "No NVIDIA GPU: this computer does not mine");
     check(!noGpu("NVIDIA hardware query failed") && !noGpu("Installed local runtime returned an invalid response"), "A GPU that fails is not 'no GPU'");
+    check(miningNoGpuTitle({}) == QString::fromUtf8("This computer does not mine · no NVIDIA GPU") &&
+          miningNoGpuTitle({"Wizz"}) == QString::fromUtf8("No NVIDIA GPU here · Wizz is not connected") &&
+          miningNoGpuTitle({"Wizz", "Office"}).endsWith("Wizz, Office are not connected"), "A computer without a card does not say which linked computer is missing");
     std::cout << (failed ? "FAILED mining status line" : "PASS mining status line") << " · " << std::size(cases) << " states" << std::endl;
     return failed ? 1 : 0;
 }
