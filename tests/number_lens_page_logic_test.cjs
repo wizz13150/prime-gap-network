@@ -53,7 +53,7 @@ for (const file of ["vues.js", "arrange.js", "interaction.js", "lessons.js"]) {
   const html = fs.readFileSync(path.join(__dirname, "..", "assets", "number-lens.html"), "utf8");
   const at = html.indexOf('"pgn-lens-findings:"'), from = html.lastIndexOf("<script>", at) + 8, parts = {}, said = [], sent = [];
   const get = id => parts[id] ??= {dataset: {}, innerHTML: "", hidden: id !== "native-surprise-board", querySelectorAll: () => [], addEventListener(name, run) { this[name] = run; }};
-  const page = {pgnNumber: win.pgnNumber, pgnLensChannel: () => true, addEventListener() {}};
+  const page = {pgnNumber: win.pgnNumber, pgnNothing: win.pgnNothing, pgnClear: win.pgnClear, pgnLensChannel: () => true, addEventListener() {}};
   const shelf = {getItem: () => JSON.stringify(["short", "x".repeat(40000)].map((note, i) => ({view: "ticket-map", title: "Finding " + i, note})))};
   new Function("window", "document", "localStorage", "exportAsk", "exportStatus", "sendList", html.slice(from, html.indexOf("</script>", at)))(
     page, {getElementById: get, addEventListener() {}}, shelf, () => {}, text => said.push(text), (event, rows) => sent.push([event, rows.length]));
@@ -148,7 +148,7 @@ for (const file of ["vues.js", "arrange.js", "interaction.js", "lessons.js"]) {
   // Disclosure delays: a small question, however long the chain. The matrix of the same reports is drawn too.
   const sent = [], box = {dataset: {view: "delays"}, closest: () => null}, wide = {addEventListener() {}, chrome: {webview: {}}};
   const live = wide.pgnLive = {status: "ready", generation: 4, meta: {height: 60000, waiting: 0}, origin: 0n, end: 200000n, rows: Array.from({length: 200000}, (_, i) => ({a: BigInt(i), b: BigInt(i + 1), registered: 1 + Math.floor(i / 4), settled: 3 + Math.floor(i / 4) + i % 5}))};
-  Object.assign(wide, {pgnNumber: new Intl.NumberFormat("en-US"), pgnPlace: String, pgnMost: win.pgnMost, pgnLeast: win.pgnLeast});
+  Object.assign(wide, {pgnNumber: new Intl.NumberFormat("en-US"), pgnPlace: String, pgnMost: win.pgnMost, pgnLeast: win.pgnLeast, pgnDrawing: win.pgnDrawing, pgnClear: win.pgnClear, pgnNothing: win.pgnNothing, pgnStale: win.pgnStale, pgnStrips: win.pgnStrips});
   const from = html.lastIndexOf("<script>", html.indexOf("function delays()")) + 8;
   new Function("window", "document", "byId", "fmt", "lensSend", html.slice(from, html.indexOf("</script>", from)))(wide, {querySelectorAll: () => [box]}, () => bare(), wide.pgnNumber,
     (event, extra) => { sent.push(JSON.stringify({event, ...extra})); return true; });
@@ -346,7 +346,7 @@ win.pgnLensChannel({channel: "published", source: "chain", status: "ready", gene
     check(before.includes('"3"') && after.includes('"5"') && !after.includes('"3"'), "the microscope keeps the tickets of the reading before: " + before + " then " + after);
     // The two views Horizon feeds with one point per ticket.
     for (const [mark, show, view] of [["window.pgnMeritsData = ", "pgnMeritsShow", "merits-body"], ["window.pgnScaleLiveShow = ", "pgnScaleLiveShow", "scale-live-body"]]) {
-      const parts = {}, page = {addEventListener() {}, pgnNumber: win.pgnNumber, pgnPlace: win.pgnPlace, pgnMost: win.pgnMost, pgnLeast: win.pgnLeast, pgnLensChannel: () => true, pgnLensRole: "full_node"};
+      const parts = {}, page = {addEventListener() {}, pgnNumber: win.pgnNumber, pgnPlace: win.pgnPlace, pgnMost: win.pgnMost, pgnLeast: win.pgnLeast, pgnDrawing: win.pgnDrawing, pgnClear: win.pgnClear, pgnNothing: win.pgnNothing, pgnStale: win.pgnStale, pgnStrips: win.pgnStrips, pgnLensChannel: () => true, pgnLensRole: "full_node"};
       const get = id => parts[id] ??= Object.assign(element(), {value: /source/.test(id) ? "chain" : ""});
       new Function("window", "document", "console", block(mark))(page, {getElementById: get, addEventListener() {}, createElement: element}, {error: e => check(false, view + " with a long chain: " + e)});
       try {

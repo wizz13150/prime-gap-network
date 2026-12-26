@@ -158,7 +158,7 @@ const stale = /27,?637|2,455|previous test chain|synthetic|simulated coverage|te
     }
     // A range of the map answers to its number on the chain, the one that opens it, and to no other name.
     await open("ticket-map");
-    check(await until(`(() => { const find = document.getElementById("tmap-find"); find.value = "1"; find.dispatchEvent(new Event("input", {bubbles: true})); const side = document.querySelector("#native-ticket-map .scene-side"), n = Number((side.querySelector("h3")?.innerText.match(/^Range ([\\d,]+)$/) || [])[1]?.replace(/,/g, "")); return n > 0 && window.pgnRangeKnown(n) && Number(side.querySelector("[data-open]")?.dataset.open) === n; })()`, 8000), "ticket-map: a range is not named by its number on the chain");
+    check(await until(`(() => { const find = document.getElementById("tmap-find"); find.value = "1"; find.dispatchEvent(new Event("input", {bubbles: true})); const side = document.querySelector("#native-ticket-map .scene-side"), n = Number((side.querySelector("h3")?.innerText.match(/^Range ([\\d,]+)$/) || [])[1]?.replace(/,/g, "")); return n > 0 && window.pgnRangeKnown(n, "chain") && Number(side.querySelector("[data-open]")?.dataset.open) === n; })()`, 8000), "ticket-map: a range is not named by its number on the chain: " + await run(`JSON.stringify({side: document.querySelector("#native-ticket-map .scene-side")?.innerText.slice(0, 160), known: [...Array(400).keys()].filter(n => window.pgnRangeKnown(n, "chain")).slice(0, 8)})`));
     // The three rebuilt views fill the window, whatever they are reading.
     for (const key of ["ticket-map", "persistence-diagram", "three-gaps"]) {
       await open(key);
@@ -209,12 +209,15 @@ const stale = /27,?637|2,455|previous test chain|synthetic|simulated coverage|te
     check(boxed.zoomed && boxed.x[1] - boxed.x[0] < first.x[1] - first.x[0], "range-atlas: Shift + drag does not zoom into a box");
     await run(`document.querySelector('#native-range-atlas svg[data-chart]').dispatchEvent(new MouseEvent("dblclick", {bubbles: true}))`);
     check(!(await view()).zoomed, "range-atlas: double-click does not show the whole range");
-    // Alex, 25 Dec 2026: the wheel scrolls the page until a click gives it to the picture; the only button is Reset view.
+    // Alex, 25 and 26 Dec 2026: the wheel scrolls a page that is longer than the window until a click gives it to the picture; when the view holds in the window it zooms at once. The only button is Reset view.
     const shown = sel => run(`[...document.querySelectorAll(${JSON.stringify(sel)})].filter(e => getComputedStyle(e).display !== "none").map(e => e.textContent)`);
     check(JSON.stringify(await shown("#native-range-atlas .svg-tools > *")) === "[]", "range-atlas: zoom buttons are shown while nothing is zoomed");
     await run(`document.dispatchEvent(new KeyboardEvent("keydown", {bubbles: true, key: "Escape"}))`);  // the drag above held the picture
     await run(`(() => { const svg = document.querySelector('#native-range-atlas svg[data-chart]'), r = svg.getBoundingClientRect(); svg.dispatchEvent(new WheelEvent("wheel", {bubbles: true, cancelable: true, deltaY: -120, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2})); })()`);
-    check(!(await view()).zoomed, "range-atlas: the wheel zooms before any click");
+    const holds = await run(`document.documentElement.scrollHeight <= innerHeight + 1`);
+    check(holds, "range-atlas: the view is taller than the window");
+    check((await view()).zoomed === holds, "range-atlas: the wheel " + (holds ? "does not zoom in a view that holds in the window" : "zooms before any click in a long page"));
+    await run(`document.querySelector('#native-range-atlas [data-zoom="all"]').click()`);
     await run(`document.querySelector('#native-range-atlas svg[data-chart]').dispatchEvent(new PointerEvent("pointerdown", {bubbles: true, button: 0}));document.dispatchEvent(new PointerEvent("pointerup", {bubbles: true, button: 0}))`);
     await run(`(() => { const svg = document.querySelector('#native-range-atlas svg[data-chart]'), r = svg.getBoundingClientRect(); svg.dispatchEvent(new WheelEvent("wheel", {bubbles: true, cancelable: true, deltaY: -120, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2})); })()`);
     check((await view()).zoomed, "range-atlas: after a click the wheel does not zoom");
@@ -222,6 +225,12 @@ const stale = /27,?637|2,455|previous test chain|synthetic|simulated coverage|te
     check(JSON.stringify(await shown("#native-range-atlas .svg-tools > *")) === '["Reset view"]', "range-atlas: once zoomed, Reset view is not the only button: " + JSON.stringify(await shown("#native-range-atlas .svg-tools > *")));
     await run(`document.querySelector('#native-range-atlas [data-zoom="all"]').click()`);
     check(!(await view()).zoomed, "range-atlas: Reset view does not bring the whole range back");
+    // Enlarge gives the whole tab to the picture, from view to view, and Escape brings the menu back.
+    const wide = () => run(`Math.round(document.querySelector('#native-range-atlas svg[data-chart]').getBoundingClientRect().width)`), narrow = await wide();
+    await run(`document.getElementById("line-large").click()`); await sleep(300);
+    check(await wide() > narrow + 300 && await run(`!document.getElementById("lens-rail").offsetParent`), `Enlarge does not give the tab to the picture (${narrow} then ${await wide()} px)`);
+    await run(`document.dispatchEvent(new KeyboardEvent("keydown", {bubbles: true, key: "Escape"}))`); await sleep(300);
+    check(await wide() === narrow, "Escape does not bring the menu and the reading back");
     // The menu folds into a strip and opens again; Lessons opens the list of lessons.
     const railWidth = () => run(`Math.round(document.getElementById("lens-rail").getBoundingClientRect().width)`), railOpen = await railWidth();
     await run(`document.querySelector("#lens-rail [data-rail-fold]").click()`);
