@@ -246,6 +246,8 @@ void lookedFor(){
     lookFor("38");check(first()=="38"&&chosen()==0,"a block of the first page is not brought to the first row");pager->onPage(0);play(200);
     lookFor(node.hash(9));check(first()=="9"&&chosen()==0,"a block looked for by its hash is not the first row");
     pager->onPage(0);play(200);view->findChild<QPushButton*>("pgn-explorer-scope-mine")->click();play(200);lookFor("20");check(first()=="20"&&chosen()==0&&view->findChild<QPushButton*>("pgn-explorer-scope-all")->isChecked(),"a block looked for among my own does not open the whole list");
+    // A date keeps its own way: its first block in the middle, with what came just before and just after.
+    search->setText(QDateTime::fromSecsSinceEpoch(node.time(1)).toString("yyyy-MM-dd"));{QKeyEvent enter(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier);QApplication::sendEvent(search,&enter);play(500);}check(chosen()>0&&list->item(chosen(),0)->text()=="1","a date no longer opens its first block among its neighbours ("+first()+")");
     lookFor("40");check(first()=="40"&&chosen()==0,"the newest block is not the first row");
     const auto held=first();emit list->cellClicked(6,0);play(200);check(first()==held&&chosen()==6,"a click on a row moves the list");
     lookFor("16");view->findChild<QPushButton*>("pgn-explorer-next-block")->click();play(200);check(first()=="17"&&chosen()==0,"the next block, outside of the page, does not bring its page");

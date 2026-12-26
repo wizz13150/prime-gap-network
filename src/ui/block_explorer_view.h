@@ -628,7 +628,7 @@ class BlockExplorerView final:public QWidget {
         if(wantedPart_>=0)details_->setCurrentIndex(std::exchange(wantedPart_,-1));else if(wasTransaction||!blockOpened_)details_->setCurrentIndex(gold?Paid:Transactions);blockOpened_=true;
         presentBlockFacts(block);const auto about=arrivedAt_.isEmpty()?"Verified native block · "+block.value("hash").toString():std::exchange(arrivedAt_,{});say(about);
         // The list goes where the reader goes: to the row looked for, or to the page of a block that is not on this one.
-        const bool wanted=std::exchange(toFirstRow_,false),away=blocks_->selectionModel()->selectedRows().isEmpty()&&scope_==Scope::Everyone&&pageOpened_!=block.value("hash").toString();
+        const bool wanted=std::exchange(toFirstRow_,false),away=blocks_->selectionModel()->selectedRows().isEmpty()&&scope_==Scope::Everyone&&!pageBusy_&&pageOpened_!=block.value("hash").toString();
         if((wanted||away)&&block.value("confirmations").toInteger(-1)>=0){if(scope_!=Scope::Everyone){everyone_->setChecked(true);scope_=Scope::Everyone;}page(height>=tip_?-1:int(height),about);}
     }
     bool blockOpened_{};
@@ -1249,7 +1249,9 @@ class BlockExplorerView final:public QWidget {
     void goTo(const QDateTime& when){
         if(!when.isValid()||!rewardStore_||rw_.restored){say("The blocks of the chain are still being read: try this date again in a moment",true);return;}
         beside<QPair<int,qint64>>([at=when.toSecsSinceEpoch()](const auto& store){const int h=store.heightAt(at);qint64 time=0;if(const auto line=store.summaries(h,h);h>0&&!line.isEmpty())time=line.first().time;return qMakePair(h,time);},[this,when](const QPair<int,qint64>& f){
-            if(f.first<=0){arrivedAt_="No block from "+dayText(when)+" on yet: this is the newest one";openLatest();return;}leave();openPage(BlocksPage);toFirstRow_=true;const auto found=QDateTime::fromSecsSinceEpoch(f.second,localZone());
+            if(f.first<=0){arrivedAt_="No block from "+dayText(when)+" on yet: this is the newest one";openLatest();return;}leave();openPage(BlocksPage);if(scope_!=Scope::Everyone){everyone_->setChecked(true);scope_=Scope::Everyone;}
+            // The block asked for stands in the middle of the list, with what came just before and just after it.
+            const int top=f.first+BlockPageRows/2;page(top>=tip_?-1:top);const auto found=QDateTime::fromSecsSinceEpoch(f.second,localZone());
             arrivedAt_=found.date()==when.date()?QString("Block %1 is the first one from %2 on").arg(f.first).arg(dayText(when)):QString("No block on %1. Block %2, of %3, is the next one").arg(dayText(when)).arg(f.first).arg(dayText(found.date().startOfDay(localZone())));
             const auto token=++detailGeneration_;detailBusy_=true;services_.height(f.first,[guard=QPointer<BlockExplorerView>(this),token](QJsonObject block,QString error){if(guard&&guard->detailGeneration_==token){guard->detailBusy_=false;guard->presentBlock(block,error);}});});
     }

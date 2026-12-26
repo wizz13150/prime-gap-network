@@ -182,6 +182,11 @@ public:
         setMinimumHeight(236);
         auto* layout=new QVBoxLayout(this);layout->setContentsMargins(0,0,0,0);layout->setSpacing(8);
         auto* row=row_=new QHBoxLayout;row->setSpacing(6);
+        // Alex, 26 Dec 2026: the block, its hour and the power are in the band of the graph, right below: this line only
+        // speaks when there is something the graph cannot say. Two lines at most, so that the graph keeps its height.
+        status_=new QLabel("Waiting for the node's first blocks…");status_->setObjectName("pgn-wallet-network-chart-notice");status_->setWordWrap(true);
+        status_->setStyleSheet(statusStyle(false));row->addWidget(status_,1);
+        status_->ensurePolished();status_->setMaximumHeight(2*status_->fontMetrics().lineSpacing()+2);
         chart_=new NetworkSeriesChart(this);
         // One hour needs a 15 s step, which only a local node answers.
         std::vector<std::pair<QString,int>> periods{{"24 h",86400},{"7 d",604800}};
@@ -212,12 +217,6 @@ public:
         chart_->setHidden({});
         legendAt_=row->count();
         row->addWidget(curves);
-
-        // Alex, 26 Dec 2026: the block, its hour and the power are in the band of the graph, right below: this line only
-        // speaks when there is something the graph cannot say. Two lines at most, so that the graph keeps its height.
-        status_=new QLabel("Waiting for the node's first blocks…");status_->setObjectName("pgn-wallet-network-chart-notice");status_->setWordWrap(true);
-        status_->setStyleSheet(statusStyle(false));row->addWidget(status_,1);
-        status_->ensurePolished();status_->setMaximumHeight(2*status_->fontMetrics().lineSpacing()+2);
 
         utcSwitch_=new TimeZoneSwitch(this);
         chart_->setUtc(utcSwitch_->isChecked());
