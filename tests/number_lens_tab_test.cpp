@@ -89,7 +89,7 @@ int main(int argc, char** argv) {
 
     // One person who mined two of the recorded blocks, on another computer.
     sources.identity = [](std::function<void(QJsonObject)> consume) {
-        const QJsonObject best{{"gap", 1476}, {"merit", 31.9}, {"block", 31}};
+        const QJsonObject best{{"gap", 1482}, {"merit", 31.9}, {"block", 31}};
         consume({{"ranges", 2442}, {"golds", 2}, {"rosettes", 16716}, {"blocks", QJsonArray{31, 47}}, {"longest", best}, {"best", best}});
     };
     auto* view = pgn::ui::createNumberLensViews(std::move(sources));

@@ -48,7 +48,7 @@ public:
     std::function<QString(const QString&)> name;  // a miner's name, or its address made short
     std::function<QString(qint64)> money, exact;  // as the scene writes it, and to the last digit on hover
     std::function<void(QString)> onLink;          // "m" script, "h" height, "t" ticket
-    QString mine;                                 // the script this Horizon mines with
+    QStringList mine;                             // the scripts this person mines with, on every computer
     int tip{-1};                                  // the newest block: only after it does a block wait to be built
     static constexpr int LeastHeight = 160;       // below it the owner hides the scene: it never holds the window open
 
@@ -287,7 +287,7 @@ private:
     QString nameOf(const QString& owner) const
     {
         const auto text = name ? name(owner) : owner.left(10);
-        return owner == mine && !mine.isEmpty() ? text + QStringLiteral(" · You") : text;
+        return mine.contains(owner) ? text + QStringLiteral(" · You") : text;
     }
     void playFrom(int ms) { held_ = -1; from_ = std::clamp(ms, 0, Whole - 1); film_.play(Whole - from_, QEasingCurve::Linear); }
     void rest() { held_ = -1; pressed_ = -1; film_.finish(); news_.finish(); settle(); }

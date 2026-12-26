@@ -201,7 +201,7 @@ class BlockExplorerView final:public QWidget {
         // written. astray: the chain has another block at a height kept: nothing of the disk is shown any more.
         bool restored{},astray{};int askedTip{-1};
         QElapsedTimer problemAt; };  // a problem is retried 30 s later, never kept for good (Fable audit of lots 141-142)
-    RewardState rw_;QHash<QString,QString> addresses_;QSet<QString> addressPending_;bool mineLookup_{};QString mineScript_,mineAddress_,queryScript_,queryLabel_,queryTicket_;
+    RewardState rw_;QHash<QString,QString> addresses_;QSet<QString> addressPending_;bool mineLookup_{};QStringList linkedScripts_;QString mineScript_,mineAddress_,queryScript_,queryLabel_,queryTicket_;
     rewards::Kind kindFilter_{};bool kindFiltered_{};
     enum Page{BlocksPage,RewardsPage,MinersPage,RecordsPage,ChartsPage};
     enum Part{Details,Transactions,Paid,Inscribed,Tickets};   // the parts of a block, as the tiles open them
@@ -297,7 +297,7 @@ class BlockExplorerView final:public QWidget {
     }
     QString addressText(const QString& address)const{
         const auto script=pgn::social::segwitV0Script(address);const auto name=nameOf(script);
-        return (name.isEmpty()?address:name+" · "+explorerShortHash(address,7))+(!script.isEmpty()&&script==mineScript_?QStringLiteral("  · You"):QString{});
+        return (name.isEmpty()?address:name+" · "+explorerShortHash(address,7))+(mine(script)?QStringLiteral("  · You"):QString{});
     }
     // ---- The selected block ----
     // Everything the store knows of one block, read in one go.
@@ -334,7 +334,7 @@ class BlockExplorerView final:public QWidget {
         for(auto* table:{payees_,blockRewards_})table->setEmptyText(nothing);const bool problem=known&&!f.rewards->explained;
         blockRewardsNote_->setStyleSheet(problem?"font:12px 'Segoe UI';color:#ffad4a;":"font:12px 'Segoe UI';color:#9fc4c4;");
         blockRewardsNote_->setText(!known?nothing:problem?"⚠ "+f.rewards->problem:QString("Every coin of this block is explained.")+(rosettes?" Its rosettes were inscribed in "+blockLink(height-1)+".":QString()));
-        if(known){const auto life=sealedLife(*f.rewards,f.inscribed,f.settled);const bool other=lifeShown_!=f.rewards->hash;lifeShown_=f.rewards->hash;life_->mine=mineScript_;const bool changed=!(life==shownLife_);shownLife_=life;if(other){const QSignalBlocker quiet(photo_);photo_->setChecked(false);}life_->tip=tip_;shownAfter_=block.value("previousblockhash").toString();photo_->setVisible(photos_.contains(shownAfter_));if(!photo_->isChecked()&&(other||changed))life_->present(life,false);lifeUnseen_|=other;}
+        if(known){const auto life=sealedLife(*f.rewards,f.inscribed,f.settled);const bool other=lifeShown_!=f.rewards->hash;lifeShown_=f.rewards->hash;life_->mine=ownScripts();const bool changed=!(life==shownLife_);shownLife_=life;if(other){const QSignalBlocker quiet(photo_);photo_->setChecked(false);}life_->tip=tip_;shownAfter_=block.value("previousblockhash").toString();photo_->setVisible(photos_.contains(shownAfter_));if(!photo_->isChecked()&&(other||changed))life_->present(life,false);lifeUnseen_|=other;}
         else if(lifeShown_!=block.value("hash").toString()){lifeShown_.clear();life_->setEmptyText(nothing);life_->present({},false);lifeUnseen_=false;}if(!waits)arrangePaid();playLife();  // while the next block is read, the page keeps its shape
         // What it inscribed, and the tickets it settled.
         inscribed_->setRowCount(int(f.inscribed.size()));
@@ -358,7 +358,7 @@ class BlockExplorerView final:public QWidget {
         goldMerit_->setText(award?QString::number(award->merit,'f',3):later);goldGap_->setText(award?QString("gap of %1").arg(award->gap):QString("gap"));goldPanel_->setToolTip(award?"Lower prime "+award->lower:QString());
         const auto row=[](const QString& name,const QString& value){return QString("<tr><td style='color:#9fc4c4;padding-right:12px'>%1</td><td style='color:#e8fffb'>%2</td></tr>").arg(name,value);};
         const auto cards=line.time>0?cardsPower({line.time}).front():std::nullopt;
-        goldFacts_->setText("<table cellspacing='0' cellpadding='1'>"+row("Found by",award?link("m"+award->owner,shortMiner(award->owner))+(award->owner==mineScript_&&!mineScript_.isEmpty()?" · You":""):later)
+        goldFacts_->setText("<table cellspacing='0' cellpadding='1'>"+row("Found by",award?link("m"+award->owner,shortMiner(award->owner))+(mine(award->owner)?" · You":""):later)
             +row("Ticket",!award?later:award->ticketNumber.isEmpty()?QString("Not known yet"):link("t"+award->ticketNumber,award->ticketNumber))+row("Network power",cards?networkPowerText(cards):line.searched>0?networkPowerText(line.power()):later)+"</table>");
         goldFacts_->setToolTip(cards?"Network power: what the graphics cards at work computed at this block.\nThe ranges each miner started in an hour, divided by that time.":"Network power, approximate: the ranges settled in the three hours before this block, divided by those three hours.\nThe tickets of that time were not read by this computer.");if(award)resolveAddress(award->owner);
         // A Gold is judged by the difficulty its range started with. Until the audits tell it, the block's own is shown only where it can be true.
@@ -368,9 +368,9 @@ class BlockExplorerView final:public QWidget {
     motion::Watched<QString> goldOpened_;   // the first block of the session is no event, each one opened after it is
     // The block told in one or two sentences. The finder is a link, as everywhere.
     rewards::RewardStore::Story story_;QLabel* detailStory_{};
-    QString storyText(int height)const{const bool you=!mineScript_.isEmpty()&&story_.owner==mineScript_;return explorerStory(story_,height,you?QString("You"):shortMiner(story_.owner),you);}
+    QString storyText(int height)const{const bool you=mine(story_.owner);return explorerStory(story_,height,you?QString("You"):shortMiner(story_.owner),you);}
     void tellStory(int height){
-        detailStory_->setVisible(goldPanel_->isVisibleTo(this));auto text=storyText(height).toHtmlEscaped();if(!text.isEmpty()){const bool you=!mineScript_.isEmpty()&&story_.owner==mineScript_;const auto who=(you?QString("You"):shortMiner(story_.owner)).toHtmlEscaped();text=link("m"+story_.owner,you?QString("You"):shortMiner(story_.owner))+text.mid(who.size());resolveAddress(story_.owner);}
+        detailStory_->setVisible(goldPanel_->isVisibleTo(this));auto text=storyText(height).toHtmlEscaped();if(!text.isEmpty()){const bool you=mine(story_.owner);const auto who=(you?QString("You"):shortMiner(story_.owner)).toHtmlEscaped();text=link("m"+story_.owner,you?QString("You"):shortMiner(story_.owner))+text.mid(who.size());resolveAddress(story_.owner);}
         detailStory_->setText(text.isEmpty()?QStringLiteral("&nbsp;"):text);
     }
     // ---- The life of a block ----
@@ -511,7 +511,7 @@ class BlockExplorerView final:public QWidget {
                 ((audit&&ready?QString("%1 in audit, %2 ready to be settled. ").arg(many(audit,"ticket is","tickets are"),explorerNumber(ready)):audit?many(audit,"ticket is","tickets are")+" in audit. ":ready?many(ready,"ticket is","tickets are")+" ready to be settled. ":QString())+(failed?many(failed,"ticket has","tickets have")+" an audit that does not match. ":QString())),rw_.policy?money(rw_.policy->gold):QString("its coins"),counted?", and "+many(rosettes,"waiting rosette","waiting rosettes"):QString(),workPace()));
         liveStory_->setStyleSheet(workProblem_.isEmpty()?"font:14px 'Segoe UI';color:#e8fffb;":"font:14px 'Segoe UI';color:#ffad4a;");
         if(!liveOpen()||!blocksOnScreen()){live_->forget();return;}
-        live_->mine=mineScript_;for(const auto& t:now.tickets){resolveAddress(t.owner);for(const auto& a:t.auditors+t.held)resolveAddress(a);}
+        live_->mine=ownScripts();for(const auto& t:now.tickets){resolveAddress(t.owner);for(const auto& a:t.auditors+t.held)resolveAddress(a);}
         if(!read){live_->setEmptyText(work_.isEmpty()?"The scene starts with the first answer of your node.":"The scene goes on with the next answer of your node.");live_->present({},false);live_->forget();return;}
         {const auto facts=live_->observe(now);if(!facts.isEmpty())heard_->beforeArrival();heard_->setUpdatesEnabled(false);for(qsizetype i=std::max<qsizetype>(0,facts.size()-HeardRows);i<facts.size();++i)tell(facts[i]);heard_->setUpdatesEnabled(true);heard_->arrive(int(facts.size()),false);}if(std::exchange(workFresh_,false))setProperty("pgn_explorer_live_tickets",now.tickets.size());
     }
@@ -731,13 +731,18 @@ class BlockExplorerView final:public QWidget {
         const auto script=subjectScript();if(follow_){follow_->setVisible(!script.isEmpty());follow_->setText(isFollowed(script)?"★ Following":"☆ Follow");follow_->setToolTip(isFollowed(script)?"Stop following this miner":"Mark this miner with a star everywhere, list its blocks, and be told when it finds a Gold");}
         if(contact_)contact_->setVisible(onContact&&!script.isEmpty());if(contact_)contact_->setText(contactName&&!contactName(script).isEmpty()?"Edit contact":"Add to contacts");
     }
-    QString subjectScript()const{return queryTicket_.isEmpty()?(myMiner_&&myMiner_->isChecked()?mineScript_:queryScript_):QString();}
+    QString subjectScript()const{return queryTicket_.isEmpty()?(myMiner_&&myMiner_->isChecked()?myMainScript():queryScript_):QString();}
+    // Everything this person mines with, whichever computer does: this one first, then those of the wallet and of the linked computers.
+    QStringList ownScripts()const{auto all=linkedScripts_;if(!mineScript_.isEmpty()){all.removeOne(mineScript_);all.prepend(mineScript_);}return all;}
+    bool mine(const QString& script)const{return !script.isEmpty()&&(script==mineScript_||linkedScripts_.contains(script));}
+    // The best placed of them, once the page is read.
+    QString myMainScript()const{return rewardFacts_.miner?rewardFacts_.miner->owner:ownScripts().value(0);}
     // How many Golds the followed miners found since the reader last looked at them.
     void countFollowed(){
         if(followed_.isEmpty()||!rw_.ledger)return;if(followedSeen_<0){seenFollowed();return;}const int since=followedSeen_;
         beside<int>([who=followed_,since](const auto& store){int n=0;for(const auto& b:store.foundBy(who,0,100).blocks)n+=b.height>since;return n;},[this](int n){if(scope_==Scope::Followed&&blocksOnScreen()){seenFollowed();return;}followedNew_=n;presentFollowed();});
     }
-    QStringList scopeOwners()const{return scope_==Scope::Mine?(mineScript_.isEmpty()?QStringList{}:QStringList{mineScript_}):followed_;}
+    QStringList scopeOwners()const{return scope_==Scope::Mine?ownScripts():followed_;}
     void setScope(Scope scope){scope_=scope;ownedPage_=0;if(scope==Scope::Everyone){listedTop_=-1;page(-1);}else listOwned();if(scope==Scope::Followed)seenFollowed();}
     // The blocks of my miner, or of the miners followed, in the same list as every block.
     // Every block up to the newest one is read: only then does an empty list mean that there is nothing.
@@ -745,7 +750,7 @@ class BlockExplorerView final:public QWidget {
     // Why the blocks are not all here, for a list that would otherwise say that there is nothing; empty once they are.
     QString unread()const{return chainRead()?QString():!rewardsAvailable()?QString("This needs a full node of this chain."):!rw_.problem.isEmpty()?rw_.problem:rw_.genesis.isEmpty()?QString("Your node has not answered yet."):QString("Reading the blocks of the chain…");}
     void listOwned(){
-        const auto owners=scopeOwners();const auto asked=++ownedAsked_;const auto missing=owners.isEmpty()?QString():unread();const bool whole=missing.isEmpty();if(!whole&&!rw_.problem.isEmpty())say("The blocks of the chain are not all read: "+rw_.problem,true);const auto empty=!whole?missing:scope_==Scope::Mine?(mineScript_.isEmpty()?QString("Your mining address is not known yet.\nStart mining once: your Golds then appear here."):QString("Your miner has not found a Gold on this chain yet.\nIts rosettes are in Rewards, under My miner."))
+        const auto owners=scopeOwners();const auto asked=++ownedAsked_;const auto missing=owners.isEmpty()?QString():unread();const bool whole=missing.isEmpty();if(!whole&&!rw_.problem.isEmpty())say("The blocks of the chain are not all read: "+rw_.problem,true);const auto empty=!whole?missing:scope_==Scope::Mine?(ownScripts().isEmpty()?QString("Your mining address is not known yet.\nStart mining once: your Golds then appear here."):QString("Your miner has not found a Gold on this chain yet.\nIts rosettes are in Rewards, under My miner."))
             :followed_.isEmpty()?QString("You follow no miner yet.\nRight-click a miner anywhere and choose Follow, or open its page and press ☆ Follow."):QString("The miners you follow have not found a Gold yet.");
         const auto show=[this,asked,empty,whole](const rewards::RewardStore::Found& f){if(asked!=ownedAsked_||scope_==Scope::Everyone)return;ownedTotal_=f.total;const auto now=QDateTime::currentSecsSinceEpoch();const auto chosen=selected_.value("hash").toString();int row=0,at=-1;
             {const QSignalBlocker quiet(blocks_);blocks_->setRowCount(int(f.blocks.size()));for(const auto& s:f.blocks){auto* h=blocks_->cell(row,0,QString::number(s.height));h->setToolTip(s.hash);h->setData(ExplorerTimeRole,s.time);blocks_->cell(row,1,explorerShortAge(s.time,now))->setToolTip(dateText(s.time,localZone()));blocks_->cell(row,4,"—",true);blocks_->cell(row,5,s.hash);lineCells(row,s);if(s.hash==chosen)at=row;++row;}blocks_->fitValues();
@@ -769,7 +774,7 @@ class BlockExplorerView final:public QWidget {
         if(script.isEmpty())return QStringLiteral("—");
         const auto address=addresses_.value(script),name=whole?ownName(script):nameOf(script);auto shown=address.isEmpty()?explorerShortHash(script,6):address;
         if(!name.isEmpty())shown=whole?name+" · "+shown:name;if(isFollowed(script))shown.prepend(QStringLiteral("★ "));
-        return script==mineScript_&&!mineScript_.isEmpty()?shown+QStringLiteral("  · You"):shown;
+        return mine(script)?shown+QStringLiteral("  · You"):shown;
     }
     void minerCell(ExplorerTable* table,int row,int column,const QString& script){
         auto* item=table->cell(row,column,{});if(!table->itemDelegateForColumn(column))table->setItemDelegateForColumn(column,new ExplorerMinerDelegate(table));item->setData(ExplorerMinerRole,script);explorerLink(item,script.isEmpty()?QString():"m"+script);dressMiner(table,item);resolveAddress(script);
@@ -806,7 +811,7 @@ class BlockExplorerView final:public QWidget {
         if(!selected_.isEmpty()&&story_.read)tellStory(selected_.value("height").toInt());if(const auto again=goldAgain_;again&&goldPanel_->isVisibleTo(this))again();if(!queryScript_.isEmpty())presentSubject();else presentFollowed();life_->update();live_->update();
     }
     rewards::RewardStore::Filter rewardFilter()const{
-        rewards::RewardStore::Filter f;f.owner=myMiner_->isChecked()?mineScript_:queryScript_;f.ticket=queryTicket_;
+        rewards::RewardStore::Filter f;if(myMiner_->isChecked())f.owners=ownScripts();else if(!queryScript_.isEmpty())f.owners=QStringList{queryScript_};f.ticket=queryTicket_;
         if(kindFiltered_)f.group=rewards::RewardStore::groupOf(kindFilter_);return f;
     }
     void setRewardRow(ExplorerTable* table,int row,const rewards::Award& a){
@@ -829,16 +834,16 @@ class BlockExplorerView final:public QWidget {
     // A list that is not on screen is neither read nor drawn: it is filled when it is shown (Alex, 22 Dec 2026).
     static constexpr int RewardRows=100;
     struct ChainPace { QVector<rewards::RewardStore::Summary> last;qint64 began{}; };
-    struct RewardFacts { rewards::RewardStore::Totals totals;QVector<rewards::Award> rows;QVector<rewards::RewardStore::Settled> ticket;std::optional<rewards::RewardStore::Miner> miner; };
+    struct RewardFacts { rewards::RewardStore::Totals totals;QVector<rewards::Award> rows;QVector<rewards::RewardStore::Settled> ticket;std::optional<rewards::RewardStore::Miner> miner;int addresses{}; }; // of one person: the sum of its addresses, under the best placed
     RewardFacts rewardFacts_;int rewardPage_{};quint64 rewardFill_{};bool rewardsStale_{},rewardsFilling_{},rewardsAsked_{},rewardNews_{},pageNews_{};screens::RowMoves *minerMoves_{},*recordMoves_{};QVector<rewards::RewardStore::Best> bestShown_;QTimeZone rewardZone_;
     bool rewardsOnScreen()const{return stack_&&stack_->currentIndex()==RewardsPage&&isVisible();}
     void fillRewards(bool asked=true){
         const auto fill=++rewardFill_;rewardsFilling_=false;if(!rewardsOnScreen()){rewardsStale_=true;return;}
-        rewardsStale_=false;rewardsAsked_=asked;const bool unknownMiner=myMiner_->isChecked()&&mineScript_.isEmpty();
+        rewardsStale_=false;rewardsAsked_=asked;const bool unknownMiner=myMiner_->isChecked()&&ownScripts().isEmpty();
         if(!rewardStore_||rw_.astray||unknownMiner){rewardFacts_={};presentRewards();return;}
         rewardsFilling_=true;const auto filter=rewardFilter();const int from=rewardPage_*RewardRows,tip=rw_.ledger?rw_.ledger->height():0;
         beside<RewardFacts>([filter,from,tip](const rewards::RewardStore& store){RewardFacts f;f.totals=store.totals(filter);f.rows=store.page(filter,from,RewardRows);if(!filter.ticket.isEmpty())f.ticket=store.ticketSettled(filter.ticket);
-                if(!filter.owner.isEmpty())for(const auto& m:store.miners(tip))if(m.owner==filter.owner)f.miner=m;return f;},
+                if(!filter.owners.isEmpty())for(const auto& m:store.miners(tip))if(filter.owners.contains(m.owner)){++f.addresses;if(!f.miner){f.miner=m;continue;}auto& all=*f.miner;all.last100+=m.last100;all.last1000+=m.last1000;all.golds+=m.golds;all.rosettes+=m.rosettes;all.coins+=m.coins;all.last=std::max(all.last,m.last);if(m.first&&(!all.first||m.first<all.first))all.first=m.first;}return f;},
             [this,fill,asked](RewardFacts f){if(fill!=rewardFill_)return;rewardsFilling_=rewardsAsked_=false;
                 // A new block paid rows of this same list: they come in at the top.
                 const auto key=[](const rewards::Award& a){return QString("%1|%2|%3|%4|%5").arg(a.height).arg(int(a.kind)).arg(a.ticketNumber,a.owner).arg(a.gap);};const auto& had=rewardFacts_.rows;qsizetype more=0;
@@ -848,14 +853,14 @@ class BlockExplorerView final:public QWidget {
     void presentRewards(){
         const auto rows=rewardFacts_.totals.rows();const int pages=int(std::max<qint64>(1,(rows+RewardRows-1)/RewardRows));showAwards(rewards_,rewardFacts_.rows);rewards_->scrollToTop();
         rewardsPager_->setPages(rewardPage_,pages,rows>0);rewardsPager_->setVisible(pages>1);presentRewardsSummary(rewardFacts_.totals);presentSubject();
-        rewards_->setEmptyText(!rewardsAvailable()?QString("Rewards need a full node of this chain."):myMiner_->isChecked()&&mineScript_.isEmpty()?QString("Your mining address is not known yet.\nStart mining once, or search an address above.")
+        rewards_->setEmptyText(!rewardsAvailable()?QString("Rewards need a full node of this chain."):myMiner_->isChecked()&&ownScripts().isEmpty()?QString("Your mining address is not known yet.\nStart mining once, or search an address above.")
             :!rw_.problem.isEmpty()?rw_.problem:!rewardStore_||rw_.restored||(rw_.ledger&&rw_.ledger->height()<rw_.tip&&rw_.reading)?QString("Reading the rewards of the chain…")
             :!queryTicket_.isEmpty()?QString("Nothing was paid to ticket %1 yet.\nIts Gold is paid at once, its rosettes by later blocks.").arg(queryTicket_):QString("No reward of this kind yet."));
     }
     // The page of one miner or of one ticket: what it is, above everything it received.
     void presentSubject(){
         presentFollowed();const bool one=!queryScript_.isEmpty()||!queryTicket_.isEmpty()||myMiner_->isChecked();subject_->setVisible(one);rewardsSummary_->setVisible(!one);if(!one)return;
-        const auto& f=rewardFacts_;const auto& sum=f.totals;const auto script=myMiner_->isChecked()?mineScript_:queryScript_;int n=0;
+        const auto& f=rewardFacts_;const auto& sum=f.totals;const auto script=myMiner_->isChecked()?myMainScript():queryScript_;int n=0;
         const auto tile=[&](const QString& caption,const QString& value,const QString& sub,const QString& tip={}){auto* one=subjectTiles_[n++];const auto before=one->value();const bool same=rewardNews_&&one->caption()==caption;one->present(-1,caption,value,sub,tip);if(same)one->changed(before);};
         if(!queryTicket_.isEmpty()){const auto* s=f.ticket.isEmpty()?nullptr:&f.ticket.first();const auto owner=s?s->report.owner:f.rows.isEmpty()?QString():f.rows.first().owner;subjectAddress_.clear();
             subjectTitle_->setText(QString("<span style='font:600 20px \"Segoe UI\";color:#e8fffb'>Ticket %1</span>").arg(queryTicket_)+(owner.isEmpty()?QString():"&nbsp;&nbsp;"+link("m"+owner,minerText(owner,true))));
@@ -864,13 +869,13 @@ class BlockExplorerView final:public QWidget {
             tile("AUDITED BY",s&&!s->report.auditors.isEmpty()?shortMiner(s->report.auditors.first()):QString("—"),s&&s->report.auditors.size()>1?"and "+shortMiner(s->report.auditors[1]):QString());
             if(s)for(const auto& a:s->report.auditors)resolveAddress(a);
         }else{const auto address=addresses_.value(script,script==mineScript_?mineAddress_:QString());subjectAddress_=address;const auto name=nameOf(script);
-            subjectTitle_->setText(QString("<span style='font:600 20px \"Segoe UI\";color:#e8fffb'>%1</span>%2&nbsp;&nbsp;<span style='color:#9fc4c4'>%3</span>").arg((name.isEmpty()?QString("Miner"):name).toHtmlEscaped(),script==mineScript_&&!mineScript_.isEmpty()?QString(" · You"):QString(),address.toHtmlEscaped()));
+            subjectTitle_->setText(QString("<span style='font:600 20px \"Segoe UI\";color:#e8fffb'>%1</span>%2&nbsp;&nbsp;<span style='color:#9fc4c4'>%3</span>").arg((name.isEmpty()?QString("Miner"):name).toHtmlEscaped(),mine(script)?QString(" · You"):QString(),address.toHtmlEscaped()+(f.addresses>1?QString(" and %1 more of your addresses").arg(f.addresses-1):QString())));
             const auto& m=f.miner;tile("SHARE OF THE GOLDS",m?QString("%1 %").arg(double(m->last100)*100./std::clamp(rw_.ledger?rw_.ledger->height():100,1,100),0,'f',1):QString("—"),"of the last 100 blocks");
             tile("LAST GOLD",m&&m->last?QString("Block %1").arg(m->last):QString("none yet"),m&&m->first?QString("the first was block %1").arg(m->first):QString());}
         subjectCopy_->setVisible(!subjectAddress_.isEmpty());
         tile("GOLDS",explorerNumber(sum.golds),money(sum.gold),exactly(sum.gold));tile("ROSETTES PAID",explorerNumber(sum.rosettes),money(sum.rosette),exactly(sum.rosette));
         // Those the last Gold block has just written, or nothing certain while that block is being read.
-        if((!script.isEmpty()||!queryTicket_.isEmpty())&&rw_.ledger&&rw_.tip>0&&!rw_.restored&&!rw_.astray&&rw_.problem.isEmpty()&&rw_.ledger->height()==rw_.tip){const auto w=rw_.ledger->waiting(script,queryTicket_);const int all=w[0]+w[1]+w[2]+w[3];
+        if((!script.isEmpty()||!queryTicket_.isEmpty())&&rw_.ledger&&rw_.tip>0&&!rw_.restored&&!rw_.astray&&rw_.problem.isEmpty()&&rw_.ledger->height()==rw_.tip){const auto w=rw_.ledger->waiting(rewardFilter().owners,queryTicket_);const int all=w[0]+w[1]+w[2]+w[3];
             tile("ROSETTES WAITING",explorerNumber(all),all?QString("paid with the next Gold"):QString("every one is paid"),QString("%1 Silver \u00b7 %2 Bronze \u00b7 %3 Rust").arg(w[0]).arg(w[1]).arg(w[2]));}
         else tile("ROSETTES WAITING",QString("\u2014"),script.isEmpty()&&queryTicket_.isEmpty()?"your address is not known yet":"reading the last block");
         tile("RECEIVED",money(sum.gold+sum.rosette+sum.audit),QString("audit pay %1").arg(money(sum.audit)),QString("%1\naudit pay %2").arg(exactly(sum.gold+sum.rosette+sum.audit),exactly(sum.audit)));
@@ -1264,11 +1269,11 @@ class BlockExplorerView final:public QWidget {
     qint64 began_{};ChartChip* toDate_{};
     // ---- Two miners side by side ----
     MinerDuel* duel_{};ChartChip* duelists_[2]{};QString duelist_[2];quint64 duelAsked_{};QVector<rewards::RewardStore::Miner> ranked_;QLabel* duelNote_{};
-    void compare(const QString& script){if(script.isEmpty())return;if(duelist_[0]!=script)duelist_[duelist_[0]==mineScript_&&!mineScript_.isEmpty()?1:0]=script;if(duelist_[0]==duelist_[1])duelist_[1].clear();if(stack_->currentIndex()!=MinersPage)openMode(MinersPage);else fillDuel();}
+    void compare(const QString& script){if(script.isEmpty())return;if(duelist_[0]!=script)duelist_[mine(duelist_[0])?1:0]=script;if(duelist_[0]==duelist_[1])duelist_[1].clear();if(stack_->currentIndex()!=MinersPage)openMode(MinersPage);else fillDuel();}
     void fillDuel(){
         const auto pick=[this](const QString& other){for(const auto& m:ranked_)if(m.owner!=other)return m.owner;return QString();};
-        if(duelist_[0].isEmpty()){bool here=false;for(const auto& m:ranked_)here|=m.owner==mineScript_;duelist_[0]=here?mineScript_:pick(duelist_[1]);}if(duelist_[1].isEmpty()||duelist_[1]==duelist_[0])duelist_[1]=pick(duelist_[0]);
-        const bool two=!duelist_[0].isEmpty()&&!duelist_[1].isEmpty();for(int s=0;s<2;++s){duelists_[s]->setEnabled(ranked_.size()>1);duelists_[s]->setText((duelist_[s].isEmpty()?QString("—"):onButton(shortMiner(duelist_[s]))+(duelist_[s]==mineScript_?" · You":""))+QStringLiteral("  ▾"));resolveAddress(duelist_[s]);}
+        if(duelist_[0].isEmpty()){const auto me=std::find_if(ranked_.cbegin(),ranked_.cend(),[this](const auto& m){return mine(m.owner);});duelist_[0]=me==ranked_.cend()?pick(duelist_[1]):me->owner;}if(duelist_[1].isEmpty()||duelist_[1]==duelist_[0])duelist_[1]=pick(duelist_[0]);
+        const bool two=!duelist_[0].isEmpty()&&!duelist_[1].isEmpty();for(int s=0;s<2;++s){duelists_[s]->setEnabled(ranked_.size()>1);duelists_[s]->setText((duelist_[s].isEmpty()?QString("—"):onButton(shortMiner(duelist_[s]))+(mine(duelist_[s])?" · You":""))+QStringLiteral("  ▾"));resolveAddress(duelist_[s]);}
         if(!two){duel_->setEmptyText(ranked_.isEmpty()?miners_->emptyText():QString("Only one miner received coins on this chain so far.\nTwo miners can be compared as soon as a second one does."));return;}
         const auto asked=++duelAsked_;const int tip=rw_.ledger?rw_.ledger->height():0;using Pair=QPair<rewards::RewardStore::Figures,rewards::RewardStore::Figures>;
         beside<Pair>([a=duelist_[0],b=duelist_[1],tip](const auto& store){return Pair{store.figures(a,tip),store.figures(b,tip)};},[this,asked,tip](const Pair& f){if(asked!=duelAsked_)return;const rewards::RewardStore::Figures* side[]{&f.first,&f.second};QVector<MinerDuel::Line> lines;
@@ -1594,7 +1599,7 @@ public:
         // Rewards: every coin paid, ticket by ticket.
         auto* rewardsPage=new QWidget;rewardsPage->setObjectName("pgn-explorer-rewards-page");auto* rewardsBox=new QVBoxLayout(rewardsPage);rewardsBox->setContentsMargins(0,0,0,0);rewardsBox->setSpacing(8);
         auto* filters=new QHBoxLayout;filters->setSpacing(6);allMiners_=new ChartChip("All miners");allMiners_->setObjectName("pgn-explorer-rewards-all");myMiner_=new ChartChip("My miner");myMiner_->setObjectName("pgn-explorer-rewards-mine");
-        myMiner_->setToolTip("Only what the address this Horizon mines with received");allMiners_->setChecked(true);
+        myMiner_->setToolTip("Only what you received, whichever of your computers mined it");allMiners_->setChecked(true);
         filters->addWidget(allMiners_);filters->addWidget(myMiner_);
         queryChip_=new ChartChip({},false);queryChip_->setObjectName("pgn-explorer-rewards-query");queryChip_->setToolTip("Clear this filter");queryChip_->hide();filters->addWidget(queryChip_);filters->addSpacing(16);
         auto* kinds=new QButtonGroup(this);kinds->setExclusive(true);
@@ -1674,6 +1679,13 @@ public:
         // A segwit v0 address gives its script at once; any other form asks the Core, again later if the Core is not up yet.
         if(const auto script=pgn::social::segwitV0Script(address);!script.isEmpty()){mineScript_=script;refreshMinerCells();}
         fillRewards(false);lookupMine();
+    }
+    // The addresses of the wallet and of the linked computers.
+    void setLinkedScripts(const QStringList& scripts){if(linkedScripts_==scripts)return;linkedScripts_=scripts;refreshMinerCells();fillRewards(false);if(scope_==Scope::Mine)listOwned();}
+    // The addresses the ranking knows by these identities, each the hash of its script.
+    QStringList scriptsOf(const QStringList& identities)const{
+        QStringList out;if(rewardStore_&&!identities.isEmpty())for(const auto& owner:rewardStore_->owners())if(identities.contains(QString::fromLatin1(QCryptographicHash::hash(QByteArray::fromHex(owner.toLatin1()),QCryptographicHash::Sha256).toHex())))out<<owner;
+        return out;
     }
     void lookupMine(){
         if(mineAddress_.isEmpty()||!mineScript_.isEmpty()||mineLookup_||!services_.call)return;

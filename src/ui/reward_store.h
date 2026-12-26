@@ -35,7 +35,7 @@ public:
     // Golds, rosettes (Silver, Bronze, Rust) and audit pay, as the Rewards table filters them.
     enum class Group { All=-1,Golds,Rosettes,Audits };
     static constexpr Group groupOf(Kind kind){return kind==Kind::Gold||kind==Kind::Quadrigantium?Group::Golds:kind==Kind::Audit?Group::Audits:Group::Rosettes;}
-    struct Filter { QString owner,ticket;Group group{Group::All}; };
+    struct Filter { QStringList owners;QString ticket;Group group{Group::All}; }; // owners: the addresses of one person; none, the whole chain
     struct Totals { qint64 gold{},rosette{},audit{};qint64 golds{},rosettes{},audits{}; qint64 rows()const{return golds+rosettes+audits;} };
     struct Last { int height{};QString hash;QByteArray ledger; };
     // Gold, Silver, Bronze and Rust paid to one ticket, and the best merit of its Golds (below zero when it has none).
@@ -190,7 +190,7 @@ public:
         // Kept up to date block after block for the chain and for each miner; one ticket is a handful of rows.
         Totals t;if(!open_)return t;SqlQuery q(base());const bool one=!filter.ticket.isEmpty();
         if(one){q.prepare("SELECT grp,COUNT(*),SUM(coin) FROM award"+where(filter)+" GROUP BY grp");bind(q,filter);}
-        else{q.prepare("SELECT grp,rows,coin FROM total WHERE owner=?"+QString(filter.group==Group::All?"":" AND grp=?"));q.addBindValue(text(filter.owner));if(filter.group!=Group::All)q.addBindValue(int(filter.group));}
+        else{q.prepare("SELECT grp,SUM(rows),SUM(coin) FROM total WHERE "+(filter.owners.isEmpty()?QString("owner=''"):among(filter.owners))+QString(filter.group==Group::All?"":" AND grp=?")+" GROUP BY grp");for(const auto& owner:filter.owners)q.addBindValue(text(owner));if(filter.group!=Group::All)q.addBindValue(int(filter.group));}
         if(q.exec())while(q.next()){const auto rows=q.value(1).toLongLong(),coin=q.value(2).toLongLong();
             switch(Group(q.value(0).toInt())){case Group::Golds:t.golds=rows;t.gold=coin;break;case Group::Rosettes:t.rosettes=rows;t.rosette=coin;break;default:t.audits=rows;t.audit=coin;}}
         return t;
@@ -446,8 +446,9 @@ private:
     static QString columns(){return QStringLiteral("height,block,time,kind,coin,owner,request,ticket_number,gap,lower,merit,claimed_at,pot,shares");}
     static Award award(const SqlQuery& q){Award a;a.height=q.value(0).toInt();a.block=q.value(1).toString();a.time=q.value(2).toLongLong();a.kind=Kind(q.value(3).toInt());a.coin=q.value(4).toLongLong();a.owner=q.value(5).toString();a.request=q.value(6).toString();
         a.ticketNumber=q.value(7).toString();a.gap=q.value(8).toULongLong();a.lower=q.value(9).toString();if(!q.value(10).isNull())a.merit=q.value(10).toDouble();a.claimedAt=q.value(11).toInt();a.pot=q.value(12).toLongLong();a.shares=q.value(13).toInt();return a;}
-    static QString where(const Filter& f){QStringList terms;if(!f.owner.isEmpty())terms<<"owner=?";if(!f.ticket.isEmpty())terms<<"ticket_number=?";if(f.group!=Group::All)terms<<"grp=?";return terms.isEmpty()?QString():" WHERE "+terms.join(" AND ");}
-    static void bind(SqlQuery& q,const Filter& f){if(!f.owner.isEmpty())q.addBindValue(f.owner);if(!f.ticket.isEmpty())q.addBindValue(f.ticket);if(f.group!=Group::All)q.addBindValue(int(f.group));}
+    static QString among(const QStringList& owners){return "owner IN ("+QStringList(owners.size(),"?").join(',')+")";}
+    static QString where(const Filter& f){QStringList terms;if(!f.owners.isEmpty())terms<<among(f.owners);if(!f.ticket.isEmpty())terms<<"ticket_number=?";if(f.group!=Group::All)terms<<"grp=?";return terms.isEmpty()?QString():" WHERE "+terms.join(" AND ");}
+    static void bind(SqlQuery& q,const Filter& f){for(const auto& owner:f.owners)q.addBindValue(text(owner));if(!f.ticket.isEmpty())q.addBindValue(f.ticket);if(f.group!=Group::All)q.addBindValue(int(f.group));}
     static bool writeAwards(SqlBase& db,const BlockRewards& block){
         SqlQuery q(db),sum(db);q.prepare("INSERT INTO award(height,position,block,time,kind,grp,coin,owner,request,ticket_number,gap,lower,merit,claimed_at,first,best,pot,shares) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
         sum.prepare("INSERT INTO total(owner,grp,rows,coin) VALUES(?,?,1,?) ON CONFLICT(owner,grp) DO UPDATE SET rows=rows+1,coin=coin+excluded.coin");

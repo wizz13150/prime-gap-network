@@ -2275,7 +2275,9 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  if(horizonTray)horizonTray->card()->onDashboardVisibility=[homeVisibility](bool){homeVisibility();};
  homeFeed->fullNode=useLocalCore;
  // Who this person is on the chain: the script this Horizon mines for and those of the wallet on screen.
- homeFeed->ask=[account,toolsButton,installedGenesis,testnetMode,social=QPointer(social)]{
+ // Everything one person mined, whichever of their computers did: Home, the Number Lens, My tickets and My miner read this one list.
+ homeFeed->ask=[account,toolsButton,installedGenesis,testnetMode,social=QPointer(social),
+                explorer=QPointer(dynamic_cast<pgn::ui::BlockExplorerView*>(inspectWallet->findChild<QWidget*>("pgn-block-explorer")))]{
   pgn::ui::HomeLedger::Ask question;
   QSettings kept;
   if(account){
@@ -2294,6 +2296,11 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
        testnetMode?pgn::core::PgnTestnetAddressPolicy():pgn::core::BasePgnAddressPolicy());
    if(!script.isEmpty()&&!question.own.contains(script))question.own.prepend(script);
   }
+  // A linked computer may mine with an address of its own: the ranking knows whose it is.
+  auto linked=explorer?explorer->scriptsOf(social?social->property("pgn_own_miners").toStringList():QStringList{}):QStringList{};
+  if(linked.isEmpty())linked=kept.value("home/linked_scripts").toStringList();
+  else if(kept.value("home/linked_scripts").toStringList()!=linked)kept.setValue("home/linked_scripts",linked);
+  for(const auto& script:linked)if(!question.own.contains(script))question.own.append(script);
   if(social)question.names=social->property("pgn_miner_names").toHash();
   return question;
  };
@@ -2311,8 +2318,15 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  const auto scheduleHome=[homeFeed]{homeFeed->schedule();};
  // Any card may move, on this computer or on another, and a reading grows old by itself.
  auto* cardsClock=new QTimer(homeFeed);cardsClock->callOnTimeout(homeFeed,scheduleHome);cardsClock->start(1000);
- const auto readChain=[homeFeed]{homeFeed->readLedger();};
- homeFeed->watch(social,{"pgn_miner_names"},readChain);
+ const auto readChain=[homeFeed,installedGenesis,networkWork=QPointer(networkWork),
+                       explorer=QPointer(dynamic_cast<pgn::ui::BlockExplorerView*>(inspectWallet->findChild<QWidget*>("pgn-block-explorer")))]{
+  const auto own=homeFeed->ask().own;
+  if(networkWork)networkWork->setLinkedScripts(installedGenesis,own);
+  if(explorer)explorer->setLinkedScripts(own);
+  homeFeed->readLedger();
+ };
+ readChain();
+ homeFeed->watch(social,{"pgn_miner_names","pgn_own_miners"},readChain);
  homeFeed->watch(toolsButton,{"pgn_public_audit_address"},readChain);
  if(auto* explorer=dynamic_cast<pgn::ui::BlockExplorerView*>(inspectWallet->findChild<QWidget*>("pgn-block-explorer")))
   explorer->onRewardsRead=[before=std::move(explorer->onRewardsRead),readChain]{if(before)before();readChain();};
@@ -2339,7 +2353,9 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    for(QAbstractButton* primary:{static_cast<QAbstractButton*>(walletButton),static_cast<QAbstractButton*>(socialButton),static_cast<QAbstractButton*>(homeButton)})keys->add(primary,[primary]{return primary->isChecked();});}
  pgn::ui::bindWalletStartupAttention(inspectWallet,[major,walletButton,toolsButton](QString){major->setCurrentIndex(1);walletButton->setChecked(true);toolsButton->show();});
   if(auto* band=social?miningPage->findChild<QLabel*>("pgn-mining-own-miners"):nullptr)
-   social->setOwnMinersListener([band=QPointer<QLabel>(band)](QVector<pgn::social::Miner> own){
+   social->setOwnMinersListener([social,band=QPointer<QLabel>(band)](QVector<pgn::social::Miner> own){
+    QStringList identities;for(const auto& miner:own)identities<<miner.id;
+    if(!identities.isEmpty())social->setProperty("pgn_own_miners",identities);
     if(!band)return;band->setText(pgn::ui::ownMinersText(own,QDateTime::currentDateTimeUtc()));band->show();});
   showOwned=[&window,root,testnetMode,major,tabs,pgn,walletButton,socialButton,social,toolsButton,canvas,miningPage,records,community,lens,lensGraph,benchmark,engineConfiguration,networkWork,inspectWallet](const QString& section){
   if(section=="MiningCpuAuditValidation"||section=="MiningCpuAttachValidation")return QJsonObject{{"error","Standalone CPU audit execution is retired; CPU qualification uses the normal-ticket cycle"},{"network_accepted",false}};

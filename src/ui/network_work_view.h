@@ -235,7 +235,8 @@ private:
         setProperty("pgn_work_filters_folded",folded);
         if(remember){QSettings settings;settings.setValue("network-work/filters-folded",folded);}
     }
-    QString ownScript_,ownGenesis_;
+    QString ownScript_,ownGenesis_;QStringList linkedScripts_; // this computer's script; those of the wallet and of the linked computers
+    bool known()const{return !ownScript_.isEmpty()||!linkedScripts_.isEmpty();}
     bool mine_{};
     quint64 scopeGeneration_{};
     // One bounded window of the existing network order. Never scan the ledger on each refresh.
@@ -243,7 +244,8 @@ private:
     static constexpr int SettledTicketsShown=5; // settled tickets kept left of the first missing one on the ticket bar
     int pageSpan()const{return mine_?OwnWindow:PageRows;}
     bool myLease(const QJsonObject& page,const QJsonObject& lease)const{
-        return !ownScript_.isEmpty()&&page.value("genesis")==ownGenesis_&&lease.value("miner_script")==ownScript_;
+        if(page.value("genesis")!=ownGenesis_)return false;
+        const auto miner=lease.value("miner_script").toString();return !miner.isEmpty()&&(miner==ownScript_||linkedScripts_.contains(miner));
     }
     // A discarded rival row must not turn a contradiction into an ordinary cache miss.
     // Keep only the conflicting IDs, never another owner's evidence, in the filtered window.
@@ -254,7 +256,7 @@ private:
     QJsonObject scopeSnapshots_[2];QSet<QString> scopeConflicts_[2];
     bool ownFromAll(const QJsonObject& state,QJsonObject& own,QSet<QString>& conflicts)const{
         const auto total=state.value("active_lease_count").toInteger(-1);const auto leases=state.value("leases").toArray();
-        if(ownScript_.isEmpty()||state.value("genesis")!=ownGenesis_||state.value("bestblockhash").toString().isEmpty()||
+        if(!known()||state.value("genesis")!=ownGenesis_||state.value("bestblockhash").toString().isEmpty()||
            total<0||total>PageRows||leases.size()!=total)return false;
         QJsonArray mine,reports,audits;QSet<QString> seen;
         for(const auto& item:leases){
@@ -1242,7 +1244,7 @@ private:
     bool opening_{true},asked_{},firstReadFailed_{};QElapsedTimer openedFor_;int rowsWithoutHour_{};QString rosetteStep_,evidenceAsked_;
     QString loadingStep(){
         if(blank()){
-            if(mine_&&ownScript_.isEmpty())return {};
+            if(mine_&&!known())return {};
             if(busy_&&(asked_||!firstReadFailed_))return "Reading tickets\u2026";
             asked_=false;
             // Nothing moves on the screen for a node that is absent or for a read that failed: both are tried again in silence.
@@ -1316,7 +1318,7 @@ private:
     void refresh(bool retryExact=false){
         // The rosettes found come from a file of this computer: they need no answer of the node either.
         if(busy_)return;if(waitingForHead()){if(!snapshot_.isEmpty())askWaitingRosettes(waitingPage_);return;}
-        if(mine_&&ownScript_.isEmpty()){summary_->setFacts("Mining identity unavailable");tellEmpty("Your mining identity is not known yet.\nIt comes with the first start of mining, in tab 01.");return;}
+        if(mine_&&!known()){summary_->setFacts("Mining identity unavailable");tellEmpty("Your mining identity is not known yet.\nIt comes with the first start of mining, in tab 01.");return;}
         busy_=true;auditRefreshPending_=false;lastPageRequest_.start();
         const int page=offset_;const auto generation=scopeGeneration_;
         const QPointer<NetworkWorkView> guard(this);
@@ -1415,7 +1417,14 @@ public:
     void setMiningIdentity(const QString& genesis,const QString& address){
         const auto script=pgn::social::segwitV0Script(address);
         if(ownGenesis_==genesis&&ownScript_==script)return;
-        ownGenesis_=genesis;ownScript_=script;
+        ownGenesis_=genesis;ownScript_=script;forgetOwn();
+    }
+    // My tickets are those of the person, whichever of their computers mines them.
+    void setLinkedScripts(const QString& genesis,const QStringList& scripts){
+        if(ownGenesis_==genesis&&linkedScripts_==scripts)return;
+        ownGenesis_=genesis;linkedScripts_=scripts;forgetOwn();
+    }
+    void forgetOwn(){
         scopeSnapshots_[1]={};scopeConflicts_[1].clear();
         if(mine_)resetScope();
     }

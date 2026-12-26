@@ -78,10 +78,10 @@ int main(int argc,char** argv){qputenv("QT_QPA_PLATFORM","offscreen");QApplicati
     require(ledger.add(2,QString(64,'2'),1700000600,block2,targets,book,&second),"second Gold refused");
     // What a miner waits for is what the next Gold pays it, colour by colour.
     require(written.waiting({},{})==std::array<int,4>{1,1,1,0},"the waiting rosettes are not counted by colour");
-    for(const auto& a:second.awards)if(a.kind==Kind::Silver||a.kind==Kind::Rust){const auto mine=written.waiting(a.owner,{});
+    for(const auto& a:second.awards)if(a.kind==Kind::Silver||a.kind==Kind::Rust){const auto mine=written.waiting({a.owner},{});
         require(mine==(a.kind==Kind::Silver?std::array<int,4>{1,1,0}:std::array<int,4>{0,0,1}),"a miner is told the rosettes of another");
         if(!a.ticketNumber.isEmpty())require(written.waiting({},a.ticketNumber)[a.kind==Kind::Silver?0:2]==1,"the rosette of a ticket is not found");}
-    require(written.waiting("nobody",{})==std::array<int,4>{},"a stranger waits for a rosette");
+    require(written.waiting({"nobody"},{})==std::array<int,4>{},"a stranger waits for a rosette");
     require(second.explained,"rosette payments were not matched to their claims");
     QMap<Kind,qint64> paid;QHash<QString,QString> tickets;
     for(const auto& a:second.awards){paid[a.kind]+=a.coin;if(!a.ticketNumber.isEmpty())tickets[a.ticketNumber]=a.owner;}
@@ -126,7 +126,7 @@ int main(int argc,char** argv){qputenv("QT_QPA_PLATFORM","offscreen");QApplicati
      // What the views read: the rows, the sums and one ticket, each equal to what the blocks say.
      require(again.add(k2,28*65536,resumed.save())&&!again.add(k2,28*65536,resumed.save()),"a block was refused, or counted twice");
      {qint64 rows=0,coins=0,mine=0,mineCoins=0;for(const auto& block:{k1,k2})for(const auto& a:block.awards){++rows;coins+=a.coin;if(a.owner==b){++mine;mineCoins+=a.coin;}}
-      const auto all=again.totals(),his=again.totals({b,{}});require(all.rows()==rows&&all.gold+all.rosette+all.audit==coins&&all.golds==2&&all.rosettes==3&&all.audits==1,"the sums of the chain are wrong");
+      const auto all=again.totals(),his=again.totals({{b},{}});require(all.rows()==rows&&all.gold+all.rosette+all.audit==coins&&all.golds==2&&all.rosettes==3&&all.audits==1,"the sums of the chain are wrong");
       require(his.rows()==mine&&his.gold+his.rosette+his.audit==mineCoins,"the sums of a miner are wrong");
       {// Robert's ranges: Gold 8, Silver 4, Bronze 2, Rust 1, each reward of a report counted once, best first.
        QHash<QString,int> points,quadrigantium;QHash<QString,qint64> when;for(const auto& block:{k1,k2})for(const auto& a:block.awards){if(a.kind==rewards::Kind::Quadrigantium&&!a.request.isEmpty())++quadrigantium[a.request];if(const int n=Store::pointsOf(a.kind);n&&!a.request.isEmpty()){points[a.request]+=n;if(!when.contains(a.request))when[a.request]=block.time;}}
@@ -136,8 +136,8 @@ int main(int argc,char** argv){qputenv("QT_QPA_PLATFORM","offscreen");QApplicati
         require(r.targetQ16==again.target(report.targetHeight),"a range lost the difficulty of its Gold");
         require(r.quadrigantium==quadrigantium.value(r.request),"a range miscounts its Quadrigantium rosettes");last=r.points;}
        require(again.bestRanges(0,1).size()==1&&again.bestRanges(best.last().time+(qint64(1)<<40),100).isEmpty(),"the ranges ignore their limit or their period");}
-      const auto listedRows=again.page({},0,100);require(listedRows.size()==rows&&listedRows.first().height==2&&listedRows.last().height==1&&again.page({},2,1)[0].coin==listedRows[2].coin&&again.page({b,{}},0,100).size()==mine,"the rows are not the newest first, or lost some");
-      require(again.page({{},{},Store::Group::Rosettes},0,100).size()==3&&again.page({b,{},Store::Group::Audits},0,100).size()==again.totals({b,{},Store::Group::Audits}).audits&&again.page({{},"7"},0,9).size()==1&&again.totals({{},"7"}).rows()==1,"a filter lists other rows");
+      const auto listedRows=again.page({},0,100);require(listedRows.size()==rows&&listedRows.first().height==2&&listedRows.last().height==1&&again.page({},2,1)[0].coin==listedRows[2].coin&&again.page({{b},{}},0,100).size()==mine&&again.page({{b,"nobody"},{}},0,100).size()==mine&&again.totals({{b,"nobody"},{}}).rows()==mine,"the rows are not the newest first, or lost some");
+      require(again.page({{},{},Store::Group::Rosettes},0,100).size()==3&&again.page({{b},{},Store::Group::Audits},0,100).size()==again.totals({{b},{},Store::Group::Audits}).audits&&again.page({{},"7"},0,9).size()==1&&again.totals({{},"7"}).rows()==1,"a filter lists other rows");
       QList<int> seven{0,0,0,0};for(const auto& a:k2.awards)if(a.ticketNumber=="7")++seven[a.kind==Kind::Silver?1:a.kind==Kind::Bronze?2:a.kind==Kind::Rust?3:0];
       require(again.ticket("7").counts==seven&&again.ticket("7").goldMerit<0&&again.ticket("none").counts==QList<int>{0,0,0,0},"the rosettes of a ticket are wrong");
       {// Read beside the interface, by a thread of its own, while the store stays open.
@@ -264,7 +264,7 @@ int main(int argc,char** argv){qputenv("QT_QPA_PLATFORM","offscreen");QApplicati
        if(listed==1500)for(const QString& chosen:{QString("Zo\u00eb \"Z\", junior"),QString()})for(const char* page:{"records","rewards"}){
         view.minerName=[chosen](const QString& script){return script=="aa"?chosen:QString();};const auto file=folder.filePath("list.csv");view.askFile=[file](QString){return file;};QFile::remove(file);
         view.findChild<QPushButton*>(QString("pgn-explorer-mode-")+page)->click();QApplication::processEvents();view.findChild<QPushButton*>("pgn-explorer-export")->click();clock.restart();while(!QFile::exists(file)&&clock.elapsed()<5000)QApplication::processEvents(QEventLoop::AllEvents,10);
-        QFile saved(file);require(saved.open(QIODevice::ReadOnly),"a list of the Explorer was not written");const auto lines=QString::fromUtf8(saved.readAll()).split("\r\n",Qt::SkipEmptyParts);const auto end=chosen.isEmpty()?QString("PGN"):QString("Zo\u00eb \"\"Z\"\", junior, PGN");
+        QFile saved(file);require(saved.open(QIODevice::ReadOnly),("a list of the Explorer was not written: "+view.findChild<QLabel*>("pgn-explorer-status")->text().toStdString()).c_str());const auto lines=QString::fromUtf8(saved.readAll()).split("\r\n",Qt::SkipEmptyParts);const auto end=chosen.isEmpty()?QString("PGN"):QString("Zo\u00eb \"\"Z\"\", junior, PGN");
         const auto credited=std::count_if(lines.begin(),lines.end(),[&](const QString& line){return line.endsWith(end+'"')||line.endsWith(','+end);});std::cout<<page<<": "<<lines[1].toStdString()<<"\n";
         if(credited!=130)std::cerr<<page<<": "<<credited<<" credits, "<<lines[0].toStdString()<<" / "<<lines[1].toStdString()<<"\n";
         require(lines[0].contains("Credit")&&credited==130,"a gap is not credited to the miner who found it");
