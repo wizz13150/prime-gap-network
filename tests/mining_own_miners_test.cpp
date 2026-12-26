@@ -27,11 +27,11 @@ int main()
     const auto none = ownMinersText({}, now);
     check(none.contains("No validated ticket of yours") && none.contains("Your computers"), "No own miner says how to link one: " + none);
 
-    const auto wizz = ownMinersText({miner("Wizz", "12", "40", now.addSecs(-240))}, now);
-    check(wizz == "Your miners on the network today: Wizz · 12 Golds, 40 tickets validated, active 4 min ago", wizz);
+    const auto wizz = ownMinersText({miner(QString::fromUtf8("Wizz · 0014ee5f…9a7198"), "12", "40", now.addSecs(-240))}, now);
+    check(wizz == "Your miner on the network today: Wizz · 12 Golds, 40 tickets validated, active 4 min ago", wizz);
 
     const auto one = ownMinersText({miner("", "1", nullptr, {})}, now);
-    check(one == "Your miners on the network today: Unnamed miner · 1 Gold", one);
+    check(one == "Your miner on the network today: Unnamed miner · 1 Gold", one);
 
     check(ownMinerActivity(now.addSecs(30), now) == "active just now", "A clock a little ahead reads 'just now'");
     check(ownMinerActivity(now.addSecs(-7200), now) == "active 2 h ago", "Hours");

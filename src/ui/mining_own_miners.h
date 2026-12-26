@@ -2,6 +2,7 @@
 #include "social/social_data.h"
 
 #include <QDateTime>
+#include <QRegularExpression>
 #include <QStringList>
 #include <algorithm>
 
@@ -29,13 +30,16 @@ inline QString ownMinersText(const QVector<social::Miner>& own,const QDateTime& 
   QStringList facts;
   if(m.acceptedGold.value)
    facts<<QStringLiteral("%1 Gold%2").arg(*m.acceptedGold.value,*m.acceptedGold.value==QStringLiteral("1")?QString{}:QStringLiteral("s"));
-  if(m.ticketsValidated.value)facts<<QStringLiteral("%1 tickets validated").arg(*m.ticketsValidated.value);
+  if(m.ticketsValidated.value)
+   facts<<QStringLiteral("%1 ticket%2 validated").arg(*m.ticketsValidated.value,*m.ticketsValidated.value==QStringLiteral("1")?QString{}:QStringLiteral("s"));
   if(m.lastActivity.value)facts<<ownMinerActivity(*m.lastActivity.value,nowUtc);
-  const QString name=m.name.isEmpty()?QStringLiteral("Unnamed miner"):m.name;
+  // The key after a name tells two people of the same name apart; these are all his own.
+  static const QRegularExpression key(QStringLiteral(" · [0-9a-f]{8}…[0-9a-f]{6}$"));
+  const QString name=m.name.isEmpty()?QStringLiteral("Unnamed miner"):QString(m.name).remove(key);
   parts<<(facts.isEmpty()?name:name+QStringLiteral(" · ")+facts.join(QStringLiteral(", ")));
  }
  if(own.size()>4)parts<<QStringLiteral("%1 more").arg(own.size()-4);
- return QStringLiteral("Your miners on the network today: ")+parts.join(QStringLiteral("  |  "));
+ return (own.size()==1?QStringLiteral("Your miner on the network today: "):QStringLiteral("Your miners on the network today: "))+parts.join(QStringLiteral("  |  "));
 }
 
 }
