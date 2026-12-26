@@ -84,7 +84,8 @@ int main(int argc, char** argv)
 try {
     QCoreApplication app(argc, argv);
     QTemporaryDir folder;
-    const auto midnight = QDateTime::currentSecsSinceEpoch() / 86400 * 86400, now = midnight + 7200;
+    // The feed reads the clock of the computer: the day of the test begins two hours before the hour under way.
+    const auto now = QDateTime::currentSecsSinceEpoch() / 3600 * 3600, midnight = now - 7200;
     const auto file = folder.filePath("rewards.sqlite");
     ledger(file, midnight, 3);
 
@@ -104,7 +105,7 @@ try {
     // Alex, 26 Dec 2026: at midnight UTC the page was empty. Its window slides hour by hour instead.
     const auto hours = [&](int i) { return span(i).value("hours").toArray(); };
     check(chain.value("from").toInteger() == midnight - 75600 && hours(0).at(21) == 2 && hours(0).at(22) == 3 && hours(1).at(22) == 1, "each window from its first hour");
-    check(hours(2).at(0) == 2 && hours(2).at(1) == 4, "all days by hour of the day");
+    check(hours(2).at(int(midnight / 3600 % 24)) == 2 && hours(2).at(int((midnight / 3600 + 1) % 24)) == 4, "all days by hour of the day");
     auto justAfter = question;
     justAfter.now = midnight + 60;
     check(reader.read(justAfter).value("spans").toArray().at(0).toObject().value("ranges") == 6, "midnight empties nothing");
@@ -133,7 +134,7 @@ try {
         && packet.value("node").toObject().value("sync") == "Up to date", "a newer head than the ledger");
     const auto card = feed.summary(at);
     check(card.blockAge == 30, "age of the block");
-    check(card.tickets == 5 && card.blocks == 2 && card.hours.size() == 24 && card.hours[21] == 2 && card.hours[22] == 3 && card.firstHour == 3
+    check(card.tickets == 5 && card.blocks == 2 && card.hours.size() == 24 && card.hours[21] == 2 && card.hours[22] == 3 && card.firstHour == int((midnight - 75600) / 3600 % 24)
         && card.gold.contains("merit 31.00") && card.gold.endsWith("Wizz") && !card.light, "the day in the tray card");
 
     feed.mining({{{"phase", "Searching"}, {"ticket_id", "a"}, {"ticket_number", 5253}},
@@ -189,7 +190,7 @@ try {
     HomeFeed light;
     light.fullNode = false;
     light.show(true, false);
-    light.receiveTickets({QJsonArray{midnight + 10, 7}, QJsonArray{midnight - 10, 5}, QJsonArray{midnight - 200000, 3}});
+    light.receiveTickets({QJsonArray{midnight + 10, 7}, QJsonArray{midnight - 90000, 5}, QJsonArray{midnight - 200000, 3}});
     const auto lightSpans = light.packet(at).value("chain").toObject().value("spans").toArray();
     check(lightSpans.at(0).toObject().value("ranges") == 7 && lightSpans.at(1).toObject().value("ranges") == 5
         && lightSpans.at(2).toObject().value("ranges") == 15, "a Light Miner reads the tickets of its gateway");

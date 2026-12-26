@@ -152,9 +152,9 @@ int main(int argc, char** argv) {
     text->setFocus();
     key(text,Qt::Key_F,Qt::ControlModifier);
     require(search->hasFocus(),"Ctrl+F focuses release-note search");
-    for (QChar letter : QStringLiteral("public name"))
+    for (QChar letter : QStringLiteral("rosette"))
         key(search,letter.toUpper().unicode(),Qt::NoModifier,QString(letter));
-    require(text->toPlainText().contains("PGN Horizon Beta 149")&&!text->extraSelections().isEmpty(),"Search filters and highlights matching notes");
+    require(text->toPlainText().contains("PGN Horizon Beta 148")&&!text->extraSelections().isEmpty(),"Search filters and highlights matching notes");
     capture(dialog,"notes-search");
     search->setText("zz-no-publication-matches");
     require(text->toPlainText().contains("No release notes match"),"Empty search result is explained");

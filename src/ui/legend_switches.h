@@ -26,6 +26,9 @@ public:
     LegendSwitches(const QString& prefix, const QString& lead, const QString& tip, const QList<Entry>& entries, bool oneLine, QWidget* parent = nullptr)
         : QWidget(parent), tip_(tip), oneLine_(oneLine)
     {
+        // The bar that holds it shows through, whatever its style paints behind a plain widget.
+        setProperty("legend", true);
+        setStyleSheet("QWidget[legend=\"true\"]{background:transparent;}");
         if (!lead.isEmpty()) {
             lead_ = new QLabel(lead, this);
             lead_->setStyleSheet("color:#8fb3b6;font:12px 'Segoe UI';background:transparent;");

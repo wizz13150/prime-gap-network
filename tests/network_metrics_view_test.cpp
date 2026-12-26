@@ -442,6 +442,15 @@ int main(int argc,char** argv){
         node.setFinestSpan(3600);
         std::unique_ptr<QWidget> full(createNetworkMetricsView(&node));
         full->resize(1100,600);full->show();app.processEvents();
+        // A narrow window gives the legend its own line, a wide one takes it back: the status never piles up.
+        for(const int width:{700,1100,1900,1100}){
+            full->resize(width,600);app.processEvents();
+            auto* power=full->findChild<QWidget*>("pgn-wallet-network-chart-power");
+            auto* day=full->findChild<QWidget*>("pgn-network-metrics-span-86400");
+            const int legend=power->mapTo(full.get(),QPoint()).y(),chips=day->mapTo(full.get(),QPoint()).y();
+            if(full->width()>std::max(width,1000)||(width==1900)!=(std::abs(legend-chips)<8)||power->mapTo(full.get(),QPoint(power->width(),0)).x()>full->width())
+                throw std::runtime_error("the legend has no room of its own at "+std::to_string(width));
+        }
         auto* chart=full->findChild<QWidget*>("pgn-wallet-network-chart");
         auto* hour=full->findChild<QPushButton*>("pgn-network-metrics-span-3600");
         auto* all=full->findChild<QPushButton*>("pgn-network-metrics-span-all");

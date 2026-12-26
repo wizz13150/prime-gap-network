@@ -182,7 +182,7 @@ public:
         setObjectName("pgn-network-metrics-overview");
         setMinimumHeight(236);
         auto* layout=new QVBoxLayout(this);layout->setContentsMargins(0,0,0,0);layout->setSpacing(8);
-        auto* row=new QHBoxLayout;row->setSpacing(6);
+        auto* row=row_=new QHBoxLayout;row->setSpacing(6);
         status_=new QLabel("Waiting for the node's first blocks…");status_->setWordWrap(true);
         status_->setStyleSheet(statusStyle(false));row->addWidget(status_,1);
         chart_=new NetworkSeriesChart(this);
@@ -205,7 +205,7 @@ public:
 
         // The legend is made of switches, like the table of tab 02 (Alex, 26 Dec 2026). The average is on from the start
         // (Alex, 10 Dec 2026: "j'aime beaucoup la moyenne… mets-la par défaut").
-        auto* curves=new LegendSwitches("pgn-wallet-network-chart-",{},"Click to hide or show it on the graph",{
+        auto* curves=curves_=new LegendSwitches("pgn-wallet-network-chart-",{},"Click to hide or show it on the graph",{
             {"power","Network power",NetworkSeriesChart::rateColor(),true,"What the graphics cards at work compute: the ranges each miner started in an hour, divided by that time."},
             {"smooth","1 h average",NetworkSeriesChart::smoothColor(),true,"Dashed line: the network power averaged over the hour before. "
                 "The difficulty does not follow this line: it rises when Golds are found faster than one every 10 minutes and falls back, never below its floor, when they are slower."},
@@ -213,6 +213,7 @@ public:
             {"blocks","Blocks",NetworkSeriesChart::railColor(),false}},true,this);
         curves->onToggle=[this,curves](const QString&){chart_->setHidden(curves->hidden());};
         chart_->setHidden({});
+        legendAt_=row->count();
         row->addWidget(curves);
 
         utcSwitch_=new TimeZoneSwitch(this);
@@ -241,6 +242,8 @@ public:
         row->addWidget(again);
 
         layout->addLayout(row);
+        below_=new QHBoxLayout;below_->addStretch(1);
+        layout->addLayout(below_);
         layout->addWidget(chart_,1);
         syncPeriods();
         const QPointer<NetworkMetricsView> guard(this);
@@ -250,6 +253,12 @@ public:
         // A series read before this view existed is shown at once.
         chart_->setBlockDifficulty(hub_->blockDifficulty());
     }
+    QSize minimumSizeHint()const override{
+        const auto size=QWidget::minimumSizeHint();
+        return{std::min(size.width(),std::max(tight()+120,curves_->width())),size.height()};
+    }
+protected:
+    void resizeEvent(QResizeEvent* event)override{QWidget::resizeEvent(event);arrange();}
 private:
     static QString statusStyle(bool problem){
         return problem?"color:#ffad4a;font:12px 'Segoe UI'":"color:#9fc4c4;font:12px 'Segoe UI'";
@@ -261,6 +270,24 @@ private:
         chart_->resetZoom();
         hub_->setSpan(seconds);
         syncPeriods();
+    }
+    // The legend stands between the periods and the zone. In a narrow window it takes its own line under them, so that the
+    // status keeps two lines at most.
+    int tight()const{
+        int out=0;
+        for(int i=0;i<row_->count();++i){
+            auto* item=row_->itemAt(i);
+            if(item->widget()!=status_&&item->widget()!=curves_)out+=item->sizeHint().width()+row_->spacing();
+        }
+        return out;
+    }
+    void arrange(){
+        const int words=status_->fontMetrics().horizontalAdvance(status_->text())*3/5;
+        const bool inside=width()>=tight()+curves_->width()+row_->spacing()+words;
+        if(inside==(below_->count()==1))return;
+        if(inside){below_->removeWidget(curves_);row_->insertWidget(legendAt_,curves_);}
+        else{row_->removeWidget(curves_);below_->insertWidget(0,curves_);}
+        layout()->activate();
     }
     void syncPeriods(){
         // Another view of the same hub may have picked a shorter period.
@@ -291,7 +318,7 @@ private:
                 ?QString("\nReports this node received in the last 10 min: %1").arg(reportedRateText(recent.value("reported_positions").toString(),600))
                 :QString("\nReports this node received: counting since %1 s").arg(coverage.toInteger());
         }
-        if(status_->text()!=caption)status_->setText(caption);
+        if(status_->text()!=caption){status_->setText(caption);arrange();}
         if(status_->toolTip()!=tip)status_->setToolTip(tip);
         const auto style=statusStyle(!error.isEmpty());
         if(status_->styleSheet()!=style)status_->setStyleSheet(style);
@@ -300,6 +327,7 @@ private:
     }
     NetworkSeriesChart* chart_{};
     NetworkMetricsHub* hub_;
+    QHBoxLayout* row_{};QHBoxLayout* below_{};LegendSwitches* curves_{};int legendAt_{};
     QLabel* status_{};
     QPushButton* whole_{};
     QJsonObject snapshot_;
