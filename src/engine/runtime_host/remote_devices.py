@@ -188,5 +188,5 @@ class DeviceStore:
 
     def last_order(self, device):
         """What a computer asked here last, for the person in front of this one."""
-        row = self.db.execute('SELECT card,action,state,at FROM orders WHERE device=? ORDER BY at DESC,id LIMIT 1', (device,)).fetchone()
+        row = self.db.execute('SELECT card,action,state,at FROM orders WHERE device=? ORDER BY rowid DESC LIMIT 1', (device,)).fetchone()
         return None if row is None else dict(card=row[0], action=row[1], state=row[2], at=int(row[3]))

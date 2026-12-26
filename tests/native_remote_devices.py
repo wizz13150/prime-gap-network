@@ -53,6 +53,7 @@ class Node:
 
 class Computer:
     def __init__(self, root, name, node, network):
+        self.speaking = threading.Lock()
         self.name, self.events, self.heard, self.directory = name, [], queue.Queue(), root / (name + '-service')
         self.process = subprocess.Popen([sys.executable, HOST, '--remote-devices', '--directory', self.directory, '--network', network,
                                          '--core-port', str(node.rpc), '--core-credential', node.data / 'testnet/.cookie'],
@@ -64,8 +65,9 @@ class Computer:
             self.heard.put(json.loads(line))
 
     def say(self, **line):
-        self.process.stdin.write(json.dumps(line).encode() + b'\n')
-        self.process.stdin.flush()
+        with self.speaking:
+            self.process.stdin.write(json.dumps(line).encode() + b'\n')
+            self.process.stdin.flush()
 
     def until(self, wanted, what, seconds=30):
         end = time.monotonic() + seconds
@@ -121,6 +123,13 @@ def main():
             wizz.say(op='me', name='WIZZ', subject='0014' + 'bb' * 20)
             relay.say(op='me', name='stranger', subject='')
             cards()
+            silent = threading.Event()
+
+            def speak():
+                while not silent.wait(1):  # Horizon says its cards every second
+                    cards()
+            speaker = threading.Thread(target=speak, daemon=True)
+            speaker.start()
             tell('three nodes, three services')
             for each in (alex, wizz):
                 each.say(op='add')
@@ -142,7 +151,6 @@ def main():
             alex.say(op='watch', on=True)
             ages, gaps, before = [], [], None
             while len(ages) < 8:
-                cards()
                 event = alex.until(lambda row: row['event'] == 'cards' and row['cards'] and row['cards'][0]['view'], 'the cards', 20)
                 now = time.monotonic()
                 ages.append(event['age_ms'])
@@ -167,9 +175,13 @@ def main():
             alex.until(lambda row: row['event'] == 'cards' and not row['cards'], 'the refusal', 20)
             tell('remote access off: nothing is shown any more')
             alex.say(op='remove', device=event['device'])
+            alex.until(lambda row: row['event'] == 'state' and len(row['computers']) == 1, 'the removal here')
+            (wizz.directory / 'remote-access-off').unlink()
             wizz.until(lambda row: row['event'] == 'unlinked', 'the removal')
-            tell('removed on one side, gone on both')
+            tell('removed on one side while the other was closed to everybody, gone on both')
             assert not [row for row in relay.events if row['event'] in ('cards', 'order', 'linked')], 'the stranger learnt something'
+            silent.set()
+            speaker.join()
             assert [each.close() for each in (alex, wizz, relay)] == [0, 0, 0]
         finally:
             for node in nodes:

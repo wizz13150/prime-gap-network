@@ -1059,6 +1059,8 @@ class RemoteDevices(unittest.TestCase):
         here.exchanges.clear()
         here.offers.clear()
         here.core_send = lambda peer, raw: True
+        followed = here.peers
+        here.peers = (8, 9)
         for k in range(40):
             here.receive(9, frame(OFFER, bytes([k]) * 16, tag))
         self.assertEqual(len(here.exchanges), service.MAX_OFFERS)
@@ -1069,6 +1071,15 @@ class RemoteDevices(unittest.TestCase):
         # The same computer, offered without end by one neighbour, is still met through another one.
         here.receive(8, frame(OFFER, b'y' * 16, tag))
         self.assertIn((8, b'y' * 16), here.exchanges)
+        # A neighbour this computer does not follow costs nothing, whatever it sends and however long.
+        here.peers = followed
+        here.exchanges.clear()
+        here.offers.clear()
+        with patch.object(service, 'PinnedTLS', side_effect=AssertionError('a session was prepared')):
+            for k in range(40):
+                here.receive(77, frame(OFFER, bytes([k]) * 16, tag))
+                here.tick(followed[1:])
+        self.assertFalse([link for link in here.exchanges if link[0] == 77])
 
     def test_the_code_is_known_by_a_relay_before_everything_else(self):
         world = self.world()

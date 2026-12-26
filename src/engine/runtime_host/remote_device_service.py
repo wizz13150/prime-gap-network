@@ -704,7 +704,7 @@ class DeviceService:
             exchange = Exchange(now, None, server=True, accepted=True)
         else:
             device = self.inbound.get(tag)
-            if device is None:
+            if device is None or link[0] not in self.peers:  # registered with these neighbours only: nobody else has an offer to bring
                 return
             pem, farewell = self._known(device)
             # Counted neighbour by neighbour: one that offers and never answers takes no place of the others.
@@ -1334,10 +1334,10 @@ def serve(rpc, directory, network, source, emit):
                 pass
             try:
                 if now >= next_peers:
+                    next_peers = now + 2  # first: an answer that cannot be read never stops the clock of the service
                     # Those this node chose come first: a crowd that connects to it does not become its only relays.
                     peers = tuple(row['id'] for row in sorted(rpc.call('getpeerinfo'), key=lambda each: bool(each.get('inbound')))
                                   if type(row.get('id')) is int and int(row.get('services', '0'), 16) & SERVICE_BIT)
-                    next_peers = now + 2
                 if busy or now >= next_tick:
                     service.tick(peers)
                     next_tick = now + (0.05 if service.fast() else 0.1 if service.active() else 0.25)
