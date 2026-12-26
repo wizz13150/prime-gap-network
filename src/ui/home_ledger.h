@@ -68,7 +68,8 @@ public:
         };
         const auto golds = numbers("SELECT height FROM award WHERE grp=0 AND ");
         QJsonObject out{{"golds", golds.size()}, {"blocks", golds}, {"ranges", numbers("SELECT COUNT(*) FROM report WHERE ").at(0)},
-            {"rosettes", numbers("SELECT COUNT(*) FROM award WHERE grp=1 AND ").at(0)}};
+            {"rosettes", numbers("SELECT COUNT(*) FROM award WHERE grp=1 AND ").at(0)},
+            {"tickets", numbers("SELECT ticket_number FROM report WHERE ticket_number<>'' AND ")}};
         if (const auto row = oneFact(base, ask, "grp<2 AND " + mine + " ORDER BY gap DESC,merit DESC", own)) out["longest"] = *row;
         if (const auto row = oneFact(base, ask, "grp<2 AND " + mine + " ORDER BY merit DESC,gap DESC", own)) out["best"] = *row;
         // The time of each block, by height: the Lens says a delay in minutes, never in blocks.

@@ -48,7 +48,7 @@ vm.createContext(context);
 // What the page carries with it: its files to export are named and counted by the views.
 {
   const carried = shipped.split("\n").find(line => line.replace(/^<script[^>]*>/, "").startsWith('{"groups":'));
-  context.publishedBlocks = new Set();  // the blocks this miner published, told by Horizon
+  context.publishedBlocks = new Set(); context.publishedTickets = new Set();  // the blocks and the ranges this person mined, told by Horizon
   context.exports = JSON.parse(carried.slice(carried.indexOf("{"), carried.lastIndexOf("}") + 1)).exports;
 }
 for (const [name, words] of Object.entries(FIRST_WORDS)) {
@@ -247,6 +247,18 @@ win.pgnLensChannel({channel: "published", source: "chain", status: "ready", gene
   check(records({"records-block-a": "110", "records-block-b": "114"}) === String(inBlocks), "exact-records: a stretch of blocks gives " + records({"records-block-a": "110", "records-block-b": "114"}) + " instead of " + inBlocks);
   check(records({"records-ticket-a": "10", "records-ticket-b": "20"}) === String(inTickets), "exact-records: a stretch of tickets gives the wrong count");
   check(records() === "400", "exact-records: the table does not come back");
+  // A block also publishes near misses of other miners: only its Gold is its miner's. The gaps of a range are all theirs.
+  {
+    const near = win.pgnScience.store.chain.gaps.find(g => !g.gold && g.ticket), mineRows = () => (bodies["exact-records-body"].innerHTML.match(/mine-row/g) || []).length;
+    const inBlock = win.pgnScience.store.chain.gaps.filter(g => g.height === near.height), inRange = win.pgnScience.store.chain.gaps.filter(g => g.ticket === near.ticket);
+    context.publishedBlocks = new Set([near.height]);
+    records({"records-block-a": String(near.height), "records-block-b": String(near.height)});
+    check(mineRows() === inBlock.filter(g => g.gold).length, "exact-records: " + mineRows() + " gaps of a block are said to be its miner's, out of " + inBlock.length);
+    context.publishedBlocks = new Set(); context.publishedTickets = new Set([near.ticket]);
+    records({"records-ticket-a": String(near.ticket), "records-ticket-b": String(near.ticket)});
+    check(mineRows() === inRange.length, "exact-records: " + mineRows() + " of the " + inRange.length + " gaps of a range are said to be its miner's");
+    context.publishedTickets = new Set();
+  }
 
   // Lessons: every step is computable and the first one checks its answer.
   const lessons = win.pgnLessons.check();
@@ -268,7 +280,7 @@ win.pgnLensChannel({channel: "published", source: "chain", status: "ready", gene
       meta: {genesis: "ab".repeat(32), range_origin: String(O), ticket_width: String(W), range_limit: "9999999999999999", height: N, waiting: 0, disclosed: N},
       rows: Array.from({length: N}, (_, i) => ({a: start(i), b: start(i + 1), registered: i + 1, settled: Math.min(N, i + 2 + i % 3), audits: ["passed", "passed"], passed: true, ticket: String(i + 1), request: hash(i), root: hash(i), owner: ""}))});
     const S = win.pgnScience.store.chain;
-    context.publishedBlocks = new Set();  // the Golds of the person, told by the page beside these views
+    context.publishedBlocks = new Set(); context.publishedTickets = new Set();  // the Golds and the ranges of the person, told by the page beside these views
     context.exports = {"firsts-csv": ["firsts.csv", "text/csv", "Gap\n2\n"]};
     vm.runInContext(block('const C = {mine:'), context, {filename: "number-lens.html"});
     check(win.pgnScience.store.chain !== S, "the views of the page itself did not load");
@@ -366,7 +378,7 @@ win.pgnLensChannel({channel: "published", source: "chain", status: "ready", gene
       const get = id => parts[id] ??= Object.assign(element(), {value: /source/.test(id) ? "chain" : ""});
       new Function("window", "document", "console", block(mark))(page, {getElementById: get, addEventListener() {}, createElement: element}, {error: e => check(false, view + " with a long chain: " + e)});
       try {
-        page.pgnLensChannel({channel: "merits", schema: "PGN_NUMBER_LENS_MERITS_V1", source: "chain", status: "too_few", tickets: N, mean: [], points: Array.from({length: N}, (_, i) => [i + 1, 20 + i % 90 / 10]),
+        for (const source of ["chain", "mine"]) page.pgnLensChannel({channel: "merits", schema: "PGN_NUMBER_LENS_MERITS_V1", source, status: "too_few", tickets: N, mean: [], points: Array.from({length: N}, (_, i) => [i + 1, 20 + i % 90 / 10]),
           gaps: Array.from({length: N}, (_, i) => 900 + 2 * (i % 90)), lowers: Array.from({length: N}, (_, i) => String(start(i) + 1n))});
         page[show]();
       } catch (error) { check(false, view + " with a long chain: " + error.message); }

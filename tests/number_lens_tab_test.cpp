@@ -87,10 +87,12 @@ int main(int argc, char** argv) {
         reply({height, row.value("hash").toString(), row.value("previous").toString(), row.value("coinbase").toString()}, {});
     };
 
-    // One person who mined two of the recorded blocks, on another computer.
+    // One person who mined two of the recorded blocks and every other range, on another computer.
     sources.identity = [](std::function<void(QJsonObject)> consume) {
         const QJsonObject best{{"gap", 1482}, {"merit", 31.9}, {"block", 31}};
-        consume({{"ranges", 2442}, {"golds", 2}, {"rosettes", 16716}, {"blocks", QJsonArray{31, 47}}, {"longest", best}, {"best", best}});
+        QJsonArray tickets;
+        for (int number = 1; number < 100000; number += 2) tickets.append(number);
+        consume({{"ranges", 2442}, {"golds", 2}, {"rosettes", 16716}, {"blocks", QJsonArray{31, 47}}, {"tickets", tickets}, {"longest", best}, {"best", best}});
     };
     auto* view = pgn::ui::createNumberLensViews(std::move(sources));
     if (!view) { std::cerr << "FAILED: assets/number-lens.rcc is missing\n"; return 2; }

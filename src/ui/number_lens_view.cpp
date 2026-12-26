@@ -117,9 +117,17 @@ protected:
     void tellIdentity() {
         if (!sources_.identity) return;
         sources_.identity([owner = QPointer<LensHost>(this)](QJsonObject reading) {
-            if (!owner || reading.isEmpty()) return;
-            reading.insert("channel", "identity");
-            owner->present(reading);
+            if (!owner) return;
+            owner->identityRead_ = true;
+            if (!reading.isEmpty()) {
+                owner->tickets_.emplace();
+                owner->golds_.clear();
+                for (const auto& number : reading.value("tickets").toArray()) owner->tickets_->insert(QString::number(number.toInteger()));
+                for (const auto& height : reading.value("blocks").toArray()) owner->golds_.insert(height.toInt());
+                reading.insert("channel", "identity");
+                owner->present(reading);
+            }
+            owner->analyseMine();
         });
     }
     // edge: where the menu ends, as a share of the width of the page. Nothing when the page of the extra corpus is closed.
@@ -470,6 +478,7 @@ protected:
     // The comparisons of the chain change only with its blocks and its revealed tickets. The same ones are shown again as
     // they were; they used to be computed anew at every reading.
     void analyseChain(const science::PublishedGapSnapshot& snapshot) {
+        analyseMine();
         const auto key = snapshot.tip + QLatin1Char('|') + QString::number(snapshot_.value("rows").toArray().size());
         if (key == chainKey_) {
             for (const auto& packet : chainPackets_) present(packet);
@@ -483,6 +492,35 @@ protected:
             for (const auto& row : revealed.value("rows").toArray()) starts.append(row.toObject().value("start").toString());
             return science::chainExtremeInput(snapshot, revealed.value("range_origin").toString(), revealed.value("ticket_width").toString(), starts);
         });
+    }
+    // Your gaps and the merit of your ranges, from what the chain published of this person: every computer together, so a
+    // computer that mines nothing shows them too. No range is left out for being recent: a record counts at once.
+    void analyseMine() {
+        if (shownGaps_.height == 0 || snapshot_.isEmpty()) return;
+        if (!tickets_) {
+            if (!identityRead_) return;
+            for (const auto* channel : {"glance", "merits"})
+                present({{"channel", channel}, {"source", "mine"}, {"status", "unavailable"}, {"error", "This computer does not know your mining address yet."}});
+            return;
+        }
+        const auto key = QStringLiteral("%1|%2|%3").arg(shownGaps_.tip).arg(tickets_->size()).arg(golds_.size());
+        if (key == std::exchange(mineKey_, key)) {
+            for (const auto& packet : minePackets_) present(packet);
+            return;  // those still being computed arrive by themselves
+        }
+        minePackets_.clear();
+        auto* ready = new QFutureWatcher<QList<QJsonObject>>(this);
+        connect(ready, &QFutureWatcherBase::finished, this, [this, ready, key] {
+            ready->deleteLater();
+            if (key != mineKey_) return;  // a newer block is being read
+            minePackets_ = ready->result();
+            for (const auto& packet : minePackets_) present(packet);
+        });
+        ready->setFuture(QtConcurrent::run([gaps = shownGaps_, tickets = *tickets_, golds = golds_,
+                                            origin = snapshot_.value("range_origin").toString(), width = snapshot_.value("ticket_width").toString()] {
+            const auto input = science::chainExtremeInput(science::publishedBy(gaps, origin, width, tickets, golds), origin, width, {}, 0);
+            return QList<QJsonObject>{science::glanceFor("mine", input), science::meritsFor("mine", input)};
+        }));
     }
     void prepareExtremes(const QString& source, std::function<science::ExtremeInput()> make) {
         if (source == QStringLiteral("own")) ownJobs_ = 1;  // no other page is read meanwhile
@@ -1206,6 +1244,11 @@ private:
     std::shared_ptr<wallet::RevealedCorpusBuild> corpus_;
     QString chainKey_;                  // the block and the revealed tickets the comparisons below were made for
     QList<QJsonObject> chainPackets_;
+    std::optional<QSet<QString>> tickets_;  // the ranges of this person on the chain, from every computer; unknown at first
+    QSet<int> golds_;                       // and the blocks their Golds made
+    bool identityRead_{};
+    QString mineKey_;                       // the block and the ranges the packets below were made for
+    QList<QJsonObject> minePackets_;
     std::shared_ptr<science::PublishedGapIndex> gapIndex_;  // cached blocks: later reads start at the last one
     std::shared_ptr<science::OwnReportRead> ownRead_;
     std::shared_ptr<science::OwnReportCursor> ownCursor_;

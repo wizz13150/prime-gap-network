@@ -73,7 +73,7 @@ void ledger(const QString& file, qint64 midnight, int blocks)
         insert("summary", {{"height", h}, {"owner", "'" + owner + "'"}, {"gap", QString::number(1300 + height * 2)}, {"merit", QString::number(28 + height)}, {"coin", coins(18)}});
         for (int i = 0; i < height; ++i) {
             const auto request = QString("'r%1-%2'").arg(height).arg(i);
-            insert("report", {{"request", request}, {"ticket_request", "'t" + h + "-" + QString::number(i) + "'"}, {"height", h}, {"owner", "'" + owner + "'"}});
+            insert("report", {{"request", request}, {"ticket_request", "'t" + h + "-" + QString::number(i) + "'"}, {"height", h}, {"owner", "'" + owner + "'"}, {"ticket_number", "'" + QString::number(height * 10 + i) + "'"}});
         }
     }
     sqlite3_close(base);
@@ -119,6 +119,7 @@ try {
     check(HomeLedger::blockHash(file, 2) == QString(64, '2') && HomeLedger::blockHash(file, 9).isEmpty(), "the block of a height");
     const auto person = reader.identity(question);
     check(person.value("ranges") == 4 && person.value("golds") == 2 && person.value("rosettes") == 0 && person.value("blocks").toArray().size() == 2 && person.value("blocks").toArray().contains(1) && person.value("blocks").toArray().contains(3), "what one person found, all days");
+    check(person.value("tickets").toArray() == QJsonArray{10, 30, 31, 32}, "the ranges one person mined, none of another's");
     check(person.value("longest").toObject().value("gap") == 1306 && person.value("best").toObject().value("merit") == 31, "its largest gap and its best merit");
     check(reader.identity({file, {}, {}, {}, now}).isEmpty() && reader.identity({folder.filePath("absent.sqlite"), {me}, {me}, {}, now}).isEmpty(), "nobody, or no file: nothing is said");
     check(reader.read({folder.filePath("absent.sqlite"), {me}, {me}, {}, now}).isEmpty(), "no file, no figure");

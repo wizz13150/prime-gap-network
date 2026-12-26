@@ -12,6 +12,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QList>
+#include <QSet>
 
 namespace pgn::science {
 
@@ -121,6 +122,18 @@ inline void writePublishedGapsCsv(const PublishedGapSnapshot& snapshot, const QS
               gap.kind == PublishedGap::Kind::Gold ? QStringLiteral("Gold") : QStringLiteral("Near miss"),
               QString::number(gap.height), ticketNumber(gap.lower, origin, width), gap.request});
     }
+}
+
+// What one person published, whichever computer mined it: the gaps of their ranges. A block also publishes near misses of
+// others, so its miner says nothing of them; only its Gold is theirs, even before the ledger knows the range it came from.
+inline PublishedGapSnapshot publishedBy(PublishedGapSnapshot snapshot, const QString& origin, const QString& width,
+                                        const QSet<QString>& tickets, const QSet<int>& golds)
+{
+    snapshot.gaps.removeIf([&](const PublishedGap& gap) {
+        return !(gap.kind == PublishedGap::Kind::Gold && golds.contains(gap.height)) &&
+               !tickets.contains(published_gaps_detail::ticketNumber(gap.lower, origin, width));
+    });
+    return snapshot;
 }
 
 // The JSON file: this object, with one publishedGapJson per gap in its "gaps".

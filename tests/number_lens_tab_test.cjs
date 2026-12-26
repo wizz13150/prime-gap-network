@@ -177,6 +177,13 @@ const stale = /27,?637|2,455|previous test chain|synthetic|simulated coverage|te
       await open(key);
       check(await until(`!!document.querySelector("#native-${key} :is(svg,canvas)[role=img]")`, 30000), `${key}: nothing is drawn from the gaps of the chain`);
     }
+    // This computer mined nothing: "your" views show what the chain published of this person, never every miner's gaps.
+    for (const [key, select, data] of [["your-gaps", "glance-source", "pgnGlanceData"], ["merit-series", "merits-source", "pgnMeritsData"]]) {
+      await open(key);
+      check(await until(`["ready", "too_few"].includes(window.${data}().mine.status)`, 30000), key + ": the gaps of this person are not read");
+      const said = await run(`(() => { const d = window.${data}(); return {pick: document.getElementById("${select}").value, mine: d.mine.tickets, all: d.chain.tickets, text: document.getElementById("native-${key}").innerText}; })()`);
+      check(said.pick === "mine" && said.mine > 0 && said.mine < said.all && /your (gaps|ranges)|Your gaps/.test(said.text) && !/Every miner's gaps/.test(said.text), key + ": " + JSON.stringify({...said, text: said.text.slice(0, 200)}));
+    }
     // A range of the map answers to its number on the chain, the one that opens it, and to no other name.
     await open("ticket-map");
     check(await until(`(() => { const find = document.getElementById("tmap-find"); find.value = "1"; find.dispatchEvent(new Event("input", {bubbles: true})); const side = document.querySelector("#native-ticket-map .scene-side"), n = Number((side.querySelector("h3")?.innerText.match(/^Range ([\\d,]+)$/) || [])[1]?.replace(/,/g, "")); return n > 0 && window.pgnRangeKnown(n, "chain") && Number(side.querySelector("[data-open]")?.dataset.open) === n; })()`, 8000), "ticket-map: a range is not named by its number on the chain: " + await run(`JSON.stringify({side: document.querySelector("#native-ticket-map .scene-side")?.innerText.slice(0, 160), known: [...Array(400).keys()].filter(n => window.pgnRangeKnown(n, "chain")).slice(0, 8)})`));
