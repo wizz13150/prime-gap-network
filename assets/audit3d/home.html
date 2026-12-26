@@ -908,6 +908,7 @@ function updateMine(old){
  }
  if(state.mode==='node'){
   for(const [id,n] of nodes())if(id!=='peers')roll($('#local-'+id),fmt(n));
+  fill($('#modePanel [data-open=extra] .right'),extra());
   const lights=$('#lamps');if(lights&&old.lamps!==lampsShown())lights.innerHTML=lampSymbols();
  }
  const before=peersShown(old.data),now=peersShown();
