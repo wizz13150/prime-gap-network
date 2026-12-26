@@ -74,7 +74,11 @@ public:
     void setCorpus(QWidget* page) {
         corpusPage_ = page;
         page->setParent(this);
-        page->setAttribute(Qt::WA_NativeWindow);  // above the window of the embedded browser
+#ifdef Q_OS_WIN
+        // Above the window of the embedded browser. Elsewhere the browser draws in the window of Horizon, and a native page
+        // would make every widget around it native too: GNOME then gave the content of Horizon a second title bar.
+        page->setAttribute(Qt::WA_NativeWindow);
+#endif
         page->hide();
         stage_->installEventFilter(this);
         tellCorpus();
