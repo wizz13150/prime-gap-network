@@ -1,7 +1,7 @@
 """Downloads continue where they stopped; selected files are fetched once.
 
-Real reference-TUF metadata and signatures. In-memory servers only: no
-network, no process is drained or started, fixture programs never run.
+Reference TUF tests use memory and a loopback-only transport probe.
+Fixture programs never run.
 """
 from contextlib import ExitStack
 from pathlib import Path
@@ -10,7 +10,7 @@ from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 import io,json,sys,unittest,zipfile
 P=Path(__file__).resolve().parents[1];sys.path[:0]=[str(P/'tools'),str(P/'src/update'),str(P/'tests')]
-from tuf.api.exceptions import DownloadError,DownloadHTTPError
+from tuf.api.exceptions import DownloadError,DownloadHTTPError,DownloadLengthMismatchError,LengthOrHashMismatchError
 from tuf.api.metadata import Metadata,Targets,Snapshot,Timestamp,MetaFile,TargetFile
 from urllib3.exceptions import ProtocolError
 import horizon_update_cli as cli
@@ -75,6 +75,31 @@ class ResumeTests(unittest.TestCase):
   self.assertIn('components.zip',client.cache_repairs)
   self.assertEqual((Path(receipt['stage'])/'payload/cpu/controller.exe').read_bytes(),self.f.pe)
 
+ def test_complete_partial_is_verified_without_an_extra_request(self):
+  client=self.f.client();raw=self.transport.files[self.archive_url]
+  partial=client.partial_path(digest(raw));partial.write_bytes(raw)
+  receipt=client.prepare(['cpu'])
+  self.assertEqual(self.transport.offsets,[])
+  self.assertEqual((Path(receipt['stage'])/'payload/cpu/controller.exe').read_bytes(),self.f.pe)
+  self.assertFalse(partial.exists())
+
+ def test_html_of_the_signed_length_is_rejected(self):
+  raw=self.transport.files[self.archive_url]
+  self.transport.files[self.archive_url]=b'<html>temporary server page</html>'.ljust(len(raw),b' ')
+  client=self.f.client()
+  with self.assertRaises(LengthOrHashMismatchError):client.prepare(['cpu'])
+  self.assertFalse(list(client.targets.glob('*-components.zip')))
+  self.assertFalse(client.partial_path(digest(raw)).exists())
+
+ def test_oversize_response_discards_the_partial(self):
+  raw=self.transport.files[self.archive_url]
+  self.transport.files[self.archive_url]=raw+b'0'
+  client=self.f.client()
+  with self.assertRaises(DownloadLengthMismatchError):client.prepare(['cpu'])
+  self.assertFalse(client.partial_path(digest(raw)).exists())
+  self.transport.files[self.archive_url]=raw
+  self.assertTrue(client.prepare(['cpu'])['publisher_authenticated'])
+
  def test_a_check_for_updates_keeps_the_interrupted_download(self):
   partial=self.interrupted_launch()
   self.f.client().refresh(['cpu'])
@@ -117,7 +142,7 @@ class RangeServer:
 class RangeSourceTests(unittest.TestCase):
  def read(self,plan,size=1000):
   server=RangeServer(plan)
-  source=ranges.GitHubRangeSource(URL,len(server.data));source.WINDOW_BYTES=4096
+  source=ranges.GitHubRangeSource(URL,len(server.data));source.plan_members([(0,4096)])
   with patch('horizon_update_ranges.urlopen',server),patch('horizon_update_ranges.sleep'):
    try:return source.read(size),server
    finally:self.source=source
@@ -148,7 +173,7 @@ class RangeSourceTests(unittest.TestCase):
 
  def planned(self,spans,reads,max_range=None):
   server=RangeServer([])
-  source=ranges.GitHubRangeSource(URL,len(server.data));source.WINDOW_BYTES=4096
+  source=ranges.GitHubRangeSource(URL,len(server.data))
   if max_range:source.MAX_RANGE=max_range
   source.plan_members(spans)
   received=b''
@@ -162,12 +187,64 @@ class RangeSourceTests(unittest.TestCase):
   # changed entries; read entry by entry, 10 requests and 27.7 MB.
   received,server=self.planned([(1000,9000)],[(1000,30),(1030,4000),(5030,3970),(9000,10)])
   self.assertEqual(received,server.data[1000:9010])
-  self.assertEqual(server.ranges,['bytes=1000-8999','bytes=9000-13095'])
+  self.assertEqual(server.ranges,['bytes=1000-8999','bytes=9000-9009'])
 
  def test_an_entry_larger_than_one_request_takes_several(self):
   received,server=self.planned([(0,10000)],[(0,4000),(4000,4000),(8000,2000)],max_range=6000)
   self.assertEqual(received,server.data[:10000])
   self.assertEqual(server.ranges,['bytes=0-5999','bytes=6000-9999'])
+
+ def test_member_prefix_survives_abrupt_exit_against_loopback(self):
+  import os,subprocess,tempfile,threading
+  from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+  data=bytes(range(256))*64
+  requests=[]
+  class Handler(BaseHTTPRequestHandler):
+   def log_message(self,*args):pass
+   def do_GET(self):
+    raw=self.headers['Range'];requests.append(raw)
+    begin,end=map(int,raw.removeprefix('bytes=').split('-'))
+    self.send_response(206)
+    self.send_header('Content-Range',f'bytes {begin}-{end}/{len(data)}')
+    self.send_header('Content-Length',str(end-begin+1));self.end_headers()
+    self.wfile.write(data[begin:end+1])
+  script="""
+import io, os, sys
+from pathlib import Path
+from urllib.request import urlopen
+import horizon_update_ranges as ranges
+url, folder, mode = sys.argv[1:]
+def open_local(*args, **kwargs):
+    reply = urlopen(*args, **kwargs)
+    reply.geturl = lambda: 'https://github.com/fixture.zip'
+    return reply
+ranges.urlopen = open_local
+source = ranges.GitHubRangeSource(url, 16384)
+source.MAX_RANGE = 2048
+source.partial_path = lambda start, end: Path(folder) / 'prefix'
+source.plan_members([(1000, 9000)])
+source.seek(1000)
+if mode == 'cut':
+    def exit_after_write(frame, event, operation):
+        if (event == 'c_return' and operation.__name__ == 'write'
+                and isinstance(getattr(operation, '__self__', None), io.FileIO)):
+            os._exit(49)
+    sys.setprofile(exit_after_write)
+assert source.read(2048) == (bytes(range(256))*64)[1000:3048]
+assert source.read(2048) == (bytes(range(256))*64)[3048:5096]
+"""
+  with ThreadingHTTPServer(('127.0.0.1',0),Handler) as server,tempfile.TemporaryDirectory() as folder:
+   worker=threading.Thread(target=server.serve_forever,daemon=True);worker.start()
+   try:
+    command=[sys.executable,'-B','-c',script,f'http://127.0.0.1:{server.server_port}/fixture.zip',folder]
+    env=dict(os.environ,PYTHONPATH=os.pathsep.join(str(P/part) for part in ('src/update','tools')))
+    cut=subprocess.run([*command,'cut'],env=env,capture_output=True,timeout=10)
+    self.assertEqual(cut.returncode,49,cut.stderr)
+    self.assertEqual((Path(folder)/'prefix').stat().st_size,2048)
+    resumed=subprocess.run([*command,'resume'],env=env,capture_output=True,timeout=10)
+    self.assertEqual(resumed.returncode,0,resumed.stderr)
+    self.assertEqual(requests,['bytes=1000-3047','bytes=3048-5095'])
+   finally:server.shutdown();worker.join(timeout=3)
 
 
 class MemorySource(io.BytesIO):
@@ -261,6 +338,26 @@ class RangedSelectionTests(unittest.TestCase):
   self.assert_prepared(result['candidate'])
   self.assertEqual(len(self.zips),1,'The full package was downloaded')
   self.assertLess(sum(end-start for start,end in self.reads),len(self.archive)//3)
+
+ def test_three_changed_components_skip_the_unchanged_member(self):
+  server=RangeServer([]);server.data=self.archive
+  source=ranges.GitHubRangeSource(URL,len(self.archive))
+  request=dict(self.request3,selected=['ui','gpu','core','cpu'])
+  with patch.object(cli,'AuthenticatedUpdates',RangedClient), \
+       patch.object(ranges,'GitHubRangeSource',return_value=source), \
+       patch.object(ranges,'urlopen',server):
+   result=self.run_request(request,self.fixture.transport)
+  cohort=Path(result['candidate']['cohort'])
+  for key,expected in self.files.items():
+   self.assertEqual((cohort/PRIMARY[key]).read_bytes(),expected)
+  self.assertEqual(len(self.zips),1,'The full package was downloaded')
+  self.reads=[]
+  for header in server.ranges:
+   start,end=map(int,header.removeprefix('bytes=').split('-'))
+   self.reads.append((start,end+1))
+  self.assertFalse(self.touched(self.region('cpu')),'An identical selected file was downloaded again')
+  self.assertEqual(source.downloaded,sum(end-start for start,end in self.reads))
+  self.assertLess(source.downloaded,len(self.archive))
 
  def test_an_already_prepared_version_downloads_nothing(self):
   with self.ranged():first=self.run_request(self.request3,self.fixture.transport)['candidate']

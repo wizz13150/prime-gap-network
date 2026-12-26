@@ -254,14 +254,21 @@ class AuthenticatedUpdates:
                 sizes[file] = length
         return total, sizes
 
-    def _discard_stage(self, path):
+    def _discard_stage(self, path, *, interrupted_init=False):
         # Downloaded/extracted code only. Installed cohorts live in a different
         # owned store. The cache OS lock is held through stage consumption too.
         stage._plain_chain(path)
-        stage.require(path.parent == self.cache and
-                      re.fullmatch(r's-[0-9a-f]{20}', path.name) and
-                      stage._read_plain(path/'.pgn-stage-cache', 64) == stage.MARKER,
+        stage.require(path.parent == self.cache and re.fullmatch(r's-[0-9a-f]{20}', path.name),
                       'Unowned cached stage refused')
+        marker=path/'.pgn-stage-cache'
+        raw=stage._read_plain(marker,64) if os.path.lexists(marker) else b''
+        if raw!=stage.MARKER:
+            # The exact signed-release namespace may have been interrupted
+            # while creating its two markers. Never adopt unknown contents.
+            initial={'.pgn-stage-cache':stage.MARKER,'.writer.lock':b'1'}
+            stage.require(interrupted_init and all(p.name in initial and
+                initial[p.name].startswith(stage._read_plain(p,64)) for p in path.iterdir()),
+                'Unowned cached stage refused')
         receipts = self.cache/'receipts'
         receipt_bytes = 0
         if receipts.exists():
@@ -293,7 +300,8 @@ class AuthenticatedUpdates:
             if re.fullmatch(r'\.pending-gc-[0-9a-f]{32}', path.name) and path.is_dir():
                 candidates.append((-1, 0, path, 'gc'))
             elif re.fullmatch(r's-[0-9a-f]{20}', path.name) and path.is_dir():
-                if stage._read_plain(path/'.pgn-stage-cache', 64) == stage.MARKER:
+                marker=path/'.pgn-stage-cache'
+                if marker.is_file() and stage._read_plain(marker,64)==stage.MARKER:
                     candidates.append((0, path.stat().st_mtime_ns, path, 'stage'))
         # Targets under previous build-pinned roots are expendable too. Keep
         # every root's trusted metadata, including its anti-rollback history.
@@ -314,6 +322,7 @@ class AuthenticatedUpdates:
                 # the next attempt while they belong to the current release.
                 if path.is_file() and (re.fullmatch(r'[0-9a-f]{64}-[A-Za-z0-9][A-Za-z0-9._-]{0,180}', path.name)
                                       or re.fullmatch(r'\.(?:partial|member)-[0-9a-f]{64}', path.name)
+                                      or re.fullmatch(r'\.range-[0-9a-f]{64}-[0-9a-f]{1,8}-[0-9a-f]{1,8}', path.name)
                                       or re.fullmatch(r'\.pending-download-[0-9a-f]{32}', path.name)):
                     candidates.append((1, path.stat().st_mtime_ns, path, 'target'))
         return sorted(candidates)
@@ -405,7 +414,7 @@ class AuthenticatedUpdates:
         for attempt in range(2):
             stage._plain_chain(partial)
             offset = partial.stat().st_size if partial.is_file() else 0
-            if offset > length or (offset and not self.fetcher.can_resume):
+            if offset > length or (0 < offset < length and not self.fetcher.can_resume):
                 offset = 0
             stage.require(shutil.disk_usage(self.targets).free >= length - offset + SPACE_RESERVE,
                           'Insufficient download disk space; free space and retry')
@@ -618,6 +627,7 @@ class AuthenticatedUpdates:
         self._pins.add(self.targets / (archive_sha256 + '-' + bundle))
         # Interrupted downloads of this release continue on the next attempt.
         self._pins.add(self.targets / ('.partial-' + archive_sha256))
+        self._pins.update(self.targets.glob(f'.range-{archive_sha256}-*'))
         for component in components.values():
             for row in component['files']:
                 self._pins.add(self.targets / ('.member-' + row['sha256']))
@@ -797,7 +807,9 @@ class AuthenticatedUpdates:
             identity=digest(json.dumps(manifest,separators=(",",":"),sort_keys=True).encode())
             receipt=dict(publisher_authenticated=True,context_sha256=self.context_sha256,
                 archive_sha256=artifact.hashes["sha256"],manifest_sha256=identity,selection=chosen)
-            yield receipt,manifest,GitHubRangeSource(url,artifact.length)
+            source=GitHubRangeSource(url,artifact.length)
+            source.partial_path=lambda start,stop:self.targets/f'.range-{receipt["archive_sha256"]}-{start:x}-{stop:x}'
+            yield receipt,manifest,source
 
     def release_prepared_downloads(self):
         with locked_cache(self.cache,wait_seconds=0):
@@ -831,7 +843,7 @@ class AuthenticatedUpdates:
             # Rebuild that disposable extraction under the cache lock; do
             # not mistake an orphan directory for a prepared installation.
             if stage_cache.exists():
-                self._discard_stage(stage_cache)
+                self._discard_stage(stage_cache,interrupted_init=True)
             self._quota(staged_bytes + 2 * MAX_CATALOG)
             archive, _ = self._download(updater, bundle_name, MAX_TARGET, staged_bytes=staged_bytes)
             if not stage_cache.exists():

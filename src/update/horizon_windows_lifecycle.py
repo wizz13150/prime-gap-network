@@ -19,12 +19,6 @@ class OwnedWindowsProcess:
             raise LifecycleError('Windows lifecycle required')
         if type(pid) is not int or pid <= 0:
             raise LifecycleError('Positive owned process ID required')
-        self.executable = Path(executable).resolve(strict=True)
-        if not self.executable.is_file() or self.executable.is_symlink():
-            raise LifecycleError('Plain owned executable required')
-        with self.executable.open('rb') as stream:
-            if hashlib.file_digest(stream, 'sha256').hexdigest() != sha256:
-                raise LifecycleError('Owned executable fingerprint differs')
         self.pid = pid
         self.kernel = ctypes.WinDLL('kernel32', use_last_error=True)
         k = self.kernel
@@ -53,12 +47,19 @@ class OwnedWindowsProcess:
                 # The original process is gone. Never inspect/control the new
                 # process merely because Windows reused its numeric PID.
                 raise ProcessAbsentError('Original owned process is absent; PID creation time differs')
+            original=Path(executable)
+            if not original.is_absolute() or original.is_symlink():
+                raise LifecycleError('Plain absolute owned executable required')
+            self.executable=original.resolve(strict=True)
             buffer = ctypes.create_unicode_buffer(32768)
             size = ctypes.c_ulong(len(buffer))
             if not k.QueryFullProcessImageNameW(self.handle, 0, buffer, ctypes.byref(size)):
                 raise ctypes.WinError(ctypes.get_last_error())
             if Path(buffer.value).resolve() != self.executable:
                 raise LifecycleError('PID belongs to another executable')
+            with self.executable.open('rb') as stream:
+                if hashlib.file_digest(stream, 'sha256').hexdigest() != sha256:
+                    raise LifecycleError('Owned executable fingerprint differs')
             if self.exited():
                 raise ProcessAbsentError('Owned process already exited')
         except BaseException:

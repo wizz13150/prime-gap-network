@@ -167,6 +167,25 @@ class ReleaseNotesTests(unittest.TestCase):
                          ['149', '148', '147', '146', '145'])
 
 
+class ReferenceTufNotesTests(unittest.TestCase):
+    def test_signed_notes_and_notes_outage_before_authenticated_preparation(self):
+        from test_authenticated_updates import UpdateTests
+
+        fixture = UpdateTests()
+        fixture.setUp()
+        self.addCleanup(fixture.tearDown)
+        name = update.release_notes_name('1.0.0', 2)
+        raw = sample_notes('1.0.0')
+        fixture.publish(extra={name: raw})
+        client = fixture.client()
+        client.refresh(['cpu'])
+        del fixture.transport.files[fixture.target + name]
+        self.assertFalse(client.release_notes('1.0.0', 2)['publisher_authenticated'])
+        self.assertTrue(client.prepare(['cpu'])['publisher_authenticated'])
+        fixture.transport.files[fixture.target + name] = raw
+        self.assertTrue(client.release_notes('1.0.0', 2)['publisher_authenticated'])
+
+
 @unittest.skipUnless(os.environ.get('PGN_SIGNED_RELEASE_FIXTURES'), 'Local signed fixture directory not set')
 class LegacyReleaseNotesTests(unittest.TestCase):
     fixtures = {
