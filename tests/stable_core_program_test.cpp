@@ -54,9 +54,12 @@ int main(int argc,char** argv){
     // A changed copy is never run: it is rebuilt from the verified bundle.
     put(stable+"/Core/pgn-core","TAMPERED CORE BYTES");
     need(stableCoreProgramRoot(second,runtime,"test")==stable&&get(stable+"/Core/pgn-core")=="SECOND INERT CORE","changed copy is rebuilt");
-    // A bundle that fails its own check is never copied: the cohort answers, as before.
+    // The copy holds this very bundle: it stays in use, whatever became of the cohort files since.
     put(second+"/Core/libhelper.dll","BROKEN");
-    need(stableCoreProgramRoot(second,runtime,"test")==second&&get(stable+"/Core/pgn-core")=="SECOND INERT CORE","broken bundle leaves the copy alone");
+    need(stableCoreProgramRoot(second,runtime,"test")==stable&&get(stable+"/Core/pgn-core")=="SECOND INERT CORE","a broken cohort leaves the copy in use");
+    // A bundle that fails its own check is never copied: the cohort answers, as before.
+    const auto third=temp.filePath("cohorts/third");bundle(third,"THIRD INERT CORE",genesis);put(third+"/Core/libhelper.dll","BROKEN");
+    need(stableCoreProgramRoot(third,runtime,"test")==third&&get(stable+"/Core/pgn-core")=="SECOND INERT CORE","broken bundle is never copied");
     need(stableCoreProgramRoot(second,QString(),"test")==second,"no profile folder keeps the cohort");
     // A package extracted over the old folder: the saved path now holds the new program (WIZZ, 21 Dec 2026).
     const auto portable=temp.filePath("portable"),overwritten=temp.filePath("overwritten");QDir().mkpath(overwritten);
