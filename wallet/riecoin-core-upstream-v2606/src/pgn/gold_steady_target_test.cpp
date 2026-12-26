@@ -3,6 +3,7 @@
 #include <pgn/gold_steady_target.h>
 #include <cstdio>
 #include <deque>
+#include <limits>
 namespace {
 using namespace pgn::core::steady_gold;
 int failures{};
@@ -24,9 +25,11 @@ struct Branch {
     }
     Branch() = default;
     Branch(const Branch&) = delete;
-    unsigned Merit(bool settled = false) const
+    unsigned Merit(bool settled = false, int64_t waited = 0) const
     {
-        const auto quote = Quote(blocks.back(), 55U * 32768U, 64U * 65536U, [](const Block& b) { return std::optional<uint64_t>{b.tickets}; }, settled);
+        const auto tickets = [](const Block& b) { return std::optional<uint64_t>{b.tickets}; };
+        const auto quote = settled ? SettledQuote(blocks.back(), 55U * 32768U, 64U * 65536U, tickets, waited)
+                                   : Quote(blocks.back(), 55U * 32768U, 64U * 65536U, tickets);
         if (!quote || quote->target_tenths != uint64_t(quote->header_q16) * 100 / 65536 / 10 ||
             uint64_t(quote->header_q16) * quote->proof_denominator != uint64_t(quote->proof_numerator) * 65536) return 0;
         return unsigned(uint64_t(quote->header_q16) * 100 / 65536);
@@ -92,6 +95,20 @@ int main()
     Need(Branch{}.Add(200, 600, 6, 2812).Add(3, -5, 0, 2812).Merit(true), 2822, "settled, dates that go back");
     Need(Branch{}.Add(200, 600, 6, 2812).Add(3, 0, 0, 2812).Merit(true), 2822, "settled, equal times");
     Need(Branch{}.Add(3000, 1, 1, 2812).Merit(true), 3240, "settled, 3000 blocks in 3000 seconds: 3000 tickets in the 2820 before the last mark");
+    // A ticket that starts after a long wait: 25 + ln(T x 15400 / 2557) / ln 3.05, the wait added to the two hours of T.
+    Branch six, crowd_left;
+    six.Add(200, 600, 6, 2812);
+    crowd_left.Add(200, 600, 120, 3085);
+    Need(six.Merit(true, 300), 2818, "five minutes waited");
+    Need(six.Merit(true, 3600), 2785, "an hour");
+    Need(six.Merit(true, 7200), 2760, "two hours");
+    Need(six.Merit(true, 10800), 2750, "three hours: the floor");
+    Need(crowd_left.Merit(true, 3600), 3054, "120 tickets, an hour");
+    Need(crowd_left.Merit(true, 72000), 2875, "twenty hours");
+    Need(crowd_left.Merit(true, 7 * 86400), 2750, "a week");
+    Need(crowd_left.Merit(true, std::numeric_limits<int64_t>::max()), 2750, "beyond every clock");
+    for (int64_t waited = 300; waited <= 7 * 86400; waited += 300)
+        if (crowd_left.Merit(true, waited) > crowd_left.Merit(true, waited - 300)) Need(1, 0, "a wait never raises the target");
     // The chain itself, 24 Dec 2026: blocks 988 to 1002, seconds since the block before and audited tickets.
     Branch real;
     real.Add(60, 600, 7, 2838);

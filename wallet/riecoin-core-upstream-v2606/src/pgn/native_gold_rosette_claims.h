@@ -29,7 +29,7 @@ std::optional<std::vector<VerifiedGoldRosetteClaim>> VerifyNativeGoldRosetteClai
     if (!genesis || !genesis->phashBlock || genesis->GetBlockHash() != audits.audit_chain) return {};
 
     const auto reports = RosetteReportsAt(audits, parent.nHeight + 1);
-    std::map<int32_t, ChainSciencePolicy> policies;
+    std::map<TicketStart, ChainSciencePolicy> policies;
     std::set<uint256> gaps;
     std::vector<VerifiedGoldRosetteClaim> claims;
     claims.reserve(encoded->size());
@@ -58,16 +58,17 @@ std::optional<std::vector<VerifiedGoldRosetteClaim>> VerifyNativeGoldRosetteClai
         const auto* anchored = early ? carrier->GetAncestor(audit.jobs.front()->issued - 1) : carrier->pprev;
         if (!anchored || !anchored->phashBlock ||
             (early && anchored->GetBlockHash() != audit.report.commitment.parent)) return {};
-        const auto* started = audit.ticket_start ? parent.GetAncestor(*audit.ticket_start) : anchored;
+        const auto start = audit.ticket_start.value_or(TicketStart{anchored->nHeight});
+        const auto* started = parent.GetAncestor(start.height);
         if (!started || !started->phashBlock) return {};
         const auto& report_parent = *started;
-        auto policy = policies.find(report_parent.nHeight);
+        auto policy = policies.find(start);
         if (policy == policies.end()) {
-            auto resolved = read_science_policy(report_parent);
+            auto resolved = read_science_policy(report_parent, start.waited);
             if (!resolved || resolved->Chain() != audits.audit_chain || resolved->Genesis() != audits.audit_chain ||
                 (!resolved->EffectiveParent().IsNull() &&
                  resolved->EffectiveParent() != report_parent.GetBlockHash())) return {};
-            policy = policies.emplace(report_parent.nHeight, std::move(*resolved)).first;
+            policy = policies.emplace(start, std::move(*resolved)).first;
         }
         const auto& science = policy->second.Definition();
         if (science.segments != audit.range.segments) return {};

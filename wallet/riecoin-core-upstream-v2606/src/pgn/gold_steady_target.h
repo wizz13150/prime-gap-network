@@ -79,13 +79,19 @@ inline unsigned Hundredths(std::span<const Step> steps, unsigned minimum, unsign
     return Nearest(tickets * ObservedGaps * Spacing / (Integer{ObservedTickets} * known), minimum, maximum);
 }
 
-/** Hundredths of merit on top of `parent`, each ticket counted over the time it was computed in (25 Dec 2026).
+/** The audited tickets of the last two hours and the seconds they were computed in. */
+struct SettledCount {
+    Integer tickets{};
+    int64_t seconds{};
+};
+
+/** What the blocks up to `parent` say, each ticket counted over the time it was computed in (25 Dec 2026).
  *  An audit starts on a block that came after the ticket. Every ticket a block takes was therefore finished before the
  *  last block that is older than it by the time of the audits: its mark. After a long wait the first block takes a few
  *  tickets only and the next ones the others; divided by the time of the blocks that take them, the rate falls by half
  *  and jumps back (27.61 instead of 28.35 at block 998). Divided by the time between two marks, it does not move. */
 template <typename Index, typename Tickets>
-std::optional<unsigned> SettledHundredths(const Index& parent, unsigned minimum, unsigned maximum, Tickets&& tickets)
+std::optional<SettledCount> Settle(const Index& parent, Tickets&& tickets)
 {
     const Index* mark = &parent;
     const auto marked = [&](const Index& block) { // From the newest block down: the mark only goes back.
@@ -94,46 +100,69 @@ std::optional<unsigned> SettledHundredths(const Index& parent, unsigned minimum,
         return mark->GetBlockTime();
     };
     const auto until = marked(parent);
-    Integer counted{};
-    int64_t seconds{};
+    SettledCount count;
     for (const auto* block = &parent; block->pprev; block = block->pprev) {
-        const std::optional<uint64_t> count = tickets(*block);
-        if (!count) return {};
-        counted += *count;
-        seconds = until - marked(*block->pprev);
-        if (seconds >= SettledWindow) break;
+        const std::optional<uint64_t> found = tickets(*block);
+        if (!found) return {};
+        count.tickets += *found;
+        count.seconds = until - marked(*block->pprev);
+        if (count.seconds >= SettledWindow) break;
     }
-    return Nearest((counted * ObservedGaps * Spacing << (P / 2)) / (Integer{ObservedTickets} * std::max(Spacing, seconds)), minimum, maximum);
+    return count;
+}
+
+/** The least and the greatest merit of the chain, in hundredths. */
+struct Bounds {
+    unsigned minimum, maximum;
+};
+inline std::optional<Bounds> BoundsOf(uint32_t minimum_q16, uint32_t maximum_q16)
+{
+    const Bounds bounds{unsigned((uint64_t(minimum_q16) * 100 + 65535) / 65536), unsigned(uint64_t(maximum_q16) * 100 / 65536)};
+    if (bounds.minimum <= Reference || bounds.maximum < bounds.minimum) return {};
+    return bounds;
+}
+
+/** Hundredths of merit for `count`. `waited`: seconds without a block that count as well (TicketStart). */
+inline unsigned SettledHundredths(const SettledCount& count, int64_t waited, Bounds bounds)
+{
+    const Integer seconds = Integer{std::max(Spacing, count.seconds)} + waited;
+    return Nearest((count.tickets * ObservedGaps * Spacing << (P / 2)) / (Integer{ObservedTickets} * seconds), bounds.minimum, bounds.maximum);
+}
+
+/** The header and the proof carry the same Q16 threshold. */
+inline discussion::HourlyTargetQuote Written(unsigned merit, uint32_t maximum_q16)
+{
+    const auto q16 = std::min(maximum_q16, uint32_t((uint64_t(merit) * 65536 + 99) / 100));
+    const auto divisor = std::gcd(q16, 65536U);
+    return {merit / 10, q16, q16 / divisor, 65536U / divisor};
 }
 
 /** Target of every block on top of `parent`. `tickets` counts the audited tickets of one block and may have no
- *  answer: the block is then held, never refused. `settled`: SettledHundredths. */
+ *  answer: the block is then held, never refused. */
 template <typename Index, typename Tickets>
-std::optional<discussion::HourlyTargetQuote> Quote(const Index& parent, uint32_t minimum_q16, uint32_t maximum_q16, Tickets&& tickets,
-    bool settled = false)
+std::optional<discussion::HourlyTargetQuote> Quote(const Index& parent, uint32_t minimum_q16, uint32_t maximum_q16, Tickets&& tickets)
 {
-    const auto minimum = unsigned((uint64_t(minimum_q16) * 100 + 65535) / 65536);
-    const auto maximum = unsigned(uint64_t(maximum_q16) * 100 / 65536);
-    if (minimum <= Reference || maximum < minimum) return {};
-    unsigned merit{};
-    if (settled) {
-        const auto found = SettledHundredths(parent, minimum, maximum, tickets);
-        if (!found) return {};
-        merit = *found;
-    } else {
-        std::vector<Step> steps;
-        const int64_t start = parent.GetBlockTime() - Window;
-        for (const auto* block = &parent; block->nHeight > 0 && block->GetBlockTime() > start; block = block->pprev) {
-            if (!block->pprev) return {};
-            const std::optional<uint64_t> count = tickets(*block);
-            if (!count) return {};
-            steps.push_back({block->pprev->GetBlockTime(), block->GetBlockTime(), *count});
-        }
-        merit = Hundredths(steps, minimum, maximum);
+    const auto bounds = BoundsOf(minimum_q16, maximum_q16);
+    if (!bounds) return {};
+    std::vector<Step> steps;
+    const int64_t start = parent.GetBlockTime() - Window;
+    for (const auto* block = &parent; block->nHeight > 0 && block->GetBlockTime() > start; block = block->pprev) {
+        if (!block->pprev) return {};
+        const std::optional<uint64_t> count = tickets(*block);
+        if (!count) return {};
+        steps.push_back({block->pprev->GetBlockTime(), block->GetBlockTime(), *count});
     }
-    // The header and the proof carry the same Q16 threshold.
-    const auto q16 = std::min(maximum_q16, uint32_t((uint64_t(merit) * 65536 + 99) / 100));
-    const auto divisor = std::gcd(q16, 65536U);
-    return discussion::HourlyTargetQuote{merit / 10, q16, q16 / divisor, 65536U / divisor};
+    return Written(Hundredths(steps, bounds->minimum, bounds->maximum), maximum_q16);
+}
+
+/** The same with each ticket over its own time, and the wait of the ticket it judges (none for a block header). */
+template <typename Index, typename Tickets>
+std::optional<discussion::HourlyTargetQuote> SettledQuote(const Index& parent, uint32_t minimum_q16, uint32_t maximum_q16,
+    Tickets&& tickets, int64_t waited = 0)
+{
+    const auto bounds = BoundsOf(minimum_q16, maximum_q16);
+    const auto count = bounds ? Settle(parent, tickets) : std::nullopt;
+    if (!count) return {};
+    return Written(SettledHundredths(*count, waited, *bounds), maximum_q16);
 }
 } // namespace pgn::core::steady_gold

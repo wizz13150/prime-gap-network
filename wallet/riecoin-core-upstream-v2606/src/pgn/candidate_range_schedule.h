@@ -6,6 +6,7 @@
 #include <pgn/request_registry.h>
 #include <pgn/work_lease_clock.h>
 #include <pgn/range_commitment.h>
+#include <pgn/ticket_start_target.h>
 #include <variant>
 namespace pgn::core {
 struct CandidateRangeLease {
@@ -59,7 +60,7 @@ struct ScriptWorkBudget;
 namespace compact_gold_audit { struct GoldClaim; }
 CandidateReservationCheck DeriveNativeCompactGoldReservation(const CCoinsView&,const CBlockIndex&,
     const ChainRangePolicy&,const NativeRequestHistoryArchive&,RequestHistoryArchiveBudget,ScriptWorkBudget,
-    const compact_gold_audit::GoldClaim&,const Digest&);
+    const compact_gold_audit::GoldClaim&,const Digest&,int64_t placed_time);
 class NativeCandidateReservation {
     enum class CompactGoldSource { None, CommittedReport, StagedClaim, AuditedFollowup };
     struct PlannedRange {
@@ -69,7 +70,7 @@ class NativeCandidateReservation {
         uint256 plan_anchor, report_anchor;
         CompactGoldSource compact_gold{CompactGoldSource::None};
         std::optional<FactClaim> gold_opening;
-        std::optional<int32_t> ticket_start; // the block whose next target judges its gaps, else the parent (ticket_start_target.h)
+        std::optional<TicketStart> ticket_start; // where its gaps are judged, else at the parent
     };
     uint256 m_parent,m_policy,m_ticket;
     std::variant<CandidateRangeLease, PlannedRange> m_lease;
@@ -83,7 +84,7 @@ class NativeCandidateReservation {
         const ChainRangePolicy&,const NativeAuditLedger&,const uint256&,const Digest&);
     friend CandidateReservationCheck DeriveNativeCompactGoldReservation(const CCoinsView&,const CBlockIndex&,
         const ChainRangePolicy&,const NativeRequestHistoryArchive&,RequestHistoryArchiveBudget,ScriptWorkBudget,
-        const compact_gold_audit::GoldClaim&,const Digest&);
+        const compact_gold_audit::GoldClaim&,const Digest&,int64_t);
     friend CandidateReservationCheck DeriveNativeAuditedGoldFollowupReservation(const CCoinsView&,const CBlockIndex&,
         const ChainRangePolicy&,const NativeRequestHistoryArchive&,RequestHistoryArchiveBudget,ScriptWorkBudget,
         const NativeAuditLedger&,const uint256&,const Digest&);
@@ -99,7 +100,7 @@ public:
         const auto* planned=std::get_if<PlannedRange>(&m_lease);
         return planned && planned->gold_opening ? &*planned->gold_opening : nullptr;
     }
-    std::optional<int32_t> TicketStart()const {
+    std::optional<TicketStart> Started()const {
         const auto* planned=std::get_if<PlannedRange>(&m_lease);
         return planned ? planned->ticket_start : std::nullopt;
     }

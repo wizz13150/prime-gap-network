@@ -66,7 +66,7 @@ void TallyLeaderboardGoldRecords(const std::vector<LeaderboardGoldRecord>& recor
 }
 std::vector<LeaderboardGoldRecord> ReadLeaderboardGoldRecords(const ChainstateManager& manager,const VerifiedNativeRequestBlock& block,const CBlockIndex& anchor,
     const CCoinsView& history_view,const NativeRequestHistoryArchive& archive,const NativeBlockScienceBudget& budget,
-    const NativeAuditLedger& ledger,const RosetteReports& reports,std::map<int32_t,ChainSciencePolicy>& policies)
+    const NativeAuditLedger& ledger,const RosetteReports& reports,std::map<TicketStart,ChainSciencePolicy>& policies)
 {
  std::vector<LeaderboardGoldRecord> records;
  constexpr LogAccuracy accuracy{192,128};
@@ -118,20 +118,20 @@ std::vector<LeaderboardGoldRecord> ReadLeaderboardGoldRecords(const ChainstateMa
     return job&&job->passed_height==gold_height&&job->issued==report.jobs.front()->issued;
   });
   // The target that judged it: the one of the start of its ticket, or before that rule the one of its audit.
-  const auto policy_height=report.ticket_start?*report.ticket_start:early?report.jobs.front()->issued-1:gold_height-1;
-  auto cached=policies.find(policy_height);
+  const auto start=report.ticket_start.value_or(TicketStart{early?report.jobs.front()->issued-1:gold_height-1});
+  auto cached=policies.find(start);
   if(cached==policies.end()){
    LOCK(cs_main);
    const auto* canonical=manager.ActiveChain()[anchor.nHeight];
    if(!canonical||canonical->GetBlockHash()!=anchor.GetBlockHash())
     throw std::runtime_error("Leaderboard snapshot reorganized during Gold projection");
-   const auto* prior=anchor.GetAncestor(policy_height);
+   const auto* prior=anchor.GetAncestor(start.height);
    if(!prior)throw std::runtime_error("Accepted Gold rosette target anchor unavailable");
    const auto resolved=ReadChainSciencePolicy(history_view,*prior,archive,budget.schedule.archive,budget.policy,
-       &budget.schedule,&budget.signature,ReplayCacheStorage::MemoryOnly,&anchor);
+       &budget.schedule,&budget.signature,ReplayCacheStorage::MemoryOnly,&anchor,start.waited);
    if(!resolved.policy)throw std::runtime_error("Accepted Gold rosette target unavailable");
    if(policies.size()>=64)policies.clear();
-   cached=policies.emplace(policy_height,*resolved.policy).first;
+   cached=policies.emplace(start,*resolved.policy).first;
   }
   const auto& policy=cached->second.Definition().evidence;
   const auto gap=ReadCertifiedGap(claim.evidence.scientific_bytes,limits);
@@ -204,7 +204,7 @@ std::shared_ptr<const NativeLeaderboardSnapshot> ReadLeaderboardSnapshot(Chainst
  LeaderboardGoldTotals gold_totals;
  if(gold&&increment)for(const auto& row:previous->rows)if(row.rosettes.largest_gap)
   gold_totals.emplace(row.operator_id,LeaderboardGoldRecords{row.rosettes,row.signing_scripts,row.last_activity_height});
- std::map<int32_t,ChainSciencePolicy> science_policies;
+ std::map<TicketStart,ChainSciencePolicy> science_policies;
  std::optional<RosetteReports> rosette_reports;
  // What each block still owes this projection: its enrollments when no kept
  // projection has read them, its records when it stands in the window.

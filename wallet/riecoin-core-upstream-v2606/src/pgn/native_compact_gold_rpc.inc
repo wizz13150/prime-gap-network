@@ -95,12 +95,21 @@ RPCMethod getpgngoldticketplan()
                 auto target=science.policy?NativeScientificHeaderTarget(*science.policy):std::nullopt;
                 if (!target) throw JSONRPCError(RPC_MISC_ERROR,"Native Gold target is unavailable");
                 UniValue targets{UniValue::VARR};
-                for (const auto* at=&tip;at;at=at->pprev) {
+                const auto tell=[&](int64_t time,uint32_t merit) {
                     UniValue row{UniValue::VOBJ};
-                    row.pushKV("time",at->GetBlockTime());
-                    row.pushKV("merit_target_q16",uint64_t(*target));
+                    row.pushKV("time",time);
+                    row.pushKV("merit_target_q16",uint64_t(merit));
                     targets.push_back(row);
+                };
+                // The newest first, the waits still to come after the tip included: a miner reads the target of any start here.
+                auto until=std::numeric_limits<int64_t>::max();
+                for (const auto* at=&tip;at;at=at->pprev) {
+                    if (until-at->GetBlockTime()>TicketWaitFrom)
+                        for (const auto& [waited,merit]:ReadWaitingTargets(view,*at,tip,history.archive,budget.schedule.archive,budget.policy)|std::views::reverse)
+                            if (const auto time=at->GetBlockTime()+TicketWaitFrom+waited;time<until) tell(time,merit);
+                    tell(at->GetBlockTime(),*target);
                     if (at->GetBlockTime()<=tip.GetBlockTime()-TicketStartReach || targets.size()>=1000) break;
+                    until=at->GetBlockTime();
                     target=at->nBits;
                 }
                 result.pushKV("ticket_targets",targets);
