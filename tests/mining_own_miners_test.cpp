@@ -33,6 +33,8 @@ int main()
     const auto one = ownMinersText({miner("", "1", nullptr, {})}, now);
     check(one == "Your miner on the network today: Unnamed miner · 1 Gold", one);
 
+    const auto twins = ownMinersText({miner(QString::fromUtf8("Wizz · 0014ee5f…9a7198"), "12", "40", {}), miner(QString::fromUtf8("Wizz · 0014aaaa…bbbbbb"), "3", "9", {})}, now);
+    check(twins.contains(QString::fromUtf8("Wizz · 0014ee5f…9a7198 · 12 Golds")) && twins.contains(QString::fromUtf8("Wizz · 0014aaaa…bbbbbb · 3 Golds")), "Two of his miners of one name keep their key: " + twins);
     check(ownMinerActivity(now.addSecs(30), now) == "active just now", "A clock a little ahead reads 'just now'");
     check(ownMinerActivity(now.addSecs(-7200), now) == "active 2 h ago", "Hours");
     check(ownMinerActivity(now.addSecs(-3 * 86400), now) == "active 3 d ago", "Days");
