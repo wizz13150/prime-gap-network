@@ -91,6 +91,26 @@ int main(int argc, char** argv)
     };
     remote(true, false, 800);
     photo("02-with-wizz");
+    // A card slowed by heat says so on its tile, here as from another computer; the mouse gets it in one sentence.
+    auto hot = far1;
+    hot.throttleClass = "THERMAL"; hot.throttleTelemetryAuthoritative = true; hot.temperatureC = 84; hot.smClockMhz = 1170;
+    pgn::ui::presentRemoteCards(canvas.get(), "wizz", "WIZZ", 800, {
+        QJsonObject{{"id", first}, {"name", "RTX 3090"}, {"command", true}, {"view", pgn::ui::remoteCardView(lane(hot, true), hot)}},
+        QJsonObject{{"id", second}, {"name", "RTX 3060"}, {"command", false}, {"view", pgn::ui::remoteCardView(lane(far2, true), far2)}}});
+    canvas->resize(1376, 420); app.processEvents();
+    {
+        const auto toggle = pgn::ui::miningToggleRect(canvas.get(), first);
+        const QPointF at(toggle.left() - 60, toggle.bottom() + 9);
+        QMouseEvent over(QEvent::MouseMove, at, canvas->mapToGlobal(at), Qt::NoButton, Qt::NoButton, {});
+        QApplication::sendEvent(canvas.get(), &over);
+    }
+    photo("02b-slowed-by-heat");
+    {
+        QEvent away(QEvent::Leave);
+        QApplication::sendEvent(canvas.get(), &away);
+    }
+    canvas->resize(1376, 170);
+    remote(true, false, 800);
     check(pgn::ui::miningCardsOfThisComputer(canvas.get()).size() == 1, "cards of another computer are never told as ours");
     check(pgn::ui::remoteMiningCard(canvas.get(), "wizz", first) && !pgn::ui::remoteMiningCard(canvas.get(), "wizz", here), "who owns what");
 

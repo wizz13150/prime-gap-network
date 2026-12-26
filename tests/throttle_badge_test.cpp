@@ -11,6 +11,7 @@ int main(int argc,char** argv){
  for(const auto& [reason,words]:classes){
   const auto label=pgn::ui::throttleBadgeLabel(reason);
   if(label!=words)return 1;
+  if(!pgn::ui::throttleSentence(reason).endsWith(QLatin1Char('.'))||pgn::ui::throttleSentence(reason)==pgn::ui::throttleSentence("UNKNOWN"))return 4;
   for(int width:{80,120,240}){
    QImage image(width,20,QImage::Format_ARGB32_Premultiplied);image.fill(Qt::black);
    QPainter painter(&image);painter.setPen(Qt::white);painter.setFont(QFont("Monospace",7));

@@ -2007,7 +2007,7 @@ private:
         painter.save();
         painter.setFont(Font(8, QFont::DemiBold, true));
         const QFontMetrics metrics(painter.font());
-        const qreal boxWidth = std::clamp<qreal>(metrics.horizontalAdvance(m_hoveredUiTooltip) + 24,
+        const qreal boxWidth = std::clamp<qreal>(metrics.size(0, m_hoveredUiTooltip).width() + 24,
                                                  190.0, 470.0);
         const QRect measured = metrics.boundingRect(
             QRect(0, 0, qRound(boxWidth - 20), 200),
@@ -3641,25 +3641,11 @@ private:
         painter.restore();
 
         QStringList details;
-        details.append(known ? QStringLiteral("THROTTLE %1").arg(throttleClass) : QStringLiteral("THE DRIVER GIVES NO LIMIT FOR THIS CARD HERE"));
-        details.append(QStringLiteral("MONITORING INDEPENDENT OF CONTROL"));
-        if (resource != nullptr) {
-            details.append(resource->smClockMhz
-                ? QStringLiteral("SM CLOCK · %1 MHz · RAW DRIVER SAMPLE").arg(*resource->smClockMhz,0,'f',0)
-                : QStringLiteral("SM CLOCK · UNKNOWN · NO INFERRED ZERO"));
-            details.append(resource->memoryClockMhz
-                ? QStringLiteral("MEMORY CLOCK · %1 MHz · RAW DRIVER SAMPLE").arg(*resource->memoryClockMhz,0,'f',0)
-                : QStringLiteral("MEMORY CLOCK · UNKNOWN · NO INFERRED ZERO"));
-        }
-        if (resource != nullptr && !resource->throttleReasons.isEmpty()) {
-            details.append(QStringLiteral("RAW: %1")
-                               .arg(resource->throttleReasons.join(QStringLiteral(" · "))));
-        }
-        if (resource != nullptr && !resource->throttleDetail.isEmpty()) {
-            details.append(resource->throttleDetail);
-        }
-        if (!fresh) details.append(QStringLiteral("resource telemetry unavailable or stale"));
-        m_uiTooltipHits.append({area.intersected(m_deviceStripRect), details.join(QStringLiteral(" · "))});
+        details.append(fresh ? pgn::ui::throttleSentence(throttleClass) : QStringLiteral("This card has not answered for a moment."));
+        if (fresh && resource->temperatureC) details.append(QStringLiteral("Temperature: %1 °C").arg(*resource->temperatureC,0,'f',0));
+        if (fresh && resource->smClockMhz) details.append(QStringLiteral("Core clock: %1 MHz").arg(*resource->smClockMhz,0,'f',0));
+        if (fresh && resource->memoryClockMhz) details.append(QStringLiteral("Memory clock: %1 MHz").arg(*resource->memoryClockMhz,0,'f',0));
+        m_uiTooltipHits.append({area.intersected(m_deviceStripRect), details.join(QLatin1Char('\n'))});
     }
 
     void drawCpuThreadBudget(QPainter& painter,const QRectF& pod,const FrontierTelemetrySnapshot& lane,const QString& id,const QColor& color,bool supported){
