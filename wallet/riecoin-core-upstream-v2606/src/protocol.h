@@ -72,6 +72,8 @@ inline constexpr const char* VERACK{"verack"};
  * ABI unchanged: this extension uses the existing unknown-command transport.
  * Its own diagnostics are available through getsocialpeers. */
 inline constexpr const char* PGNSOCIAL{"pgnsocial"};
+/** Optional extra-corpus payload. V2 also uses the long command encoding. */
+inline constexpr const char* PGNCORPUS{"pgncorpus"};
 /** Negotiated Work messages use the established extension-command encoding. */
 inline constexpr const char* PGNWORK{"pgnwork"};
 /**
@@ -335,6 +337,9 @@ enum ServiceFlags : uint64_t {
     // NODE_P2P_V2 means the node supports BIP324 transport
     NODE_P2P_V2 = (1 << 11),
 
+    NODE_PGN_CORPUS = (1ULL << 28),
+    NODE_PGN_CORPUS_MINER = (1ULL << 29),
+
     // Bits 24-31 are reserved for temporary experiments. Just pick a bit that
     // isn't getting used, or one not being used much, and notify the
     // bitcoin-development mailing list. Remember that service bits are just
@@ -343,6 +348,15 @@ enum ServiceFlags : uint64_t {
     // do not actually support. Other service bits should be allocated via the
     // BIP process.
 };
+
+constexpr bool CanUsePgnCorpus(ServiceFlags ours, ServiceFlags theirs)
+{
+    constexpr auto mask = NODE_PGN_CORPUS | NODE_PGN_CORPUS_MINER;
+    const auto local = ours & mask;
+    const auto remote = theirs & mask;
+    return (local == NODE_PGN_CORPUS && (remote == NODE_PGN_CORPUS || remote == NODE_PGN_CORPUS_MINER)) ||
+        (local == NODE_PGN_CORPUS_MINER && remote == NODE_PGN_CORPUS);
+}
 
 /**
  * Convert service flags (a bitmask of NODE_*) to human readable strings.

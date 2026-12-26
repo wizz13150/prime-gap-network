@@ -1,0 +1,216 @@
+"""Offline qualification of the Corpus peers with the real wire and scheduler."""
+
+from collections import Counter, defaultdict, deque
+from pathlib import Path
+from queue import Queue
+from threading import Event
+from time import perf_counter
+import unittest
+from unittest.mock import patch
+
+from extra_corpus_miner import RetainedMinerReports, _share_connection
+from extra_corpus_replication import ALL, Replication
+from extra_corpus_store import ReportIdentity
+from extra_corpus_wire import MINER_SERVICE, NODE_SERVICE, chunks, decode, encode, encode_report
+
+
+GENESIS = '1' * 64
+
+
+def key(number):
+    return ReportIdentity(GENESIS, f'{number:064x}', '0014' + '3' * 40, '2' * 64)
+
+
+def exact(index):
+    return ((105, 2000),) if not index else ()
+
+
+class Inventory:
+    def __init__(self, reports):
+        self.reports = {report: report for report in reports}
+
+    def is_current(self, _):
+        return True
+
+
+class Store:
+    def __init__(self, initial):
+        self.saved = {report: ALL for report in initial}
+
+    def durable_inventory(self):
+        return self.saved.copy()
+
+    def read_verified_centile(self, report, index, verify):
+        if index in self.saved.get(report, ()) and verify(report, index, exact(index)):
+            return exact(index)
+        return None
+
+    def write_received_centile(self, report, index, gaps, verify):
+        if not verify(report, index, gaps):
+            return 'invalid'
+        self.saved[report] = self.saved.get(report, frozenset()) | {index}
+        return 'saved'
+
+
+class Bench:
+    def __init__(self, reports):
+        self.now = 0
+        self.live = {1: NODE_SERVICE, 2: NODE_SERVICE}
+        self.inbox = defaultdict(deque)
+        self.count = Counter()
+        self.filter = lambda sender, target, payload: [payload]
+        self.inventory = Inventory(reports)
+        self.nodes = []
+
+    def inject(self, sender, target, payload):
+        self.inbox[target].append(dict(peer=sender, payload=payload))
+
+    def node(self, sender, initial=(), check=lambda report, index, gaps: gaps == exact(index)):
+        class Core:
+            def call(_, method, params):
+                if method == 'pgncorpuspoll':
+                    return self.inbox[sender].popleft() if self.inbox[sender] else None
+                if method != 'pgncorpussend':
+                    raise AssertionError(method)
+                peer, payload = params
+                if peer not in self.live:
+                    return False
+                self.count[sender, peer, decode(payload)['t']] += 1
+                for frame in self.filter(sender, peer, payload):
+                    self.inject(sender, peer, frame)
+                return True
+
+        store = Store(initial)
+        node = Replication(Core(), GENESIS, clock=lambda: self.now, reference=lambda rpc, report: report,
+                           verify=check, peers=lambda rpc: {p: role for p, role in self.live.items() if p != sender})
+        node.bind(self.inventory, store)
+        self.nodes.append((sender, node, store))
+        return node, store
+
+    def advance(self, steps):
+        for _ in range(steps):
+            self.now += .05
+            for peer, node, store in self.nodes:
+                if peer in self.live:
+                    node.step(store)
+
+
+class ReplicationTests(unittest.TestCase):
+    def test_loss_then_duplicates(self):
+        report = key(1)
+        bench = Bench([report])
+        bench.node(1, [report])
+        _, store = bench.node(2)
+
+        def faulty(sender, target, payload):
+            if decode(payload)['t'] == 'data':
+                return [] if bench.count[1, 2, 'data'] == 1 else [payload, payload]
+            return [payload]
+
+        bench.filter = faulty
+        bench.advance(500)
+        self.assertEqual(store.saved, {report: ALL})
+        self.assertEqual(bench.count[2, 1, 'ask'], 2)
+
+    def test_bad_source_and_disconnection_both_fall_back_to_miner(self):
+        for disconnect in (False, True):
+            with self.subTest(disconnect=disconnect):
+                report = key(1)
+                bench = Bench([report])
+                bench.live[3] = MINER_SERVICE
+                bench.node(1, [report])
+                _, store = bench.node(2)
+
+                def faulty(sender, target, payload):
+                    frame = decode(payload)
+                    if sender == 1 and frame['t'] == 'data':
+                        if disconnect:
+                            bench.live.pop(1, None)
+                            return []
+                        frame['v'][0][1] = [['999', 2000]]
+                        return [encode(frame)]
+                    if target == 3 and frame['t'] == 'ask':
+                        self.assertGreater(bench.count[2, 1, 'ask'], 0)
+                        for reply in chunks('data', report, [(i, exact(i)) for i in frame['i']], frame['q']):
+                            bench.inject(3, 2, reply)
+                    return [payload]
+
+                bench.filter = faulty
+                bench.advance(450)
+                self.assertEqual(store.saved, {report: ALL})
+                self.assertEqual(bench.count[2, 1, 'ask'], 1)
+                self.assertEqual(bench.count[2, 3, 'ask'], 1)
+
+    def test_reversed_push_before_audit_and_miner_departure(self):
+        canonical = key(1)
+        report = ReportIdentity(GENESIS, canonical.physical_request, 'ab' * 500, canonical.a2)
+        gaps = tuple((101 + i * 2, 2000) for i in range(225))
+        bench = Bench([])
+        bench.live[3] = MINER_SERVICE
+        node, store = bench.node(2, check=lambda report, index, actual: actual == gaps)
+        frames = list(chunks('push', report, [(5, gaps)]))
+        for frame in reversed(frames + frames[-1:]):
+            bench.inject(3, 2, frame)
+        bench.advance(10)
+        self.assertEqual(store.saved, {})
+        del bench.live[3]
+        bench.advance(80)
+        node.bind(Inventory([report]), store)
+        bench.advance(10)
+        self.assertEqual(store.saved, {report: {5}})
+
+    def test_4200_ticket_catch_up(self):
+        reports = [key(n) for n in range(1, 4201)]
+        bench = Bench(reports)
+        bench.node(1, reports)
+        replica, store = bench.node(2)
+        started = perf_counter()
+        steps = 0
+        while len(store.saved) != len(reports) or replica.pending:
+            bench.advance(10)
+            steps += 10
+            self.assertLess(steps, 40000, (len(store.saved), len(replica.pending),
+                                          bench.count[2, 1, 'ask'], bench.count[1, 2, 'data']))
+        self.assertEqual(store.saved, {report: ALL for report in reports})
+        self.assertEqual(bench.count[2, 1, 'ask'], len(reports))
+        print(f'Corpus catch-up: {len(reports)} tickets, {len(reports) * 100} centiles, '
+              f'{bench.count[1, 2, "data"]} data frames, {steps} simulated ticks, '
+              f'{perf_counter() - started:.3f} s wall time')
+
+
+class MinerLaneTests(unittest.TestCase):
+    def test_receipt_without_staged_report_cannot_push(self):
+        reports = RetainedMinerReports(GENESIS, ())
+        unposted = dict(genesis=GENESIS, request=key(1).physical_request, staged_parent=None)
+        with patch('extra_corpus_miner.read_state', return_value=unposted):
+            self.assertIsNone(reports._read(Path('.'), Path(unposted['request'] + '.json')))
+
+    def test_miner_pushes_first_and_only_answers_an_incoming_request(self):
+        report = key(1)
+        inbox = Queue()
+        stop = Event()
+        frames = []
+
+        class Reports:
+            def next_push(self):
+                return report
+
+            def frames(self, kind, identity):
+                return chunks(kind, identity, [(0, exact(0))])
+
+            def reply(self, identity, indices, token):
+                return chunks('data', identity, [(i, exact(i)) for i in indices], token)
+
+        class Connection:
+            closed = Event()
+
+            def send_corpus(self, frame):
+                frames.append(decode(frame))
+                if len(frames) == 1:
+                    inbox.put_nowait(encode(dict(t='ask', r=encode_report(report), i=[1], q=7)).encode('ascii'))
+                else:
+                    stop.set()
+
+        _share_connection(Connection(), inbox, Reports(), stop)
+        self.assertEqual([frame['t'] for frame in frames], ['push', 'data'])
+        self.assertEqual(frames[1]['q'], 7)

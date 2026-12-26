@@ -52,7 +52,7 @@ inline void startLocalCorpus(QObject* owner,wallet::CoreRuntime* core,const QStr
  worker->setStandardOutputFile(QProcess::nullDevice());
  worker->setStandardErrorFile(QProcess::nullDevice());
  auto* clock=new QTimer(worker);
- clock->setInterval(60000);
+ clock->setInterval(10000);
  clock->setTimerType(Qt::CoarseTimer);
  const auto refresh=[owner,worker,core=QPointer<wallet::CoreRuntime>(core),genesis,localRoots]{
   QSettings settings(horizonSettingsFile(),QSettings::IniFormat);
@@ -64,16 +64,23 @@ inline void startLocalCorpus(QObject* owner,wallet::CoreRuntime* core,const QStr
   }
   if(!core)return;
   const auto connection=core->localCorpusConnection();
-  if(connection.value("genesis").toString()!=genesis||worker->state()!=QProcess::NotRunning)return;
+  if(connection.value("genesis").toString()!=genesis){
+   if(worker->state()!=QProcess::NotRunning)worker->kill();
+   return;
+  }
   const auto location=extraCorpusDirectory(settings),state=corpusStateFile(genesis,location);
   owner->setProperty("pgn_recovery_state_file",state);
-  auto arguments=corpusArguments("scan",genesis,location);
+  auto arguments=corpusArguments("watch",genesis,location);
   arguments<<"--role"<<"full_node"<<"--enabled"<<"--state"<<state
            <<"--port"<<QString::number(connection.value("rpc_port").toInt())
            <<"--cookie"<<connection.value("cookie_file").toString();
   if(!validateExtraCorpusDirectory(location).isEmpty())arguments<<"--unavailable";
   else if(settings.value(extraCorpusSettingKey()).toString().isEmpty())arguments<<"--create-default";
   for(const auto& localRoot:localRoots)arguments<<"--local-root"<<localRoot;
+  if(worker->state()!=QProcess::NotRunning){
+   if(worker->arguments()!=arguments)worker->kill();
+   return;
+  }
   worker->setArguments(arguments);
   worker->start();
  };

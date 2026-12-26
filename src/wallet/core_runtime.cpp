@@ -1,4 +1,5 @@
 #include "app/horizon_gold_host_config.h"
+#include "app/horizon_first_run.h"
 #include "wallet/wallet_refusals.h"
 #include "app/horizon_user_paths.h"
 #include "wallet/chain_bootstrap_import.h"
@@ -54,6 +55,26 @@
 #endif
 namespace pgn::wallet {
 namespace {
+bool coreSupportsExtraCorpus(const QString& program){
+ // Match the exact registered option description in the verified executable.
+ // Reading data here works with both GUI and daemon builds, without starting either.
+ const auto marker=QByteArrayLiteral("Optional extra-corpus transport (0: disabled, 1: repository, 2: miner; default: 0)\0");
+ constexpr qint64 ScanLimit=256*1024*1024;
+ constexpr qint64 ChunkSize=256*1024;
+ QFile executable(program);
+ if(!executable.open(QIODevice::ReadOnly))return false;
+ QByteArray previous;
+ for(qint64 remaining=ScanLimit;remaining>0;){
+  const auto chunk=executable.read(std::min(remaining,ChunkSize));
+  if(chunk.isEmpty())return false;
+  remaining-=chunk.size();
+  const auto window=previous+chunk;
+  if(window.contains(marker))return true;
+  previous=window.right(marker.size()-1);
+ }
+ return false;
+}
+
 #ifdef Q_OS_WIN
 QString windowsProcessBirth(HANDLE handle){
  FILETIME created,exited,kernel,user;
@@ -368,6 +389,9 @@ void CoreRuntime::startPreparedCore(){
   args+=app::fullNodePortMappingArguments(profile_.chain=="test"&&app::issuerFreeGenesis(profile_.genesisHash),
       app::fullNodeMeetsPeersDirectly(gold,seedPort,profile_.rpcPort,profile_.p2pLoopbackOnly));
   args+=app::fullNodeWorkTransportArguments(gold,hostConfig,app::issuerFreeGenesis(profile_.genesisHash));
+  const QSettings horizonSettings(app::horizonSettingsFile(),QSettings::IniFormat);
+  if(horizonSettings.value(app::first_run_key::extraCorpusWanted,false).toBool()
+      &&coreSupportsExtraCorpus(profile_.executable))args.append("-pgncorpus=1");
   if(profile_.explicitWalletMode)args.append(profile_.walletDisabled?"-disablewallet=1":"-disablewallet=0");
   // The wallet folder sits beside the chain in the Horizon home.
   // Core refuses a -walletdir that does not exist yet.

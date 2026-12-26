@@ -588,6 +588,14 @@ public:
         if (!m_opts.pgn_work_p2p) return std::nullopt;
         return m_pgn_work.Poll(reply, wait, filter);
     }
+    bool SendPgnCorpus(NodeId peer, std::string_view payload) override
+    {
+        return m_pgn_corpus && m_pgn_corpus->Queue(peer, payload);
+    }
+    std::optional<pgn::corpus::Message> PollPgnCorpus() override
+    {
+        return m_pgn_corpus ? m_pgn_corpus->Poll() : std::nullopt;
+    }
     void InitiateTxBroadcastToAll(const Txid& txid, const Wtxid& wtxid) override EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex);
     void InitiateTxBroadcastPrivate(const CTransactionRef& tx) override EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex);
     void SetBestBlock(int height, std::chrono::seconds time) override
@@ -812,6 +820,7 @@ private:
 
     const Options m_opts;
     pgn::work::Transport m_pgn_work;
+    const std::unique_ptr<pgn::corpus::Transport> m_pgn_corpus;
 
     bool RejectIncomingTxs(const CNode& peer) const;
 
@@ -1686,6 +1695,7 @@ void PeerManagerImpl::FinalizeNode(const CNode& node)
 {
     NodeId nodeid = node.GetId();
     m_pgn_work.Forget(nodeid);
+    if (m_pgn_corpus) m_pgn_corpus->Forget(nodeid);
     {
     LOCK(cs_main);
     {
@@ -2024,7 +2034,8 @@ PeerManagerImpl::PeerManagerImpl(CConnman& connman, AddrMan& addrman,
       m_mempool(pool),
       m_txdownloadman(node::TxDownloadOptions{pool, m_rng, opts.deterministic_rng}),
       m_warnings{warnings},
-      m_opts{opts}
+      m_opts{opts},
+      m_pgn_corpus{opts.pgn_corpus_services != NODE_NONE ? std::make_unique<pgn::corpus::Transport>() : nullptr}
 {
     // While Erlay support is incomplete, it must be enabled explicitly via -txreconciliation.
     // This argument can go away after Erlay support is complete.
@@ -3785,12 +3796,17 @@ void PeerManagerImpl::ProcessMessage(Peer& peer, CNode& pfrom, const std::string
         }
 
         pfrom.fSuccessfullyConnected = true;
-        peer.m_social_link = pgn::social::Open(pfrom.GetId());
-        if (m_opts.pgn_work_p2p && !pfrom.fDisconnect &&
+        const bool corpus_peer{m_pgn_corpus && !pfrom.fDisconnect &&
+            (pfrom.IsInboundConn() || pfrom.IsFullOutboundConn() || pfrom.IsManualConn()) &&
+            CanUsePgnCorpus(m_opts.pgn_corpus_services, peer.m_their_services)};
+        const bool corpus_only{corpus_peer && peer.m_their_services == NODE_PGN_CORPUS_MINER};
+        if (!corpus_only) peer.m_social_link = pgn::social::Open(pfrom.GetId());
+        if (!corpus_only && m_opts.pgn_work_p2p && !pfrom.fDisconnect &&
             (pfrom.IsInboundConn() || pfrom.IsFullOutboundConn() || pfrom.IsManualConn())) {
             peer.m_work_hello_sent = true;
             PushPgnWork(pfrom, {pgn::work::VERSION, pgn::work::HELLO});
         }
+        if (corpus_peer) m_pgn_corpus->Connect(pfrom.GetId());
         return;
     }
 
@@ -3805,6 +3821,13 @@ void PeerManagerImpl::ProcessMessage(Peer& peer, CNode& pfrom, const std::string
             } else if (verdict == pgn::work::Verdict::ACCEPTED && frame[1] == pgn::work::HELLO) {
                 PushPgnWork(pfrom, {pgn::work::VERSION, pgn::work::ACK});
             }
+        }
+        return;
+    }
+
+    if (m_pgn_corpus && msg_type == NetMsgType::PGNCORPUS) {
+        if (!pfrom.fDisconnect) {
+            m_pgn_corpus->Receive(pfrom.GetId(), reinterpret_cast<const char*>(vRecv.data()), vRecv.size());
         }
         return;
     }
@@ -6256,13 +6279,23 @@ bool PeerManagerImpl::SendMessages(CNode& node)
     MaybeSendFeefilter(node, peer, current_time);
     // Native block/tx work has priority. At most one Social frame per turn;
     // no synchronous verification, wallet, disk or cs_main work here.
+    bool sent_relay{false};
     if (peer.m_social_link) {
         pgn::social::Tick(peer.m_social_link);
-        if (auto payload = pgn::social::Drain(peer.m_social_link))
+        if (auto payload = pgn::social::Drain(peer.m_social_link)) {
             MakeAndPushMessage(node, NetMsgType::PGNSOCIAL, *payload);
+            sent_relay = true;
+        }
     }
     if (peer.m_work_hello_sent && !node.fPauseSend && !node.fDisconnect) {
-        if (auto bytes = m_pgn_work.Drain(node.GetId())) PushPgnWork(node, std::move(*bytes));
+        if (auto bytes = m_pgn_work.Drain(node.GetId())) {
+            PushPgnWork(node, std::move(*bytes));
+            sent_relay = true;
+        }
+    }
+    if (m_pgn_corpus && !sent_relay && !node.fPauseSend && !node.fDisconnect &&
+        !m_chainman.IsInitialBlockDownload()) {
+        m_pgn_corpus->Drain(node.GetId(), [&](auto& bytes) { return m_connman.TryPushPgnCorpus(node, bytes); });
     }
     return true;
 }

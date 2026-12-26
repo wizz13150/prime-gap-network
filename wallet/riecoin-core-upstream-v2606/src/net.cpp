@@ -4204,6 +4204,24 @@ void CConnman::PushMessage(CNode* pnode, CSerializedNetMsg&& msg)
     if (nBytesSent) RecordBytesSent(nBytesSent);
 }
 
+bool CConnman::TryPushPgnCorpus(CNode& node, std::vector<unsigned char>& payload)
+{
+    TRY_LOCK(node.cs_vSend, lock);
+    if (!lock || node.fPauseSend || node.fDisconnect || !node.vSendMsg.empty()) return false;
+    const auto& [bytes, _, type] = node.m_transport->GetBytesToSend(/*have_next_message=*/false);
+    if (!bytes.empty()) return false;
+
+    // Keep an extra-corpus frame from activating the normal send-buffer pause.
+    constexpr size_t framing_allowance{512};
+    if (payload.size() + framing_allowance > nSendBufferMaxSize) return false;
+    CSerializedNetMsg msg;
+    msg.m_type = NetMsgType::PGNCORPUS;
+    msg.data.swap(payload);
+    if (node.m_transport->SetMessageToSend(msg)) return true;
+    msg.data.swap(payload);
+    return false;
+}
+
 bool CConnman::ForNode(NodeId id, std::function<bool(CNode* pnode)> func)
 {
     AssertLockNotHeld(m_nodes_mutex);

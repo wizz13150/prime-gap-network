@@ -1269,6 +1269,7 @@ public:
     bool ForNode(NodeId id, std::function<bool(CNode* pnode)> func) EXCLUSIVE_LOCKS_REQUIRED(!m_nodes_mutex);
 
     void PushMessage(CNode* pnode, CSerializedNetMsg&& msg) EXCLUSIVE_LOCKS_REQUIRED(!m_total_bytes_sent_mutex);
+    bool TryPushPgnCorpus(CNode& node, std::vector<unsigned char>& payload) EXCLUSIVE_LOCKS_REQUIRED(!node.cs_vSend);
 
     using NodeFn = std::function<void(CNode*)>;
     void ForEachNode(const NodeFn& func) EXCLUSIVE_LOCKS_REQUIRED(!m_nodes_mutex)
