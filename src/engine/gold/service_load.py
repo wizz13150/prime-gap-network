@@ -19,7 +19,7 @@ minute served without a saturation refusal over 24 hours. Memory is fixed (1440 
 
 from collections import OrderedDict
 import logging
-from threading import Lock
+from threading import Lock, Thread
 from time import gmtime, monotonic, strftime
 
 SATURATION, TEMPORARY, QUOTA = "saturation", "temporary", "quota"
@@ -87,15 +87,21 @@ class ServiceLoad:
             if say:
                 self._said = clock
         if say:
-            self._say(cause)
+            # Apart: the caller may hold the lock that places() needs, and a slow log never holds a Light Miner.
+            try:
+                Thread(target=self._say, args=(cause, self.running()), name="service-load-note", daemon=True).start()
+            except RuntimeError:
+                pass  # no thread left: the count stays, without its note
 
-    def _say(self, cause):
+    def _say(self, cause, running):
         """What held the places when a request found none: 49 refusals after a restart (26 December 2026) had left
         a number on the screen and no trace of their cause."""
         try:
-            busy = ", ".join("%s %d" % row for row in sorted(self.running().items(), key=lambda row: (-row[1], row[0])))
-            logging.getLogger(__name__).warning("No room for a request at %s: %s; running now: %s",
-                                                strftime("%Y-%m-%d %H:%M:%SZ", gmtime()), cause, busy or "nothing")
+            busy = ", ".join("%s %d" % row for row in sorted(running.items(), key=lambda row: (-row[1], row[0])))
+            places = ", ".join("%s %d of %d" % (kind, *row) for kind, row in sorted(self.places().items()))
+            logging.getLogger(__name__).warning("No room for a request at %s: %s; running now: %s; places taken: %s",
+                                                strftime("%Y-%m-%d %H:%M:%SZ", gmtime()), cause, busy or "nothing",
+                                                places or "unknown")
         except Exception:
             pass  # a diagnostic never changes an answer
 

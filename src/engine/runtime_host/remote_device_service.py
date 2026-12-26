@@ -853,8 +853,10 @@ class DeviceService:
             raise ValueError('Repeated device greeting')
         exchange.local |= value['local']
         # Opened again, perhaps in an older version or without an extra corpus: what it said before is over.
-        if exchange.tls.version < 3 or self.corpora.get(exchange.device, (value['epoch'],))[0] != value['epoch']:
+        if exchange.tls.version < 3:
             self.corpora.pop(exchange.device, None)
+        elif self.corpora.get(exchange.device, (None,))[0] != value['epoch']:
+            self.corpora[exchange.device] = value['epoch'], None
         if any(device == self.me for device, _ in value['removed']):
             if exchange.granted is not None:
                 self._remove(exchange.device, self.wall(), spread=False)
@@ -971,7 +973,9 @@ class DeviceService:
         elif kind == 'order' and exchange.seen_cards is not None:
             self._receive_orders(exchange, value, now)
         elif kind == 'corpus' and exchange.tls.version >= 3 and exact_fields(value, 'kind corpus'):
-            self.corpora[exchange.device] = exchange.peer_meta['epoch'], corpus_row(value['corpus'])
+            row, epoch = corpus_row(value['corpus']), exchange.peer_meta['epoch']
+            if self.corpora.get(exchange.device, (epoch,))[0] == epoch:  # a late word of its previous run says nothing
+                self.corpora[exchange.device] = epoch, row
         elif kind == 'receipt':
             self._receipt(exchange, value)
         else:

@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+import threading
 from threading import BoundedSemaphore
 import unittest
 
@@ -76,21 +77,37 @@ class Counters(unittest.TestCase):
         clock = Clock()
         load = ServiceLoad(clock=clock)
         load.running = loopback_http.running_operations
+        held = threading.Lock()   # as light_frames refuses with its own lock held, the one its places() needs
+
+        def places():
+            with held:
+                return 32, 32
+        load.place("pool", places)
+
+        def refused(cause):
+            load.refused(cause)
+            for note in threading.enumerate():
+                if note.name == "service-load-note" and not held.locked():
+                    note.join(5)
 
         def work_view():
             with self.assertLogs("service_load", "WARNING") as said:
-                load.refused("gateway_pool_full")
+                with held:
+                    refused("gateway_pool_full")
+                for note in threading.enumerate():
+                    if note.name == "service-load-note":
+                        note.join(5)
             return said.output
         status, (line,) = loopback_http.work_operation_result(work_view)
         self.assertEqual(status, 200)
-        self.assertIn("gateway_pool_full; running now: work_view 1", line)
+        self.assertIn("gateway_pool_full; running now: work_view 1; places taken: pool 32 of 32", line)
         self.assertEqual(loopback_http.running_operations(), {})
         with self.assertNoLogs("service_load", "WARNING"):
-            load.refused("gateway_pool_full")
+            refused("gateway_pool_full")
             clock.now += 700
-            load.refused("core_observation_unavailable")   # not a lack of room
+            refused("core_observation_unavailable")   # not a lack of room
         with self.assertLogs("service_load", "WARNING"):
-            load.refused("light_places_full")
+            refused("light_places_full")
 
     def test_the_causes_sent_by_the_code_are_all_in_the_table(self):
         # A refusal point that names a new cause must class it here first (risk R3 of the design).
