@@ -25,6 +25,11 @@ inline constexpr int64_t Window{3600}, Spacing{600}; // The last hour; one Gold 
 // of them two to three. With such times, falls of 0.3 or more after 8.7 % of the blocks today, 1.3 % over one hour, 0.1 %
 // over two, for the same six Golds an hour.
 inline constexpr int64_t AuditTime{180}, SettledWindow{7200};
+// The dates of blocks are those their miners write. A block dated long before it was found, then an honest one: the time
+// they skipped stays in the window and the tickets that fill it fall out of it. What lies just before such a window went
+// far faster than the window itself: it is then read as well, up to four hours. (Simulated, half of the network dating its
+// blocks as early as it can: +87 % for it without this, +18 % with it, +161 % under the count of one hour.)
+inline constexpr int64_t WidestWindow{2 * SettledWindow}, FarFaster{2};
 inline constexpr unsigned ObservedGaps{15400}, ObservedTickets{2557};
 inline constexpr unsigned Reference{2500};   // Merit 25, in hundredths.
 inline constexpr unsigned P{120};
@@ -79,10 +84,11 @@ inline unsigned Hundredths(std::span<const Step> steps, unsigned minimum, unsign
     return Nearest(tickets * ObservedGaps * Spacing / (Integer{ObservedTickets} * known), minimum, maximum);
 }
 
-/** The audited tickets of the last two hours and the seconds they were computed in. */
+/** Audited tickets and the seconds they were computed in. */
 struct SettledCount {
     Integer tickets{};
     int64_t seconds{};
+    bool FasterThan(const SettledCount& other) const { return tickets * other.seconds > other.tickets * seconds; }
 };
 
 /** What the blocks up to `parent` say, each ticket counted over the time it was computed in (25 Dec 2026).
@@ -101,14 +107,18 @@ std::optional<SettledCount> Settle(const Index& parent, Tickets&& tickets)
     };
     const auto until = marked(parent);
     SettledCount count;
-    for (const auto* block = &parent; block->pprev; block = block->pprev) {
+    std::optional<SettledCount> window, fastest; // The last two hours; the same or a wider one.
+    for (const auto* block = &parent; block->pprev && count.seconds < WidestWindow; block = block->pprev) {
         const std::optional<uint64_t> found = tickets(*block);
         if (!found) return {};
         count.tickets += *found;
         count.seconds = until - marked(*block->pprev);
-        if (count.seconds >= SettledWindow) break;
+        if (count.seconds < SettledWindow) continue;
+        if (!window) window = fastest = count;
+        const SettledCount before{count.tickets - window->tickets, FarFaster * (count.seconds - window->seconds)};
+        if (!window->FasterThan(before) && count.FasterThan(*fastest)) fastest = count;
     }
-    return count;
+    return fastest ? fastest : count;
 }
 
 /** The least and the greatest merit of the chain, in hundredths. */

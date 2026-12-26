@@ -22,10 +22,10 @@ struct NativeBlockScienceBudget {
 };
 std::optional<CScript> BuildCandidateBlockScienceEnvelope(const CandidateBlockScienceProof&,const NativeBlockScienceBudget&);
 bool NativeGoldFollowupsActive(const uint256&,const CBlockIndex&,const NativeBlockScienceBudget&);
-// `science`, the policy of the block on top of `parent`, with the target that judges the gaps of this reservation.
 // The target q16 that judges a ticket placed below `tip`.
 std::optional<uint32_t> ReadTicketTarget(const CCoinsView&,const CBlockIndex& tip,const NativeRequestHistoryArchive&,
     const NativeBlockScienceBudget&,const TicketStart&);
+// `science`, the policy of the block on top of `parent`, with the target that judges the gaps of this reservation.
 std::optional<ChainSciencePolicy> ReadTicketSciencePolicy(const CCoinsView&,const CBlockIndex& parent,
     const NativeRequestHistoryArchive&,const NativeBlockScienceBudget&,const NativeCandidateReservation&,
     const ChainSciencePolicy& science);
