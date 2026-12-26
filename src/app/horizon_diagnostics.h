@@ -25,6 +25,7 @@
 #include <QLabel>
 #include <QMutex>
 #include <QPointer>
+#include <QRegularExpression>
 #include <QSet>
 #include <QStackedWidget>
 #include <QStorageInfo>
@@ -201,7 +202,8 @@ private:
     {
         QJsonObject result;
         if (const auto* message = sources_.window->findChild<QLabel*>("pgn-testnet-mining-summary"))
-            result.insert("miner_message", message->text().left(256));
+            // Without its countdown: a new second is not a new event, and the history would hold nothing else.
+            result.insert("miner_message", message->text().remove(QRegularExpression(" in \\d+ s(?=( \\(\\d+\\))?$)")).left(256));
         const auto* network = sources_.window->findChild<QLabel*>("pgn-global-network-status");
         if (network && !sources_.fullNode && !network->toolTip().isEmpty())
             result.insert("network_issue", network->toolTip().left(256));
