@@ -710,6 +710,35 @@ static QByteArray told(const State& s){
         +(s.removed(message(1),Eve)?" r":" -")+(s.shows(message(2),who,"global",75)?" s":" -")+(s.shows(message(3),who,"global",260)?" s":" -");
     lines.sort();return lines.join('\n').toUtf8();
 }
+// One person on several computers: linked only while each code says so of the other, and never from a name.
+static void onePersonSeveralComputers(){
+    const auto together=[](const State& s,const QString& a,const QString& b){return s.together.value(a).contains(b)&&s.together.value(b).contains(a);};
+    const auto one=by(Ann,100,{ops::same(Bob)}),two=by(Bob,110,{ops::same(Ann)});
+    need(!opError(ops::same("0014zz")).isEmpty()&&!opError(QJsonObject{{"t","same"},{"m",Bob},{"why","x"}}).isEmpty(),"a link names a chat code and nothing else");
+    need(resolve({one},Owners).together.isEmpty(),"someone who says they are Bob is not Bob while Bob says nothing");
+    need(resolve({by(Eve,100,{ops::same(Alex)})},Owners).together.isEmpty()&&!resolve({by(Eve,100,{ops::same(Alex)})},Owners).owner(Eve),"a stranger who says they are an owner is nobody");
+    auto s=resolve({one,two},Owners);
+    need(together(s,Ann,Bob)&&s.together.size()==2,"two codes that each name the other are one person");
+    need(s.latest==0&&s.regs.isEmpty()&&s.level(Ann,perm::Roles)<0,"a link governs nothing");
+    {const auto owned=resolve({by(Alex,100,{ops::same(Eve)}),by(Eve,110,{ops::same(Alex)})},Owners);
+     need(together(owned,Alex,Eve)&&!owned.owner(Eve)&&owned.rank(Eve)==0,"the other computer of an owner receives no right by the link itself");}
+    need(resolve({one,two,by(Ann,120,{ops::notSame(Bob)})},Owners).together.isEmpty()&&resolve({one,two,by(Bob,120,{ops::notSame(Ann)})},Owners).together.isEmpty(),"either side takes the link back alone");
+    need(resolve({by(Ann,120,{ops::notSame(Bob)}),two,one},Owners).together.isEmpty(),"an older word received later does not bring the link back");
+    need(together(resolve({one,two,by(Ann,120,{ops::notSame(Bob)}),by(Ann,130,{ops::same(Bob)})},Owners),Ann,Bob),"linked again when both say so again");
+    // Three computers: each pair that agreed.
+    s=resolve({one,two,by(Bob,120,{ops::same(Carl)}),by(Carl,130,{ops::same(Bob)})},Owners);
+    need(together(s,Bob,Carl)&&!s.together.value(Ann).contains(Carl),"each link stands by itself");
+    // A date far ahead moves no clock of the chat; an owner's picture neither carries nor erases the links.
+    need(resolve({by(Eve,9000000000000LL,{ops::same(Ann)})},Owners).latest==0,"the date of a link delays a decision");
+    {auto picture=by(Alex,1001,parts(pictureOps(resolve({},Owners),1000)).first());picture.snapId="p";picture.snapParts=1;picture.snapAt=1000;
+     s=resolve({one,two,picture},Owners);need(s.snapshotAt==1000&&together(s,Ann,Bob),"an owner's picture unlinks two computers");}
+    {QVector<Event> many;for(int n=0;n<40;++n)many<<by(Eve,200+n,{ops::same("0014"+QString("%1").arg(n,40,16,QChar('0')))});
+     s=resolve(many,Owners);need(s.links.size()==MaxLinks&&!refusal(s,Eve,ops::same(Ann),500).isEmpty()&&refusal(s,Eve,ops::notSame(s.links.first().other),500).isEmpty(),"one code names any number of others");}
+    need(!refusal(s,Eve,ops::same(Eve),500).isEmpty(),"a computer is linked to itself");
+    // What travels is read back the same, and an older Horizon leaves it aside alone.
+    const auto text=encode({ops::same(Bob)});const auto read=decode(message(7),Ann,100,text);
+    need(read&&read->ops.size()==1&&carriesLink(*read)&&!carriesVote(*read),"a link is read back from the chat");
+}
 static void everyoneAgrees(){
     QVector<Event> all;
     const auto pictured=[&](const QString& author,qint64 at,const QString& id){
@@ -743,7 +772,7 @@ static void everyoneAgrees(){
 }
 int main(int argc,char** argv){
     QCoreApplication app(argc,argv);
-    asBefore();rolesLikeDiscord();messagesAndSanctions();channels();orderAndReplay();rightTakenAway();fromAbove();renewedOwner();twoOwnersOutOfThree();profilePictures();reactions();newcomerAndCutHistory();olderHorizons();malformed();rightsOnTheDay();removalsHold();everyoneAgrees();fastEnough();
+    asBefore();rolesLikeDiscord();messagesAndSanctions();channels();orderAndReplay();rightTakenAway();fromAbove();renewedOwner();twoOwnersOutOfThree();profilePictures();onePersonSeveralComputers();reactions();newcomerAndCutHistory();olderHorizons();malformed();rightsOnTheDay();removalsHold();everyoneAgrees();fastEnough();
     if(failures){std::cerr<<"FAILED chat governance: "<<failures<<" of "<<checks<<" checks\n";return 1;}
     std::cout<<"PASS chat governance: owners, roles, channels, sanctions, removals; order, replay, withdrawn rights, newcomers, cut history, older versions, forgery; checks="<<checks<<'\n';
 }

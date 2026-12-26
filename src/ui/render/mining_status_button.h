@@ -41,7 +41,7 @@ public:
         int labelWidth=0;
         for(const auto& line:text().split('\n'))labelWidth=qMax(labelWidth,fontMetrics().horizontalAdvance(line));
         // The width is shared with WALLET and SOCIAL: whoever lays out the three tabs reads it (widthNeeded).
-        m_neededWidth=qMax(HorizonPrimaryTabWidth,labelWidth+reserve+22);
+        m_neededWidth=qMax(HorizonPrimaryTabWidth,labelWidth+reserve+22+(icon().isNull()?0:iconSize().width()+4));
         if(widthNeeded)widthNeeded();else setMinimumWidth(m_neededWidth);
         QStringList labels;
         for(const auto& state:m_states){const auto s=state.toMap();labels.append(s["name"].toString()+": "+caption(s));}

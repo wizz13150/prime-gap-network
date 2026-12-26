@@ -280,6 +280,8 @@ public:
     // The public name of the miner whose script ends so, empty when unknown.
     std::function<QString(const QString&)> networkNodeName;
     std::function<QString()> networkOwnName;
+    std::function<QString(const QString&)> networkPersonOf;
+    std::function<QString()> networkOwnPerson;
     // The folder of this computer's full node, empty for a Light Miner.
     QString lightMinerLimitDirectory;
     // The neighbours of this computer's own Core, for the live links; not set on a Light Miner.
@@ -317,6 +319,7 @@ private:
             details_->setAttribute(Qt::WA_DeleteOnClose);
             details_->setNodeName(networkNodeName);
             details_->setOwnName(networkOwnName);
+            details_->setPersons(networkPersonOf, networkOwnPerson);
             details_->onRefresh = [this] { askNetworkIndex(); };
             details_->reading = [this] { return asking_; };
             details_->readPeers = readCorePeers;

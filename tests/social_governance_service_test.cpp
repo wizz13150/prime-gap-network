@@ -271,11 +271,18 @@ int main(int argc,char** argv){
    // Whatever it signs now is nobody's.
    fresh.add(decisionBy(fresh,thief,{gov::ops::grant(stranger,"administrator"),gov::ops::oust(owner,now())},now()+5));
    waitFor([]{return false;},600);expect(rules()->rolesOf(stranger).isEmpty()&&rules()->owner(owner)&&rules()->votes.size()==2,"An owner set aside still decides");
+   // Another computer of mine: one side alone links nothing; both do. It gives no right, and nobody links themselves.
+   expect(govern(service,me,{gov::ops::same(stranger)}).accepted,"A computer cannot be named as mine");
+   expect(waitFor([&]{return rules()->link(owner,stranger)!=nullptr;})&&rules()->together.isEmpty(),"One side alone links two computers");
+   fresh.add(decisionBy(fresh,stranger,{gov::ops::same(owner)},now()));
+   expect(waitFor([&]{return rules()->together.value(owner).contains(stranger);})&&!rules()->owner(stranger)&&rules()->rolesOf(stranger).isEmpty(),"Two computers that each name the other are not linked, or one received a right");
+   expect(!govern(service,me,{gov::ops::same(owner)}).accepted,"A computer was linked to itself");
    // Another owner's picture of the rules, dated after the votes: the older decisions are forgotten, not the votes.
    const auto at=now();const auto cut=gov::parts(gov::pictureOps(*rules(),at));expect(!cut.isEmpty(),"No picture of the rules to send");
    for(int i=0;i<cut.size();++i)fresh.add(eventBy(fresh,og,gov::channelId(),gov::encode(cut[i],"pz",cut.size(),i,at),at+i));
    expect(waitFor([&]{return rules()->snapshotAt==at;}),"An owner's picture of the rules was not applied");
    waitFor([]{return false;},300);expect(!rules()->owner(thief)&&rules()->ousted.contains(thief)&&rules()->votes.size()==2,"A picture of the rules brought back the owner set aside");
+   expect(rules()->together.value(owner).contains(stranger),"A picture of the rules unlinked two computers of one person");
    service.stop();
   }
   // Restart on a node that has forgotten everything: the votes kept on disk still hold.
@@ -291,6 +298,7 @@ int main(int argc,char** argv){
    // Withdrawn: the owner is back.
    GovernResult back;expect(waitFor([&]{back=govern(service,me,{gov::ops::unoust(thief)},true);return back.accepted||!back.reason.contains("still being read");})&&govern(service,me,{gov::ops::unoust(thief)}).accepted,"A vote cannot be withdrawn");
    expect(waitFor([&]{const auto g=chat(service,me).governance;return g->owner(thief)&&g->ousted.isEmpty();}),"A withdrawn vote still sets the owner aside");
+   expect(chat(service,me).governance->together.value(owner).contains(stranger),"A restart forgot that two computers are one person's");
    service.stop();
   }
  }

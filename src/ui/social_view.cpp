@@ -382,7 +382,7 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
         if(i==3){QWidget::setTabOrder(p.refresh,p.ranking->horizontalHeader());QWidget::setTabOrder(p.ranking->horizontalHeader(),p.ranking);}
     }
     news_=new SocialNewsWidget(store_,services_,tabs_);tabs_->addTab(news_,"News");
-    auto* nav=HorizonCoinNavigation(tabs_,{{"01 CHAT","GLOBAL CHANNEL"},{"02 PUBLICATIONS","IDEAS + UPDATES"},{"03 FORUM","TOPICS + REPLIES"},{"04 MINERS","VERIFIED ACTIVITY"},{"03 NEWS","HOME ANNOUNCEMENTS"}},this);
+    auto* nav=HorizonCoinNavigation(tabs_,{{"01 CHAT","GLOBAL CHANNEL",TabIcon::Chat},{"02 PUBLICATIONS","IDEAS + UPDATES"},{"03 FORUM","TOPICS + REPLIES"},{"04 MINERS","VERIFIED ACTIVITY",TabIcon::Leaderboard},{"04 NEWS","HOME ANNOUNCEMENTS",TabIcon::News}},this);
     // Retain legacy pages/drafts, remove them from every user navigation route.
     tabs_->setTabVisible(1,false);tabs_->setTabVisible(2,false);tabs_->setTabText(3,"Leaderboard");
     for(const int legacy:{1,2}){tabs_->widget(legacy)->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Ignored);tabs_->widget(legacy)->setMinimumSize(0,0);}
@@ -721,7 +721,7 @@ void SocialView::setIdentity(social::Identity identity){
     ++leaderboardNameEpoch_;
     leaderboardNamesInFlight_=false;
     leaderboardWarmInFlight_=false;
-    memberAliases_.clear();memberNames_.clear();memberColors_.clear();
+    persons_={};
     leaderboardStartupRetries_=0;
     pages_[3].utcRefreshAttemptMs=0;
     auto* leaderboard=static_cast<LeaderboardTable*>(pages_[3].ranking);
@@ -889,6 +889,23 @@ void SocialView::presentRankedRanges(const std::optional<QVector<social::RankedR
     rangesNote_->setText(!found?QString("A full node reads this ranking from the blocks: it appears here once they are read."):found->isEmpty()?QString("No range has earned a rosette in this period yet.")
         :QString("%1 best ranges \u00b7 Gold 8 points, Silver 4, Bronze 2, Rust 1").arg(found->size()));
 }
+// The names every other screen shows: Home, the Explorer, Network and its nodes. The name alone; whoever has several
+// codes carries the same name under each of them.
+void SocialView::shareNames(){
+    QVariantHash shown;QHash<QString,QString> ofPerson;
+    auto scripts=knownSigners_.keys();scripts.sort();
+    for(const auto& script:scripts){const auto& known=knownSigners_[script];if(known.second.isEmpty())continue;
+        social::Miner row;row.id=known.first;row.name=known.second;const auto bare=social::leaderboardRowLabel(row);const auto name=bare.isEmpty()?row.name:bare;
+        shown.insert(script,name);const auto person=persons_.of(script);if(!ofPerson.contains(person))ofPerson.insert(person,name);}
+    for(auto it=persons_.heads().cbegin();it!=persons_.heads().cend();++it)if(!shown.contains(it.key())&&ofPerson.contains(it.value()))shown.insert(it.key(),ofPerson.value(it.value()));
+    if(property("pgn_miner_names").toHash()!=shown||!property("pgn_miner_names").isValid())setProperty("pgn_miner_names",shown);
+}
+QString SocialView::personOf(const QString& end)const{
+    if(end.size()<8)return {};
+    for(auto it=persons_.heads().cbegin();it!=persons_.heads().cend();++it)if(it.key().endsWith(end))return it.value();
+    for(auto it=knownSigners_.cbegin();it!=knownSigners_.cend();++it)if(it.key().endsWith(end))return it.key();
+    return {};
+}
 void SocialView::rebuildChainCards(){
     if(!chainGolds_)return;
     // Names come from the ranking this view already read: owner script -> (id, name). A Gold is paid to one of
@@ -908,14 +925,7 @@ void SocialView::rebuildChainCards(){
     for(auto it=names.cbegin();it!=names.cend();++it)if(!it.value().second.isEmpty()&&knownSigners_.value(it.key())!=it.value()){knownSigners_.insert(it.key(),it.value());learnt=true;}
     for(auto it=knownSigners_.cbegin();it!=knownSigners_.cend();++it)if(!names.contains(it.key()))names.insert(it.key(),it.value());
     // Written by another thread than the interface's (Alex, 22 Dec 2026: the window never waits for the disk).
-    if(learnt||!property("pgn_miner_names").isValid()){
-        // The name alone: Home and the Explorer show the miner behind it on a click.
-        QVariantHash shown;
-        for(auto it=knownSigners_.cbegin();it!=knownSigners_.cend();++it)if(!it.value().second.isEmpty()){
-            social::Miner row;row.id=it.value().first;row.name=it.value().second;const auto bare=social::leaderboardRowLabel(row);
-            shown.insert(it.key(),bare.isEmpty()?row.name:bare);}
-        setProperty("pgn_miner_names",shown);
-    }
+    if(learnt||!property("pgn_miner_names").isValid())shareNames();
     if((learnt||namesUnsaved_)&&!namesFile.isEmpty()&&knownSigners_.size()<=2000){
         if(namesWriting_->exchange(true))namesUnsaved_=true;
         else{namesUnsaved_=false;
@@ -1074,7 +1084,7 @@ void SocialView::showHistoryHits(const social::ChatSearchResult& found){
     loadKnownSigners();const auto miners=signingMiners();
     SocialFaces::shared().watch(menu);
     for(auto hit:found.hits){
-        hit.author=memberNames_.value(memberAliases_.value(hit.authorId,hit.authorId),hit.author);
+        if(const auto known=persons_.name(hit.authorId);!known.isEmpty())hit.author=known;
         if(hit.author==hit.authorId){const auto miner=miners.constFind(hit.authorId);hit.author=SocialDisplayName(hit.authorId,miner==miners.cend()?QString{}:miner->name);}
         QString line=hit.excerpt.simplified();if(line.size()>90)line=line.left(89)+QChar(0x2026);
         auto* action=menu->addAction(SocialFaceIcon(hit.authorId,hit.author),QString::fromUtf8("%1  \u00b7  %2  \u2014  %3").arg(hit.author.left(24).replace('&',"&&"),QLocale::c().toString(hit.createdUtc.toLocalTime(),"d MMM yyyy HH:mm"),line.replace('&',"&&")));
@@ -1797,7 +1807,9 @@ void SocialView::read(int i,bool more){
     else services_.read(request,receive);
 }
 void SocialView::present(int i,const social::Snapshot& received,bool append,qint64 rankOffset){
-    std::optional<social::Snapshot> named;if(i!=3){named=received;if(i==0&&!append)projectPeople(*named);nameFromChain(*named);}
+    std::optional<social::Snapshot> named;if(i!=3){named=received;
+        if(i==0&&!append){auto people=social::People::from(*named,identity_.subject,ownCodes_);if(!(people==persons_)){persons_=std::move(people);loadKnownSigners();shareNames();}}
+        nameFromChain(*named);}
     const auto& data=named?*named:received;
     if(data.access){const auto error=social::validateAccess(*data.access,identity_);
         if(error.isEmpty())access_=data.access;else access_.reset();}
@@ -1864,9 +1876,8 @@ void SocialView::present(int i,const social::Snapshot& received,bool append,qint
         if(i==0&&data.governance){const auto& rules=*data.governance;const auto room=data.channel;
             p.entries.erase(std::remove_if(p.entries.begin(),p.entries.end(),[&](const social::Entry& e){return !rules.shows(e.id,e.authorId,room,e.createdUtc.toMSecsSinceEpoch());}),p.entries.end());
             for(auto& entry:p.entries){
-                const auto person=memberAliases_.value(entry.authorId,entry.authorId);
-                entry.nameColor=memberColors_.value(person,rules.nameColor(entry.authorId));
-                if(const auto name=memberNames_.constFind(person);name!=memberNames_.cend())entry.author=*name;
+                entry.nameColor=persons_.color(entry.authorId);if(entry.nameColor.isEmpty())entry.nameColor=rules.nameColor(entry.authorId);
+                if(const auto name=persons_.name(entry.authorId);!name.isEmpty())entry.author=name;
                 entry.pinned=rules.pinned(room,entry.id);
             }
         }
@@ -2016,8 +2027,8 @@ void SocialView::chatDirectory(const social::Snapshot& data){
     renderChannels(data);
     channels_->setToolTip(data.channels?"Only channels supplied by the authenticated service.":"Channel directory unavailable.");
     rules_=data.governance;people_=data.people;
-    SocialFaces::shared().set(data.faces,rules_,memberAliases_);
-    if(accessDialog_)if(auto* dialog=dynamic_cast<SocialAccessDialog*>(accessDialog_.data()))dialog->setRules(rules_,people_,memberAliases_);
+    SocialFaces::shared().set(data.faces,rules_,persons_.heads());
+    if(accessDialog_)if(auto* dialog=dynamic_cast<SocialAccessDialog*>(accessDialog_.data()))dialog->setRules(rules_,people_,persons_.heads());
     chatParticipants_=data.participants;renderMembers();
 }
 void SocialView::nameFromChain(social::Snapshot& data){
@@ -2025,77 +2036,18 @@ void SocialView::nameFromChain(social::Snapshot& data){
     // chat are known by their mining script: the ranking names it (Alex, 24 Dec 2026: "Miner a432...57e6" for three owners).
     loadKnownSigners();const auto miners=signingMiners();
     const auto name=[this,&miners](const QString& script,QString& shown){
-        if(const auto known=memberNames_.constFind(memberAliases_.value(script,script));known!=memberNames_.cend()){shown=*known;return;}
+        if(const auto known=persons_.name(script);!known.isEmpty()){shown=known;return;}
         if(script.isEmpty()||(!shown.isEmpty()&&shown!=script))return;
-        const auto found=miners.constFind(script);if(found!=miners.cend()&&!social::unnamedMiner(found->name,found->id))shown=found->name.left(160);};
+        auto found=miners.constFind(script);if(found==miners.cend())found=miners.constFind(persons_.of(script));   // another code of the same person
+        if(found!=miners.cend()&&!social::unnamedMiner(found->name,found->id))shown=found->name.left(160);};
     for(auto& entry:data.entries){name(entry.authorId,entry.author);for(auto& reply:entry.replies)name(reply.authorId,reply.author);}
     if(data.participants)for(auto& person:*data.participants)name(person.id,person.name);
     for(auto& person:data.people)name(person.id,person.name);
 }
-void SocialView::projectPeople(social::Snapshot& data){
-    memberAliases_.clear();
-    memberNames_.clear();
-    memberColors_.clear();
-    const auto rules=data.governance;
-    QHash<QString,QString> parent;
-    const auto root=[&](QString id){
-        while(parent.contains(id))id=parent.value(id);
-        return id;
-    };
-    const auto join=[&](const QString& left,const QString& right){
-        if(left.isEmpty()||right.isEmpty())return;
-        if(rules&&(rules->banned(left)||rules->banned(right)))return;
-        const auto a=root(left),b=root(right);
-        if(a==b)return;
-        // Prefer a stable Native identifier over a Social script and break ties deterministically.
-        const bool aFirst=a.size()!=b.size()?a.size()>b.size():a<b;
-        parent.insert(aFirst?b:a,aFirst?a:b);
-    };
-    // The codes this computer wrote with before its profile was imported or renewed are the same person here.
-    for(const auto& code:ownCodes_)join(code,identity_.subject);
-    for(auto it=data.verifiedNativePeople.cbegin();it!=data.verifiedNativePeople.cend();++it)join(it.key(),it.value());
-    if(rules)for(auto it=rules->ownerCodes.cbegin();it!=rules->ownerCodes.cend();++it)
-        if(rules->owner(it.key()))join(it.key(),it.value());
-
-    QHash<QString,QSet<QString>> operators;
-    for(const auto& link:data.verifiedDisplayLinks)operators[link.operatorScript].insert(link.operatorId);
-    QStringList scripts=data.verifiedDisplayLinks.keys();
-    scripts.sort();
-    QStringList bound;
-    for(const auto& script:scripts){
-        const auto link=data.verifiedDisplayLinks.value(script);
-        if(operators.value(link.operatorScript).size()!=1||(rules&&rules->banned(script)))continue;
-        join(script,link.operatorId);
-        join(link.operatorScript,link.operatorId);
-        bound.append(script);
-    }
-    for(auto it=parent.cbegin();it!=parent.cend();++it)memberAliases_.insert(it.key(),root(it.key()));
-    for(const auto& script:bound){
-        const auto key=root(script);
-        if(!memberNames_.contains(key)||script==identity_.subject)
-            memberNames_.insert(key,data.verifiedDisplayLinks.value(script).name);
-    }
-    if(!rules)return;
-    QHash<QString,int> positions;
-    const auto color=[&](const QString& script){
-        if(rules->banned(script))return;
-        const auto value=rules->nameColor(script);
-        if(value.isEmpty())return;
-        const auto key=memberAliases_.value(script,script);
-        int rank=rules->owner(script)?social::gov::Top:0;
-        for(const auto& role:rules->rolesOf(script))if(role.color==value)rank=qMax(rank,role.position);
-        if(!positions.contains(key)||rank>positions.value(key)){
-            positions.insert(key,rank);
-            memberColors_.insert(key,value);
-        }
-    };
-    for(const auto& person:data.people)color(person.id);
-    if(data.participants)for(const auto& person:*data.participants)color(person.id);
-}
 void SocialView::renderMembers(){
     social::MembersInput in;
     in.self=identity_.subject;
-    in.aliases=memberAliases_;
+    in.aliases=persons_.heads();
     if(chatParticipants_)in.participants=*chatParticipants_;
     if(rules_){
         in.roles.append({"@owner","Owners",social::gov::Top,{},false});
@@ -2115,12 +2067,11 @@ void SocialView::renderMembers(){
             if(rules_->banned(person.id))continue;
             if(rules_->owner(person.id))person.roleIds<<"@owner";
             for(const auto& role:rules_->rolesOf(person.id))person.roleIds<<role.id;
-            in.colors.insert(person.id,memberColors_.value(memberAliases_.value(person.id,person.id),rules_->nameColor(person.id)));
+            const auto shade=persons_.color(person.id);in.colors.insert(person.id,shade.isEmpty()?rules_->nameColor(person.id):shade);
         }
     }
     for(auto& person:in.participants){
-        const auto key=memberAliases_.value(person.id,person.id);
-        if(memberNames_.contains(key))person.name=memberNames_.value(key);
+        if(const auto known=persons_.name(person.id);!known.isEmpty())person.name=known;
         if(rules_&&rules_->owner(person.id))person.name=social::bareName(person.name);
     }
     const auto rows=social::memberRows(in);const int people=social::memberCount(rows);
@@ -2390,7 +2341,7 @@ void SocialView::openAccess(QString member,QString channel){
         if(!member.isEmpty())open->openMember(member);else if(!channel.isEmpty())open->openChannel(channel);
         open->raise();open->activateWindow();return;}
     // A window of its own, child of Horizon's window and not of this tab: it wears the house's style, not the chat's.
-    auto* dialog=new SocialAccessDialog(identity_,rules_,people_,services_,channel,member,window(),memberAliases_);dialog->setAttribute(Qt::WA_DeleteOnClose);accessDialog_=dialog;
+    auto* dialog=new SocialAccessDialog(identity_,rules_,people_,services_,channel,member,window(),persons_.heads());dialog->setAttribute(Qt::WA_DeleteOnClose);accessDialog_=dialog;
     const QPointer<SocialView> weak(this);dialog->decided=[weak]{if(weak)weak->read(0);};dialog->show();
 }
 // ---- Deciding from the chat itself. The same rule that judges the network says what is offered here. ----
@@ -2594,7 +2545,7 @@ void SocialView::publishProfilePicture(QByteArray jpeg, bool remove, std::functi
         [weak,identity,done=std::move(done)](social::FaceResult result){
             if(!weak||weak->identity_!=identity){done(false,"The chat connection changed.");return;}
             if(result.accepted){
-                if(result.faces)SocialFaces::shared().set(result.faces,weak->rules_,weak->memberAliases_);
+                if(result.faces)SocialFaces::shared().set(result.faces,weak->rules_,weak->persons_.heads());
                 weak->read(0);
             }
             done(result.accepted,result.reason);

@@ -7,6 +7,7 @@
 #include <QUrl>
 #include "social/social_timeline.h"
 #include "social/social_members.h"
+#include "social/social_people.h"
 #include "social/social_chain_cards.h"
 #include "social/social_merit_records.h"
 #include <QSet>
@@ -62,6 +63,9 @@ public:
     // Every chat code this computer has written with: they are one person here, shown on one line.
     void setOwnCodes(QSet<QString> codes){ownCodes_=std::move(codes);}
     QString ownName()const{return selfName_;}
+    // The person behind a code, given whole or by its last characters (the nodes announce no more); empty when unknown.
+    QString personOf(const QString& end)const;
+    QString ownPerson()const{return persons_.of(identity_.subject);}
     // Called with this person's rows each time today's leaderboard arrives (the Mining band).
     void setOwnMinersListener(std::function<void(QVector<social::Miner>)> listener);
     void refreshPublicNames();
@@ -177,9 +181,9 @@ private:
     std::optional<QVector<social::Participant>> chatParticipants_;QVector<social::MemberRow> memberRows_;
     void renderMembers();           // people of the channel and miners at work, from data already loaded
     void nameFromChain(social::Snapshot& snapshot);   // a person the node names only by their script takes the name of their miner
-    QHash<QString, QString> memberAliases_, memberNames_, memberColors_;
+    void shareNames();
+    social::People persons_;  // who is one person under several codes
     QSet<QString> ownCodes_;
-    void projectPeople(social::Snapshot& snapshot);
     social::ChainCards chainCards_;  // what the chain did while this Horizon watched (light mode)
     std::function<std::optional<QVector<social::RankedRange>>(qint64)> rankedRangeReader_;RankedRangesTable* ranges_{};QWidget *rankingRows_{},*rangeRows_{};QLabel* rangesNote_{};
     void loadKnownSigners();QHash<QString,social::Miner> signingMiners()const;void showRankedRanges(bool shown);

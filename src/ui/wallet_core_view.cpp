@@ -260,8 +260,8 @@ public:
   workspace->addTab(createVanityView(root,runtime_,{},testnet),"Vanity");
   const auto contextualHeader=[heading,manageWallets,backToOverview,workspace,walletPages,accountPicker](int){const int page=workspace->currentIndex();const bool managing=page==0&&walletPages->currentIndex()==1;heading->setText(managing?"Wallet management":"PGN WALLET");heading->setVisible(page==0);manageWallets->setVisible(page==0&&!managing);backToOverview->setVisible(managing);if(accountPicker)accountPicker->setVisible(page==0&&!managing);};connect(workspace,&QTabWidget::currentChanged,this,contextualHeader);connect(walletPages,&QStackedWidget::currentChanged,this,contextualHeader);contextualHeader(workspace->currentIndex());
   auto* navigation=HorizonCoinNavigation(workspace,{
-   {"01 WALLET","BALANCES + PAYMENTS"},{"02 NETWORK","BLOCKS + ACTIVITY"},
-   {"03 VANITY","PERSONAL ADDRESS"}},this);
+   {"01 WALLET","BALANCES + PAYMENTS",TabIcon::Coins},{"02 NETWORK","BLOCKS + ACTIVITY",TabIcon::Network},
+   {"03 VANITY","PERSONAL ADDRESS",TabIcon::Vanity}},this);
   navigation->setProperty("pgn_navigation_role","wallet");layout->insertWidget(0,navigation);
 
   accountPanel_=new WalletAccountPanel([this](const QString& method,const QJsonArray& args,auto done){runtime_->walletRequest(method,args,std::move(done));},

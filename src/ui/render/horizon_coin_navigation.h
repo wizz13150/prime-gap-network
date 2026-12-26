@@ -8,12 +8,12 @@
 #include <QTabWidget>
 #include <QTabBar>
 #include <initializer_list>
-#include <utility>
+#include "ui/render/horizon_tab_icons.h"
 
-// Extracted unchanged from Gapcoin's workspace navigation. Coin adapters supply
-// labels/pages, never their own navigation skin or mining lifecycle callbacks.
+// The bar of a workspace's pages: each with its number, its name, one line on what it holds, and its drawing.
+struct HorizonPage{const char* title;const char* caption;pgn::ui::TabIcon icon=pgn::ui::TabIcon::None;};
 inline QFrame* HorizonCoinNavigation(QTabWidget* tabs,
-    std::initializer_list<std::pair<const char*,const char*>> items,QWidget* parent)
+    std::initializer_list<HorizonPage> items,QWidget* parent)
 {
     auto* navigation=new QFrame(parent);
     navigation->setObjectName(QStringLiteral("horizonNavigation"));
@@ -24,7 +24,8 @@ inline QFrame* HorizonCoinNavigation(QTabWidget* tabs,
     int index=0;
     for(const auto& item:items){
         auto* button=new QPushButton(QStringLiteral("%1\n%2").arg(
-            QString::fromLatin1(item.first),QString::fromLatin1(item.second)),navigation);
+            QString::fromLatin1(item.title),QString::fromLatin1(item.caption)),navigation);
+        button->setIcon(pgn::ui::tabIcon(item.icon,20));button->setIconSize({20,20});
         button->setCheckable(true);button->setCursor(Qt::PointingHandCursor);
         button->setToolTip(QStringLiteral("Open this workspace without interrupting active mining."));
         group->addButton(button,index);layout->addWidget(button,1);

@@ -266,6 +266,16 @@ static void measurements(const QJsonObject& cases, const QString& captures) {
                                         {"served_last_minute", 287}, {"served_per_minute_last_hour", 552}, {"peak_minute_24h", 3577}});
     present(four, 5000, "quatre");
     view->changeMotion().finish();
+    // Two codes of one person, and two nodes under one code: each person's nodes stand side by side, and this
+    // computer's owner reads which node is their other computer.
+    check(view->picture().nodes.at(0).owner == view->picture().nodes.at(1).owner && view->picture().nodes.at(1).used == 1, "two nodes of one owner stand side by side");
+    dialog.setPersons([](const QString& end) { return end == "29a7198f" || end == "abababab" ? QStringLiteral("wizz") : QString{}; }, [] { return QStringLiteral("wizz"); });
+    present(four, 5000, "personne");
+    view->changeMotion().finish();
+    if (!captures.isEmpty()) dialog.grab().save(QDir(captures).filePath("personne-finie.png"));
+    check(view->picture().nodes.at(0).own && view->picture().nodes.at(1).owner == "29a7198f" && view->picture().nodes.at(2).owner == "abababab" && view->picture().nodes.at(3).owner == "0c857e60",
+          "the nodes of one person under two codes stand side by side, the others keep their order");
+    dialog.setPersons([](const QString& end) { return end; }, [] { return QString{}; });
     // His network of 25 Dec 2026, 96 connections a node, and the picture some seconds later.
     auto real = four;
     auto places96 = real.value("nodes").toArray();

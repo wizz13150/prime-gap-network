@@ -20,6 +20,8 @@
 #include <QJsonObject>
 #include <QPaintEvent>
 #include <QPainter>
+#include <QPainterPath>
+#include <QPainterPathStroker>
 #include <QPixmap>
 #include <QPointer>
 #include <QRegion>
@@ -30,6 +32,7 @@
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QtGlobal>
+#include <algorithm>
 #include <cmath>
 #include <numbers>
 #include <functional>
@@ -269,6 +272,8 @@ class NetworkIndexView final : public QWidget {
 public:
     std::function<QString(const QString&)> nodeName;
     std::function<QString()> ownName;  // the public name of this computer's owner
+    std::function<QString(const QString&)> personOf;  // who is behind a node, whichever of their codes it announces
+    std::function<QString()> ownPerson;
     static constexpr double Margin = 20;
     static constexpr int RefreshWidth = 176;  // "Asking the nodes…" fits in it: the button keeps its place while it reads
     explicit NetworkIndexView(QWidget* parent) : QWidget(parent)
@@ -284,6 +289,10 @@ public:
     void setUnanswered(bool on) { if (std::exchange(unanswered_, on) != on) { pace(); update(); } }
     void present(NetworkIndexPicture picture, qint64 ageMs)
     {
+        // The nodes of one person stand side by side (Alex, 26 Dec 2026), each person where their first node was.
+        for (qsizetype i = 0; i < picture.nodes.size(); ++i)
+            for (qsizetype next = i + 1, k = i + 1; k < picture.nodes.size(); ++k)
+                if (samePerson(picture.nodes.at(i), picture.nodes.at(k))) picture.nodes.move(k, next++);
         const bool changed = seen_ && !same(picture_, picture);
         const auto known = names(picture_), heard = names(picture);
         if (changed) {
@@ -391,6 +400,7 @@ private:
     static QColor ink() { return QColor("#e8fffb"); }
     static QColor soft() { return QColor("#a9c6ca"); }
     static QColor track() { return QColor("#1b4650"); }
+    static QColor together(int strength) { return QColor(105, 239, 197, strength); }
     static QColor open() { return QColor("#6b5a34"); }
 
     static constexpr int Most = 12, QuietMs = 5000;
@@ -568,6 +578,23 @@ private:
             p.drawLine(centre, drawn.at(i));
             p.setOpacity(1);
         }
+        // The nodes of one person: a halo around each, and a ribbon from one to the next.
+        bool shared = false;
+        for (qsizetype i = 0; i < count; ++i) {
+            QPainterPath way(drawn.at(i)), ground;
+            const auto halo = [&](const QPointF& of) { QPainterPath circle; circle.addEllipse(of, radius + 7, radius + 7); ground = ground.united(circle); };
+            halo(drawn.at(i));
+            qsizetype last = i;
+            while (last + 1 < count && samePerson(picture_.nodes.at(i), picture_.nodes.at(last + 1))) { way.lineTo(drawn.at(++last)); halo(drawn.at(last)); }
+            if (last == i) continue;
+            QPainterPathStroker ribbon;
+            ribbon.setWidth(22);
+            p.setPen(QPen(together(110), 1.2));
+            p.setBrush(together(26));
+            p.drawPath(ground.united(ribbon.createStroke(way)).simplified());
+            shared = true;
+            i = last;
+        }
         p.setPen(QPen(QColor("#3b8290"), 1.4));
         p.setBrush(QColor("#0b2a33"));
         p.drawEllipse(centre, 33, 33);
@@ -586,6 +613,13 @@ private:
 
         double x = area.left() + 16;
         const double y = area.bottom() - 26;
+        // The whole key stays inside the panel: its spaces close up before anything is cut.
+        QStringList words{QStringLiteral("node"), QStringLiteral("Light Miner"), QStringLiteral("free"), QStringLiteral("exchanges")};
+        if (ownLimit_ >= 0) words << QStringLiteral("kept open for Light Miners");
+        if (shared) words << QStringLiteral("same person");
+        double taken = 0;
+        for (const auto& word : words) taken += 22 + widthOf(word, 12);
+        const double apart = qBound(6., (area.width() - 32 - taken) / double(words.size() - 1), 18.);
         const auto key = [&](const QColor& color, const QString& label) {
             p.setPen(Qt::NoPen);
             p.setBrush(color);
@@ -594,12 +628,13 @@ private:
             font.setPixelSize(12);
             const double w = QFontMetricsF(font).horizontalAdvance(label) + 2;
             text(p, {x + 20, y - 1, w, 18}, label, 12, soft());
-            x += 20 + w + 18;
+            x += 20 + w + apart;
         };
         key(teal(), QStringLiteral("node"));
         key(amber(), QStringLiteral("Light Miner"));
         if (ownLimit_ >= 0) key(open(), QStringLiteral("kept open for Light Miners"));
         key(track(), QStringLiteral("free"));
+        if (shared) key(together(120), QStringLiteral("same person"));
         p.setPen(Qt::NoPen);
         p.setBrush(teal());
         for (int d = 0; d < 3; ++d) p.drawEllipse(QPointF(x + 3 + 6 * d, y + 8.5), 2, 2);
@@ -654,10 +689,18 @@ private:
         const auto bare = [this](const QString& of) { return nodeName ? nodeName(of).section(QStringLiteral(" \u00b7 "), 0, 0) : QString{}; };
         const auto name = bare(owner);
         if (name.isEmpty()) return name;
-        for (const auto& other : picture_.nodes) if (other.owner != owner && bare(other.owner) == name) return name + QStringLiteral(" \u2026") + owner.right(4);
+        for (const auto& other : picture_.nodes) if (other.owner != owner && personAt(other.owner) != personAt(owner) && bare(other.owner) == name) return name + QStringLiteral(" \u2026") + owner.right(4);
         return name;
     }
 
+    QString personAt(const QString& owner) const { const auto known = personOf ? personOf(owner) : QString{}; return known.isEmpty() ? owner : known; }
+    // One owner under one code or several: proven by what they signed, never by a name.
+    bool samePerson(const NetworkIndexNode& a, const NetworkIndexNode& b) const
+    {
+        const auto person = [this](const NetworkIndexNode& node) { const auto mine = node.own && ownPerson ? ownPerson() : QString{}; return mine.isEmpty() ? personAt(node.owner) : mine; };
+        const auto first = person(a);
+        return !first.isEmpty() && (first == person(b) || (!a.owner.isEmpty() && a.owner == b.owner));
+    }
     // This computer's node carries the name of its owner, like any other, and says that it is this one.
     QString thisComputer() const
     {
@@ -693,7 +736,9 @@ private:
         if (node.used >= 0)
             text(p, {at.x() - radius, at.y() + radius * .1, 2 * radius, radius * .45}, QStringLiteral("connected"), radius >= 39 ? 11 : radius > 30 ? 10 : 8, soft(), Qt::AlignCenter);
         const auto known = shownName(node.owner);
-        const auto name = node.own ? thisComputer() : known.isEmpty() ? QStringLiteral("Node …%1").arg(node.owner.right(6)) : known;
+        const auto own = std::find_if(picture_.nodes.cbegin(), picture_.nodes.cend(), [](const NetworkIndexNode& of) { return of.own; });
+        const bool mine = !node.own && own != picture_.nodes.cend() && samePerson(*own, node);
+        const auto name = node.own ? thisComputer() : mine && !known.isEmpty() ? known + QStringLiteral(" \u00b7 also yours") : known.isEmpty() ? QStringLiteral("Node …%1").arg(node.owner.right(6)) : known;
         const double under = above ? at.y() - radius - 56 : at.y() + radius + 8;
         text(p, {at.x() - nameWidth / 2, under, nameWidth, 17}, name, 13, node.own ? QColor("#fff1b8") : ink(), Qt::AlignCenter, QFont::DemiBold);
         text(p, {at.x() - nameWidth / 2, under + 16, nameWidth, 15}, placesText(node, nameWidth < 150), 11, node.own ? ink() : soft(), Qt::AlignCenter);
@@ -812,6 +857,7 @@ public:
     }
     void setNodeName(std::function<QString(const QString&)> name) { view_->nodeName = std::move(name); }
     void setOwnName(std::function<QString()> name) { view_->ownName = std::move(name); }
+    void setPersons(std::function<QString(const QString&)> personOf, std::function<QString()> own) { view_->personOf = std::move(personOf); view_->ownPerson = std::move(own); }
     void present(const QJsonObject& index, qint64 receivedAgeMs)
     {
         const auto picture = networkIndexPicture(networkIndexShown(index, receivedAgeMs));

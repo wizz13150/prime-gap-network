@@ -1,8 +1,9 @@
 #pragma once
 // A light runs once along the edge of a primary tab when something changed behind it (Alex, 24 Dec 2026, model 10B):
-// the wallet reached the node (red to green) or lost it, or messages arrived. Then the dot alone keeps the news.
+// the wallet reached the node (red to green) or lost it, or messages arrived. Then the lamp or the number alone keeps the news.
 // The facts are the properties the tabs already publish; nothing is read or timed here.
 #include "ui/motion_paint.h"
+#include "ui/render/horizon_tab_icons.h"
 
 #include <QAbstractButton>
 #include <QDynamicPropertyChangeEvent>
@@ -87,25 +88,17 @@ private:
     {
         const double ms = move_.at() * Ms;
         if (kind_ != Kind::News && !last_.isNull()) {
-            // The dot of the tab goes from one colour to the other; its own icon comes back at the end.
+            // The lamp of the wallet goes from one colour to the other; its own icon comes back at the end.
             if (ms >= 260) { tab_->setIcon(last_); last_ = {}; }
             else {
-                const QColor red("#ff5d6c"), green("#39dc8a");
-                QPixmap pixels(tab_->iconSize() * devicePixelRatioF());
-                pixels.setDevicePixelRatio(devicePixelRatioF());
-                pixels.fill(Qt::transparent);
-                QPainter p(&pixels);
-                p.setRenderHint(QPainter::Antialiasing);
-                p.setPen(Qt::NoPen);
-                p.setBrush(motion::between(kind_ == Kind::Joined ? red : green, kind_ == Kind::Joined ? green : red, ms / 260));
-                p.drawEllipse(QRectF(3, 3, tab_->iconSize().width() - 6, tab_->iconSize().height() - 6));
-                p.end();
-                tab_->setIcon(QIcon(pixels));
+                const auto &from = kind_ == Kind::Joined ? NodeOffline : NodeOnline, &to = kind_ == Kind::Joined ? NodeOnline : NodeOffline;
+                tab_->setIcon(tabIcon(TabIcon::Wallet, tab_->iconSize().width(), motion::between(from, to, ms / 260)));
             }
         }
         if (dot_ && ms < 220) {
-            const int side = qMax(2, qRound(dot_->width() * motion::soft(ms / 220)));
-            dot_->setMask(QRegion((dot_->width() - side) / 2, (dot_->height() - side) / 2, side, side, QRegion::Ellipse));
+            const double grown = motion::soft(ms / 220);
+            const int wide = qMax(2, qRound(dot_->width() * grown)), high = qMax(2, qRound(dot_->height() * grown));
+            dot_->setMask(QRegion((dot_->width() - wide) / 2, (dot_->height() - high) / 2, wide, high, QRegion::Ellipse));
         } else if (dot_) dot_->clearMask();
         update();
     }

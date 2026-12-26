@@ -887,7 +887,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  window.setStyleSheet("QMainWindow,QWidget{background:#010b10;color:#c9eee7;}"+HorizonWorkspaceControlStyle());
  auto* shell=new QWidget;auto* box=new QVBoxLayout(shell);box->setContentsMargins(0,0,0,0);box->setSpacing(0);
   auto* top=new QFrame;top->setObjectName("horizonCoinNavigation");top->setStyleSheet(HorizonPrimaryNavigationStyle());auto* topBox=new QHBoxLayout(top);topBox->setContentsMargins(14,5,14,5);topBox->setSpacing(8);top->setFixedHeight(43);
- auto* homeButton=new QPushButton(HorizonHomeIcon(),"HOME\nLAST 24 HOURS",top);homeButton->setIconSize({17,17});
+ auto* homeButton=new QPushButton("HOME\nLAST 24 HOURS",top);
  homeButton->setObjectName("pgn-primary-home-tab");homeButton->setCheckable(true);
  homeButton->setFixedSize(HorizonPrimaryTabWidth,33);homeButton->setCursor(Qt::PointingHandCursor);topBox->addWidget(homeButton);
  auto* homeFeed=new pgn::app::HomeFeed(&window);
@@ -953,16 +953,9 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    networkSummary->setHead(height,state,tipTime);
   };
   const auto displayWalletConnection=[walletButton](bool online,const QString& tooltip){
-   const auto icon=[](const QColor& color){
-    QPixmap pixels(14,14);pixels.fill(Qt::transparent);
-    QPainter painter(&pixels);painter.setRenderHint(QPainter::Antialiasing);
-    painter.setPen(Qt::NoPen);painter.setBrush(color);painter.drawEllipse(QRectF(3,3,8,8));
-    return QIcon(pixels);
-   };
-   static const auto green=icon(QColor("#39dc8a")),red=icon(QColor("#ff5d6c"));
+   static const auto green=pgn::ui::tabIcon(pgn::ui::TabIcon::Wallet,17,pgn::ui::NodeOnline),red=pgn::ui::tabIcon(pgn::ui::TabIcon::Wallet,17,pgn::ui::NodeOffline);
    const auto& light=online?green:red;
    if(walletButton->icon().cacheKey()!=light.cacheKey())walletButton->setIcon(light);
-   walletButton->setIconSize(QSize(14,14));
    walletButton->setToolTip(tooltip);
    walletButton->setProperty("pgn_core_online",online);
   };
@@ -1062,17 +1055,19 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   walletButton->setFixedHeight(33);topBox->addWidget(walletButton);
  auto* socialButton=new QPushButton("SOCIAL\nCOMMUNITY SPACE",top);socialButton->setObjectName("pgn-primary-social-tab");socialButton->setCheckable(true);socialButton->setFixedSize(HorizonPrimaryTabWidth,33);socialButton->setCursor(Qt::PointingHandCursor);socialButton->setShortcut(QKeySequence("Alt+S"));socialButton->setToolTip("Chat and miner ranking. Alt+S opens Social.");topBox->addWidget(socialButton);
  // Alex, 10 Dec 2026: the longest label had the narrowest button ("COMMUNITY SPAC"). The three primary tabs share one
- // width, measured on their own labels in their own font (the checked tab's 5 px edge and the notification dot included),
+ // width, measured on their own labels in their own font (the icon and the checked tab's 5 px edge included),
  // never below HorizonPrimaryTabWidth.
- auto* socialNotification=pgn::ui::attachNotificationDot(socialButton);
- // The PGN tab grows when its mining cards appear (one small card each): all three follow, and the dot moves with SOCIAL's corner.
+ using Icon=pgn::ui::TabIcon;
+ for(const auto& [tab,icon]:{std::pair<QAbstractButton*,Icon>{homeButton,Icon::Home},{pgn,Icon::Pgn},{walletButton,Icon::Wallet},{socialButton,Icon::Social}}){tab->setIcon(pgn::ui::tabIcon(icon));tab->setIconSize({17,17});}
+ auto* socialNotification=pgn::ui::attachNotificationBadge(socialButton);
+ // The PGN tab grows when its mining cards appear (one small card each): all three follow, and the number moves with SOCIAL's corner.
  const auto sharePrimaryWidth=[pgn,homeButton,walletButton,socialButton,socialNotification]{
   int need=std::max(HorizonPrimaryTabWidth,pgn->neededWidth());
   for(QAbstractButton* b:{static_cast<QAbstractButton*>(pgn),static_cast<QAbstractButton*>(homeButton),static_cast<QAbstractButton*>(walletButton),static_cast<QAbstractButton*>(socialButton)}){
    b->ensurePolished();const QFontMetrics metrics(b->font());
-   for(const auto& line:b->text().split('\n'))need=std::max(need,metrics.horizontalAdvance(line)+2*14+5+2+14);}
+   for(const auto& line:b->text().split('\n'))need=std::max(need,metrics.horizontalAdvance(line)+17+4+2*14+5+2);}
   pgn->setMinimumWidth(0);pgn->setFixedWidth(need);homeButton->setFixedWidth(need);walletButton->setFixedWidth(need);socialButton->setFixedWidth(need);
-  socialNotification->move(need-socialNotification->width()-3,3);};
+  pgn::ui::placeNotification(socialButton,socialNotification);};
  sharePrimaryWidth();pgn->widthNeeded=sharePrimaryWidth;
  for(auto* tab:{homeButton,walletButton,socialButton})new pgn::ui::PrimaryTabLight(tab);
  topBox->addStretch(1);
@@ -1712,6 +1707,8 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   if(weak)weak->publishProfilePicture(std::move(jpeg),remove,std::move(done));
   else done(false,"The chat connection changed.");});
  if(roleSelector)roleSelector->networkOwnName=[weak=QPointer<pgn::ui::SocialView>(social)]{return weak?weak->ownName():QString{};};
+ if(roleSelector)roleSelector->networkPersonOf=[weak=QPointer<pgn::ui::SocialView>(social)](const QString& end){return weak?weak->personOf(end):QString{};};
+ if(roleSelector)roleSelector->networkOwnPerson=[weak=QPointer<pgn::ui::SocialView>(social)]{return weak?weak->ownPerson():QString{};};
  if(roleSelector)roleSelector->networkNodeName=[weak=QPointer<pgn::ui::SocialView>(social)](const QString& end){
   if(!weak||end.size()<8)return QString{};
   const auto names=weak->property("pgn_miner_names").toHash();
@@ -2217,8 +2214,8 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  // Build the shared navigation after every page is present. The temporary
  // testnet recorder has its own page and remains idle until explicitly started.
  auto* miningNavigation=testnetMode
-  ? HorizonCoinNavigation(tabs,{{"01 MINING","LIVE SEARCH"},{"02 NETWORK WORK","TICKETS + AUDITS"},{"03 NUMBER LENS","SCIENCE + EXACT RECORDS"},{"04 BENCHMARK","HARDWARE LAB"},{"05 DIAGNOSTICS","RECORD + EXPORT"}},miningWorkspace)
-  : HorizonCoinNavigation(tabs,{{"01 MINING","LIVE SEARCH"},{"02 COMMUNITY","SHARED ORBIT"},{"03 NUMBER LENS","SCIENCE + EXACT RECORDS"},{"04 BENCHMARK","HARDWARE LAB"}},miningWorkspace);
+  ? HorizonCoinNavigation(tabs,{{"01 MINING","LIVE SEARCH",Icon::Mining},{"02 NETWORK WORK","TICKETS + AUDITS",Icon::Tickets},{"03 NUMBER LENS","SCIENCE + EXACT RECORDS",Icon::Lens},{"04 BENCHMARK","HARDWARE LAB",Icon::Benchmark},{"05 DIAGNOSTICS","RECORD + EXPORT",Icon::Diagnostics}},miningWorkspace)
+  : HorizonCoinNavigation(tabs,{{"01 MINING","LIVE SEARCH",Icon::Mining},{"02 COMMUNITY","SHARED ORBIT",Icon::Tickets},{"03 NUMBER LENS","SCIENCE + EXACT RECORDS",Icon::Lens},{"04 BENCHMARK","HARDWARE LAB",Icon::Benchmark}},miningWorkspace);
  miningBox->insertWidget(0,miningNavigation);
 
  if(networkWork){networkWork->onOpenBlock=[major,walletButton,toolsButton,inspectWallet](const QString& hash){major->setCurrentIndex(1);walletButton->setChecked(true);toolsButton->show();if(auto* pages=inspectWallet->findChild<QTabWidget*>("pgn-wallet-subtabs"))pages->setCurrentIndex(1);pgn::ui::inspectWalletBlock(inspectWallet,hash);};networkWork->onOpenAudits=[networkWork,inspectWallet]{pgn::ui::openWalletAuditExplorer(inspectWallet,networkWork);};}

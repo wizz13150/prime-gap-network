@@ -43,6 +43,7 @@ constexpr int MaxRoles=50,MaxRooms=48,MaxCategories=16,MaxOps=64,MaxPosition=100
 // room: they can neither fill the table of the moderators' removals nor push these out of an owner's picture.
 constexpr int MaxWeakDeletions=2000,MaxWeakRemovals=200,MaxRemovalWriters=8;
 constexpr int MaxEvents=6000,MaxDeletions=4000,MaxLog=400,MaxSnapshotParts=64,MaxPictureDeletions=400,MaxReactionRemovals=2000;
+constexpr int MaxLinks=8,MaxLinkWords=16;           // the other computers one code names as its own; the words kept of each code
 constexpr int MaxPastMembers=2000,MaxPastSpans=32,MaxPicturePast=600;   // the times members were silenced before
 constexpr qint64 MaxTimeoutMs=28LL*86400*1000;      // as long as Discord allows
 
@@ -191,6 +192,11 @@ inline QJsonObject removeReaction(const QString& message,const QString& member,c
 // (the miner's own, where owners are miners). What that owner signs from `from` on counts for nothing.
 inline QJsonObject oust(const QString& owner,qint64 from){return {{"t","oust"},{"m",owner},{"from",double(from)}};}
 inline QJsonObject unoust(const QString& owner){return {{"t","oust-"},{"m",owner}};}
+// One person, several computers, each with its own chat code. A code says that another one is the same person, and the
+// two are shown as one only while each says it of the other: a name, or one side alone, links nothing. It gives no
+// right to anybody. Either side takes it back alone.
+inline QJsonObject same(const QString& other){return {{"t","same"},{"m",other}};}
+inline QJsonObject notSame(const QString& other){return {{"t","same-"},{"m",other}};}
 inline QJsonObject heir(const QString& old,qint64 until){return {{"t","heir"},{"old",old},{"until",double(until)}};}
 inline QJsonObject pin(const QString& room,const QString& id,bool on=true){return {{"t",on?"pin":"pin-"},{"c",room},{"id",id}};}
 }
@@ -264,6 +270,7 @@ inline QString opError(const QJsonObject& op){
     }
     if(type=="oust")return fields({"t","m","from"})&&op["m"].isString()&&memberText(op["m"].toString())&&wholeNumber(op["from"],1,maxTime)?QString{}:"Invalid vote about an owner.";
     if(type=="oust-")return fields({"t","m"})&&op["m"].isString()&&memberText(op["m"].toString())?QString{}:"Invalid vote about an owner.";
+    if(type=="same"||type=="same-")return fields({"t","m"})&&op["m"].isString()&&memberText(op["m"].toString())?QString{}:"Invalid link between two computers.";
     if(type=="heir")return fields({"t","old","until"})&&op["old"].isString()&&memberText(op["old"].toString())&&wholeNumber(op["until"],1,maxTime)?QString{}:"Invalid former identity.";
     if(type=="pin"||type=="pin-")return fields({"t","c","id"})&&op["c"].isString()&&idText(op["c"].toString())&&op["id"].isString()
         &&messageText(op["id"].toString())?QString{}:"Invalid pin.";
@@ -305,7 +312,7 @@ inline std::optional<QJsonObject> readable(const QJsonObject& op){
         {"room",{"id","name","topic","cat","pos","rules","rs","rr"}},{"room-",{"id"}},{"cat",{"id","name","pos"}},{"cat-",{"id"}},
         {"ban",{"m","why","from"}},{"mute",{"m","from","until"}},{"free",{"m","what"}},{"past",{"m","from","until"}},
         {"wipe",{"m","until"}},{"wipe-",{"m"}},{"del",{"id","by","h"}},{"del-",{"id"}},{"noface",{"m","until"}},{"noface-",{"m"}},
-        {"noreact",{"id","m","e","until"}},{"oust",{"m","from"}},{"oust-",{"m"}},{"heir",{"old","until"}},{"pin",{"c","id"}},{"pin-",{"c","id"}}};
+        {"noreact",{"id","m","e","until"}},{"oust",{"m","from"}},{"oust-",{"m"}},{"same",{"m"}},{"same-",{"m"}},{"heir",{"old","until"}},{"pin",{"c","id"}},{"pin-",{"c","id"}}};
     const auto type=op.value("t").toString();const auto fields=known.constFind(type);if(fields==known.cend())return {};
     QJsonObject out{{"t",type}};for(const auto& name:*fields)if(op.contains(name))out.insert(name,op.value(name));
     if(type=="role"&&out.value("perms").isArray()){
@@ -381,6 +388,11 @@ struct State {
     QHash<QString,QVector<Sanction>> past;
     // message -> who asked to remove it -> the height their permission acted from on that day (rule B).
     QHash<QString,QHash<QString,int>> askedFrom;
+    // What each code says of another one: "the same person as I am". The latest word of each, a withdrawn one included.
+    struct Link{QString by,other,event;qint64 time{};bool standing{true};bool operator==(const Link&)const=default;};
+    QVector<Link> links;
+    QHash<QString,QStringList> together;           // code -> the codes that are the same person, each side having said so
+    const Link* link(const QString& by,const QString& other)const{for(const auto& word:links)if(word.by==by&&word.other==other)return &word;return nullptr;}
     // How many removals each member without the right holds, and how many messages only such members asked to remove.
     QHash<QString,int> weakAsked;int weakDeletions{};
     bool strongRemoval(const QString& message)const{const auto from=askedFrom.constFind(message);if(from==askedFrom.cend())return false;for(const int height:*from)if(height>0)return true;return false;}
@@ -681,6 +693,10 @@ inline QString refusal(const State& s,const QString& actor,const QJsonObject& op
         if(s.ownerOf(actor)==target)return "An owner does not vote about themselves.";
         if(type=="oust"&&qint64(op["from"].toDouble())>at+60000)return "This vote does not start now.";
         return {};}
+    if(type=="same"||type=="same-"){const auto other=op["m"].toString();
+        if(other==actor)return "This is this computer itself.";
+        int named=0;for(const auto& word:s.links)if(word.by==actor&&word.standing&&word.other!=other)++named;
+        return type=="same"&&named>=MaxLinks?QString("A profile brings together %1 other computers at most.").arg(MaxLinks):QString{};}
     if(type=="heir")return !s.owner(actor)?QString("Only an owner says which chat identity was theirs."):s.owner(op["old"].toString())?QString("This identity is an owner today."):QString{};
     if(type=="pin"||type=="pin-"){
         if(!s.rooms.contains(op["c"].toString()))return "This channel no longer exists.";
@@ -718,7 +734,35 @@ inline QString describe(const State& s,const QJsonObject& op){
     if(type=="pin-")return "unpinned a message in #"+s.rooms.value(op["c"].toString()).name;
     return "unknown decision";
 }
+inline bool isLink(const QJsonObject& op){const auto type=op.value("t").toString();return type=="same"||type=="same-";}
+// True when the event says that another code is the same person: read whatever its age, like a vote.
+inline bool carriesLink(const Event& event){
+    if(event.snapParts>0)return false;
+    for(const auto value:event.ops)if(isLink(value.toObject()))return true;
+    return false;
+}
 namespace detail {
+// Who is one person on several computers, from what each code signed about the others.
+inline void linked(State& s,const QVector<Event>& events){
+    QHash<QString,QHash<QString,State::Link>> words;
+    for(const auto& event:events){
+        if(event.snapParts>0)continue;
+        for(const auto value:event.ops){const auto op=value.toObject();
+            if(!isLink(op)||!opError(op).isEmpty())continue;
+            const auto other=op["m"].toString();if(other==event.author)continue;
+            auto& word=words[event.author][other];
+            if(!word.event.isEmpty()&&(event.time<word.time||(event.time==word.time&&event.id<=word.event)))continue;   // the latest word wins
+            word={event.author,other,event.id,event.time,op.value("t").toString()=="same"};}}
+    s.links.clear();s.together.clear();
+    for(const auto& said:words){
+        auto own=said.values();
+        std::sort(own.begin(),own.end(),[](const State::Link& a,const State::Link& b){return a.time!=b.time?a.time>b.time:a.event!=b.event?a.event>b.event:a.other<b.other;});
+        if(own.size()>MaxLinkWords)own.resize(MaxLinkWords);
+        int standing=0;for(const auto& word:own){if(word.standing&&++standing>MaxLinks)continue;s.links.append(word);}}
+    std::sort(s.links.begin(),s.links.end(),[](const State::Link& a,const State::Link& b){return a.by!=b.by?a.by<b.by:a.other<b.other;});
+    QSet<QString> said;for(const auto& word:s.links)if(word.standing)said.insert(word.by+word.other);
+    for(const auto& word:s.links)if(word.standing&&said.contains(word.other+word.by))s.together[word.by].append(word.other);
+}
 inline void apply(State& s,const Event& event,int index,const QJsonObject& op){
     const auto type=op.value("t").toString();const auto key=opKey(op,event.author);const bool remove=type.endsWith('-')||type=="free";
     const qint64 decided=s.regs.value(key).time;   // when what this decision replaces was decided
@@ -830,6 +874,7 @@ inline State replay(const State& base,const QVector<Event>& events,const QHash<Q
         const bool snapshot=event.snapParts>0;bool counted=false;
         for(int i=0;i<event.ops.size();++i){
             const auto op=event.ops[i].toObject();
+            if(isLink(op))continue;   // governs nothing: read apart (linked()), and its date moves no clock
             // A timed-out member decides nothing while the timeout runs.
             auto no=!snapshot&&s.muted(event.author,event.time)?QString("Timed out."):refusal(s,event.author,op,event.time);
             // A removed message is in the log when a moderator asked: anyone may sign a removal of any message (it
@@ -871,6 +916,7 @@ inline bool carriesVote(const Event& event){
 // `named`: the codes that speak for an owner today. `groups`: which owner each of them speaks for, where an owner
 // has several codes (owners are miners); a code not listed there is an owner by itself.
 inline State resolve(QVector<Event> events,const QSet<QString>& named,const QHash<QString,QString>& groups={},bool trackNews=false){
+    State people;detail::linked(people,events);   // read as they were signed, before any code is replaced by its heir
     // 0. Owners are miners, and the chain says which chat codes speak for them today (`owners`). An owner who renewed
     //    their code says which one was theirs and until when: what the old code signed until then is read as signed by
     //    the new one, pictures included; what it signs afterwards is a stranger's. So a renewal loses nothing, and a
@@ -991,7 +1037,8 @@ inline State resolve(QVector<Event> events,const QSet<QString>& named,const QHas
         threshold=next;
     }
     auto state=detail::replay(base,events,levels,true,steady,trackNews);state.formers=std::move(formers);
-    state.votes=std::move(votes);state.words=std::move(said);state.incomplete=partial;return state;
+    state.votes=std::move(votes);state.words=std::move(said);state.incomplete=partial;
+    state.links=std::move(people.links);state.together=std::move(people.together);return state;
 }
 
 // News retains the signed decisions it has already read. A new picture supplies the next baseline while the

@@ -25,7 +25,7 @@ public:
         wallet->setObjectName("wallet");
         social->setObjectName("social");
         wallet->setIconSize({14, 14});
-        dot = pgn::ui::attachNotificationDot(social);
+        dot = pgn::ui::attachNotificationBadge(social);
         walletLight = new pgn::ui::PrimaryTabLight(wallet);
         socialLight = new pgn::ui::PrimaryTabLight(social);
     }

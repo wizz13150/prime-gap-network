@@ -237,6 +237,8 @@ QMap<QString,QVector<Waiting>> waiting;
   QJsonArray again;const auto now=QDateTime::currentMSecsSinceEpoch();
   // A withdrawn vote is signed again too: it must stay the latest word wherever the older vote is still read.
   for(const auto& word:governance->words)if(word.by==context.identity.subject)again.append(word.standing?gov::ops::oust(word.target,word.from):gov::ops::unoust(word.target));
+  // And which other computers are mine, for the same reason.
+  for(const auto& word:governance->links)if(word.by==context.identity.subject)again.append(word.standing?gov::ops::same(word.other):gov::ops::notSame(word.other));
   voteRecords=0;if(again.isEmpty())return;
   voting=true;const QPointer<CoreSocialService> weak(owner);
   publish({again},0,QUuid::createUuid().toString(QUuid::WithoutBraces),{},0,0,qMax(now,governance->latest+1),[weak](bool,QString){if(weak)weak->impl_->voting=false;});
@@ -289,13 +291,17 @@ QMap<QString,QVector<Waiting>> waiting;
   // The latest word of each owner about each other owner, a withdrawn vote included: were the withdrawal forgotten,
   // the older vote, received again from a relay or a file, would count once more.
   for(const auto& word:state->words){standing.insert(word.event);if(word.by==context.identity.subject&&(firstVote==0||word.time<firstVote))firstVote=word.time;}
+  // So does what each code says of the other computers of its person: no picture speaks for them. (Unlike a vote, it
+  // gives way when the memory is full: anyone may sign some.)
+  QSet<QString> links;
+  for(const auto& word:state->links){links.insert(word.event);if(word.by==context.identity.subject&&(firstVote==0||word.time<firstVote))firstVote=word.time;}
   if(firstVote!=voteTime){voteTime=firstVote;voteRecords=0;}
   qint64 seen=0;
   for(auto it=rulings.begin();it!=rulings.end();){
    const bool part=it->snapParts>0&&state->snapshotAt>0&&it->snapAt==state->snapshotAt&&it->snapId==state->snapshotId&&state->owners.contains(it->author);
    if(part)seen=qMax(seen,it->time);
    // (A vote that arrived during the computation is not among its standing votes yet: it is not "old", it is unread.)
-   const bool old=judged.contains(it.key())&&state->snapshotAt>0&&!part&&(it->snapParts>0?it->snapAt<state->snapshotAt:it->time<=state->snapshotAt)&&!standing.contains(it.key());
+   const bool old=judged.contains(it.key())&&state->snapshotAt>0&&!part&&(it->snapParts>0?it->snapAt<state->snapshotAt:it->time<=state->snapshotAt)&&!standing.contains(it.key())&&!links.contains(it.key());
    if(old){decisions.remove(it.key());it=rulings.erase(it);}else ++it;}
   // Memory is bounded. What a member without any right signed leaves first: nobody pushes the decisions that
   // count out of it by signing many that do not.
@@ -324,7 +330,7 @@ QMap<QString,QVector<Waiting>> waiting;
   //  and whose heir has spoken; the rules decide.)
   // A vote about an owner is read whatever its age; the rules keep the latest word of each owner and drop the rest.
   if(!event
-     ||(!(gov::carriesVote(*event)&&owners.contains(event->author))&&(event->snapParts>0?event->snapAt<governance->snapshotAt:event->time<=governance->snapshotAt))){decisions.remove(id);return false;}
+     ||(!(gov::carriesVote(*event)&&owners.contains(event->author))&&!gov::carriesLink(*event)&&(event->snapParts>0?event->snapAt<governance->snapshotAt:event->time<=governance->snapshotAt))){decisions.remove(id);return false;}
   rulings.insert(id,*event);decisions.insert(id,{message,signature,true});return true;
  }
  void saveDecisions(){
@@ -397,6 +403,12 @@ QMap<QString,QVector<Waiting>> waiting;
   auto probe=known;const QString id(64,'f');probe.append(gov::Event{id,me,out.at,out.all});
   const auto after=gov::resolve(probe,owners,groups);
   for(const auto op:out.all){
+   if(gov::isLink(op.toObject())){   // it governs nothing, so nothing is replayed: it holds when it is this code's latest word
+    out.refusal=before.muted(me,out.at)?QString("You are timed out."):gov::refusal(before,me,op.toObject(),out.at);
+    const auto* word=after.link(me,op.toObject().value("m").toString());
+    if(out.refusal.isEmpty()&&word&&word->event==id)continue;
+    if(out.refusal.isEmpty())out.refusal="This could not be recorded.";
+    break;}
    const auto reg=after.regs.constFind(gov::opKey(op.toObject(),me));
    if(reg!=after.regs.cend()&&reg->event==id)continue;
    out.refusal=before.muted(me,out.at)?QString("You are timed out."):QString("You are not allowed to decide this.");

@@ -4,27 +4,31 @@
 #include <QString>
 
 namespace pgn::ui {
-// A notification is a small dot in the top-right corner of a primary tab (Alex, 10 Dec 2026: "un point sur un coin
-// plutôt qu'au centre"). It is never the status dot of tab 01's workers, drawn centred on the right edge: another
-// place, another shape (ringed), another colour.
-inline QLabel* attachNotificationDot(QAbstractButton* button)
+// What waits for this user, in the top-right corner of a primary tab: the number itself, "999+" beyond 999 (Alex,
+// 26 Dec 2026). It is never the status of tab PGN's cards: another place, another shape, another colour.
+inline QString notificationText(int count) { return count > 999 ? QStringLiteral("999+") : QString::number(count); }
+inline QLabel* attachNotificationBadge(QAbstractButton* button)
 {
-    auto* dot = new QLabel(button);
-    dot->setObjectName(button->objectName() + "-notification");
-    dot->setFixedSize(10, 10);
-    dot->setStyleSheet("background:#ff6b6b;border:2px solid #01070b;border-radius:5px;");
-    dot->setAttribute(Qt::WA_TransparentForMouseEvents);
-    dot->hide();
-    return dot;
+    auto* badge = new QLabel(button);
+    badge->setObjectName(button->objectName() + "-notification");
+    badge->setAlignment(Qt::AlignCenter);
+    badge->setFixedHeight(14);
+    badge->setStyleSheet("background:#ff6b6b;color:#1b0305;border:none;border-radius:7px;padding:0px;font:700 9px 'Segoe UI';");
+    badge->setAttribute(Qt::WA_TransparentForMouseEvents);
+    badge->hide();
+    return badge;
 }
-// Shown when something is new for this user; the button's own tooltip says how much.
-inline void showNotification(QAbstractButton* button, QLabel* dot, int count, const QString& baseTip, const QString& what)
+inline void placeNotification(const QAbstractButton* button, QLabel* badge) { badge->move(button->width() - badge->width() - 5, 4); }
+// Shown when something is new for this user; the button's own tooltip says the same in words.
+inline void showNotification(QAbstractButton* button, QLabel* badge, int count, const QString& baseTip, const QString& what)
 {
-    dot->move(button->width() - dot->width() - 3, 3);
-    dot->setVisible(count > 0);
-    dot->raise();
-    button->setToolTip(count > 0 ? QString("%1\n%2 new %3").arg(baseTip).arg(count > 99 ? QString("99+") : QString::number(count)).arg(what)
-                                 : baseTip);
+    badge->setText(count > 0 ? notificationText(count) : QString{});
+    badge->ensurePolished();
+    badge->setFixedWidth(qMax(14, badge->fontMetrics().horizontalAdvance(badge->text()) + 9));
+    placeNotification(button, badge);
+    badge->setVisible(count > 0);
+    badge->raise();
+    button->setToolTip(count > 0 ? QString("%1\n%2 new %3").arg(baseTip, notificationText(count), what) : baseTip);
     button->setProperty("pgn_notification_count", count);
 }
 } // namespace pgn::ui
