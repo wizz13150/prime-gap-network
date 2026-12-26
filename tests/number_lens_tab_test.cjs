@@ -90,7 +90,8 @@ const stale = /27,?637|2,455|previous test chain|synthetic|simulated coverage|te
         const disorder = tiles.some(t => t.nextElementSibling?.matches("p.live, p.truth")) ? "tiles before the verdict" :
           !tiles.some(t => !t.closest(".plate")) && plates[0]?.querySelector(".viz-scroll") && plates[0].querySelector(":scope > h3 + .tokens") && !plates.some((b, i) => i && b.querySelector(".tokens")) ? "tiles inside the figure" :
           new Set(tiles.map(t => t.closest(".plate")?.querySelector("h3")?.innerText + "|" + t.innerText)).size < tiles.length ? "a block of tiles twice" : "";
-        return {disorder, frames: pane.querySelectorAll("iframe").length, images: pane.querySelectorAll("img").length, text: pane.innerText, title: h?.innerText, left: pane.querySelector(".line-thread")?.offsetParent ? [box(pane.querySelector(".line-thread"))] : null, font: s && s.fontSize + " " + s.fontWeight, first: h?.nextElementSibling === lead,
+        const refreshes = [...pane.querySelectorAll("button")].filter(e => e.offsetParent && /^Refresh\\b/.test(e.textContent.trim())).length;
+        return {disorder, refreshes, frames: pane.querySelectorAll("iframe").length, images: pane.querySelectorAll("img").length, text: pane.innerText, title: h?.innerText, left: pane.querySelector(".line-thread")?.offsetParent ? [box(pane.querySelector(".line-thread"))] : null, font: s && s.fontSize + " " + s.fontWeight, first: h?.nextElementSibling === lead,
           lead: lead?.innerText || "", inside, tools: [...pane.querySelectorAll(":scope > .tools button, :scope > .tools select")].filter(e => e.offsetParent).map(e => Math.round(e.getBoundingClientRect().height))};
       })()`);
       if (!seen) { check(false, `${key}: no view`); continue; }
@@ -102,6 +103,7 @@ const stale = /27,?637|2,455|previous test chain|synthetic|simulated coverage|te
       check(!seen.frames && !seen.images, `${key}: a frozen picture or document is shown`);
       check(seen.first && /\.$/.test(seen.lead) && seen.lead.length <= 130, `${key}: the sentence under the title is missing or too long: ${seen.lead}`);
       check(!seen.disorder, `${key}: ${seen.disorder}`);
+      check(seen.refreshes < 2, `${key}: ${seen.refreshes} Refresh keys for one view`);
       check(seen.inside, `${key}: wider than the tab`);
       check(seen.tools.every(h => h === 30), `${key}: controls of ${[...new Set(seen.tools)]} px`);
       const layout = `${seen.left} · ${seen.font}`; if (seen.left) layouts.set(layout, [...(layouts.get(layout) || []), key]);  // Start here and All tools have no step line
@@ -123,7 +125,8 @@ const stale = /27,?637|2,455|previous test chain|synthetic|simulated coverage|te
     await shows("method", "Every check passes on the 547 gaps.");
     await shows("provenance", "488", "150027151465673676881");
     await shows("fixture-records", "31.90");
-    await shows("merit-tail", "59 for", "Near misses average");
+    await shows("merit-tail", "59 for");
+    check(/Near misses average/.test(await run(`document.querySelector("#native-merit-tail > .vb")?.textContent || ""`)), "merit-tail: the details do not give the average of the near misses");
     if (!miner) {
       // Retained-list ceiling: nothing from the other chain, then the report of the running chain once it is there.
       await shows("cap", "No report of this computer on this chain.");
