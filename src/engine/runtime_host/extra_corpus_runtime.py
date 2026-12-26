@@ -188,7 +188,8 @@ def _background_priority():
         kernel.GetCurrentProcess.restype = wintypes.HANDLE
         kernel.SetPriorityClass.argtypes = [wintypes.HANDLE, wintypes.DWORD]
         kernel.SetPriorityClass.restype = wintypes.BOOL
-        if not kernel.SetPriorityClass(kernel.GetCurrentProcess(), 0x00100000):  # PROCESS_MODE_BACKGROUND_BEGIN
+        # PROCESS_MODE_BACKGROUND_BEGIN would also hold this program in 32 MB: it then spends its time paging.
+        if not kernel.SetPriorityClass(kernel.GetCurrentProcess(), 0x40):  # IDLE_PRIORITY_CLASS
             raise ctypes.WinError(ctypes.get_last_error())
     else:
         os.nice(10)
