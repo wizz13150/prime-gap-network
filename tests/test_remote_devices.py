@@ -217,6 +217,24 @@ class RemoteDevices(unittest.TestCase):
         alex._heard(old, dict(old.peer_meta, name='WIZZ 2'), world.now)
         self.assertEqual(alex.corpora[wizz], ('f' * 16, said))
 
+    def test_a_first_greeting_that_arrives_after_the_new_run_takes_nothing_back(self):
+        world = self.world()
+        self.pair(world)
+        self.look(world)
+        alex, wizz = world.alex.service, world.wizz.service.me
+        link, new = next((link, each) for link, each in alex.exchanges.items() if each.device == wizz and each.peer_meta)
+        said = dict(state='on', lists=1200, audited=1500)
+        alex._message(link, new, dict(kind='corpus', corpus=said), world.now)
+        old = service.Exchange(new.opened - 5, wizz, False, tls=new.tls)  # opened by the previous run, never read until now
+        late = dict(new.peer_meta, epoch='a' * 16)
+        alex._heard(old, late, world.now)
+        self.assertEqual(alex.corpora[wizz], (new.peer_meta['epoch'], said))
+        alex._message(('late', 1), old, dict(kind='corpus', corpus=dict(said, lists=3)), world.now)
+        self.assertEqual(alex.corpora[wizz][1], said)
+        alex.corpora.pop(wizz)  # it came back in a version without an extra corpus
+        alex._message(('late', 1), old, dict(kind='corpus', corpus=said), world.now)
+        self.assertNotIn(wizz, alex.corpora)
+
     def test_a_computer_still_in_beta_150_keeps_its_link_and_says_nothing_of_the_corpus(self):
         for behind in ('ALEX', 'WIZZ'):
             world = self.world()

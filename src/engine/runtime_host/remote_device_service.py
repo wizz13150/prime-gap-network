@@ -835,6 +835,11 @@ class DeviceService:
                     subject=self.subject, removed=removed, watching=self.watching and not exchange.farewell,
                     local=link[0] == LOCAL, epoch=self.epoch)
 
+    def _outrun(self, exchange):
+        """A greeting that was still on its way when the computer opened again: the newer run has already spoken."""
+        return any(each.device == exchange.device and each.opened > exchange.opened and each.peer_meta
+                   and each.peer_meta['epoch'] != exchange.peer_meta['epoch'] for each in self.exchanges.values())
+
     def _heard(self, exchange, value, now):
         if (not exact_fields(value, 'kind network sender receiver name subject removed watching local epoch')
                 or value['network'] != self.network or value['sender'] != exchange.device or value['receiver'] != self.me
@@ -855,7 +860,7 @@ class DeviceService:
         # Opened again, perhaps in an older version or without an extra corpus: what it said before is over.
         if exchange.tls.version < 3:
             self.corpora.pop(exchange.device, None)
-        elif previous is None and self.corpora.get(exchange.device, (None,))[0] != value['epoch']:  # not a late word of the old run
+        elif previous is None and not self._outrun(exchange) and self.corpora.get(exchange.device, (None,))[0] != value['epoch']:
             self.corpora[exchange.device] = value['epoch'], None
         if any(device == self.me for device, _ in value['removed']):
             if exchange.granted is not None:
@@ -974,7 +979,7 @@ class DeviceService:
             self._receive_orders(exchange, value, now)
         elif kind == 'corpus' and exchange.tls.version >= 3 and exact_fields(value, 'kind corpus'):
             row, epoch = corpus_row(value['corpus']), exchange.peer_meta['epoch']
-            if self.corpora.get(exchange.device, (epoch,))[0] == epoch:  # a late word of its previous run says nothing
+            if self.corpora.get(exchange.device, (None,))[0] == epoch:  # a late word of its previous run says nothing
                 self.corpora[exchange.device] = epoch, row
         elif kind == 'receipt':
             self._receipt(exchange, value)
