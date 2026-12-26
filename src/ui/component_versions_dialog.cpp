@@ -910,6 +910,10 @@ void ComponentVersionsDialog::reject(){
  }
  QDialog::reject();
 }
+bool ComponentVersionsDialog::selectable()const{
+ for(int row=0;row<components_->rowCount();++row)if(const auto* item=components_->item(row,0);item&&(item->flags()&Qt::ItemIsUserCheckable))return true;
+ return false;
+}
 QStringList ComponentVersionsDialog::selected()const{
  QStringList result;for(int row=0;row<components_->rowCount();++row){const auto* item=components_->item(row,0);if(item&&(item->flags()&Qt::ItemIsUserCheckable)&&item->checkState()==Qt::Checked)result.append(item->data(Qt::UserRole).toString());}return result;
 }
@@ -926,7 +930,7 @@ void ComponentVersionsDialog::setBusy(bool busy){
  progress_->setVisible(busy);
  updateProgressSteps();
  const bool actionsEnabled=!busy&&!updateRestartRequired();
- refresh_->setEnabled(actionsEnabled);components_->setEnabled(actionsEnabled);selectAll_->setEnabled(actionsEnabled);
+ refresh_->setEnabled(actionsEnabled);components_->setEnabled(actionsEnabled);selectAll_->setEnabled(actionsEnabled&&selectable());
  prepare_->setEnabled(actionsEnabled&&(recoveryNeeded_||!selected().isEmpty()));install_->setEnabled(actionsEnabled&&!preparedRequest_.isEmpty());
  restore_->setEnabled(actionsEnabled&&!localBusy_);
  cancel_->setVisible(busy&&!installStarted_);
@@ -1057,13 +1061,12 @@ void ComponentVersionsDialog::presentLocal(const QJsonObject& snapshot){
  fitContentHeight();
 }
 void ComponentVersionsDialog::updateRows(){
- const auto chosen=selected();const QSignalBlocker guard(components_);components_->setRowCount(ids.size());bool tickable=false;
+ const auto chosen=selected();const QSignalBlocker guard(components_);components_->setRowCount(ids.size());
  for(int index=0;index<ids.size();++index){QJsonObject local,available;for(const auto& entry:localSnapshot_.value("components").toArray())if(entry.toObject().value("id")==ids[index])local=entry.toObject();for(const auto& entry:published_.value("components").toArray())if(entry.toObject().value("id")==ids[index])available=entry.toObject();
   const bool known=local.value("state")=="matched_local_manifest"||local.value("state")=="reported_local_manifest";const auto comparison=known&&publishedFresh_?pgn::update::componentVersionComparison(local.value("version").toString(),available.value("version").toString()):std::optional<int>{};
   auto* name=new QTableWidgetItem(names[index]);name->setData(Qt::UserRole,ids[index]);name->setFlags(Qt::ItemIsEnabled);const bool update=comparison&&*comparison<0;
   const bool repair=coreRepairOffered_&&ids[index]=="core"&&comparison&&*comparison==0;
   if(update||repair){
-   tickable=true;
    name->setFlags(name->flags()|Qt::ItemIsUserCheckable);
    name->setCheckState((update&&chosen.isEmpty())||chosen.contains(ids[index])?Qt::Checked:Qt::Unchecked);
   }
@@ -1091,7 +1094,8 @@ void ComponentVersionsDialog::updateRows(){
   components_->setItem(index,3,state);
  }
  arrangeColumns();
- components_->setFocusPolicy(tickable?Qt::TabFocus:Qt::NoFocus);
+ components_->setFocusPolicy(selectable()?Qt::TabFocus:Qt::NoFocus);
+ selectAll_->setEnabled(!busy_&&!updateRestartRequired()&&selectable());
  prepare_->setEnabled(!busy_&&!updateRestartRequired()&&!selected().isEmpty());
  updateNotesControls();
 }

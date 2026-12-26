@@ -166,7 +166,7 @@ int main(int argc,char** argv){
  check(retryStatus->text()=="All components are up to date."&&retryStatus->toolTip().isEmpty());
  app.processEvents();
  check(messageArea->height()==shortHeight);
- capture(dialog,"up-to-date");
+ check(!dialog.findChild<QPushButton*>("pgn-components-select-all")->isEnabled());capture(dialog,"up-to-date");
  dialog.presentLocal({{"manifest_state","valid"},{"release_version","144"},{"components",installed}});
  dialog.presentPublished(updateCatalog);
  dialog.presentProgress({{"schema","PGN_UPDATE_PROGRESS_V1"},{"stage","verify"},{"component","ui"},{"completed",2048},{"total",4096}});

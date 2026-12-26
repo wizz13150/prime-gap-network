@@ -90,7 +90,7 @@ const stale = /27,?637|2,455|previous test chain|synthetic|simulated coverage|te
         const disorder = tiles.some(t => t.nextElementSibling?.matches("p.live, p.truth")) ? "tiles before the verdict" :
           !tiles.some(t => !t.closest(".plate")) && plates[0]?.querySelector(".viz-scroll") && plates[0].querySelector(":scope > h3 + .tokens") && !plates.some((b, i) => i && b.querySelector(".tokens")) ? "tiles inside the figure" :
           new Set(tiles.map(t => t.closest(".plate")?.querySelector("h3")?.innerText + "|" + t.innerText)).size < tiles.length ? "a block of tiles twice" : "";
-        const refreshes = [...pane.querySelectorAll("button")].filter(e => e.offsetParent && /^Refresh\\b/.test(e.textContent.trim())).length;
+        const refreshes = [...pane.querySelectorAll(":scope > .tools button, .lens-line button")].filter(e => e.offsetParent && /^Refresh\\b/.test(e.textContent.trim())).length;
         return {disorder, refreshes, frames: pane.querySelectorAll("iframe").length, images: pane.querySelectorAll("img").length, text: pane.innerText, title: h?.innerText, left: pane.querySelector(".line-thread")?.offsetParent ? [box(pane.querySelector(".line-thread"))] : null, font: s && s.fontSize + " " + s.fontWeight, first: h?.nextElementSibling === lead,
           lead: lead?.innerText || "", inside, tools: [...pane.querySelectorAll(":scope > .tools button, :scope > .tools select")].filter(e => e.offsetParent).map(e => Math.round(e.getBoundingClientRect().height))};
       })()`);

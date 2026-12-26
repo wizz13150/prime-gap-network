@@ -54,6 +54,7 @@ private:
  void fitContentHeight();
  void followDetachedInstall(pgn::update::DetachedComponentInstall,bool recovering);
  void updateRows();void prepareSelected();void installPrepared();void setBusy(bool);void updateRecovery();
+ bool selectable()const;
  QStringList selected()const;QJsonObject request(const QString&,const QStringList&)const;
  // Runs next once the update service exists. The first time, the update
  // helper (up to 64 MiB) is verified on a worker thread while the dialog
