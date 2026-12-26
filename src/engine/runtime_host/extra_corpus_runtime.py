@@ -266,8 +266,9 @@ def main(argv):
             if args.action == 'scan':
                 scan(None)
             else:
-                from extra_corpus_recovery import serve
-                serve(args.state, args.root, args.genesis, background_rpc, scan, args.bundle, args.local_root)
+                from extra_corpus_recovery import closing_with_horizon, serve
+                serve(args.state, args.root, args.genesis, background_rpc, scan, args.bundle, args.local_root,
+                      closing=closing_with_horizon())
         finally:
             rpc.cancel_all()
         return 0

@@ -15,7 +15,7 @@ from unittest.mock import patch
 from test_extra_corpus_verification import END, GENESIS, START, ranges, specimen
 from test_extra_corpus_replication import Bench
 from extra_corpus_chain import ChainReport, Inventory
-from extra_corpus_recovery import RecoveryService, serve
+from extra_corpus_recovery import RecoveryService, closing_with_horizon, serve
 from extra_corpus_runtime import _snapshot, _ticket_state, _write_object, main
 from extra_corpus_store import CorpusStore
 from extra_corpus_verification import read_reference, verify_centile
@@ -149,7 +149,36 @@ def hold_service(directory):
         serve(folder / 'state.json', folder / 'corpus', GENESIS, None, None, folder)
 
 
+def served_until_horizon_ends(directory, scan_seconds):
+    folder = Path(directory)
+
+    def scan(*_):
+        (folder / 'ready').touch()
+        time.sleep(float(scan_seconds))
+
+    rpc = SimpleNamespace(call=lambda *_: [])
+    with patch('extra_corpus_recovery.CLOSE_SECONDS', .5):
+        serve(folder / 'state.json', folder / 'corpus', GENESIS, rpc, scan, folder, closing=closing_with_horizon())
+
+
 class RecoveryTests(unittest.TestCase):
+    def test_the_service_ends_with_horizon_even_during_a_long_reading(self):
+        for scan_seconds in ('0', '60'):
+            with self.subTest(scan_seconds=scan_seconds), TemporaryDirectory() as directory:
+                service = subprocess.Popen([sys.executable, __file__, '--serve', directory, scan_seconds],
+                                           stdin=subprocess.PIPE)
+                try:
+                    until = time.monotonic() + 15
+                    while not (Path(directory) / 'ready').is_file() and time.monotonic() < until:
+                        time.sleep(.02)
+                    time.sleep(.3)
+                    self.assertIsNone(service.poll())
+                    service.stdin.close()
+                    self.assertEqual(service.wait(timeout=5), 0)
+                finally:
+                    service.kill()
+                    service.wait()
+
     def setUp(self):
         self.folder = Path(self.enterContext(TemporaryDirectory()))
         self.f = Fixture(self.folder)
@@ -450,5 +479,7 @@ if __name__ == '__main__':
         crash_worker(*sys.argv[2:])
     elif len(sys.argv) > 1 and sys.argv[1] == '--hold':
         hold_service(sys.argv[2])
+    elif len(sys.argv) > 1 and sys.argv[1] == '--serve':
+        served_until_horizon_ends(*sys.argv[2:])
     else:
         unittest.main()

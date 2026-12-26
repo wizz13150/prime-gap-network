@@ -2,6 +2,8 @@
 from hashlib import sha256
 import os
 from pathlib import Path
+import signal
+import subprocess
 import tempfile
 import time
 
@@ -28,9 +30,7 @@ class NativeRecoveryCompute:
         gpu = self._active_device(device)
         if gpu is None:
             raise InterruptedError('The selected GPU is no longer idle')
-        if os.name != 'nt':
-            raise RuntimeError('Recovery compute requires the Windows owned GPU worker')
-        host = self.bundle / 'network' / 'horizon-engine-host.exe'
+        host = self.bundle / 'network' / ('horizon-engine-host.exe' if os.name == 'nt' else 'horizon-engine-host')
         if not host.is_file():
             raise RuntimeError('The installed audit engine is missing')
         from pgn_owned import image_hash
@@ -48,7 +48,7 @@ class NativeRecoveryCompute:
             env.pop('PGN_PRIVATE_OWNER_BOOTSTRAP', None)
             _write_object(self.active_path, dict(device=gpu['id'], pid=os.getpid()), durable=False)
             try:
-                self._run_windows(cmd, env, work, gpu['id'], image_digest, job_digest, should_continue)
+                self._run(cmd, env, work, gpu['id'], image_digest, job_digest, should_continue)
             except SystemExit:
                 # The outcome is unknown. The service must exit with its kill-on-close Job.
                 raise
@@ -64,23 +64,30 @@ class NativeRecoveryCompute:
             except BufferError as error:
                 raise ValueError('The scientific correction exceeded its retained-pair budget') from error
 
-    def _run_windows(self, command, environment, work, device, image_digest, job_digest, should_continue):
-        from pgn_owned import GpuLease, WindowsOwnedProcess
+    def _run(self, command, environment, work, device, image_digest, job_digest, should_continue):
+        from pgn_owned import GpuLease, PosixOwnedProcess, WindowsOwnedProcess
+        owned = WindowsOwnedProcess if os.name == 'nt' else PosixOwnedProcess
+
+        def reserve(name):
+            try:
+                return GpuLease(name).acquire(previous_timeout=0)
+            except RuntimeError as error:
+                raise InterruptedError('The selected GPU is reserved for other work') from error
 
         def check():
             if not should_continue() or self._active_device(device) is None:
                 raise InterruptedError('The selected GPU is no longer idle')
 
         check()
-        try:
-            lease = GpuLease(device).acquire(previous_timeout=0)
-        except RuntimeError as error:
-            raise InterruptedError('The selected GPU is reserved for other work') from error
+        # The engine reserves the card itself, as for a ticket or an audit. Recovery only sees that it is free,
+        # and holds a name of its own for the program it starts.
+        reserve(device).release()
+        lease = reserve('RECOVERY-' + device)
         process = None
         try:
             check()
             with (work / 'engine.log').open('wb') as log:
-                process = WindowsOwnedProcess(command, environment, lease, stdout=log)
+                process = owned(command, environment, lease, stdout=log)
                 owner_file = work / 'engine-owner.json'
                 _write_object(owner_file, dict(
                     pid=process.pid, birth=process.birth, image_sha256=image_digest,
@@ -96,6 +103,7 @@ class NativeRecoveryCompute:
                     time.sleep(.01)
                     code = process.poll()
                 if code:
+                    reserve(device).release()  # taken by a ticket in between: a pause, not a failure
                     raise RuntimeError(f'The audit engine exited with code {code}')
         finally:
             if process is None:
@@ -103,7 +111,7 @@ class NativeRecoveryCompute:
             else:
                 try:
                     process.close()
-                except (OSError, RuntimeError) as error:
+                except (OSError, RuntimeError, subprocess.SubprocessError) as error:
                     # The normal close releases the lease only after every Job member exits.
                     raise SystemExit('Recovery GPU worker closure was not confirmed') from error
 
@@ -167,6 +175,19 @@ def _corrected_gaps(folder, corrected):
                  if upper - lower >= int(at_position(policy, lower)['count_gap']))
 
 
+def _follow_owner(owner, identity):
+    """Linux: end with the Recovery service, closing the engine, and start once the service has recorded this program."""
+    import ctypes
+    import sys
+
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
+    if ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGTERM, 0, 0, 0) or os.getppid() != owner:  # PR_SET_PDEATHSIG
+        raise SystemExit('Recovery audit child lost its owner')
+    until = time.monotonic() + 10
+    while not identity.is_file() and time.monotonic() < until:
+        time.sleep(.01)
+
+
 def child_main(arguments):
     """Run the same finalization step used by the network audit lane."""
     import argparse
@@ -178,7 +199,10 @@ def child_main(arguments):
     parser.add_argument('work', type=Path)
     parser.add_argument('device')
     parser.add_argument('architecture', type=int, choices=(86, 89, 120))
+    parser.add_argument('--owner-pid', type=int)
     args = parser.parse_args(arguments)
+    if os.name != 'nt':
+        _follow_owner(args.owner_pid, args.work / 'engine-owner.json')
 
     owner = _read_object(args.work / 'engine-owner.json')
     raw = (args.work / 'audit-job.json').read_bytes()

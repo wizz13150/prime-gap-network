@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
-from threading import Event
+from threading import Event, Thread
 import time
 
 from extra_corpus_runtime import _json_bytes, _read_object, _snapshot, _write_object, pump_replication
@@ -22,6 +22,8 @@ _CENTILES = frozenset(range(1, 101))
 _GPU_ID = re.compile(r'GPU-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', re.I)
 _COMMAND_ID = re.compile(r'[A-Za-z0-9-]{1,100}')
 _PEER_PENDING = frozenset(('available', 'requested', 'receiving'))
+
+CLOSE_SECONDS = 10
 
 
 def _optional_object(path):
@@ -153,7 +155,7 @@ def _service_lock(path):
 
 class RecoveryService:
     def __init__(self, path, root, genesis, rpc, scan, compute, *, clock=time.monotonic,
-                 replication=None, executor=None):
+                 replication=None, executor=None, closing=None):
         self.path, self.root, self.genesis = Path(path), Path(root), genesis
         self.rpc, self.scan, self.compute, self.clock = rpc, scan, compute, clock
         self.job_path = self.path.with_name('state-job.json')
@@ -176,6 +178,7 @@ class RecoveryService:
         self.started_at = None
         self.refresh_requested = True
         self.replication, self.executor = replication, executor
+        self.closing = closing or Event()
         self.store = self.active = None
         self._discovery = None
         self._encoded_rows = {}
@@ -340,7 +343,7 @@ class RecoveryService:
 
     def should_continue(self):
         started = self.started_at
-        return (self.phase in _RUNNING and started is not None and self._active_device()
+        return (self.phase in _RUNNING and started is not None and not self.closing.is_set() and self._active_device()
                 and not self.stop_requested() and (self.job['remaining'] is None
                      or self.clock() - started < self.job['remaining']))
 
@@ -355,7 +358,7 @@ class RecoveryService:
         self.publish()
 
     def interrupted(self):
-        if self.phase not in _RUNNING or self.stop_requested():
+        if self.phase not in _RUNNING or self.closing.is_set() or self.stop_requested():
             return
         if self.job['remaining'] is not None and self.clock() - self.started_at >= self.job['remaining']:
             self._finish()
@@ -565,7 +568,7 @@ class RecoveryService:
         next_scan = self.clock()
         next_view = self.clock()
         devices = None
-        while True:
+        while not self.closing.is_set():
             self.read_commands()
             exchanges = self.replication and (self.replication.pending or self.replication.replies)
             now = self.clock()
@@ -598,7 +601,7 @@ class RecoveryService:
                         self.publish()
                         devices = current
                     next_view = self.clock() + 0.5
-            time.sleep(0.05 if self.active or exchanges or self.phase in _RUNNING else 0.1)
+            self.closing.wait(0.05 if self.active or exchanges or self.phase in _RUNNING else 0.1)
 
     def close_store(self):
         if self.store is not None:
@@ -606,7 +609,25 @@ class RecoveryService:
             self.store = None
 
 
-def serve(path, root, genesis, rpc, scan, bundle, local_roots=()):
+def closing_with_horizon():
+    """Horizon holds the other end of this program's input: however it ends, the program ends too."""
+    closing = Event()
+
+    def watch():
+        try:
+            while os.read(0, 4096):
+                pass
+        except OSError:
+            pass
+        closing.set()
+        time.sleep(CLOSE_SECONDS)
+        os._exit(0)  # a list read from a slow disk or node: nothing here is left half written
+
+    Thread(target=watch, daemon=True).start()
+    return closing
+
+
+def serve(path, root, genesis, rpc, scan, bundle, local_roots=(), closing=None):
     from extra_corpus_compute import NativeRecoveryCompute
     from extra_corpus_miner import RetainedMinerReports
     from extra_corpus_replication import Replication
@@ -618,7 +639,7 @@ def serve(path, root, genesis, rpc, scan, bundle, local_roots=()):
             replication = Replication(rpc, genesis, miner=RetainedMinerReports(genesis, local_roots))
             with ThreadPoolExecutor(max_workers=1) as executor:
                 service = RecoveryService(path, root, genesis, rpc, scan, compute.compute,
-                                          replication=replication, executor=executor)
+                                          replication=replication, executor=executor, closing=closing)
                 try:
                     service.run()
                 finally:

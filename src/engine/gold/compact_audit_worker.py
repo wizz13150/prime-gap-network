@@ -17,6 +17,7 @@ from subprocess import SubprocessError
 from threading import Event, Lock, Thread
 from time import monotonic, sleep, time
 
+from compact_report_files import compact_report_path, read_state
 from compact_audit_dialogue import AUDIT_SLOTS_PER_TICKET, MAX_PENDING_REPORTS, audit_draw_key, dialogue_challenge, job_id
 from early_gold_count_proof import EarlyGoldCountProof
 from gold_audit_proof import (CountCommitment, EarlyGoldAudit, GoldAudit, GoldReport, MAX_GOLD_SCRIPT_BYTES,
@@ -110,10 +111,6 @@ OFFER_CHALLENGE_FIXED = ("Audit offer refused at the anchor of its early challen
 OFFER_FINAL_OUTCOMES = ("settled", "hour")
 
 
-def compact_report_path(root, request):
-    return root / "compact-audits" / f"{hash_text(request)}.json"
-
-
 def calculate_audit_slot(audit, work, slot, actor, salts, run_jobs, sign, *, observe=None, expires_at=None):
     """One audit slot: the sampled centiles of `work` on the native engine (run_jobs), then actor's signature.
 
@@ -165,14 +162,6 @@ def audit_place(audit):
     """The report and the slot an autonomous audit answers, whatever its draw: a redrawn audit is the same one."""
     report = audit.job.draw.report
     return report.request, report.identity, audit.slot
-
-
-def read_state(path):
-    with path.open("rb") as stream:
-        raw = stream.read(16385)
-    if len(raw) > 16384:
-        raise ValueError("Active compact report exceeds its local bound")
-    return json.loads(raw)
 
 
 @dataclass(frozen=True)

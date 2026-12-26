@@ -181,7 +181,8 @@ def main(argv=None):
             corpus_started = True
 
         def share():
-            from extra_corpus_miner import RetainedMinerReports, share_light_corpus
+            from extra_corpus_miner import RetainedMinerReports
+            from extra_corpus_sharing import share_light_corpus
             reports = RetainedMinerReports(config.genesis, (config.protected_work_state,))
             share_light_corpus(finder, reports, corpus_stop)
 

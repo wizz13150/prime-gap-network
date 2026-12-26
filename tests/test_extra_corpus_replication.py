@@ -8,7 +8,8 @@ from time import perf_counter
 import unittest
 from unittest.mock import patch
 
-from extra_corpus_miner import RetainedMinerReports, _share_connection
+from extra_corpus_miner import RetainedMinerReports
+from extra_corpus_sharing import _share_connection
 from extra_corpus_replication import ALL, Replication
 from extra_corpus_store import ReportIdentity
 from extra_corpus_wire import MINER_SERVICE, NODE_SERVICE, chunks, decode, encode, encode_report, peer_roles
