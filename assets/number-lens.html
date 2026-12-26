@@ -999,7 +999,7 @@ document.addEventListener("click", ev => {
 let identity = null, publishedBlocks = new Set(), publishedTickets = new Set();
 lensChannels.identity = packet => {
   if (!Array.isArray(packet.blocks) || !Number.isSafeInteger(packet.ranges)) return false;
-  const more = !identity || packet.blocks.length !== identity.blocks.length || packet.tickets?.length !== identity.tickets?.length;
+  const more = !identity || packet.revision !== identity.revision;
   identity = packet;
   if (Array.isArray(packet.times) && packet.times.length !== window.pgnBlockTimes?.length) { window.pgnBlockTimes = packet.times; window.pgnLiveViews?.(); }
   if (more) { publishedBlocks = new Set(packet.blocks); publishedTickets = new Set(packet.tickets); window.pgnScienceShow?.(current?.view[0]); }
