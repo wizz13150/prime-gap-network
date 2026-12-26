@@ -9,6 +9,7 @@
 #include "wallet/core_link_state.h"
 #include "wallet/peer_bootstrap.h"
 #include "wallet/core_recovery_policy.h"
+#include "wallet/known_neighbours.h"
 #include "wallet/stranded_fork_guard.h"
 #include <QObject>
 #include <QPointer>
@@ -193,6 +194,7 @@ private:
   std::vector<std::unique_ptr<PeerBootstrap>> peerBootstraps_;
   bool noPeerTunnel_{};
   bool entryPointCaughtUp_{};
+  std::optional<KnownNeighbours> neighbours_; // only a node that meets its peers directly
   PeersAhead peersAhead_; // last answer of the peers of this Core, see projectPeerSynchronization
  quint64 identityGeneration_{};
  CoreEpoch epoch() const{return {pid_,processBirth_,identityGeneration_};}
