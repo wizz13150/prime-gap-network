@@ -10,8 +10,11 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <map>
 
 namespace pgn::app {
+
+using RecoveryReservations = std::map<ui::RecoveryReportKey, ui::RecoveryHundredths>;
 
 inline std::optional<std::uint64_t> recoveryUnsigned(const QJsonValue& value)
 {
@@ -73,9 +76,10 @@ inline std::optional<ui::RecoverySource> recoverySource(const QJsonValue& value)
     return {};
 }
 
-inline ui::RecoveryState readRecoveryState(const QJsonObject& snapshot)
+inline ui::RecoveryState readRecoveryState(const QJsonObject& snapshot, RecoveryReservations* reservations = nullptr)
 {
     using namespace ui;
+    if (reservations) reservations->clear();
     RecoveryState state;
     state.status = snapshot.value("status").toString().toStdString();
     state.workStatus = snapshot.value("workStatus").toString().toStdString();
@@ -111,6 +115,11 @@ inline ui::RecoveryState readRecoveryState(const QJsonObject& snapshot)
             ticket.id = *key;
             if (const auto local = row.value("local"); local.isBool()) ticket.local = local.toBool();
             ticket.source = recoverySource(row.value("source"));
+            if (reservations) {
+                if (const auto centiles = recoveryHundredths(row.value("peerCentiles"))) {
+                    reservations->emplace(*key, *centiles);
+                }
+            }
             ticket.sourceName = row.value("sourceName").toString().toStdString();
             ticket.verified = recoveryHundredths(row.value("verified"));
             ticket.conflicts = recoveryHundredths(row.value("conflicts")).value_or(RecoveryHundredths{});
@@ -151,7 +160,8 @@ inline ui::RecoveryState readRecoveryState(const QJsonObject& snapshot)
     return state;
 }
 
-inline ui::RecoveryPlan previewRecovery(const ui::RecoveryState& state, const ui::RecoverySelection& selection)
+inline ui::RecoveryPlan previewRecovery(const ui::RecoveryState& state, const ui::RecoverySelection& selection,
+                                       const RecoveryReservations& reservations = {})
 {
     using namespace ui;
     if (!state.tickets) return {};
@@ -171,19 +181,22 @@ inline ui::RecoveryPlan previewRecovery(const ui::RecoveryState& state, const ui
     auto& reports = plan.tickets.emplace();
     std::uint64_t remaining = 0;
     for (const auto& row : *state.tickets) {
-        if (row.local != false || !row.verified || row.source == RecoverySource::Receiving
-            || row.source == RecoverySource::Requested || row.source == RecoverySource::Available) continue;
+        if (row.local != false || !row.verified) continue;
+        const auto peer = reservations.find(row.id);
+        if (peer == reservations.end() && (row.source == RecoverySource::Receiving
+            || row.source == RecoverySource::Requested || row.source == RecoverySource::Available)) continue;
         if (selection.scope == RecoveryScope::Zone
             && (row.id.number < selection.firstTicket || row.id.number > selection.lastTicket)) continue;
         if (selection.scope == RecoveryScope::Dates
             && (!row.auditDate || row.auditDate < selection.firstDate || row.auditDate > selection.lastDate)) continue;
         if (selection.scope == RecoveryScope::Count && reports.size() >= selection.count.value_or(0)) break;
         if (remaining == budget) break;
-        const auto missing = (~(*row.verified | row.unavailable | row.conflicts)).count();
-        if (!missing) continue;
-        if (withoutEstimate) return RecoveryPlan{{}, {}, {}, true};
+        auto missing = ~(*row.verified | row.unavailable | row.conflicts);
+        if (missing.none()) continue;
+        if (peer != reservations.end()) missing &= ~peer->second;
+        if (withoutEstimate && missing.any()) return RecoveryPlan{{}, {}, {}, true};
         reports.push_back(row.id);
-        remaining += std::min<std::uint64_t>(missing, budget - remaining);
+        remaining += std::min<std::uint64_t>(missing.count(), budget - remaining);
     }
     plan.hundredths = remaining;
     return plan;

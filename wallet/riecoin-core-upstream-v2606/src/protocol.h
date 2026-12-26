@@ -339,6 +339,7 @@ enum ServiceFlags : uint64_t {
 
     NODE_PGN_CORPUS = (1ULL << 28),
     NODE_PGN_CORPUS_MINER = (1ULL << 29),
+    NODE_PGN_CORPUS_LIVE = (1ULL << 30), // Can signal a repository preference change on this connection.
 
     // Bits 24-31 are reserved for temporary experiments. Just pick a bit that
     // isn't getting used, or one not being used much, and notify the

@@ -168,7 +168,8 @@ int main()
             for (size_t idx = 0; idx < old_bits.size(); ++idx) {
                 if (flags & (1 << idx)) base |= old_bits[idx];
             }
-            for (const auto role : {NODE_PGN_CORPUS, NODE_PGN_CORPUS_MINER}) {
+            for (const auto role : {NODE_PGN_CORPUS, NODE_PGN_CORPUS_MINER, NODE_PGN_CORPUS_LIVE,
+                                    ServiceFlags(NODE_PGN_CORPUS | NODE_PGN_CORPUS_LIVE)}) {
                 const auto services = ServiceFlags(base | role);
                 assert(old_peer.HasAllDesirableServiceFlags(services) ==
                        old_peer.HasAllDesirableServiceFlags(ServiceFlags(base)));
@@ -181,6 +182,36 @@ int main()
     assert(CanUsePgnCorpus(NODE_PGN_CORPUS, NODE_PGN_CORPUS_MINER));
     assert(CanUsePgnCorpus(NODE_PGN_CORPUS_MINER, NODE_PGN_CORPUS));
     assert(!CanUsePgnCorpus(NODE_PGN_CORPUS_MINER, NODE_PGN_CORPUS_MINER));
+
+    using pgn::corpus::Role;
+    pgn::corpus::Transport off{Role::Disabled}, on{Role::Repository};
+    off.Connect(2, Role::Repository, true, false);
+    on.Connect(1, Role::Disabled, true, true);
+    assert(!off.HasOutbound() && !on.HasOutbound());
+    assert(!off.Queue(2, "off") && !on.Queue(1, "off"));
+    const auto to_on = [&](const auto& frame) {
+        assert(frame.size() == 2 && frame[0] == 0);
+        on.Receive(1, reinterpret_cast<const char*>(frame.data()), frame.size());
+        return true;
+    };
+    assert(off.SetRepository(true));
+    assert(off.HasOutbound() && on.PeerRole(1) == Role::Disabled);
+    off.Drain(2, to_on);
+    assert(on.PeerRole(1) == Role::Repository && !off.HasOutbound());
+    assert(on.Queue(1, "verified list"));
+    assert(off.Queue(2, "verified centile"));
+    off.Receive(2, "verified centile", 16);
+    assert(off.SetRepository(false));
+    assert(!off.Poll() && !off.Queue(2, "off"));
+    std::this_thread::sleep_for(pgn::corpus::SEND_INTERVAL);
+    off.Drain(2, to_on);
+    assert(!off.HasOutbound() && !on.HasOutbound());
+    assert(on.PeerRole(1) == Role::Disabled && !on.Queue(1, "off"));
+    assert(off.SetRepository(true));
+    std::this_thread::sleep_for(pgn::corpus::SEND_INTERVAL);
+    off.Drain(2, to_on);
+    assert(on.PeerRole(1) == Role::Repository && on.Queue(1, "resumed"));
+    std::cout << "PASS: two existing Corpus peers disabled, enabled, disabled and enabled again without reconnecting\n";
 
     pgn::corpus::Transport transport;
     assert(!transport.Queue(1, "old peer"));
@@ -255,7 +286,7 @@ int main()
     assert(wire.in_flight.size() == pgn::corpus::MAX_PAYLOAD);
     extra.push_back(1);
     assert(!conn.TryPushPgnCorpus(node, extra) && extra.size() == 1);
-    std::cout << "PASS: old service checks (384 permutations), old V1 and V2 command decoding, and bounded new queues\n";
+    std::cout << "PASS: old service checks (768 permutations), old V1 and V2 command decoding, and bounded new queues\n";
 }
 """
 

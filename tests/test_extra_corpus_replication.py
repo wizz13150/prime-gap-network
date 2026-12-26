@@ -11,7 +11,7 @@ from unittest.mock import patch
 from extra_corpus_miner import RetainedMinerReports, _share_connection
 from extra_corpus_replication import ALL, Replication
 from extra_corpus_store import ReportIdentity
-from extra_corpus_wire import MINER_SERVICE, NODE_SERVICE, chunks, decode, encode, encode_report
+from extra_corpus_wire import MINER_SERVICE, NODE_SERVICE, chunks, decode, encode, encode_report, peer_roles
 
 
 GENESIS = '1' * 64
@@ -53,8 +53,9 @@ class Store:
 
 
 class Bench:
-    def __init__(self, reports):
+    def __init__(self, reports, genesis=GENESIS):
         self.now = 0
+        self.genesis = genesis
         self.live = {1: NODE_SERVICE, 2: NODE_SERVICE}
         self.inbox = defaultdict(deque)
         self.count = Counter()
@@ -81,7 +82,7 @@ class Bench:
                 return True
 
         store = Store(initial)
-        node = Replication(Core(), GENESIS, clock=lambda: self.now, reference=lambda rpc, report: report,
+        node = Replication(Core(), self.genesis, clock=lambda: self.now, reference=lambda rpc, report: report,
                            verify=check, peers=lambda rpc: {p: role for p, role in self.live.items() if p != sender})
         node.bind(self.inventory, store)
         self.nodes.append((sender, node, store))
@@ -96,6 +97,16 @@ class Bench:
 
 
 class ReplicationTests(unittest.TestCase):
+    def test_current_native_role_overrides_version_services(self):
+        class Core:
+            def call(self, *_):
+                return [dict(id=1, services=f'{NODE_SERVICE:x}', pgncorpus=0),
+                        dict(id=2, services='0', pgncorpus=1),
+                        dict(id=3, services=f'{MINER_SERVICE:x}'),
+                        dict(id=4, services='0', pgncorpus=2)]
+
+        self.assertEqual(peer_roles(Core()), {2: NODE_SERVICE, 3: MINER_SERVICE, 4: MINER_SERVICE})
+
     def test_loss_then_duplicates(self):
         report = key(1)
         bench = Bench([report])

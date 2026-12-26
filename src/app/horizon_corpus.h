@@ -182,6 +182,7 @@ inline void startLocalCorpus(QObject* owner,wallet::CoreRuntime* core,QWidget* w
   qint64 size{-1};
   qint64 retryAfter{};
   ui::RecoveryState snapshot;
+  RecoveryReservations reservations;
  };
  const auto local=std::make_shared<LocalRecovery>();
  const auto issue=[owner,local](const QString& action,QJsonObject scope=QJsonObject{},const QString& device=QString{}){
@@ -201,19 +202,23 @@ inline void startLocalCorpus(QObject* owner,wallet::CoreRuntime* core,QWidget* w
  const auto refresh=[owner,worker,tabs=QPointer<QTabWidget>(tabs),core=QPointer<wallet::CoreRuntime>(core),
                      canvas=QPointer<QWidget>(canvas),installation,genesis,localRoots,local,issue]{
   QSettings settings(horizonSettingsFile(),QSettings::IniFormat);
-  if(owner->property("pgn_closing").toBool()||owner->property("pgn_update_shutdown").toBool()
-     ||!settings.value(first_run_key::extraCorpusWanted,false).toBool()){
+  const bool closing=owner->property("pgn_closing").toBool()||owner->property("pgn_update_shutdown").toBool();
+  const bool wanted=settings.value(first_run_key::extraCorpusWanted,false).toBool();
+  if(closing||!wanted){
    if(!local->stateFile.isEmpty())writeRecoveryDevices(local->stateFile,{},{},{});
    if(worker->state()!=QProcess::NotRunning)worker->kill();
    if(tabs&&local->view)tabs->setTabVisible(tabs->indexOf(local->view),false);
    owner->setProperty("pgn_recovery_state_file",QVariant{});
    local->stateFile.clear();
+   if(!closing&&core&&worker->state()==QProcess::NotRunning)core->syncLocalCorpusPreference(false);
    return;
   }
   const auto location=extraCorpusDirectory(settings),state=corpusStateFile(genesis,location);
   if(tabs&&!local->view){
    ui::RecoveryView::Actions actions;
-   actions.preview=previewRecovery;
+   actions.preview=[local](const auto& state,const auto& selection){
+    return previewRecovery(state,selection,local->reservations);
+   };
    actions.start=[issue](const ui::RecoverySelection& selection){
     issue("start",recoveryScope(selection),QString::fromStdString(selection.device));
    };
@@ -232,6 +237,7 @@ inline void startLocalCorpus(QObject* owner,wallet::CoreRuntime* core,QWidget* w
    local->modified={};
    local->size=-1;
    local->snapshot={};
+   local->reservations.clear();
    local->snapshot.canStart=false;
    if(local->view)local->view->present(local->snapshot);
   }
@@ -244,7 +250,7 @@ inline void startLocalCorpus(QObject* owner,wallet::CoreRuntime* core,QWidget* w
    if(file.open(QIODevice::ReadOnly)){
     const auto json=QJsonDocument::fromJson(file.read(16*1024*1024+1));
     if(json.isObject()){
-     local->snapshot=readRecoveryState(json.object());
+     local->snapshot=readRecoveryState(json.object(),&local->reservations);
      local->view->present(local->snapshot);
      local->modified=snapshotFile.lastModified();
      local->size=snapshotFile.size();
@@ -256,6 +262,7 @@ inline void startLocalCorpus(QObject* owner,wallet::CoreRuntime* core,QWidget* w
    if(worker->state()!=QProcess::NotRunning)worker->kill();
    return;
   }
+  if(!core->syncLocalCorpusPreference(true))return;
   auto arguments=corpusArguments("serve",genesis,location);
   arguments<<"--role"<<"full_node"<<"--enabled"<<"--state"<<state
            <<"--bundle"<<QDir(installation).filePath("EngineRuntime")

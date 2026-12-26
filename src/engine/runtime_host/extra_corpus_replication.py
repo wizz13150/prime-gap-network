@@ -2,6 +2,7 @@
 
 from collections import OrderedDict, deque
 from dataclasses import dataclass
+from itertools import chain, islice
 import secrets
 import struct
 from time import monotonic
@@ -25,6 +26,7 @@ class Request:
     token: int
     missing: set
     expires: float
+    receiving: bool = False
 
 
 class Fragment:
@@ -59,7 +61,8 @@ class Replication:
         self.available = True
         self.roles, self.joined, self.have, self.cursor = {}, {}, {}, {}
         self.pages = {}
-        self.round = secrets.randbits(62)
+        self.page_at = {}
+        self.round = secrets.randbits(62) + 1
         self.local, self.references, self.tried = {}, OrderedDict(), {}
         self.pending, self.replies, self.fragments = {}, {}, {}
         self.reply_tokens = {}
@@ -67,9 +70,14 @@ class Replication:
         self.queue = deque()
         self.announce = deque()
         self.announce_at = {}
+        self.urgent = {}
+        self.changed = set()
+        self.received = {}
+        self.retry_after = {}
         self.next_peers = self.next_branch = 0
         self.next_advertisement = 0
         self.branch_ok = False
+        self.receive_checkpoint = None
 
     def bind(self, inventory, store):
         if self.inventory is not None and not self.inventory.is_current(self.rpc):
@@ -91,10 +99,13 @@ class Replication:
         self.advertised = list(self.local)
         self.listed = set(self.advertised)
         self.cursor.clear()
+        self.urgent.clear()
         self.round += 1
         self.announce_at.clear()
         self.tried = {identity: attempts for identity, attempts in self.tried.items()
                       if identity in inventory.reports and self.local.get(identity) != ALL}
+        self.changed.update(identity for offers in self.have.values() for identity in offers
+                            if identity in inventory.reports)
         self.next_branch = 0
 
     def _peer_refresh(self, now):
@@ -102,20 +113,27 @@ class Replication:
             return
         self.next_peers = now + 3
         roles = self.get_roles(self.rpc)
-        gone = self.roles.keys() - roles.keys()
+        gone = {peer for peer, role in self.roles.items() if roles.get(peer) != role}
         for peer in gone:
-            self.pending.pop(peer, None)
+            request = self.pending.pop(peer, None)
+            if request:
+                self.changed.add(request.report)
             self.replies.pop(peer, None)
             self.reply_tokens.pop(peer, None)
-            self.have.pop(peer, None)
+            self.changed.update(self.have.pop(peer, ()))
             self.pages.pop(peer, None)
+            self.page_at.pop(peer, None)
             self.joined.pop(peer, None)
             self.cursor.pop(peer, None)
             self.announce_at.pop(peer, None)
+            self.urgent.pop(peer, None)
+        for key in list(self.retry_after):
+            if key[0] in gone:
+                del self.retry_after[key]
         for attempts in self.tried.values():
             for peer in gone:
                 attempts.pop(peer, None)
-        for peer in roles.keys() - self.roles.keys():
+        for peer in (roles.keys() - self.roles.keys()) | (gone & roles.keys()):
             self.joined[peer] = now
         self.roles = roles
         self.announce = deque(peer for peer, role in roles.items() if role == NODE_SERVICE)
@@ -131,26 +149,40 @@ class Replication:
         self.references.move_to_end(identity)
         return self.verify(self.references[identity], index, gaps)
 
+    def committed(self, identity, index, *, announce=True):
+        self.local[identity] = self.local.get(identity, frozenset()) | {index}
+        if identity not in self.listed:
+            self.listed.add(identity)
+            self.advertised.append(identity)
+        self.changed.add(identity)
+        if announce:
+            for peer, role in self.roles.items():
+                if role == NODE_SERVICE:
+                    self.urgent.setdefault(peer, {})[identity] = None
+
     def _record(self, store, peer, identity, rows, request, now):
         for index, gaps in rows:
             if request is not None and index not in request.missing:
                 continue
             if index not in self.local.get(identity, ()):
+                if self.receive_checkpoint is not None:
+                    self.receive_checkpoint()
                 result = store.write_received_centile(identity, index, gaps, self._verifier)
                 if result in ('invalid', 'conflict'):
                     # Exhaust this source for this report immediately.
                     self.tried.setdefault(identity, {})[peer] = 2
                     self.pending.pop(peer, None)
+                    self.changed.add(identity)
                     return
                 if result == 'unavailable':
                     continue
-                self.local[identity] = self.local.get(identity, frozenset()) | {index}
-                if identity not in self.listed:
-                    self.listed.add(identity)
-                    self.advertised.append(identity)
+                self.committed(identity, index, announce=False)
+                self.received.setdefault(identity, set()).add(index)
             if request is not None:
                 request.missing.discard(index)
                 request.expires = now + TIMEOUT
+                request.receiving = True
+                self.changed.add(identity)
         if request is not None and not request.missing:
             self.pending.pop(peer, None)
 
@@ -175,6 +207,7 @@ class Replication:
             if len(self.fragments) >= 2:
                 return ()
             existing = self.fragments[key] = Fragment(total, now + TIMEOUT)
+            self.changed.add(identity)
         if existing.total != total:
             del self.fragments[key]
             raise ValueError('Inconsistent corpus fragment')
@@ -208,28 +241,35 @@ class Replication:
         message = decode(raw)
         kind = message['t']
         role = self.roles.get(peer)
-        if kind == 'have':
+        if kind in ('have', 'offer'):
             rows = message.get('v')
             if role != NODE_SERVICE or type(rows) is not list or len(rows) > PAGE:
                 return
-            epoch, index, pages = (message.get(name) for name in ('e', 'p', 'n'))
-            parse_token(epoch)
-            if type(index) is not int or type(pages) is not int or not 1 <= pages <= 32768 or not 0 <= index < pages:
-                raise ValueError('Invalid corpus inventory page')
-            old_epoch, old_total, seen = self.pages.get(peer, (0, 0, set()))
-            if epoch != old_epoch:
-                seen = set()
-            elif pages != old_total:
-                raise ValueError('Inconsistent corpus inventory page count')
+            if kind == 'have':
+                epoch, index, pages = (message.get(name) for name in ('e', 'p', 'n'))
+                parse_token(epoch)
+                if type(index) is not int or type(pages) is not int or not 1 <= pages <= 32768 or not 0 <= index < pages:
+                    raise ValueError('Invalid corpus inventory page')
+                old_epoch, old_total, seen = self.pages.get(peer, (0, 0, set()))
+                if epoch != old_epoch:
+                    seen = set()
+                elif pages != old_total:
+                    raise ValueError('Inconsistent corpus inventory page count')
             advertised = self.have.setdefault(peer, {})
             for row in rows:
                 if type(row) is not list or len(row) != 2:
                     raise ValueError('Invalid corpus inventory row')
                 identity = self.reports_by_key.get(parse_report(row[0]))
                 if identity is not None:
-                    advertised[identity] = parse_mask(row[1])
-            seen.add(index)
-            self.pages[peer] = (epoch, pages, seen)
+                    value = parse_mask(row[1])
+                    if advertised.get(identity) != value:
+                        advertised[identity] = value
+                        self.changed.add(identity)
+            if kind == 'have':
+                if index not in seen:
+                    self.page_at[peer] = now
+                seen.add(index)
+                self.pages[peer] = (epoch, pages, seen)
             return
         if kind not in ('ask', 'data', 'push') or (role is None and not early):
             return
@@ -290,9 +330,9 @@ class Replication:
             current = next(miner_frames, None)
             if current is None:
                 return
-        if current is not None and self._send(peer, current):
-            current = None
         self.replies[peer] = (identity, token, indices, frames, current, miner_frames)
+        if current is not None and self._send(peer, current):
+            self.replies[peer] = (identity, token, indices, frames, None, miner_frames)
 
     def _push(self, now):
         if self.miner is None or now < self.next_push:
@@ -340,20 +380,73 @@ class Replication:
             else:
                 self.cursor[peer] = (index + 1, epoch, count)
 
+    def _offer(self):
+        if not self.urgent:
+            return
+        peer = next(iter(self.urgent))
+        offers = self.urgent[peer]
+        identities = list(islice(offers, PAGE))
+        rows = [[encode_report(identity), mask(self.local[identity])] for identity in identities]
+        if self._send(peer, encode(dict(t='offer', v=rows))):
+            for identity in identities:
+                del offers[identity]
+        self.urgent.pop(peer)
+        if offers:
+            self.urgent[peer] = offers
+
     def _known(self, peer, now):
         _, pages, seen = self.pages.get(peer, (0, 0, ()))
-        return (pages > 0 and len(seen) == pages) or now - self.joined[peer] >= 120
+        return (pages > 0 and len(seen) == pages) or now - self.page_at.get(peer, self.joined[peer]) >= TIMEOUT
 
-    def _ask(self, now):
+    def source(self, identity, *, discovery=False):
+        if not self.available or self.inventory is None:
+            return None, set()
+        now = self.clock()
+        missing = ALL - self.local.get(identity, frozenset())
+        attempts = self.tried.get(identity, {})
+        offered = 0
+        searching = False
+        for peer, role in self.roles.items():
+            if attempts.get(peer, 0) >= 2:
+                continue
+            if role == NODE_SERVICE:
+                offered |= self.have.get(peer, {}).get(identity, 0)
+                searching |= not self._known(peer, now)
+            elif role == MINER_SERVICE:
+                searching = True
+        waiting = {index for index in missing if offered & (1 << index)}
+        requests = [request for request in self.pending.values()
+                    if request.report == identity and request.expires > now]
+        requested = set().union(*(request.missing for request in requests))
+        receiving = {index for (peer, report, _, index), fragment in self.fragments.items()
+                     if peer in self.roles and report == identity and fragment.expires > now
+                     and attempts.get(peer, 0) < 2}
+        state = None
+        if receiving or any(request.receiving for request in requests):
+            state = 'receiving'
+        elif requested:
+            state = 'requested'
+        elif waiting or (discovery and searching and missing):
+            state = 'available'
+        reserved = missing if discovery and searching else (waiting | requested | receiving) & missing
+        return state, reserved
+
+    def _ask(self, now, preferred):
         if len(self.pending) >= 8 or not (self.roles.keys() - self.pending.keys()):
             return
         busy = {request.report for request in self.pending.values()}
-        for _ in range(min(64, len(self.queue))):
-            identity = self.queue.popleft()
+        def rotating():
+            for _ in range(min(64, len(self.queue))):
+                identity = self.queue.popleft()
+                if self.local.get(identity) != ALL:
+                    self.queue.append(identity)
+                if identity != preferred:
+                    yield identity
+
+        for identity in chain((preferred,) if preferred is not None else (), rotating()):
             missing = ALL - self.local.get(identity, frozenset())
             if not missing:
                 continue
-            self.queue.append(identity)
             if identity in busy:
                 continue
             attempts = self.tried.get(identity, {})
@@ -376,11 +469,21 @@ class Replication:
                 token = secrets.randbits(62) + 1
                 frame = encode(dict(t='ask', r=encode_report(identity), i=sorted(indices), q=token))
                 if self._send(peer, frame):
+                    self.retry_after.pop((peer, identity), None)
                     self.tried.setdefault(identity, {})[peer] = attempts.get(peer, 0) + 1
                     self.pending[peer] = Request(identity, token, set(indices), now + TIMEOUT)
+                    self.changed.add(identity)
                     return
+                if identity == preferred:
+                    expires = self.retry_after.setdefault((peer, identity), now + TIMEOUT)
+                    if now >= expires:
+                        del self.retry_after[(peer, identity)]
+                        self.tried.setdefault(identity, {})[peer] = 2
+                        self.changed.add(identity)
+                # A full native lane must yield to receives and the next tick.
+                return
 
-    def step(self, store):
+    def step(self, store, *, preferred=None):
         if self.inventory is None:
             return
         now = self.clock()
@@ -391,13 +494,19 @@ class Replication:
             self.branch_ok = self.inventory.is_current(self.rpc)
             self.next_branch = now + 1
         if not self.branch_ok:
+            self.changed.update(request.report for request in self.pending.values())
+            self.pending.clear()
+            self.replies.clear()
             return
         for peer, request in list(self.pending.items()):
             if request.expires <= now:
                 del self.pending[peer]
+                self.changed.add(request.report)
         for key, entry in list(self.fragments.items()):
             if entry.expires <= now or (key[2] is not None and key[0] not in self.roles):
                 del self.fragments[key]
+                self.changed.add(key[1])
+        self._offer()
         for _ in range(len(self.early)):
             peer, key, raw, expires = self.early.popleft()
             if expires <= now:
@@ -419,6 +528,6 @@ class Replication:
             except (ValueError, RecursionError):
                 pass
         self._reply(store)
-        self._ask(now)
+        self._ask(now, preferred)
         self._advertise(now)
         self._push(now)

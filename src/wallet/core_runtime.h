@@ -75,6 +75,7 @@ public:
  void socialRequest(const QString&,const QJsonArray&,std::function<void(QJsonValue,QString)>);
  void readLocalConnection(std::function<void(QJsonObject,QString)>);
  QJsonObject localCorpusConnection();
+ bool syncLocalCorpusPreference(bool wanted);
  void readNetworkSnapshot(std::function<void(QJsonObject,QString)>,
      std::function<void(const QJsonObject&)> observeTipState={});
  void readPeerSnapshot(std::function<void(QJsonArray,QString)>);
@@ -196,6 +197,9 @@ private:
   PeersAhead peersAhead_; // last answer of the peers of this Core, see projectPeerSynchronization
  quint64 identityGeneration_{};
  CoreEpoch epoch() const{return {pid_,processBirth_,identityGeneration_};}
+ CoreEpoch corpusEpoch_{};
+ std::optional<bool> corpusApplied_;
+ bool corpusSupported_{},corpusMayBeEnabled_{},corpusChanging_{},corpusLegacy_{};
  QTimer clock_;QFutureWatcher<CoreProfilePreparation> verifier_;
  std::shared_ptr<std::atomic_bool> snapshotCancelled_;
  QPointer<QNetworkReply> snapshotReply_;

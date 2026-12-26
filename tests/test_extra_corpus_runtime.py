@@ -25,7 +25,7 @@ class CorpusRuntimeTests(unittest.TestCase):
         for role, enabled in (('full_node', False), ('light_miner', True)):
             with self.subTest(role=role), patch('extra_corpus_store.CorpusStore') as store:
                 self.assertIsNone(scan_local(role, enabled, None, GENESIS, None, None))
-                for action in ('scan', 'watch'):
+                for action in ('scan', 'serve'):
                     self.assertEqual(main([action, '--role', role, '--root', str(self.root), '--genesis', GENESIS]
                                           + (['--enabled'] if enabled else [])), 0)
                 store.assert_not_called()

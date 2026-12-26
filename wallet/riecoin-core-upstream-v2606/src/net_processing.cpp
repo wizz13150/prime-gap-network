@@ -596,6 +596,24 @@ public:
     {
         return m_pgn_corpus ? m_pgn_corpus->Poll() : std::nullopt;
     }
+    bool SetPgnCorpus(bool enabled) override
+    {
+        LOCK(m_pgn_corpus_settings_mutex);
+        if (!m_pgn_corpus->SetRepository(enabled)) return false;
+        if (enabled) m_connman.AddLocalServices(NODE_PGN_CORPUS);
+        else m_connman.RemoveLocalServices(NODE_PGN_CORPUS);
+        m_connman.WakeMessageHandler();
+        return true;
+    }
+    int PgnCorpusPeerRole(NodeId peer) const override
+    {
+        switch (m_pgn_corpus->PeerRole(peer)) {
+        case pgn::corpus::Role::Repository: return 1;
+        case pgn::corpus::Role::Miner: return 2;
+        case pgn::corpus::Role::Disabled: return 0;
+        }
+        return 0;
+    }
     void InitiateTxBroadcastToAll(const Txid& txid, const Wtxid& wtxid) override EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex);
     void InitiateTxBroadcastPrivate(const CTransactionRef& tx) override EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex);
     void SetBestBlock(int height, std::chrono::seconds time) override
@@ -821,6 +839,7 @@ private:
     const Options m_opts;
     pgn::work::Transport m_pgn_work;
     const std::unique_ptr<pgn::corpus::Transport> m_pgn_corpus;
+    Mutex m_pgn_corpus_settings_mutex;
 
     bool RejectIncomingTxs(const CNode& peer) const;
 
@@ -2035,7 +2054,9 @@ PeerManagerImpl::PeerManagerImpl(CConnman& connman, AddrMan& addrman,
       m_txdownloadman(node::TxDownloadOptions{pool, m_rng, opts.deterministic_rng}),
       m_warnings{warnings},
       m_opts{opts},
-      m_pgn_corpus{opts.pgn_corpus_services != NODE_NONE ? std::make_unique<pgn::corpus::Transport>() : nullptr}
+      m_pgn_corpus{std::make_unique<pgn::corpus::Transport>(
+          opts.pgn_corpus_services == NODE_PGN_CORPUS ? pgn::corpus::Role::Repository :
+          opts.pgn_corpus_services == NODE_PGN_CORPUS_MINER ? pgn::corpus::Role::Miner : pgn::corpus::Role::Disabled)}
 {
     // While Erlay support is incomplete, it must be enabled explicitly via -txreconciliation.
     // This argument can go away after Erlay support is complete.
@@ -3796,17 +3817,23 @@ void PeerManagerImpl::ProcessMessage(Peer& peer, CNode& pfrom, const std::string
         }
 
         pfrom.fSuccessfullyConnected = true;
-        const bool corpus_peer{m_pgn_corpus && !pfrom.fDisconnect &&
+        const bool live_corpus{(peer.m_our_services & peer.m_their_services & NODE_PGN_CORPUS_LIVE) != 0};
+        const bool corpus_peer{!pfrom.fDisconnect &&
             (pfrom.IsInboundConn() || pfrom.IsFullOutboundConn() || pfrom.IsManualConn()) &&
-            CanUsePgnCorpus(m_opts.pgn_corpus_services, peer.m_their_services)};
-        const bool corpus_only{corpus_peer && peer.m_their_services == NODE_PGN_CORPUS_MINER};
+            (live_corpus || CanUsePgnCorpus(peer.m_our_services, peer.m_their_services))};
+        const bool corpus_only{peer.m_their_services == NODE_PGN_CORPUS_MINER};
         if (!corpus_only) peer.m_social_link = pgn::social::Open(pfrom.GetId());
         if (!corpus_only && m_opts.pgn_work_p2p && !pfrom.fDisconnect &&
             (pfrom.IsInboundConn() || pfrom.IsFullOutboundConn() || pfrom.IsManualConn())) {
             peer.m_work_hello_sent = true;
             PushPgnWork(pfrom, {pgn::work::VERSION, pgn::work::HELLO});
         }
-        if (corpus_peer) m_pgn_corpus->Connect(pfrom.GetId());
+        if (corpus_peer) {
+            const auto remote = peer.m_their_services & (NODE_PGN_CORPUS | NODE_PGN_CORPUS_MINER);
+            const auto role = remote == NODE_PGN_CORPUS ? pgn::corpus::Role::Repository :
+                remote == NODE_PGN_CORPUS_MINER ? pgn::corpus::Role::Miner : pgn::corpus::Role::Disabled;
+            m_pgn_corpus->Connect(pfrom.GetId(), role, live_corpus, (peer.m_our_services & NODE_PGN_CORPUS) != 0);
+        }
         return;
     }
 
@@ -6293,7 +6320,7 @@ bool PeerManagerImpl::SendMessages(CNode& node)
             sent_relay = true;
         }
     }
-    if (m_pgn_corpus && !sent_relay && !node.fPauseSend && !node.fDisconnect &&
+    if (m_pgn_corpus->HasOutbound() && !sent_relay && !node.fPauseSend && !node.fDisconnect &&
         !m_chainman.IsInitialBlockDownload()) {
         m_pgn_corpus->Drain(node.GetId(), [&](auto& bytes) { return m_connman.TryPushPgnCorpus(node, bytes); });
     }
