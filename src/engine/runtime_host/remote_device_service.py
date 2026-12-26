@@ -11,6 +11,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import queue
 import secrets
@@ -230,7 +231,7 @@ class DeviceService:
             self._remove(meeting.device, self.wall())
 
     def _remove(self, device, at, *, spread=True, answering=None):
-        subject = self.store.remove(device, at, spread=spread)
+        subject = self.store.remove(device, min(at, self.wall()), said=at, spread=spread)
         if subject is None:
             return
         for link, exchange in tuple(self.exchanges.items()):
@@ -752,6 +753,8 @@ def main(argv):
     if not hex_token(args.network):
         parser.error('Invalid network')
     args.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if os.name != 'nt':
+        args.directory.chmod(0o700)  # Horizon may have made it first, for "Stop all remote access"
     out = sys.stdout.buffer
 
     def emit(value):

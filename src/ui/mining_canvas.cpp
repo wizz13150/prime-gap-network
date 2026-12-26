@@ -1766,6 +1766,11 @@ private:
         control.observationSeen=true;control.observationSequence=lane.sequence;
         control.observationUtc=lane.observedUtc;control.observedEnabled=enabled;
         control.enabled=enabled;control.known=true;
+        // Once done, the order explains this state only: the next change is somebody else's.
+        if(const auto asked=m_askedElsewhere.find(id.toLower());asked!=m_askedElsewhere.end()){
+            if(enabled==asked->start)asked->done=true;
+            else if(asked->done)m_askedElsewhere.erase(asked);
+        }
         // LAST TICKET follows the worker: Horizon publishes pgn_device_draining while it drains (Fable audit, S1).
         // The menu item is offered only where the worker can take it (Fable audit 2, finding 4).
         control.drainAvailable=lane.raw.value("pgn_device_drain_available").toBool();
@@ -6290,7 +6295,7 @@ private:
     std::function<void(const QString&, const QString&, const QString&, bool)> m_remoteControlHandler;
     QHash<QString, std::function<void(bool, const QString&)>> m_orders;
     bool m_orderAsked{false};
-    struct AskedElsewhere { QString by; bool start; QDateTime at; };
+    struct AskedElsewhere { QString by; bool start; QDateTime at; bool done{false}; };
     QHash<QString, AskedElsewhere> m_askedElsewhere;  // the last order of another computer, until this one decides
     std::vector<pgn::ui::RemoteCard> m_remoteCards;
     QSet<QString> m_ownCards;  // every card this computer has had since Horizon opened
@@ -6504,7 +6509,7 @@ void presentRemoteCards(QWidget* widget,const QString& computer,const QString& n
  }
  static_cast<ObservatoryCanvas*>(widget)->setRemoteCards(computer,std::move(cards));
 }
-bool remoteMiningCard(QWidget* widget,const QString& id){return static_cast<ObservatoryCanvas*>(widget)->remoteCard(id)!=nullptr;}
+bool remoteMiningCard(QWidget* widget,const QString& computer,const QString& id){const auto* card=static_cast<ObservatoryCanvas*>(widget)->remoteCard(id);return card&&card->computer==computer;}
 QJsonArray miningCardsOfThisComputer(QWidget* widget){return static_cast<ObservatoryCanvas*>(widget)->cardsOfThisComputer();}
 void obeyMiningOrder(QWidget* widget,const QString& card,bool start,const QString& by,std::function<void(bool,const QString&)> done){
  static_cast<ObservatoryCanvas*>(widget)->obeyOrder(card,start,by,std::move(done));

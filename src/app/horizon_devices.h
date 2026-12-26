@@ -62,7 +62,7 @@ public:
     QStringList workingCards() const
     {
         QStringList out;
-        for (const auto& work : works_) out << work.card;
+        for (const auto& work : works_) if (rail_ && rail_->workSources().contains(work.card)) out << work.card;
         return out;
     }
 
@@ -238,7 +238,7 @@ private:
         for (const auto& value : cards) {
             const auto card = value.toObject();
             const auto id = card.value("id").toString();
-            if (!ui::remoteMiningCard(canvas_, id)) continue;  // a card of this computer, or one another computer shows
+            if (!ui::remoteMiningCard(canvas_, computer, id)) continue;  // a card of this computer, or one another computer shows
             here.insert(id.toLower());
             Work work{computer, id, name.toUpper() + QString::fromUtf8(" · ") + shortName(card.value("name").toString()), card.value("view").toObject().value("work").toObject(), ageMs, {}, false};
             if (work.frame.isEmpty()) continue;

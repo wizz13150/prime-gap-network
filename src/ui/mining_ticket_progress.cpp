@@ -561,7 +561,10 @@ void MiningTicketProgress::present(const QJsonObject& frame){
  const bool card=frame.value("pgn_card_worker").toBool()&&QRegularExpression("^GPU-[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$").match(device).hasMatch();
  const auto source=device.startsWith("CPU/")||card?device:QString("GPU");
  if(source!="GPU"&&!card&&!QRegularExpression("^CPU/[A-Za-z0-9_.-]{1,100}/[0-9]+$").match(source).hasMatch())return;
- if(source!="GPU"&&!workViews_.contains(source)&&workViews_.size()-workViews_.contains("GPU")>=8)return;
+ // Eight for this computer and eight for the others: the cards shown from elsewhere never push out one of its own.
+ const auto elsewhere=[](const QJsonObject& work){return work.value("pgn_remote_card").toBool();};
+ if(source!="GPU"&&!workViews_.contains(source)&&std::count_if(workViews_.keyValueBegin(),workViews_.keyValueEnd(),[&](const auto& view){
+     return view.first!="GPU"&&elsewhere(view.second.frame)==elsewhere(frame);})>=8)return;
  workViews_[source].frame=frame;
  updateWorkHeight();
  if(source!=workSource_){

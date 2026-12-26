@@ -92,15 +92,16 @@ int main(int argc, char** argv)
     remote(true, false, 800);
     photo("02-with-wizz");
     check(pgn::ui::miningCardsOfThisComputer(canvas.get()).size() == 1, "cards of another computer are never told as ours");
-    check(pgn::ui::remoteMiningCard(canvas.get(), first) && !pgn::ui::remoteMiningCard(canvas.get(), here), "who owns what");
+    check(pgn::ui::remoteMiningCard(canvas.get(), "wizz", first) && !pgn::ui::remoteMiningCard(canvas.get(), "wizz", here), "who owns what");
 
     // An identifier has one owner: this computer first, then the first computer that showed it.
     pgn::ui::presentRemoteCards(canvas.get(), "clone", "CLONE", 100, {
         QJsonObject{{"id", here}, {"name", "RTX 4070"}, {"command", true}, {"view", pgn::ui::remoteCardView(lane(mine, false), mine)}},
         QJsonObject{{"id", first.toUpper()}, {"name", "RTX 3090"}, {"command", true}, {"view", pgn::ui::remoteCardView(lane(far1, false), far1)}}});
-    check(!pgn::ui::remoteMiningCard(canvas.get(), here), "no message takes the place of a card of this computer");
+    check(!pgn::ui::remoteMiningCard(canvas.get(), "wizz", here), "no message takes the place of a card of this computer");
     pgn::ui::presentRemoteCards(canvas.get(), "clone", {}, 0, {});
-    check(pgn::ui::remoteMiningCard(canvas.get(), first), "nor of a card of another one");
+    check(pgn::ui::remoteMiningCard(canvas.get(), "wizz", first), "nor of a card of another one");
+    check(!pgn::ui::remoteMiningCard(canvas.get(), "clone", first), "the card of one computer is not the card of another");
 
     const auto click = [&](const QString& id) {
         const auto place = pgn::ui::miningToggleRect(canvas.get(), id);
@@ -152,6 +153,11 @@ int main(int argc, char** argv)
     app.processEvents();
     check(obey(here, false) == "done: Already stopped.", "already stopped");
     photo("10-stopped-by");
+    const auto notice = [&] { app.processEvents(); return canvas->grab(QRect(276, 34, 210, 13)).toImage(); };
+    const auto said = notice();
+    measure(true);
+    measure(false);
+    check(notice() != said, "a stop decided here later is not said to be the other computer's");
     check(obey(here, true).startsWith("done") && local == 1, "start goes through the local door");
 
     // The inventory of this computer stops: its last numbers are not told as present ones.
@@ -165,7 +171,7 @@ int main(int argc, char** argv)
 
     pgn::ui::presentRemoteCards(canvas.get(), "wizz", {}, 0, {});
     photo("08-removed");
-    check(!pgn::ui::remoteMiningCard(canvas.get(), first), "a removed computer leaves nothing");
+    check(!pgn::ui::remoteMiningCard(canvas.get(), "wizz", first), "a removed computer leaves nothing");
 
     // What another computer writes never enters elsewhere than in the known fields.
     const auto odd = pgn::ui::readRemoteCard(first, "X\n<b>", {{"watts", -4}, {"celsius", "hot"}, {"done", "12a"}, {"run", QString(500, 'r')}, {"secret", 1}}, 1);

@@ -136,8 +136,9 @@ class DeviceStore:
                         (now, plain_name(name), subject, device))
         return not row[0]
 
-    def remove(self, device, at, *, spread=True):
-        """This computer refuses the other one from this line on, whatever the network says."""
+    def remove(self, device, at, *, said=None, spread=True):
+        """This computer refuses the other one from this line on, whatever the network says.
+        said: the date another computer gave for it, which acts once here even when it is false."""
         with self._transaction():
             row = self.db.execute('SELECT pem,secret,subject FROM links WHERE device=?', (device,)).fetchone()
             if row is None:
@@ -145,7 +146,7 @@ class DeviceStore:
             self.db.execute('DELETE FROM rights WHERE device=?', (device,))
             self.db.execute('DELETE FROM links WHERE device=?', (device,))
             self.db.execute('INSERT OR REPLACE INTO removals VALUES (?,?,?,?,?)', (device, at, row[0], row[1], spread))
-            self.db.execute('INSERT OR IGNORE INTO applied VALUES (?,?)', (device, at))
+            self.db.executemany('INSERT OR IGNORE INTO applied VALUES (?,?)', ((device, at), (device, at if said is None else said)))
             self.db.execute('''DELETE FROM removals WHERE device IN
                 (SELECT device FROM removals ORDER BY at DESC,device LIMIT -1 OFFSET ?)''', (MAX_REMOVALS,))
         return row[2]

@@ -446,6 +446,7 @@ class RemoteDevices(unittest.TestCase):
     def test_a_removal_with_a_wrong_date_acts_once(self):
         world, alex, wizz, srv = self.three()
         world.srv.service._remove(wizz, world.date + 3e8)
+        self.assertLessEqual(dict(world.srv.service.store.removals())[wizz], world.date)
         world.run(40)
         self.assertNotIn(wizz, world.alex.service.store.links())
         self.pair(world)

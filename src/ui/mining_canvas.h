@@ -42,7 +42,7 @@ void presentTestDevice(QWidget*,const FrontierTelemetrySnapshot&);
 void presentAdditionalDevice(QWidget*,const FrontierTelemetrySnapshot&);
 // Another computer of this person: all its cards at once (an empty list takes them away). Orders are only asked for, never made here.
 void presentRemoteCards(QWidget*,const QString& computer,const QString& name,qint64 ageMs,const QJsonArray& cards);
-bool remoteMiningCard(QWidget*,const QString& id);
+bool remoteMiningCard(QWidget*,const QString& computer,const QString& id);  // shown here as a card of that computer
 QJsonArray miningCardsOfThisComputer(QWidget*);
 // An order of another computer of this person: start, or stop after the ticket, through the doors of the clicks made here.
 void obeyMiningOrder(QWidget*,const QString& card,bool start,const QString& by,std::function<void(bool done,const QString& reason)>);
