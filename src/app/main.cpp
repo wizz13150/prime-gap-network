@@ -2573,7 +2573,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     if(auto* pages=inspectWallet->findChild<QTabWidget*>("pgn-wallet-subtabs"))pages->setCurrentIndex(link.kind=="page"?0:1);
     if(link.kind!="page")pgn::ui::inspectWalletReference(inspectWallet,link.kind=="ticket"?"#"+link.value:link.value);
  };
- social->setNewsPage(pgn::ui::webPage("news.html"));
+ social->setPages(pgn::ui::webPage("news.html"),pgn::ui::webPage("links.html"));
  social->setNewsLinkOpener(openNewsLink);
  *openNotice=openNewsLink;
  // Connection internals remain available to diagnostic inspection; the public
@@ -2943,7 +2943,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
       // A late sample belongs to the closing instance. Leave every saved GPU for the next one.
       if(closingForRestart())return;
       auto sample=pgn::engine::localHardwareSnapshot(value);
-      canvas->setProperty("pgn_recovery_gpu_inventory",sample&&!paired?value.value("devices").toArray():QJsonArray{});
+      canvas->setProperty("pgn_recovery_gpu_inventory",sample?value.value("devices").toArray():QJsonArray{});
       if(!sample){
        const auto reason=value.value("reason").toString();
        pgn::ui::presentMiningStartup(canvas,ticketProgressRail,"gpu_unavailable",

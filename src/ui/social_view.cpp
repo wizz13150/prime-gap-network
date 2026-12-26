@@ -1,4 +1,5 @@
 #include "ui/social_view.h"
+#include "ui/social_links_widget.h"
 #include "ui/social_news_widget.h"
 #include "ui/loading_outline.h"
 #include "ui/refresh_button.h"
@@ -154,6 +155,9 @@ void document(QTextBrowser* browser,const social::Entry& entry,bool local=false)
         cursor.insertText("\n"+reply.author+" · "+stamp(reply.createdUtc)+"\n",author);cursor.insertText(reply.body+"\n",replyFormat);}
     browser->verticalScrollBar()->setValue(scroll);
 }
+
+// The sections a user goes through, in the order of their numbers.
+constexpr social::Section shownSections[]{social::Section::Chat,social::Section::Miners,social::Section::Links,social::Section::News};
 
 }
 SocialView::SocialView(QString path,social::Services services,QWidget* parent)
@@ -381,24 +385,23 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
         QWidget* target=i==3?static_cast<QWidget*>(p.ranking):static_cast<QWidget*>(p.list);target->setContextMenuPolicy(Qt::CustomContextMenu);connect(target,&QWidget::customContextMenuRequested,this,[this,i](QPoint pos){contextMenu(i,pos);});
         if(i==3){QWidget::setTabOrder(p.refresh,p.ranking->horizontalHeader());QWidget::setTabOrder(p.ranking->horizontalHeader(),p.ranking);}
     }
+    links_=new SocialLinksWidget(tabs_);tabs_->addTab(links_,"Links");
     news_=new SocialNewsWidget(store_,services_,tabs_);tabs_->addTab(news_,"News");
-    auto* nav=HorizonCoinNavigation(tabs_,{{"01 CHAT","GLOBAL CHANNEL",TabIcon::Chat},{"02 PUBLICATIONS","IDEAS + UPDATES"},{"03 FORUM","TOPICS + REPLIES"},{"04 MINERS","VERIFIED ACTIVITY",TabIcon::Leaderboard},{"04 NEWS","HOME ANNOUNCEMENTS",TabIcon::News}},this);
+    auto* nav=HorizonCoinNavigation(tabs_,{{"01 CHAT","GLOBAL CHANNEL",TabIcon::Chat},{"02 PUBLICATIONS","IDEAS + UPDATES"},{"03 FORUM","TOPICS + REPLIES"},{"04 MINERS","VERIFIED ACTIVITY",TabIcon::Leaderboard},{"03 LINKS","OFFICIAL PAGES + PROJECTS",TabIcon::Links},{"04 NEWS","HOME ANNOUNCEMENTS",TabIcon::News}},this);
     // Retain legacy pages/drafts, remove them from every user navigation route.
     tabs_->setTabVisible(1,false);tabs_->setTabVisible(2,false);tabs_->setTabText(3,"Leaderboard");
     for(const int legacy:{1,2}){tabs_->widget(legacy)->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Ignored);tabs_->widget(legacy)->setMinimumSize(0,0);}
-    tabs_->setTabVisible(4,false);
+    constexpr int newsPage=static_cast<int>(social::Section::News);
+    tabs_->setTabVisible(newsPage,false);
     if(auto* group=nav->findChild<QButtonGroup*>()){
         group->button(1)->hide();group->button(2)->hide();
         group->button(3)->setText("02 LEADERBOARD\nVERIFIED ACTIVITY");
-        auto* button=group->button(4);button->setObjectName("pgn-social-open-news");button->hide();
-        news_->openSection=[this](int number){
-            const social::Section sections[]{social::Section::Chat,social::Section::Miners,social::Section::News};
-            if(number>=1&&number<=3)selectSection(sections[number-1]);
-        };
+        auto* button=group->button(newsPage);button->setObjectName("pgn-social-open-news");button->hide();
+        news_->openSection=links_->openSection=[this](int number){if(number>=1&&number<=int(std::size(shownSections)))selectSection(shownSections[number-1]);};
         news_->accessChanged=[this,button]{
             const bool allowed=news_->canSee();
-            if(!allowed&&tabs_->currentIndex()==4)tabs_->setCurrentIndex(0);
-            tabs_->setTabVisible(4,allowed);button->setVisible(allowed);
+            if(!allowed&&tabs_->currentIndex()==newsPage)tabs_->setCurrentIndex(0);
+            tabs_->setTabVisible(newsPage,allowed);button->setVisible(allowed);
         };
     }
     box->addWidget(nav);
@@ -435,14 +438,14 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
     connect(&leaderboardNamesTimer_,&QTimer::timeout,this,&SocialView::refreshLeaderboardNames);
     connect(tabs_,&QTabWidget::currentChanged,this,[this](int i){
         updateStatus();
-        contextBar_->setVisible(i!=4); // News draws its own, with the role and the clock.
-        for(const int other:{0,3})tabs_->widget(other)->setSizePolicy(i==4?QSizePolicy::Ignored:QSizePolicy::Preferred,QSizePolicy::Preferred);
-        if(i==4){news_->refreshFromService();news_->focusEditor();return;}
+        const bool drawn=tabs_->widget(i)==news_||tabs_->widget(i)==links_;
+        contextBar_->setVisible(!drawn); // a page fills the tab; News draws its own bar, with the role and the clock.
+        for(const int other:{0,3})tabs_->widget(other)->setSizePolicy(drawn?QSizePolicy::Ignored:QSizePolicy::Preferred,QSizePolicy::Preferred);
+        if(tabs_->widget(i)==news_){news_->refreshFromService();news_->focusEditor();return;}
         if(i<0||i>=int(pages_.size()))return;
         if(!pages_[i].loaded || (i==3 && pages_[i].leaderboardSaved))read(i);
     });
-    const int sectionPages[]={0,3,4};
-    for(int i=0;i<3;++i){const int page=sectionPages[i];auto* shortcut=new QShortcut(QKeySequence(QString("Alt+%1").arg(i+1)),this);shortcut->setContext(Qt::WidgetWithChildrenShortcut);connect(shortcut,&QShortcut::activated,this,[this,page]{selectSection(static_cast<social::Section>(page));});}
+    for(int i=0;i<int(std::size(shownSections));++i){auto* shortcut=new QShortcut(QKeySequence(QString("Alt+%1").arg(i+1)),this);shortcut->setContext(Qt::WidgetWithChildrenShortcut);connect(shortcut,&QShortcut::activated,this,[this,i]{selectSection(shownSections[i]);});}
     auto* save=new QShortcut(QKeySequence::Save,this);save->setContext(Qt::WidgetWithChildrenShortcut);connect(save,&QShortcut::activated,this,[this]{saveDrafts();});
     auto* toggleMembers=new QShortcut(QKeySequence("Ctrl+U"),this);toggleMembers->setContext(Qt::WidgetWithChildrenShortcut);connect(toggleMembers,&QShortcut::activated,this,[this]{if(tabs_->currentIndex()==0)findChild<QPushButton*>("pgn-social-toggle-members")->toggle();});
     for(const auto sequence:{QKeySequence("Shift+F10"),QKeySequence(Qt::Key_Menu)}){auto* menu=new QShortcut(sequence,this);menu->setObjectName("pgn-social-keyboard-context");menu->setContext(Qt::WidgetWithChildrenShortcut);connect(menu,&QShortcut::activated,this,[this]{
@@ -536,8 +539,10 @@ QWidget* SocialView::makeComposer(int i){
 SocialView::~SocialView(){if(services_.linkPreviewStop)services_.linkPreviewStop();   // a page still being read for a preview is cut with the chat
     news_->accessChanged={};tabs_->blockSignals(true);delete news_;
     if(dirty_&&!loadFailed_&&identity_.valid())writeDrafts();if(chatCacheTimer_.isActive())writeChatCache(true);}
-void SocialView::setNewsPage(LocalPage* page){news_->setPage(page);}
-void SocialView::selectSection(social::Section section){const int i=static_cast<int>(section);if(i==0||i==3||(i==4&&news_->canSee()))tabs_->setCurrentIndex(i);}
+void SocialView::setPages(LocalPage* news,LocalPage* links){news_->setPage(news);links_->setPage(links);}
+void SocialView::selectSection(social::Section section){
+    using enum social::Section;
+    if(section==Chat||section==Miners||section==Links||(section==News&&news_->canSee()))tabs_->setCurrentIndex(static_cast<int>(section));}
 void SocialView::loadEditor(int i){
     QScopedValueRollback<bool> guard(loadingDraft_,true);auto& p=pages_[i];const auto& d=drafts_.sections[i];
     const bool reply=i==2&&p.replyMode;const bool room=!reply||drafts_.replies.contains(replyId_)||drafts_.replies.size()<8;

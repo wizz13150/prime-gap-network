@@ -133,7 +133,7 @@ inline void widgets(QApplication& app,const QString& temp){
     const QJsonObject content{{"title","The search is back at 1.48 × 10²⁰."},{"kind","Page"},{"value","Updates"},{"start",0},{"end",double(at+7*day)}};
     {
         auto* page=new Page;
-        ui::SocialView window(file,services);window.setNewsPage(page);window.resize(1540,1080);window.setIdentity(identity);window.show();
+        ui::SocialView window(file,services);window.setPages(page,new Page);window.resize(1540,1080);window.setIdentity(identity);window.show();
         require(page->starts==0,"the page starts when News is opened");
         window.selectSection(Section::News);app.processEvents();
         auto* tabs=window.findChild<QTabWidget*>("pgn-social-sections");
@@ -186,9 +186,9 @@ inline void widgets(QApplication& app,const QString& temp){
         require(clock.elapsed()<250&&page->last("view").value("rows").toArray().size()==1000,"a thousand announcements");
         page->onError("late");require(page->isVisibleTo(page->parentWidget()),"a late error keeps the page");
     }
-    auto* page=new Page;ui::SocialView reopened(file,services);reopened.setNewsPage(page);reopened.setIdentity(identity);page->onReady();
+    auto* page=new Page;ui::SocialView reopened(file,services);reopened.setPages(page,new Page);reopened.setIdentity(identity);page->onReady();
     require(page->last("form")==form,"the draft reopens under the same identity");
-    auto* broken=new Page;ui::SocialView without(file,services);without.setNewsPage(broken);without.setIdentity(identity);broken->onError("no component");
+    auto* broken=new Page;ui::SocialView without(file,services);without.setPages(broken,new Page);without.setIdentity(identity);broken->onError("no component");
     const auto* message=without.findChild<QLabel*>("pgn-news-message");
     require(message&&message->text().startsWith("News cannot be shown")&&broken->isHidden(),"a missing web component is said");
 }

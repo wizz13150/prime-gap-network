@@ -4,7 +4,7 @@
 #include "social/social_news.h"
 #include "ui/social_face_cache.h"
 #include "ui/social_presentation.h"
-#include "ui/local_page.h"
+#include "ui/hosted_page.h"
 
 #include <QBuffer>
 #include <QCryptographicHash>
@@ -15,9 +15,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QLabel>
 #include <QPointer>
-#include <QResizeEvent>
 #include <QSaveFile>
 #include <QUuid>
 #include <functional>
@@ -27,51 +25,21 @@ namespace pgn::ui {
 
 // News is one local page (assets/audit3d/news.html). It draws, checks and asks for confirmation; this host gives it the
 // verified announcements and sends its signed requests.
-class SocialNewsWidget final : public QWidget {
+class SocialNewsWidget final : public HostedPage {
     using Action = social::news::Action;
 public:
     SocialNewsWidget(const social::DraftStore& store, const social::Services& services, QWidget* parent = nullptr)
-        : QWidget(parent), store_(store), services_(services)
+        : HostedPage(QStringLiteral("pgn-news"),
+                     QStringLiteral("News cannot be shown on this computer.\nThe announcements still appear on Home."), parent),
+          store_(store), services_(services)
     {
-        setObjectName("pgn-news");
-        setAttribute(Qt::WA_StyledBackground);
-        setStyleSheet(QStringLiteral("QWidget#pgn-news{background:#010a0f;}"));
-        message_ = new QLabel(this);
-        message_->setObjectName("pgn-news-message");
-        message_->setAlignment(Qt::AlignCenter);
-        message_->setWordWrap(true);
-        message_->setStyleSheet(QStringLiteral("color:#9fbec4;font-size:15px;background:transparent;"));
-        message_->hide();
         SocialFaces::shared().watch(this);
-    }
-    ~SocialNewsWidget() override
-    {
-        if (page_) page_->onReady = {}, page_->onError = {}, page_->onCommand = {};
-    }
-
-    // The widget takes the page in charge.
-    void setPage(LocalPage* page)
-    {
-        page_ = page;
-        page_->setParent(this);
-        page_->setObjectName("pgn-news-page");
-        page_->setGeometry(rect());
-        page_->onReady = [this] { loaded_ = true; whole_ = true; present(); };
-        page_->onError = [this](const QString& error) {
-            setProperty("pgn_news_error", error);
-            if (loaded_) return;
-            say(QStringLiteral("News cannot be shown on this computer.\nThe announcements still appear on Home."));
-            page_->hide();
-        };
-        page_->onCommand = [this](const QJsonObject& asked) { command(asked); };
-        page_->show();
     }
 
     std::function<void()> accessChanged;
-    std::function<void(int)> openSection; // Alt+1, Alt+2, Alt+3 typed in the page
+    std::function<void(int)> openSection; // Alt+1 to Alt+4 typed in the page
 
     bool canSee() const { return view_.rank > 0; }
-    QSize minimumSizeHint() const override { return {0, 0}; }
 
     void focusEditor()
     {
@@ -123,7 +91,7 @@ public:
     }
 
     // What the page asks. Everything it sends is checked again here and by the service.
-    void command(const QJsonObject& asked)
+    void command(const QJsonObject& asked) override
     {
         const auto action = asked.value("action").toString();
         if (action == "draft") {
@@ -144,24 +112,17 @@ public:
 protected:
     void showEvent(QShowEvent* event) override
     {
-        QWidget::showEvent(event);
-        if (page_) page_->start();
+        HostedPage::showEvent(event);
         present();
     }
-    void resizeEvent(QResizeEvent* event) override
+    void ready() override
     {
-        QWidget::resizeEvent(event);
-        if (page_) page_->setGeometry(rect());
-        message_->setGeometry(rect().adjusted(40, 0, -40, 0));
-    }
-private:
-    QString path() const { return store_.path(identity_) + QStringLiteral(".news"); }
-    void say(const QString& text)
-    {
-        message_->setText(text);
-        message_->setVisible(!text.isEmpty());
+        whole_ = true;
+        present();
     }
 
+private:
+    QString path() const { return store_.path(identity_) + QStringLiteral(".news"); }
     QString name(const QString& author, const QString& known) const { return SocialDisplayName(author, known); }
 
     QJsonObject face(const QString& author)
@@ -176,11 +137,6 @@ private:
             out.insert("image", QStringLiteral("data:image/png;base64,") + QString::fromLatin1(png.toBase64()));
         }
         return out;
-    }
-
-    void send(const QJsonObject& packet)
-    {
-        if (loaded_) page_->present(packet);
     }
 
     // One packet holds what changed since the last one; the first, or the one of another identity, holds everything.
@@ -287,13 +243,11 @@ private:
 
     const social::DraftStore& store_;
     const social::Services& services_;
-    LocalPage* page_{};
-    QLabel* message_{};
     social::Identity identity_;
     social::news::View view_;
     QJsonObject kept_;   // the form and the drafts of the page, as it sent them
     QString draftId_;
-    bool loaded_{}, whole_{true}, changed_{}, focus_{}, readOnly_{};
+    bool whole_{true}, changed_{}, focus_{}, readOnly_{};
 };
 
 } // namespace pgn::ui

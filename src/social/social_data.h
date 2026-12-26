@@ -15,7 +15,7 @@
 namespace pgn::social {
 namespace gov { struct State; }   // roles, channels and sanctions as every Horizon computes them (social_governance.h)
 namespace news { struct View; struct Request; struct Link; }
-enum class Section { Chat, Publications, Forum, Miners, News };
+enum class Section { Chat, Publications, Forum, Miners, Links, News };
 enum class Window { AllTime, Day, Week, Month, Hour };
 inline QString windowLabel(Window w) {
     switch(w) { case Window::Day:return QString::fromUtf8("Today (UTC)"); case Window::Week:return "This week (UTC)";

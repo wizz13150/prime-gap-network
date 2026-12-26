@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<title>Links</title>
+<!-- The Links tab of Social: the validated mockup's own code. An address opens in the browser of the computer; the page
+     itself reads nothing from the internet. -->
+<style>
+:root{color-scheme:dark;--base:#010b10;--surface:#041920;--raised:#0a2830;--stroke:#1b505a;--white:#e8fffb;--dim:#a1c8cc;--mint:#69efc5;--blue:#8dccff;--gold:#ffd700;--mono:Consolas,"Cascadia Mono",monospace}
+*{box-sizing:border-box}body,h1,h2,p,dl,dd{margin:0}
+body{background:#010609;font:14px/1.4 "Segoe UI",sans-serif;color:var(--white)}
+button,input{font:inherit;color:inherit}button{border:0;background:none;cursor:pointer;padding:0;text-align:inherit}
+.go{width:100%}small{font-size:13px;color:var(--dim)}b,h1,h2{font-weight:600}
+svg{display:block;flex:none}.ico{width:18px;height:18px}.ico.big{width:26px;height:26px;color:var(--tint)}
+:focus-visible{outline:2px solid #ffcf8a;outline-offset:2px}
+.page{background:var(--base);padding:14px;height:100%;min-height:0}
+.page>div{height:100%}
+.title{display:flex;align-items:baseline;gap:12px;margin-bottom:8px}.title h2{font-size:16px;color:var(--tint)}
+.where{font:12.5px var(--mono);color:#86b3b9;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.copy{display:flex;align-items:center;gap:6px;height:28px;padding:0 10px;border-radius:7px;border:1px solid transparent;color:#86b3b9;font-size:12.5px;opacity:0;transition:opacity .12s}
+.copy .ico{width:15px;height:15px}.copy:hover{background:#10353c;color:var(--white);border-color:#2f6d78}
+:hover>.copy,.copy:focus-visible,.copy.done{opacity:1}.copy.done{color:var(--mint)}
+.cta{display:inline-flex;align-items:center;gap:9px;height:38px;padding:0 20px;border-radius:9px;background:var(--mint);color:#04161b;font-weight:600;white-space:nowrap}.cta .ico{width:15px;height:15px}.cta:hover{background:#94ffdb}
+.doors{display:grid;grid-template-columns:1fr 1fr;grid-template-rows:minmax(112px,.85fr) minmax(150px,1.15fr) minmax(300px,2.4fr);gap:12px}
+.lead,.row4{grid-column:1/-1}.lead{position:relative;border:1px solid #2c7f79;border-radius:12px;background:linear-gradient(100deg,#0b3534,#05222a 62%,#041920)}
+.lead .go{display:flex;align-items:center;gap:22px;height:100%;padding:0 26px}.lead .fill{flex:1;min-width:0}.lead h1{font-size:22px;line-height:1.25}.lead p{color:#c4e6e2;font-size:15px}
+.lead:hover{border-color:var(--mint)}.lead .copy{position:absolute;right:26px;bottom:8px}
+.mark{display:grid;place-items:center;width:58px;height:58px;border-radius:16px;background:#0f4a45;border:1px solid #2f8f83;color:var(--mint)}.mark .ico{width:30px;height:30px}
+.row4{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}.door{position:relative;border:1px solid var(--stroke);border-radius:11px;background:var(--surface);min-width:0}
+.door .go{display:flex;flex-direction:column;gap:5px;height:100%;padding:15px 17px 13px}.door b{font-size:15.5px;margin-top:3px}.door p{color:var(--dim);font-size:13.5px;flex:1}
+.door .where{display:flex;align-items:center;gap:7px}.door .where span{min-width:0;overflow:hidden;text-overflow:ellipsis}.door .where .ico{width:13px;height:13px;margin-left:auto}.door:hover{border-color:var(--tint);background:#07232b}.door .copy{position:absolute;right:10px;top:11px;background:#07232b}
+.half{border:1px solid var(--stroke);border-radius:11px;background:var(--surface);padding:14px 10px 8px;display:flex;flex-direction:column;min-height:0}.half .title{padding:0 9px}
+.line{display:flex;align-items:center;border-radius:8px;flex:1;min-height:44px;border-top:1px solid #0d333c}.line .go{display:flex;align-items:center;gap:14px;flex:1;min-width:0;padding:0 9px;height:100%}
+.line .ico{color:var(--tint)}.line span{flex:1;min-width:0}.line b,.line small{display:block}.line .where{font-style:normal}.line .out{width:14px;height:14px;color:#5f8f97}.line:hover{background:#0a2a33}.line:hover .out{color:var(--white)}.line .copy{order:-1;display:none}.line:hover .copy{display:flex;order:2;margin-right:8px}
+html,body{height:100%}body{background:var(--base);user-select:none}
+.page{min-height:620px;min-width:900px}
+</style>
+</head>
+<body><main class="page"></main>
+<script>
+'use strict';
+const post=message=>window.chrome?.webview?.postMessage(JSON.stringify({event:'atlas',...message}));
+const LINKS=[
+ {id:'discord',kind:'official',icon:'chat',name:'Discord',what:'Ask, help, test the next versions, follow the announcements.',verb:'Join the community',url:'https://discord.gg/qZ2DerDMXQ'},
+ {id:'releases',kind:'official',icon:'down',name:'Releases',what:'Every version of Horizon, for Windows and Ubuntu, with what it changes.',url:'https://github.com/wizz13150/prime-gap-network/releases'},
+ {id:'wiki',kind:'official',icon:'book',name:'Wiki',what:'Guides with pictures: install, mine, wallet, chat, full node.',url:'https://github.com/wizz13150/prime-gap-network/wiki'},
+ {id:'site',kind:'official',icon:'globe',name:'Website',what:'What PGN is and why it matters, in a few minutes.',url:'https://wizz13150.github.io/prime-gap-network.github.io/'},
+ {id:'code',kind:'official',icon:'code',name:'Source code',what:'Read how everything works, or report a problem.',url:'https://github.com/wizz13150/prime-gap-network'},
+ {id:'scout',kind:'family',icon:'lens',name:'Prime Gap Scout',what:'Search for prime gaps on your own, without wallet or network.',url:'https://github.com/wizz13150/prime-gap-scout'},
+ {id:'rie-miner',kind:'family',icon:'card',name:'Horizon Riecoin Miner',what:'Mines Riecoin with an NVIDIA card.',url:'https://github.com/wizz13150/Horizon-Riecoin-Miner'},
+ {id:'riecoin',kind:'family',icon:'coins',name:'Riecoin',what:'Prime constellations. PGN Core is built on Riecoin Core.',url:'https://riecoin.xyz'},
+ {id:'gapcoin',kind:'family',icon:'gap',name:'Gapcoin',what:'The first network to mine prime gaps, in 2014. PGN follows its path.',url:'https://gapcoin-project.github.io'},
+ {id:'cuda',kind:'family',icon:'code',name:'prime-gaps-cuda',what:'By Brian Kehrig: the search work on which Scout and Horizon build.',url:'https://github.com/briankehrig/prime-gaps-cuda'},
+ {id:'list',kind:'science',icon:'list',name:'Prime Gap List',what:'The reference: the best known gap of every size.',url:'https://github.com/primegap-list-project/prime-gap-list'},
+ {id:'cloudygo',kind:'science',icon:'up',name:'Cloudygo',what:'Where a record gap is submitted and checked.',url:'https://primegaps.cloudygo.com/'},
+ {id:'nicely',kind:'science',icon:'book',name:'Dr. Thomas R. Nicely',what:'The historic tables of prime gaps.',url:'https://www.trnicely.net'},
+ {id:'oeis',kind:'science',icon:'stair',name:'OEIS A005250',what:'The record gaps in order, each larger than all before it.',url:'https://oeis.org/A005250'},
+ {id:'t5k',kind:'science',icon:'table',name:'PrimePages',what:'The table of the largest known gaps, and what they mean.',url:'https://t5k.org/notes/GapsTable.html'},
+];
+const KINDS={official:['Official pages','Run by the PGN team','--mint'],family:['Related projects','The work PGN shares or comes from','--blue'],science:['Records and science','Where prime gaps are recorded and studied','--gold']};
+const ICON={
+ chat:'<path d="M5.6 4h12.8Q21 4 21 6.6v6.8Q21 16 18.4 16H11l-4.6 4.4V16h-.8Q3 16 3 13.4V6.6Q3 4 5.6 4Z"/><path d="M8 10h.01M12 10h.01M16 10h.01" stroke-width="2.4"/>',
+ down:'<path d="M12 3v12M7 10.5l5 5 5-5M4 20h16"/>',
+ up:'<path d="M12 16V4M7 8.5l5-5 5 5M4 20h16"/>',
+ book:'<path d="M12 6.4C9.8 4.6 6.6 4.2 3 4.4V18c3.6-.2 6.8.2 9 2 2.2-1.8 5.4-2.2 9-2V4.4C17.4 4.2 14.2 4.6 12 6.4ZM12 6.4V20"/>',
+ globe:'<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3.4 3 3.4 15 0 18M12 3c-3.4 3-3.4 15 0 18"/>',
+ code:'<path d="M8.5 7 3.5 12l5 5M15.5 7l5 5-5 5M13.4 4.5l-2.8 15"/>',
+ lens:'<circle cx="10.4" cy="10.4" r="7"/><path d="m15.6 15.6 5.4 5.4M7.4 12.8v-2M10.4 12.8V7.6M13.4 12.8V9.6"/>',
+ card:'<path d="M3 5v14M3 7h16.5Q21 7 21 8.5v6Q21 16 19.5 16H3"/><circle cx="10" cy="11.5" r="2.6"/><path d="M16 10v3M18.3 10v3M7 16v2.5h6V16"/>',
+ coins:'<ellipse cx="9.5" cy="6.7" rx="6.5" ry="2.7"/><path d="M3 6.7v4.9c0 3.4 13 3.4 13 0V6.7M3 11.6v5c0 2 4 3 7.4 2.6"/><circle cx="17" cy="17" r="4.4"/>',
+ gap:'<path d="M4 4v16M20 4v16M8 12h8M10.2 9.4 7.6 12l2.6 2.6M13.8 9.4l2.6 2.6-2.6 2.6"/>',
+ list:'<path d="M9 6h12M9 12h12M9 18h12M4 6h.01M4 12h.01M4 18h.01" stroke-width="2"/>',
+ stair:'<path d="M3 20v-4h5v-4h5V8h5V4h3"/>',
+ table:'<path d="M3 5h18v14H3ZM3 10h18M9 10v9"/>',
+ out:'<path d="M14 4h6v6M20 4l-9 9M17 14v4.5Q17 20 15.5 20h-10Q4 20 4 18.5v-10Q4 7 5.5 7H10"/>',
+ copy:'<path d="M9 9h11v11H9ZM15 9V4H4v11h5"/>',
+ ok:'<path d="m5 12.5 4.5 4.5L19 7.5"/>'};
+const ico=(name,cls='')=>`<svg class="ico ${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[name]}</svg>`;
+const place=url=>url.replace(/^https?:\/\/(www\.)?/,'').replace(/\/$/,'');
+const of=kind=>LINKS.filter(l=>l.kind===kind);
+const copy=l=>`<button class="copy" data-copy="${l.id}" aria-label="Copy the address of ${l.name}">${ico('copy')}<span>Copy</span></button>`;
+const tint=l=>`style="--tint:var(${KINDS[l.kind][2]})"`;
+const title=kind=>`<div class="title" style="--tint:var(${KINDS[kind][2]})"><h2>${KINDS[kind][0]}</h2><small>${KINDS[kind][1]}</small></div>`;
+
+// What a visitor looks for first is the largest; the rest stays one glance away.
+function draw(){
+ const [first,...rest]=of('official');
+ const door=l=>`<div class="door" ${tint(l)}><button class="go" data-go="${l.id}">${ico(l.icon,'big')}<b>${l.name}</b><p>${l.what}</p><span class="where"><span>${place(l.url)}</span>${ico('out')}</span></button>${copy(l)}</div>`;
+ const line=l=>`<div class="line" ${tint(l)}><button class="go" data-go="${l.id}">${ico(l.icon)}<span><b>${l.name}</b><small>${l.what}</small></span><i class="where">${place(l.url).split('/')[0]}</i>${ico('out','out')}</button>${copy(l)}</div>`;
+ document.querySelector('main').innerHTML=`<div class="doors">
+ <section class="lead" ${tint(first)}><button class="go" data-go="${first.id}"><span class="mark">${ico(first.icon)}</span><span class="fill"><h1>Come and talk with us</h1><p>${first.what}</p><span class="where">${place(first.url)}</span></span><span class="cta">${first.verb}${ico('out')}</span></button>${copy(first)}</section>
+ <section class="row4">${rest.map(door).join('')}</section>
+ <section class="half">${title('family')}${of('family').map(line).join('')}</section>
+ <section class="half">${title('science')}${of('science').map(line).join('')}</section></div>`;
+}
+
+const address=id=>LINKS.find(l=>l.id===id).url;
+addEventListener('click',event=>{
+ const asked=event.target.closest('[data-copy],[data-go]');
+ if(!asked)return;
+ if(asked.dataset.go){post({action:'open',value:address(asked.dataset.go)});return;}
+ post({action:'copy',value:address(asked.dataset.copy)});
+ asked.classList.add('done');asked.innerHTML=ico('ok')+'<span>Copied</span>';
+ clearTimeout(asked.back);asked.back=setTimeout(()=>{asked.classList.remove('done');asked.innerHTML=ico('copy')+'<span>Copy</span>';},1600);
+});
+addEventListener('keydown',event=>{
+ if(event.altKey&&/^[1-4]$/.test(event.key)){event.preventDefault();post({action:'section',value:+event.key});}
+});
+addEventListener('contextmenu',event=>event.preventDefault());
+window.pgnAuditApply=()=>{};
+window.pgnAuditSuspend=()=>{};
+draw();
+window.chrome?.webview?.postMessage('{"event":"ready"}');
+requestAnimationFrame(()=>window.chrome?.webview?.postMessage('{"event":"presented"}'));
+</script>
+</body>
+</html>

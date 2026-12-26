@@ -27,7 +27,7 @@ class QListWidget;class QTextBrowser;class QTableWidget;class QComboBox;class QS
 class QDialog;class QMenu;class QHBoxLayout;
 namespace pgn::ui {
 class SocialFaceBadge;
-class MinerSheet;class SocialNewsWidget;class LocalPage;
+class MinerSheet;class SocialLinksWidget;class SocialNewsWidget;class LocalPage;
 class SocialMeritPage;
 class ForumThread;class RankedRangesTable;
 class SocialView final:public QWidget {
@@ -35,7 +35,7 @@ public:
     explicit SocialView(QString draftPath,social::Services services={},QWidget* parent=nullptr);
     ~SocialView()override;
     void setIdentity(social::Identity identity);
-    void setNewsPage(LocalPage* page); // drawn by the web component; the view takes it in charge
+    void setPages(LocalPage* news, LocalPage* links); // drawn by the web component; the view takes them in charge
     void setNewsLinkOpener(std::function<void(const social::news::Link&)> open){services_.openNewsLink=std::move(open);}
     void setLeaderboardCacheScope(QString directory, QString genesis);
     // Recent Golds and the canonical Golds needed for the merit record windows.
@@ -146,7 +146,7 @@ private:
     int leaderboardStartupRetries_{};
     qint64 leaderboardCacheRevision_{};
     std::array<Page,4> pages_;QTabWidget* tabs_{};QLabel *account_{},*network_{},*status_{};SocialFaceBadge* accountFace_{};QTimer autosave_;
-    SocialNewsWidget* news_{};QWidget* contextBar_{};
+    SocialNewsWidget* news_{};SocialLinksWidget* links_{};QWidget* contextBar_{};
     bool dirty_{},loadFailed_{},loadingDraft_{},chatPreedit_{};QString loadError_,replyId_,replyPostId_;
     int sortColumn_{3};bool sortDescending_{true};
     QListWidget *channels_{},*members_{},*forumCategories_{};QWidget* membersPane_{};QLabel *channelTitle_{},*channelDescription_{},*memberCount_{};
