@@ -108,8 +108,8 @@ def main():
         image_digest = digest(image)
         if architecture == 89:
             # No .module.json: the installed updaters refuse that new name. The metadata of this image
-            # is in pgn_native_contract.py. The file name selects K, and K32 is for the 8 GB cards.
-            shutil.copyfile(image, image.with_name(image.name.replace("-k64", "-k32")))
+            # is in pgn_native_contract.py. K32, for the 8 GB cards, is this same file: the name it is started
+            # with selects K (program_file in pgn_artifact_lease.py).
             completed.append({"architecture": architecture, "image_sha256": image_digest})
             continue
         # Only K64 is qualified. Do not create differently named copies that

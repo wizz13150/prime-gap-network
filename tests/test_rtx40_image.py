@@ -20,6 +20,9 @@ import horizon_engine_capabilities as capabilities
 import horizon_local_runtime as runtime
 import pgn_native_contract as contract
 from horizon_hardware_probe import compatible_architecture
+from pgn_artifact_lease import program_file
+from pgn_owned import image_hash
+from pgn_plan import query_plan
 from test_runtime_local_profile import Rpc
 import stage_component_bundle as stage
 
@@ -82,6 +85,39 @@ class Rtx40Image(unittest.TestCase):
         self.assertEqual(self.workers('8.6'), [(k, self.image(86, k)) for k in (64, 32, 16, 8)])
         self.assertEqual(self.workers('8.9'), [(k, self.image(89, k)) for k in (64, 32)])
 
+    def test_one_file_serves_every_profile_of_a_card_family(self):
+        expected = {capability: self.workers(capability) for capability in ('8.6', '8.9')}
+        metadata = {path: contract.module_metadata(path) for workers in expected.values() for _, path in workers}
+        for path in metadata:
+            if not path.stem.endswith('-k64'):
+                path.unlink()
+        for capability, workers in expected.items():
+            self.assertEqual(self.workers(capability), workers)
+        for path, value in metadata.items():
+            self.assertEqual(contract.module_metadata(path), value)
+            self.assertEqual(program_file(path), path.with_name(path.name.replace(path.stem[path.stem.rindex('-k'):], '-k64')))
+            self.assertEqual(contract.file_sha(path), image_hash(path))
+        self.assertEqual(program_file('nvidia-smi'), Path('nvidia-smi'))
+        self.image(86, 64).write_bytes(b'damaged')
+        with self.assertRaises(ValueError):
+            self.workers('8.6')
+        self.image(86, 64).unlink()
+        with self.assertRaises(FileNotFoundError):
+            self.workers('8.6')
+
+    def test_the_shared_file_is_started_under_the_name_of_its_profile(self):
+        started = []
+        def run(command, **options):
+            started.append((command[0], options['executable']))
+            raise subprocess.TimeoutExpired(command, 30)
+        for architecture, profile in ((86, 32), (86, 8), (89, 32), (86, 64)):
+            alias, shared = self.image(architecture, profile), self.image(architecture, 64)
+            if alias != shared:
+                alias.unlink()
+            with patch('pgn_plan.subprocess.run', run), self.assertRaises(subprocess.TimeoutExpired):
+                query_plan(alias, 1 << 66, 1000, {}, {})
+            self.assertEqual(started.pop(), (str(alias), str(shared)))
+
     def test_rtx30_never_depends_on_the_rtx40_image(self):
         before = self.workers('8.6')
         for state in ('damaged', 'missing', 'unqualified'):
@@ -104,8 +140,9 @@ class Rtx40Image(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'RTX 40 engine file is damaged.*' + image.name):
                 self.workers('8.9')
             image.unlink()
-            with self.assertRaisesRegex(ValueError, 'RTX 40 engine file is missing.*' + image.name):
-                self.workers('8.9')
+            if profile == 64:  # the file of the others too
+                with self.assertRaisesRegex(ValueError, 'RTX 40 engine file is missing.*' + image.name):
+                    self.workers('8.9')
             image.write_bytes(ADA)
         self.workers('8.9')
         (self.bundle / 'lib/proof' / PLATFORM / 'library').write_bytes(b'changed')
@@ -144,7 +181,8 @@ class Rtx40Image(unittest.TestCase):
             self.assertEqual(arguments[arguments.index('--architecture') + 1], architecture)
 
     def test_a_refused_rtx40_does_not_stop_the_rtx30_beside_it(self):
-        self.image(89, 32).unlink()
+        for profile in contract.ADA_PROFILES:
+            self.image(89, profile).unlink()
         result = self.prepare(RTX40, RTX30)
         self.assertEqual([row['gpu_uuid'] for row in result['profiles']], [RTX30['id']])
         (refused,) = result['unsupported']

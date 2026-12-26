@@ -9,6 +9,7 @@ from contextvars import ContextVar
 from pathlib import Path
 import hashlib
 import os
+import re
 
 _current = ContextVar("scout_artifact_lease", default=None)
 
@@ -106,7 +107,16 @@ class ArtifactLease:
             self._token = None
 
 
+def program_file(path):
+    """The file of a mining program. Its profile is read from the name it is started with (search_worker.cu), so one
+    file, -k64, serves the four names of a card family. A name that has a file of its own keeps it."""
+    path = Path(path)
+    name = re.fullmatch(r"(prime-gap-worker-sm[0-9]+)-k(?:8|16|32)((?:\.exe)?)", path.name)
+    return path if name is None or path.exists() else path.with_name(name[1] + "-k64" + name[2])
+
+
 def file_digest(path, release_artifact=False):
+    path = program_file(path)
     lease = _current.get()
     if lease is not None:
         return lease.digest(path, admit=release_artifact)

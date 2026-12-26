@@ -7,7 +7,7 @@ from pathlib import Path
 import os
 import json, re, struct
 from pgn_threshold_policy import pin_range, verify_pin, at_position
-from pgn_artifact_lease import file_digest
+from pgn_artifact_lease import file_digest, program_file
 
 PROTOCOL = "PGN_NATIVE_GAP_RUNTIME_V1"
 MODULE_SCHEMA = "PGN_NATIVE_MODULE_METADATA_V1"
@@ -228,7 +228,7 @@ def ada_metadata(worker):
     platform = "windows" if os.name == "nt" else "linux"
     if int(name[1]) not in ADA_PROFILES or not ADA_IMAGES[platform]:
         raise ValueError("This version has no qualified engine for RTX 40 cards")
-    if not worker.is_file():
+    if not program_file(worker).is_file():
         raise ValueError("The RTX 40 engine file is missing, please reinstall PGN Horizon: " + worker.name)
     if file_digest(worker, release_artifact=True) != ADA_IMAGES[platform]:
         raise ValueError("The RTX 40 engine file is damaged, please reinstall PGN Horizon: " + worker.name)

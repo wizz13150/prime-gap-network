@@ -1,6 +1,7 @@
 """Actual Native memory/threshold plans; templates and legacy fixed800 plans are refused."""
 
 import json, subprocess
+from pgn_artifact_lease import program_file
 from pgn_native_contract import module_metadata, file_sha, bind_plan
 
 
@@ -27,6 +28,7 @@ def query_plan(
     raw = plan_provider(command) if plan_provider else None
     result = None if raw is not None else subprocess.run(
         command,
+        executable=str(program_file(command[0])),
         capture_output=True,
         text=True,
         encoding="utf-8",

@@ -16,6 +16,8 @@ import time
 import hashlib
 import threading
 
+from pgn_artifact_lease import program_file
+
 
 def horizon_home():
     """The Horizon home (src/app/horizon_home.h): %LOCALAPPDATA%\\PGN
@@ -98,7 +100,7 @@ def _recorded_alive(k, T, record):
 
 def image_hash(path):
     value = hashlib.sha256()
-    with Path(path).open("rb") as stream:
+    with program_file(path).open("rb") as stream:
         for block in iter(lambda: stream.read(1024 * 1024), b""):
             value.update(block)
     return value.hexdigest().upper()
@@ -230,7 +232,7 @@ class WindowsOwnedProcess:
                     os.set_handle_inheritable(h, True)
                 flags = 0x4 | 0x08000000 | 0x200 | 0x400
                 hp, ht, pid, tid = _winapi.CreateProcess(
-                    self.command[0],
+                    str(program_file(self.command[0])),
                     subprocess.list2cmdline(self.command),
                     None,
                     None,
@@ -364,6 +366,7 @@ class PosixOwnedProcess(subprocess.Popen):
         command = [*map(str, command), "--owner-pid", str(os.getpid())]
         super().__init__(
             command,
+            executable=str(program_file(command[0])),
             stdout=stdout,
             stderr=subprocess.STDOUT,
             text=True,
