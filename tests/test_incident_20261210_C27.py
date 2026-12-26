@@ -10,7 +10,6 @@ from incident_native import ROOT, build
 PROBE = r"""
 #include "ui/network_series_chart.h"
 #include <QMouseEvent>
-#include "ui/network_metrics_caption.h"
 #include <QApplication>
 #include <QPixmap>
 #include <iostream>
@@ -64,9 +63,6 @@ int main(int argc, char **argv)
         REQUIRE(chart.utc() == useUtc && chart.tipTimeMs() == headerMs);
         const auto instant = useUtc ? utc : utc.toLocalTime();
         const auto zone = useUtc ? " UTC" : "";
-        const auto caption = networkMetricsCaption(data, {}, utc.addSecs(60), useUtc, chart.tipTimeMs());
-        REQUIRE(caption.contains(QLocale::c().toString(instant, "d MMM HH:mm") + zone));
-        REQUIRE(caption.contains("UTC") == useUtc && !caption.contains("Historical"));
         const auto info = chart.property("pgn_network_chart_geometry").toJsonArray().at(0).toObject();
         auto band = info["rate_band"].toObject();
         QPointF pos(band["x"].toDouble() + band["width"].toDouble() - 1.,

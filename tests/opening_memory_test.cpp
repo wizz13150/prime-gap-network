@@ -64,12 +64,12 @@ struct Node {
     QJsonObject line(int h)const{return {{"hash",hash(h)},{"height",h},{"time",time(h)},{"proof_type","prime_gap"},{"previousblockhash",h>1?hash(h-1):Genesis},{"nTx",2}};}
     QJsonObject block(int h)const{auto b=line(h);b.insert("confirmations",tip-h+1);b.insert("nextblockhash",h<tip?hash(h+1):QString());b.insert("size",150000);b.insert("weight",560000);b.insert("merit_target_q16",28*65536);b.insert("tx_total",2);b.insert("merkleroot",id(h));
         b.insert("tx",QJsonArray{QJsonObject{{"txid",id(h+7000)},{"size",400}},QJsonObject{{"txid",id(h+8000)},{"size",900}}});return b;}
-    QJsonObject snapshot()const{QJsonArray rows;for(int h=tip;h>std::max(0,tip-25);--h)rows.append(line(h));
+    QJsonObject snapshot(int top=-1)const{if(top<0||top>tip)top=tip;QJsonArray rows;for(int h=top;h>std::max(0,top-25);--h)rows.append(line(h));
         return {{"height",tip},{"bestblockhash",hash(tip)},{"genesis",Genesis},{"gold_blocks",tip},{"minted_atomic","68400000000000"},{"near_miss_pool_atomic","1200000000"},{"audit_pool_atomic","3400000000"},{"observed_utc","2026-12-24T14:00:00Z"},{"blocks",rows}};}
     BlockExplorerServices services(){
         const auto silent=QStringLiteral("Core is unavailable");
         BlockExplorerServices s{[this,silent](QString h,auto done){if(!answers)return done({},silent);for(int n=1;n<=tip;++n)if(hash(n)==h)return done(block(n),{});done({},"Core RPC error (-5): unknown");},
-            [this,silent](int h,auto done){if(!answers)return done({},silent);done(block(h),{});},[this,silent](int,auto done){if(!answers)return done({},silent);auto page=snapshot();page.insert("tip_height",tip);done(page,{});},[silent](QString,QString,auto done){done({},silent);}};
+            [this,silent](int h,auto done){if(!answers)return done({},silent);done(block(h),{});},[this,silent](int top,auto done){if(!answers)return done({},silent);auto page=snapshot(top);page.insert("tip_height",tip);done(page,{});},[silent](QString,QString,auto done){done({},silent);}};
         s.coinbase=[this,silent](int h,auto done){if(!answers)return done({},silent);++coinbases;done(QJsonObject{{"height",h},{"hash",hash(h)},{"previousblockhash",h>1?hash(h-1):Genesis},{"coinbase_hex",QString::fromLatin1(coinbase({{5,QByteArray::fromHex(miner(0).toLatin1())}}).toHex())}},{});};
         s.tickets=[this,silent](int,auto done){if(!answers)return done({},silent);done(QJsonObject{{"reports",QJsonArray{}}},{});};
         s.call=[this,silent](QString method,QJsonArray params,auto done){
@@ -230,6 +230,27 @@ void openedAgain(){
      check(until([&]{return node.coinbases>=41&&!third.explorer->rewardsReading();},8000),"another branch is not read again");play(200);
      check(third.merits()==0,QString("merits of an abandoned branch are still shown (%1)").arg(third.merits()));third.close();}
 }
+// Alex 26 Dec 2026: « je viens de chercher le bloc 814 […] je m'attends à ce que ça me pointe sur la ligne, en première position,
+// dans la bonne page ». Whatever leads to a block, the list opens on its row, the first one, highlighted.
+void lookedFor(){
+    Node node;node.fill();node.tip=40;auto* view=new BlockExplorerView(node.services(),nullptr,"test");Window window(view);view->wantRewards();view->presentSnapshot(node.snapshot());play(300);
+    auto* list=view->findChild<QTableWidget*>("pgn-native-network-blocks");auto* search=view->findChild<QLineEdit*>("pgn-explorer-search");auto* pager=static_cast<TablePager*>(view->findChild<QWidget*>("pgn-explorer-pager"));check(list&&search&&pager,"the list, the search or the pager is missing");if(!list||!search||!pager)return;
+    const auto first=[&]{return list->item(0,0)?list->item(0,0)->text():QString();};const auto chosen=[&]{const auto rows=list->selectionModel()->selectedRows();return rows.size()==1?rows.first().row():-1;};
+    const auto lookFor=[&](const QString& text){search->setText(text);QKeyEvent enter(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier);QApplication::sendEvent(search,&enter);play(200);};
+    const auto pageShown=[&]{auto* field=pager->findChild<QLineEdit*>("pgn-work-page-input");return field?field->text():QString();};
+    list->verticalScrollBar()->setValue(list->verticalScrollBar()->maximum());lookFor("12");
+    check(first()=="12"&&chosen()==0,QString("block 12 is not the first row, highlighted (first %1, highlighted %2)").arg(first()).arg(chosen()));check(list->verticalScrollBar()->value()==0,"the list stays scrolled away from the block looked for");check(pageShown()=="2","the pager is on page "+pageShown()+", not on the one of the block");shoot(window,"block-looked-for");
+    {QStringList said;for(auto* label:view->findChildren<QLabel*>())said<<label->text();check(!said.filter("Verified native block").isEmpty(),"the line below no longer speaks of the block");}
+    node.tip=40;view->presentSnapshot(node.snapshot());play(100);check(first()=="12","a live snapshot takes the list away from the block looked for");
+    pager->onPage(0);play(200);check(first()=="40","the first page does not start with the newest block");
+    lookFor("38");check(first()=="38"&&chosen()==0,"a block of the first page is not brought to the first row");pager->onPage(0);play(200);
+    lookFor(node.hash(9));check(first()=="9"&&chosen()==0,"a block looked for by its hash is not the first row");
+    pager->onPage(0);play(200);view->findChild<QPushButton*>("pgn-explorer-scope-mine")->click();play(200);lookFor("20");check(first()=="20"&&chosen()==0&&view->findChild<QPushButton*>("pgn-explorer-scope-all")->isChecked(),"a block looked for among my own does not open the whole list");
+    lookFor("40");check(first()=="40"&&chosen()==0,"the newest block is not the first row");
+    const auto held=first();emit list->cellClicked(6,0);play(200);check(first()==held&&chosen()==6,"a click on a row moves the list");
+    lookFor("16");view->findChild<QPushButton*>("pgn-explorer-next-block")->click();play(200);check(first()=="17"&&chosen()==0,"the next block, outside of the page, does not bring its page");
+    view->findChild<QPushButton*>("pgn-explorer-previous-block")->click();play(200);check(first()=="17"&&chosen()==1,"the previous block, already in the list, moves it");
+}
 // A node still far behind the blocks kept: they stay while it agrees with them, and hide when it does not.
 void catchingUp(){
     Node node;node.fill();
@@ -258,7 +279,7 @@ void realCopy(){
 int main(int argc,char** argv){
     QApplication app(argc,argv);QCoreApplication::setOrganizationName("pgn-tests");QCoreApplication::setApplicationName("opening-memory");QFont font("Segoe UI");font.setPixelSize(13);app.setFont(font);
     if(argc>1){pictures=QString::fromLocal8Bit(argv[1]);QDir().mkpath(pictures);}if(argc>2)prefix=QString::fromLocal8Bit(argv[2]);
-    for(const auto& [name,part]:{std::pair{"the life of a block",&lifeOfTheBlock},std::pair{"opened again",&openedAgain},std::pair{"catching up",&catchingUp},std::pair{"a copy of a real file",&realCopy}}){const int was=failures;
+    for(const auto& [name,part]:{std::pair{"the life of a block",&lifeOfTheBlock},std::pair{"opened again",&openedAgain},std::pair{"looked for",&lookedFor},std::pair{"catching up",&catchingUp},std::pair{"a copy of a real file",&realCopy}}){const int was=failures;
         try{part();}catch(const std::exception& fault){++failures;std::cout<<"FAIL "<<name<<": "<<fault.what()<<std::endl;}std::cout<<"PART "<<name<<": "<<failures-was<<" failures"<<std::endl;}
     std::cout<<(failures?"FAIL ":"PASS ")<<checks<<" checks, "<<failures<<" failures"<<std::endl;return failures?1:0;
 }

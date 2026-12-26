@@ -4,7 +4,6 @@
 #include "ui/loading_outline.h"
 #include "ui/legend_switches.h"
 #include "ui/refresh_button.h"
-#include "ui/network_metrics_caption.h"
 #include "ui/rational_formats.h"
 #include "ui/network_series_chart.h"
 #include "wallet/network_metrics_snapshot.h"
@@ -183,10 +182,6 @@ public:
         setMinimumHeight(236);
         auto* layout=new QVBoxLayout(this);layout->setContentsMargins(0,0,0,0);layout->setSpacing(8);
         auto* row=row_=new QHBoxLayout;row->setSpacing(6);
-        status_=new QLabel("Waiting for the node's first blocks…");status_->setWordWrap(true);
-        status_->setStyleSheet(statusStyle(false));row->addWidget(status_,1);
-        // Two lines at most, whatever the width: its bubble tells the rest, and the graph keeps its height.
-        status_->ensurePolished();status_->setMaximumHeight(2*status_->fontMetrics().lineSpacing()+2);
         chart_=new NetworkSeriesChart(this);
         // One hour needs a 15 s step, which only a local node answers.
         std::vector<std::pair<QString,int>> periods{{"24 h",86400},{"7 d",604800}};
@@ -217,6 +212,12 @@ public:
         chart_->setHidden({});
         legendAt_=row->count();
         row->addWidget(curves);
+
+        // Alex, 26 Dec 2026: the block, its hour and the power are in the band of the graph, right below: this line only
+        // speaks when there is something the graph cannot say. Two lines at most, so that the graph keeps its height.
+        status_=new QLabel("Waiting for the node's first blocks…");status_->setObjectName("pgn-wallet-network-chart-notice");status_->setWordWrap(true);
+        status_->setStyleSheet(statusStyle(false));row->addWidget(status_,1);
+        status_->ensurePolished();status_->setMaximumHeight(2*status_->fontMetrics().lineSpacing()+2);
 
         utcSwitch_=new TimeZoneSwitch(this);
         chart_->setUtc(utcSwitch_->isChecked());
@@ -307,21 +308,8 @@ private:
         chart_->setBlockDifficulty(hub_->blockDifficulty());
         snapshot_=value;error_=error;
         syncPeriods();
-        const auto caption=networkMetricsCaption(value,error,QDateTime::currentDateTimeUtc(),chart_->utc(),chart_->tipTimeMs());
-        auto tip=networkMetricsTechnicalTip(value);
-        const auto recent=value.value("gateway_recent_search").toObject();
-        const auto coverage=recent.value("coverage_seconds");
-        if(error.isEmpty()&&recent.value("scope")=="gateway_signed_search_reports"
-           &&recent.value("window_seconds")==600&&pgn::wallet::metricInteger(coverage,600)
-           &&pgn::wallet::metricInteger(recent.value("reports"))
-           &&pgn::wallet::metricPositions(recent.value("reported_positions"))){
-            // Reports arrive in bursts: their count is a detail of the node, never a second power beside the first.
-            tip+=coverage.toInteger()==600
-                ?QString("\nReports this node received in the last 10 min: %1").arg(reportedRateText(recent.value("reported_positions").toString(),600))
-                :QString("\nReports this node received: counting since %1 s").arg(coverage.toInteger());
-        }
-        if(status_->text()!=caption){status_->setText(caption);arrange();}
-        if(status_->toolTip()!=tip)status_->setToolTip(tip);
+        const auto notice=error.isEmpty()?QString{}:QString("Network metrics unavailable · %1%2").arg(error,value.isEmpty()?QString{}:QString(" · last verified snapshot retained"));
+        if(status_->text()!=notice){status_->setText(notice);arrange();}
         const auto style=statusStyle(!error.isEmpty());
         if(status_->styleSheet()!=style)status_->setStyleSheet(style);
         setProperty("pgn_network_metrics_snapshot",value);setProperty("pgn_network_metrics_error",error);

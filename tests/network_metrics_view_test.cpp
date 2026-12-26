@@ -1,6 +1,5 @@
 #include <QThread>
 #include "ui/network_metrics_view.h"
-#include "ui/network_metrics_caption.h"
 #include "ui/panel_style.h"
 #include "ui/render/horizon_workspace_style.h"
 #include <QLabel>
@@ -74,7 +73,7 @@ static void powerReadings(){
     require(asked.size()>200&&asked.size()<=256&&asked.front()>=now-86400&&asked.back()>=now,"The power is not read over the whole period up to now");
     const auto shown=view->property("pgn_network_metrics_snapshot").toJsonObject();
     require(shown["power_now"].toDouble()==2.2e12&&shown["power"].toArray().first().toObject()["rate"].isNull(),"A time without a reading must stay without one");
-    bool said=false;for(auto* label:view->findChildren<QLabel*>())said=said||(label->text().contains("Network power 2.2 Tpos/s")&&label->text().contains("no block since"));
+    view->grab();const auto said=view->findChild<QWidget*>("pgn-wallet-network-chart")->property("pgn_network_chart_info").toString().contains("2.2 Tpos/s");
     require(said,"A long wait for a block changed the power shown");
     auto* chart=view->findChild<QWidget*>("pgn-wallet-network-chart");view->grab();
     require(chart->property("pgn_rate_plot_bounds").toList()[1].toDouble()>=double(now)*1000.,"The curve stops at the last block");
@@ -99,12 +98,6 @@ static void blockTimes(){
         point.meritQ16=28*65536;point.value=28.;}
     chart.setBlockDifficulty(series);
     require(std::abs(chart.tipTimeMs()-double(t0+1200+3600)*1000.)<1.,"A sample is not placed at its block's own time");
-    const auto end=QDateTime::fromSecsSinceEpoch(t0+1200+3600,QTimeZone::utc());
-    const auto now=end.addSecs(60);
-    const auto utc=networkMetricsCaption(snapshot,{},now,true,chart.tipTimeMs());
-    const auto local=networkMetricsCaption(snapshot,{},now,false,chart.tipTimeMs());
-    require(utc.contains(QLocale::c().toString(end,"d MMM HH:mm")+" UTC")&&!utc.contains("Historical"),"The UTC caption does not name the block's time");
-    require(local.contains(QLocale::c().toString(end.toLocalTime(),"d MMM HH:mm"))&&!local.contains("UTC"),"The local caption does not use this computer's time");
     chart.setUtc(true);require(chart.utc(),"The chart does not keep the UTC choice");
 }
 // Alex, 10 Dec 2026: while the chain is younger than a day, 24 h, 7 d and All draw the same points and scales.
@@ -146,9 +139,6 @@ int main(int argc,char** argv){
     auto snapshot=withPower({{"height",3},{"bestblockhash",QString(64,'c')},{"points",points}});
     auto answer=[&](QJsonObject value,QString error={}){auto callback=std::move(pending.front().second);pending.pop_front();callback(value,error);app.processEvents();};
     answer(snapshot);if(!pending.empty())answer(snapshot);
-    require(networkGoldCount(snapshot)==2,"Primary Gold count must not be the coordination ledger height");
-    require(networkMetricsCaption(snapshot,{}).contains("Gold blocks 2"),"Primary caption does not show Gold blocks");
-    const auto sampleEnd=QDateTime::fromSecsSinceEpoch(1793550600,Qt::UTC);
     auto zeroLast=points.last().toObject();
     zeroLast.insert("reported_positions","0");
     zeroLast.insert("audited_positions","0");
@@ -158,55 +148,34 @@ int main(int argc,char** argv){
     zeroSnapshot.insert("points",zeroPoints);
     // Nobody works any more: a real zero.
     zeroSnapshot=withPower(zeroSnapshot);
-    const auto freshZero=networkMetricsCaption(zeroSnapshot,{},sampleEnd.addSecs(120));
-    require(freshZero.contains("Network power 0 pos/s")&&freshZero.contains("last block 1 Nov 16:30 UTC"),
-            "A real zero must remain visible beside the time of the last block");
-    const auto oldZero=networkMetricsCaption(zeroSnapshot,{},sampleEnd.addSecs(16*3600));
-    require(oldZero.contains("no block since 1 Nov 16:30 UTC"),
-            "A long wait for a block must be said");
-    zeroLast.remove("reported_positions");
-    zeroPoints.replace(2,zeroLast);
-    auto unavailable=zeroSnapshot;
-    unavailable.insert("points",zeroPoints);
-    unavailable.insert("power_now",QJsonValue::Null);
-    const auto unknown=networkMetricsCaption(unavailable,{},sampleEnd.addSecs(16*3600));
-    require(unknown.contains("Network power no reading")&&!unknown.contains("0 pos/s"),
-            "A missing reading must never be shown as zero");
-    auto malformed=snapshot;auto badPoints=points;auto bad=badPoints.last().toObject();bad.remove("gold_count");badPoints.replace(2,bad);malformed.insert("points",badPoints);
-    require(!networkGoldCount(malformed)&&networkMetricsCaption(malformed,{}).contains("unavailable"),"Absent Gold data invented a count");
-    bad.insert("gold_count",0);badPoints.replace(2,bad);malformed.insert("points",badPoints);require(networkGoldCount(malformed)==0,"Verified zero Gold count was hidden");
-    bad.insert("gold_count",4);badPoints.replace(2,bad);malformed.insert("points",badPoints);require(!networkGoldCount(malformed),"Gold count exceeded ledger height");
-    bad.insert("gold_count",1.5);badPoints.replace(2,bad);malformed.insert("points",badPoints);require(!networkGoldCount(malformed),"Fractional Gold count accepted");
-    malformed=snapshot;malformed.insert("bestblockhash",QString(64,'d'));require(!networkGoldCount(malformed),"Mixed branch Gold count accepted");
-    malformed=snapshot;malformed.insert("height",4);require(!networkGoldCount(malformed),"Mixed height Gold count accepted");
-    require(networkMetricsCaption(snapshot,"Connection lost").contains("unavailable")&&!networkMetricsCaption(snapshot,"Connection lost").contains("Gold blocks 2"),"Stale count presented as current after transport failure");
-    require(networkMetricsTechnicalTip(snapshot).contains("3"),"Technical ledger height was lost");
     require(home->property("pgn_network_metrics_snapshot").toJsonObject()==snapshot&&history->property("pgn_network_metrics_snapshot").toJsonObject()==snapshot,"Views do not share one exact snapshot");
-    for(auto* view:{home,history}){bool caption=false;for(auto* label:view->findChildren<QLabel*>())if(label->text().contains("Gold blocks 2")){caption=true;require(label->toolTip().contains("3"),"Actual caption lost technical ledger tooltip");}require(caption,"Actual graph widget does not show the verified Gold count");}
     auto shows=[](QWidget* view,const QString& text){
         const auto labels=view->findChildren<QLabel*>();
         return std::any_of(labels.begin(),labels.end(),[&](const auto* label){return label->text().contains(text);});
     };
+    // Alex, 26 Dec 2026: the band of the graph already gives the block, its hour and the power; nothing repeats them above.
+    const auto notice=[](QWidget* view){return view->findChild<QLabel*>("pgn-wallet-network-chart-notice")->text();};
+    require(notice(home).isEmpty()&&notice(history).isEmpty(),"A line above the graph repeats what its band says");
+    hub.refresh();
+    answer(snapshot,"Connection lost");
+    require(notice(home).contains("unavailable · Connection lost"),"A reading that fails is no longer said above the graph");
     hub.refresh();
     answer(zeroSnapshot);
-    require(shows(home,"Network power 0 pos/s")&&shows(history,"no block since"),
-            "Both Wallet charts must show a real zero in the visible caption");
+    require(notice(home).isEmpty(),"The failure stays written once the node answers");
     require(home->property("pgn_network_metrics_snapshot").toJsonObject().value("points").toArray()==
             zeroSnapshot.value("points").toArray(),"Historical zero samples must be preserved");
     hub.refresh();
     answer(snapshot);
     QJsonObject reported{{"scope","gateway_signed_search_reports"},{"window_seconds",600},
         {"coverage_seconds",2},{"reports",1},{"reported_positions","600000000000000"}};
-    // One power on the screen: what a node received lately is a detail, in the bubble.
-    auto told=[](QWidget* view,const QString& text){const auto labels=view->findChildren<QLabel*>();return std::any_of(labels.begin(),labels.end(),[&](const auto* label){return label->toolTip().contains(text);});};
+    const auto observed=[](QWidget* view){return view->property("pgn_network_metrics_snapshot").toJsonObject().value("gateway_recent_search").toObject();};
     hub.observeGatewaySearch(QString(64,'b'),reported);
-    require(!told(home,"Reports this node received"),"Observation for a different branch changed the graph");
+    require(observed(home).isEmpty(),"Observation for a different branch changed the graph");
     hub.observeGatewaySearch(QString(64,'c'),reported);
-    require(told(home,"counting since 2 s")&&told(history,"counting since 2 s"),
-        "Paired graph views presented partial observations as a complete window");
+    require(observed(home)==reported&&observed(history)==reported,"The two graphs do not hold the same observation");
     reported.insert("coverage_seconds",600);
     hub.observeGatewaySearch(QString(64,'c'),reported);
-    require(told(home,"received in the last 10 min: 1 Tpos/s")&&told(history,"received in the last 10 min")&&!shows(home,"received"),"Verified gateway observation is missing");
+    require(observed(home)==reported&&!shows(home,"received"),"Verified gateway observation is missing");
     require(home->property("pgn_network_metrics_snapshot").toJsonObject().value("points").toArray()==points,
         "Gateway observation changed the confirmed history");
     hub.observeGatewaySearch(QString(64,'c'),{});

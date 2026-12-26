@@ -5,7 +5,7 @@
 #include "booking/decimal_range.cpp"
 #include "ui/mining_startup_status.h"
 #include "ui/horizon_light_mining_view.h"
-#include "ui/network_metrics_caption.h"
+#include "ui/network_power.h"
 #include <QApplication>
 #include <QNetworkReply>
 #include <QBuffer>
@@ -35,30 +35,10 @@ QJsonObject snapshot(int height, const QString& hash, int miners) {
         {"points",QJsonArray{tip}}};
 }
 
+// What the band of the network graph writes for the power, for each answer of the node.
 QJsonObject walletRates() {
-    auto packet=snapshot(42,hashA,2);
-    packet.insert("power_now",2e12);
-    auto point=packet.value("points").toArray().last().toObject();
-    const auto now=QDateTime::fromString("2026-12-04T21:16:00Z",Qt::ISODate);
-    const auto read=[&] {
-        packet.insert("points",QJsonArray{point});
-        return networkMetricsCaption(packet,{},now,true);
-    };
-    const auto normal=read();
-    point.insert("reported_positions","0");
-    const auto zero=read();
-    point.remove("reported_positions");
-    const auto missing=read();
-    point.insert("reported_positions","0");
-    const auto time=point.take("time");
-    const auto undated=read();
-    point.insert("time",time);
-    packet.insert("power_now",0);
-    const auto nobody=read();
-    packet.insert("power_now",QJsonValue::Null);
-    const auto null=read();
-    packet.remove("power_now");
-    return {{"normal",normal},{"zero",zero},{"missing",missing},{"undated",undated},{"nobody",nobody},{"null",null},{"unread",read()}};
+    const auto read=[](const QJsonValue& power){return networkPowerText(power.isDouble()?std::optional<double>(power.toDouble()):std::nullopt);};
+    return {{"normal",read(2e12)},{"nobody",read(0)},{"null",read(QJsonValue::Null)},{"unread",read(QJsonValue::Undefined)}};
 }
 
 class Reply final : public QNetworkReply {

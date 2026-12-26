@@ -622,11 +622,14 @@ class BlockExplorerView final:public QWidget {
         for(int i=0;i<transactions_->rowCount();++i){const auto tx=txs[i].toObject();const auto output=wallet::explorerOutputTotal(tx);if(i==0)issued=output;const QStringList cells{QString::number(i+block.value("tx_offset").toInt()),tx.value("txid").toString(),QString::number(tx.value("size").toInteger()),output?wallet::formatAtomicPgn(*output):QString("—")};transactionCells(i,cells);}
         if(block.contains("coinbase_output_atomic"))issued=wallet::explorerAtomicString(block.value("coinbase_output_atomic"));field("Coinbase outputs",issued?explorerAmountUnit(wallet::formatAtomicPgn(*issued),unit_):QString("—"));
         {const QSignalBlocker selection(blocks_);bool shown=false;for(int row=0;row<blocks_->rowCount();++row)if(blocks_->item(row,5)&&blocks_->item(row,5)->text()==block.value("hash").toString()){blocks_->selectRow(row);shown=true;break;}if(!shown)blocks_->clearSelection();}
-        say("Verified native block · "+block.value("hash").toString());updateDetailPager();if(!txs.isEmpty()&&txs.first().toObject().contains("vout"))transaction(0);else outputs_->clear();
+        updateDetailPager();if(!txs.isEmpty()&&txs.first().toObject().contains("vout"))transaction(0);else outputs_->clear();
         absent_->hide();details_->show();
         // A block opens on who was paid, then keeps the part the reader chose; Back returns to the part that was open.
         if(wantedPart_>=0)details_->setCurrentIndex(std::exchange(wantedPart_,-1));else if(wasTransaction||!blockOpened_)details_->setCurrentIndex(gold?Paid:Transactions);blockOpened_=true;
-        presentBlockFacts(block);if(!arrivedAt_.isEmpty())say(std::exchange(arrivedAt_,{}));
+        presentBlockFacts(block);const auto about=arrivedAt_.isEmpty()?"Verified native block · "+block.value("hash").toString():std::exchange(arrivedAt_,{});say(about);
+        // The list goes where the reader goes: to the row looked for, or to the page of a block that is not on this one.
+        const bool wanted=std::exchange(toFirstRow_,false),away=blocks_->selectionModel()->selectedRows().isEmpty()&&scope_==Scope::Everyone&&pageOpened_!=block.value("hash").toString();
+        if((wanted||away)&&block.value("confirmations").toInteger(-1)>=0){if(scope_!=Scope::Everyone){everyone_->setChecked(true);scope_=Scope::Everyone;}page(height>=tip_?-1:int(height),about);}
     }
     bool blockOpened_{};
     // Core's own words, without the code the reader has no use for.
@@ -689,7 +692,16 @@ class BlockExplorerView final:public QWidget {
         auto consume=[guard,token](QJsonObject tx,QString error){if(guard&&guard->detailGeneration_==token){guard->detailBusy_=false;guard->presentTransaction(tx,error);}};
         if(services_.transactionPage)services_.transactionPage(txid,blockHash,offset,std::move(consume));else if(offset==0)services_.transaction(txid,blockHash,std::move(consume));else{detailBusy_=false;say("This Core cannot page transaction details",true);}
     }
-    void page(int height){followLatest_=height<0;const auto token=++pageGeneration_;const QPointer<BlockExplorerView> guard(this);say("Loading block page…");pageBusy_=true;services_.page(height,[guard,token](QJsonObject value,QString error){if(guard&&guard->pageGeneration_==token){guard->pageBusy_=false;guard->presentSnapshot(value,error);}});}
+    // about: what the line below keeps saying once the page is there, when the page only accompanies something else.
+    void page(int height,const QString& about={}){
+        followLatest_=height<0;const auto token=++pageGeneration_;const QPointer<BlockExplorerView> guard(this);if(about.isEmpty())say("Loading block page…");pageBusy_=true;
+        services_.page(height,[guard,token,about](QJsonObject value,QString error){if(!guard||guard->pageGeneration_!=token)return;guard->pageBusy_=false;
+            if(error.isEmpty())guard->blocks_->verticalScrollBar()->setValue(0);guard->presentSnapshot(value,error);if(error.isEmpty()&&!about.isEmpty()&&!guard->detailBusy_)guard->say(about);});
+    }
+    // The page of the list a block stands on. The first one always starts with the newest block.
+    int pageOf(int height,int tip)const{return height>=tip?0:std::max(1,(tip-height)/BlockPageRows);}
+    // Alex 26 Dec 2026: a block that is looked for opens the list on its own row, the first one, highlighted.
+    bool toFirstRow_{};
 
     // ---- Rewards ----
     bool rewardsAvailable()const{return services_.coinbase&&services_.tickets&&services_.call;}
@@ -1237,9 +1249,7 @@ class BlockExplorerView final:public QWidget {
     void goTo(const QDateTime& when){
         if(!when.isValid()||!rewardStore_||rw_.restored){say("The blocks of the chain are still being read: try this date again in a moment",true);return;}
         beside<QPair<int,qint64>>([at=when.toSecsSinceEpoch()](const auto& store){const int h=store.heightAt(at);qint64 time=0;if(const auto line=store.summaries(h,h);h>0&&!line.isEmpty())time=line.first().time;return qMakePair(h,time);},[this,when](const QPair<int,qint64>& f){
-            if(f.first<=0){arrivedAt_="No block from "+dayText(when)+" on yet: this is the newest one";openLatest();return;}leave();openPage(BlocksPage);if(scope_!=Scope::Everyone){everyone_->setChecked(true);scope_=Scope::Everyone;}
-            // The block asked for stands in the middle of the list, with what came just before and just after it.
-            const int top=f.first+BlockPageRows/2;page(top>=tip_?-1:top);const auto found=QDateTime::fromSecsSinceEpoch(f.second,localZone());
+            if(f.first<=0){arrivedAt_="No block from "+dayText(when)+" on yet: this is the newest one";openLatest();return;}leave();openPage(BlocksPage);toFirstRow_=true;const auto found=QDateTime::fromSecsSinceEpoch(f.second,localZone());
             arrivedAt_=found.date()==when.date()?QString("Block %1 is the first one from %2 on").arg(f.first).arg(dayText(when)):QString("No block on %1. Block %2, of %3, is the next one").arg(dayText(when)).arg(f.first).arg(dayText(found.date().startOfDay(localZone())));
             const auto token=++detailGeneration_;detailBusy_=true;services_.height(f.first,[guard=QPointer<BlockExplorerView>(this),token](QJsonObject block,QString error){if(guard&&guard->detailGeneration_==token){guard->detailBusy_=false;guard->presentBlock(block,error);}});});
     }
@@ -1527,9 +1537,9 @@ public:
         blockPager_=new TablePager;blockPager_->setObjectName("pgn-explorer-pager");paging->addWidget(blockPager_,0,1);
         blockPager_->onPage=[this](int wanted){
             if(scope_!=Scope::Everyone){ownedPage_=std::clamp(wanted,0,std::max(0,(ownedTotal_-1)/BlockPageRows));listOwned();return;}
-            const int tip=snapshot_.value("height").toInt(-1);if(tip<0)return;const int current=std::max(0,(tip-pageTop_)/BlockPageRows);
+            const int tip=snapshot_.value("height").toInt(-1);if(tip<0)return;if(wanted<=0){page(-1);return;}const int current=pageOf(pageTop_,tip);
             if(wanted==current+1&&older_->isEnabled())older_->click();else if(wanted==current-1&&newer_->isEnabled())newer_->click();
-            else page(wanted<=0?-1:std::max(0,tip-wanted*BlockPageRows));};
+            else page(std::max(0,tip-wanted*BlockPageRows));};
         listBox->addLayout(paging);
         auto* detailPage=new QFrame;detailPage->setObjectName("pgn-explorer-detail");auto* detailBox=new QVBoxLayout(detailPage);detailBox->setContentsMargins(0,0,0,0);detailBox->setSpacing(8);
         auto* detailBar=new QHBoxLayout;detailBar->setSpacing(8);detailIcon_=new QLabel;detailIcon_->hide();
@@ -1679,10 +1689,10 @@ private:
     // reader opens something.
     QString pageOpened_;ChainCatchUp catchUp_;bool behind_{};
     void openNewest(const QString& hash){openHash(hash);pageOpened_=hash;}
-    void openHash(const QString& hash){pageOpened_.clear();wanted_="This block";for(int row=0;row<blocks_->rowCount();++row)if(const auto* item=blocks_->item(row,5);item&&item->text()==hash&&blocks_->item(row,0))wanted_="Block "+blocks_->item(row,0)->text();const auto token=++detailGeneration_;detailBusy_=true;say("Loading block details…");const QPointer<BlockExplorerView> guard(this);services_.block(hash.trimmed().toLower(),[guard,token](QJsonObject block,QString error){if(guard&&guard->detailGeneration_==token){guard->detailBusy_=false;guard->presentBlock(block,error);}});}
+    void openHash(const QString& hash){pageOpened_.clear();toFirstRow_=false;wanted_="This block";for(int row=0;row<blocks_->rowCount();++row)if(const auto* item=blocks_->item(row,5);item&&item->text()==hash&&blocks_->item(row,0))wanted_="Block "+blocks_->item(row,0)->text();const auto token=++detailGeneration_;detailBusy_=true;say("Loading block details…");const QPointer<BlockExplorerView> guard(this);services_.block(hash.trimmed().toLower(),[guard,token](QJsonObject block,QString error){if(guard&&guard->detailGeneration_==token){guard->detailBusy_=false;guard->presentBlock(block,error);}});}
     void openTransaction(const QString& txid,const QString& blockHash={},int offset=0){pageOpened_.clear();const auto token=++detailGeneration_;detailBusy_=true;transactionRequest(txid.trimmed().toLower(),blockHash.toLower(),token,offset);}
 public:
-    void inspect(const QString& query){rowOpened_=false;
+    void inspect(const QString& query){rowOpened_=false;toFirstRow_=true;
         // A shared text pasted whole: the hash it carries is what to open.
         static const QRegularExpression carried("\\b[0-9a-f]{64}\\b",QRegularExpression::CaseInsensitiveOption);const auto text=query.trimmed().size()>64&&carried.match(query).hasMatch()?carried.match(query).captured():explorerTyped(query);bool ok=false;const auto number=text.toInt(&ok);++searchGeneration_;
         pageOpened_.clear();
@@ -1754,7 +1764,7 @@ public:
         if(followLatest_&&!rows.isEmpty()){if(more)blocks_->arrive(more);listedTop_=newest;}
         const int bottom=rows.isEmpty()?0:rows.last().toObject().value("height").toInt();older_->setEnabled(!rows.isEmpty()&&bottom>0);newer_->setEnabled(pageTop_<value.value("height").toInt());
         if(blockPager_){const int tip=value.value("height").toInt(-1);const int pages=tip<0?1:std::max(1,(tip+BlockPageRows)/BlockPageRows);
-            const int current=tip<0||rows.isEmpty()?0:std::clamp((tip-pageTop_+BlockPageRows-1)/BlockPageRows,0,pages-1);
+            const int current=tip<0||rows.isEmpty()?0:std::min(pageOf(pageTop_,tip),pages-1);
             blockPager_->setPages(current,pages,tip>=0);blockPageTotal_->setText(tip<0?QString{}:pages==1?QStringLiteral("1 page"):explorerNumber(pages)+" pages");}
         summary_->setText("Gold closes a mining epoch. Coordination records carry tickets and audits.");if(selectedTransaction_.isEmpty()&&!detailBusy_)say("Verified chain snapshot · "+localDateText(QDateTime::fromString(value.value("observed_utc").toString(),Qt::ISODateWithMs).toSecsSinceEpoch(),true));
         if(kept){noteSeen();presentWork();return;}keepSoon();

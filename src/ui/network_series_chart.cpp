@@ -883,7 +883,6 @@ void NetworkSeriesChart::paintChart(QPainter& painter, Layer layer)
         QString title;
         const auto rows = hover_ ? hoverRows(title) : std::vector<ChartBubbleRow>{};
         if (!title.isEmpty()) {
-            setProperty("pgn_network_chart_info", title);
             parts.push_back({title, QColor("#e8f4f2"), true});
             for (const auto& row : rows) {
                 if (row.label == "Exact target" || row.label == "In this pixel") continue;
@@ -908,6 +907,9 @@ void NetworkSeriesChart::paintChart(QPainter& painter, Layer layer)
                 parts.push_back({" Blocks · point at one to read it", quietColor(), false});
             }
         }
+        QString said;
+        for (const auto& part : parts) said += part.text;
+        setProperty("pgn_network_chart_info", said);
         const QFont info = ChartTextFont(TextPx + 1), infoStrong = ChartTextFont(TextPx + 1, true);
         double x = line.left() + 10.;
         const double end = line.right() - 10.;
