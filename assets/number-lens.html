@@ -428,6 +428,7 @@ button.ctx-refresh[aria-busy="true"]{background:#1b2420;border-color:transparent
 .pane .framed .sheet.rows{display:block;place-items:normal;padding:0;overflow:auto}.pane .framed .sheet.rows th{white-space:normal}.pane .framed .sheet.rows td{height:var(--row)}.pane .framed .sheet.long{overflow:hidden auto;align-items:start}
 .pane .framed .sheet[data-name]{padding-top:32px}.pane .framed .sheet[data-name]::before{content:attr(data-name);position:absolute;left:12px;top:8px;font:600 12.5px "Segoe UI",system-ui,sans-serif;color:#bce3e7}
 .pane .framed .sheet.rows thead th{position:sticky;top:0;z-index:1;background:#0b2c33}
+@media(max-width:1180px){.pane .framed .sheet.rows :is(th,td){padding-inline:6px}.pane .framed .sheet.rows:not(.heat) td:not(:has(code)){white-space:normal}}
 .pane .framed .svg-tools.zoom{grid-column:1;grid-row:1/-1;position:sticky;margin:0;z-index:3}
 .shell.enlarged{grid-template-columns:minmax(0,1fr)}.enlarged>#lens-rail,.enlarged #lens-side,.enlarged .scene-side,.enlarged .pane .framed .leaf,.enlarged .pane .framed::before,.enlarged .pane .framed::after{display:none!important}
 .enlarged>#usage-panel{grid-column:1!important}.enlarged .scene,.enlarged .pane .framed{grid-template-columns:minmax(0,1fr);column-gap:0}
@@ -1865,16 +1866,16 @@ show(location.hash.slice(1));
     const said = v => timed ? lasting(v) : fmt.format(v);
     const unit = timed ? "" : " (blocks)";
     const edges = timed ? [0, 1, 300, 600, 1200, 1800, 2700, 3600, 5400, 7200, 14400, Infinity] : [0, 1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, Infinity];
-    const step = (low, high) => !low ? "same block" : low === 1 ? "< 5 min" : high === Infinity ? lasting(low) + " +" : high > 3600 ? lasting(low) + " – " + lasting(high) : low / 60 + "–" + high / 60 + " min";
+    const step = (low, high) => !low ? "same block" : low === 1 ? "< 5 min" : high === Infinity ? "over " + lasting(low).replace(" ", "\u00a0") : high > 3600 ? lasting(low) + " – " + lasting(high) : low / 60 + "–" + high / 60 + " min";
     const counts = edges.slice(0, -1).map((low, i) => values.filter(v => v >= low && v < edges[i + 1]).length);
     const top = Math.max(1, ...counts);
     const svg = window.pgnDrawing("delays", 980, 260, (W, H) => {
-      const left = 16, bw = (W - 32) / counts.length, foot = H - 44, tall = foot - 62;
+      const left = 16, bw = (W - 32) / counts.length, two = timed && bw < 82, foot = H - (two ? 58 : 44), tall = foot - 62;
       return '<svg viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="Number of reports by disclosure delay"><path d="M' + left + " " + foot + "H" + (W - left) + '" stroke="#6c8e8d"/>' +
         counts.map((c, i) => {
           const h = c / top * tall, x = left + i * bw, mid = (x + bw / 2).toFixed(1), label = timed ? step(edges[i], edges[i + 1]) : edges[i + 1] === Infinity ? edges[i] + "+" : edges[i + 1] - edges[i] === 1 ? (edges[i] ? String(edges[i]) : "same") : edges[i] + "–" + (edges[i + 1] - 1);
           return '<rect x="' + (x + 3).toFixed(1) + '" y="' + (foot - h).toFixed(1) + '" width="' + (bw - 6).toFixed(1) + '" height="' + h.toFixed(1) + '" rx="2" fill="#69efc5"><title>' + (edges[i] ? label + (timed ? " later" : " blocks later") : "Settled in the block that registered them") + ": " + fmt.format(c) + "</title></rect>" +
-            '<text class="axis" x="' + mid + '" y="' + (foot + 17) + '" text-anchor="middle">' + label + "</text>" + (c ? '<text class="axis strong" x="' + mid + '" y="' + (foot - h - 7).toFixed(1) + '" text-anchor="middle">' + fmt.format(c) + "</text>" : "");
+            '<text class="axis" x="' + mid + '" y="' + (foot + 17) + '" text-anchor="middle">' + (two ? label.replace(/ – | (?=[^ ]+$)/, m => (m === " – " ? " –" : "") + '</text><text class="axis" x="' + mid + '" y="' + (foot + 31) + '" text-anchor="middle">') : label) + "</text>" + (c ? '<text class="axis strong" x="' + mid + '" y="' + (foot - h - 7).toFixed(1) + '" text-anchor="middle">' + fmt.format(c) + "</text>" : "");
         }).join("") + '<text class="axis strong" x="16" y="20">Reports by delay</text><text class="axis" x="' + W / 2 + '" y="' + (H - 8) + '" text-anchor="middle">' + (timed ? "Time from registration to audit settlement" : "Blocks from registration to audit settlement (same: in the block that registered the report)") + '</text></svg>';
     });
     // Against chance: one value per registration block (mean of log(1 + delay)); Horizon shuffles them 999 times.
@@ -2533,7 +2534,7 @@ show(location.hash.slice(1));
           svg += '<circle cx="' + cx.toFixed(1) + '" cy="' + (cy - 4).toFixed(1) + '" r="10" fill="none" stroke="#fff6c9" stroke-width="2.4"/><path d="M' + cx.toFixed(1) + " " + (cy - 14).toFixed(1) + "L" + (cx + (left ? -34 : 34)).toFixed(1) + " " + (cy - 70).toFixed(1) + '" stroke="#fff6c9" stroke-width="1.2"/><text x="' + (cx + (left ? -38 : 38)).toFixed(1) + '" y="' + (cy - 74).toFixed(1) + '" text-anchor="' + (left ? "end" : "start") + '" fill="#fff6c9" ' + halo + ">Record · gap " + fmt.format(rec.gap) + " · merit " + (rec.merit || rec.gap / rec.ln).toFixed(2) + "</text>";
         }
         const ex = p.excess || {};
-        if (adjusted(ex)) { const t = adjusted(ex) + " from Granville, corrected", w = t.length * 7.4 + 14, calm = ex.adjusted_zone === "ordinary"; svg += '<rect x="' + (W - R - w).toFixed(1) + '" y="' + (T + 8) + '" width="' + w.toFixed(1) + '" height="24" rx="12" fill="#0b2a30" stroke="' + (calm ? colors.data : "#ffd479") + '"/><text x="' + (W - R - 7).toFixed(1) + '" y="' + (T + 25) + '" text-anchor="end" fill="' + (calm ? colors.data : "#ffd479") + '" ' + halo + ">" + t + "</text>"; }
+        if (adjusted(ex)) { const t = adjusted(ex) + " from Granville, corrected", w = t.length * 7.4 + 14, calm = ex.adjusted_zone === "ordinary", at = X(Math.max(real, chance)) + 170 > W - R - w ? 46 : 8; svg += '<rect x="' + (W - R - w).toFixed(1) + '" y="' + (T + at) + '" width="' + w.toFixed(1) + '" height="24" rx="12" fill="#0b2a30" stroke="' + (calm ? colors.data : "#ffd479") + '"/><text x="' + (W - R - 7).toFixed(1) + '" y="' + (T + at + 17) + '" text-anchor="end" fill="' + (calm ? colors.data : "#ffd479") + '" ' + halo + ">" + t + "</text>"; }
       }
       svg += '<text class="axis" x="' + ((L + W - R) / 2) + '" y="' + (H - 10) + '" text-anchor="middle">Gap length, in bins of 6 (merit on top)</text>' +
         '<text class="axis strong" x="' + L + '" y="20">Number of gaps</text></svg>';
@@ -5100,7 +5101,7 @@ show(location.hash.slice(1));
       u.boxes.forEach((box, i) => {
         const pic = box.querySelector(PICTURES), named = open.length > 1; if (named) { if (box.dataset.name !== nameOf(box)) box.dataset.name = nameOf(box); } else delete box.dataset.name;
         style(box, "top", top + "px"); style(box, "marginTop", top + "px"); style(box, "marginLeft", i * (w + 10) + "px"); style(box, "width", w + "px"); style(box, "height", high + "px"); box.classList.toggle("long", !!u.long[i]);
-        if (pic.matches("table")) { const lines = pic.tBodies[0]?.rows.length || 1, head = pic.tHead?.offsetHeight || 0; box.style.setProperty("--row", Math.max(0, Math.min(64, Math.floor((high - 4 - head - (named ? 24 : 0)) / lines))) + "px"); }
+        if (pic.matches("table")) { const lines = pic.tBodies[0]?.rows.length || 1, head = pic.tHead?.offsetHeight || 0; box.style.setProperty("--row", Math.max(0, Math.min(box.matches(".heat") ? 140 : 64, Math.floor((high - 4 - head - (named ? 24 : 0)) / lines))) + "px"); }
         const inW = w - 18, inH = high - 18 - (named ? 24 : 0), bar = box.previousElementSibling;
         if (bar?.matches(".svg-tools.zoom")) { style(bar, "top", top + "px"); style(bar, "marginTop", top + "px"); style(bar, "width", w + "px"); style(bar, "marginLeft", i * (w + 10) + "px"); }
         if (pic.matches("[data-chart]")) { style(pic, "maxWidth", "none"); window.pgnLensChart?.fit(pic.dataset.chart, inW, inH); }
@@ -5981,7 +5982,7 @@ show(location.hash.slice(1));
       " large gaps counted modulo " + q + ". Exact counts; the ring only places them.");
     const W = 640, C = W / 2, R = 250, most = Math.max(...flows.values()), mostEnd = Math.max(...ends, 1);
     const at = (r, k) => [C + r * Math.sin(2 * Math.PI * k / q), C - r * Math.cos(2 * Math.PI * k / q)];
-    let svg = '<svg viewBox="0 0 ' + W + " " + W + '" role="img" aria-label="Where gaps start and end around the residues modulo ' + q + '" style="width:min(100%,640px);height:auto;display:block;margin:auto">';
+    let svg = '<svg viewBox="0 0 ' + W + " " + W + '" role="img" aria-label="Where gaps start and end around the residues modulo ' + q + '" style="width:100%;height:auto;display:block;margin:auto">';
     svg += '<circle cx="' + C + '" cy="' + C + '" r="' + R + '" fill="none" stroke="#264247" stroke-width="2"/>';
     for (const [key, n] of [...flows].sort((x, y) => x[1] - y[1])) {
       const [a, b] = key.split(">").map(Number), [x1, y1] = at(R, a), [x2, y2] = at(R, b);
@@ -7208,7 +7209,7 @@ show(location.hash.slice(1));
     const list = tests(s), ran = list.filter(t => num(t.z)), loud = ran.filter(t => zone(t.fixed) !== "ordinary");
     const ruler = window.pgnDrawing("field-rule", 980, 34 + ran.length * 30, (W, H) => {
       const row = Math.min(54, (H - 26) / Math.max(1, ran.length)), unit = Math.min(52, (W - 330) / 13), X = z => W - 6.6 * unit + Math.max(-6, Math.min(6, z)) * unit, y = i => 24 + row * (i + .5);
-      return '<svg viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="Difference of each check from random primes"><rect x="' + X(-2) + '" y="22" width="' + (X(2) - X(-2)) + '" height="' + (ran.length * row + 4) + '" fill="#5aa9e6" fill-opacity=".18"/>' + [-5, -3, -2, 0, 2, 3, 5].map(v => '<text class="axis" x="' + X(v) + '" y="15" text-anchor="middle">' + v + " σ</text>").join("") +
+      return '<svg viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="Difference of each check from random primes"><rect x="' + X(-2) + '" y="22" width="' + (X(2) - X(-2)) + '" height="' + (ran.length * row + 4) + '" fill="#5aa9e6" fill-opacity=".18"/>' + (unit < 40 ? [-5, -2, 0, 2, 5] : [-5, -3, -2, 0, 2, 3, 5]).map(v => '<text class="axis" x="' + X(v) + '" y="15" text-anchor="middle">' + v + " σ</text>").join("") +
         ran.map((t, i) => '<text class="axis strong" x="10" y="' + (y(i) + 5).toFixed(1) + '">' + esc(t.name) + '</text><path d="M' + X(0) + " " + y(i).toFixed(1) + "H" + X(t.z).toFixed(1) + '" stroke="' + C.line + '" stroke-width="3"/><circle cx="' + X(t.z).toFixed(1) + '" cy="' + y(i).toFixed(1) + '" r="6" fill="' + (zone(t.fixed) === "ordinary" ? C.data : C.warm) + '"><title>' + esc(t.name) + " · " + signed(t.z) + "</title></circle>").join("") + "</svg>";
     });
     return verdict(!ran.length ? "Not enough published gaps for a first check yet." : loud.length ? n0(loud.length) + " of " + ran.length + (loud.length === 1 ? " checks differs" : " checks differ") + " from random primes: " + loud.map(t => t.name.toLowerCase()).join("; ") + "." : "All " + ran.length + " checks agree with random primes.") + "<p>" + esc(usedGaps(s) + (ran.length ? " " + checkRule(ran.length) : "")) + "</p>" + (ran.length ? '<section class="plate"><h3>Difference from random primes, in standard deviations</h3>' + ruler + "</section>" : "") +
