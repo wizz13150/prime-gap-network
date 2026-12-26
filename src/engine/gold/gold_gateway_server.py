@@ -1324,7 +1324,25 @@ def keep_journal(path):
         return None
 
 
+class OpeningSteps:
+    """What the start of this gateway waits for, in one line of its log: its miner waits as long (WIZZ, 26 Dec 2026:
+    19 s, with nothing in the log to say why)."""
+
+    def __init__(self):
+        self.start = self.last = monotonic()
+        self.steps = []
+
+    def done(self, name):
+        now = monotonic()
+        self.steps.append(f"{name} {now - self.last:.1f}")
+        self.last = now
+
+    def __str__(self):
+        return f"Gateway ready {self.last - self.start:.1f} s after its start: {', '.join(self.steps)}"
+
+
 def main(argv=None):
+    opening = OpeningSteps()
     sys.setswitchinterval(SWITCH_SECONDS)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--genesis", required=True)
@@ -1397,6 +1415,7 @@ def main(argv=None):
         if not isinstance(help_text, str) or "gold_rosettes" not in help_text:
             parser.error("The selected Core does not support rosette settlement")
     database = config.state_root / "publications.sqlite"
+    opening.done("certificate and Core options")
     journals = [keep_journal(name) for name in (database, f"{database}.autonomous-reports")]  # open while it serves
     early = authority = epoch_authority = ticket_assignments = open_audit_options = None
     awaited = protected_key_to_await(config)  # before the opening below (see protected_key_to_await)
@@ -1416,6 +1435,7 @@ def main(argv=None):
         if (config.owned and not config.provision_owned_work
                 and config.early_audit_wallet not in rpc.call("listwallets")):
             rpc.call("loadwallet", [config.early_audit_wallet])
+        opening.done("node wallet")
         wallet = CoreRpc(config.rpc_port, config.cookie, config.genesis, config.early_audit_wallet)
         authority = CoreEarlyAuditIssuer(rpc, wallet, config.genesis, config.early_audit_address)
         if config.protected_work_state is not None:
@@ -1426,6 +1446,7 @@ def main(argv=None):
                 except (WalletError, CoreObservationError):
                     logging.warning("The protected Work identity could not be opened: this node will sign for its "
                                     "internal wallet, and its Light Miner gets no ticket until the next restart")
+        opening.done("miner key")
         work_help = rpc.call("help", ["pgnpreviewticketlane"])
         if isinstance(work_help,str) and "assigned_ticket" in work_help:
             branch_availability = re.search(r"\bbranch_availability\b", work_help) is not None
@@ -1490,10 +1511,12 @@ def main(argv=None):
                 logging.warning("The open audit challenger key is unavailable: this node will not open audits")
                 open_audit_options = dict(identity=(epoch_authority if epoch_authority is not None
                                                     else authority).script, handoff=True)
+    opening.done("tickets and audits")
     gateway = GoldGateway(rpc, config.genesis, report_database=database, archive_free_gold=True,
                           plan_renewal=config.gold_plan_renewal, rosettes=config.gold_rosettes,
                           early_audit_challenges=early, plan_signer=authority, ticket_assignments=ticket_assignments,
                           publication_quotes=config.gold_publication_quotes)
+    opening.done("reports")
     gateway.work_signer = authority
     if (config.common_owned_work and ticket_assignments is not None
             and ticket_assignments.self_signer(config.genesis) is not None):
@@ -1535,6 +1558,8 @@ def main(argv=None):
         if awaited is not None:
             Thread(target=restart_when_present, args=(awaited, server.shutdown, served),
                    name="protected-key-watch", daemon=True).start()
+        opening.done("server")
+        logging.warning("%s", opening)
         if config.owned_ready_marker:
             print("PGN_OWNED_WORK_READY_V1", flush=True)
         try:
