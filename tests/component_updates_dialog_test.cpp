@@ -417,7 +417,7 @@ int main(int argc,char** argv){
  QFile journal(store+"/transaction.json");check(journal.open(QIODevice::WriteOnly));journal.write(QJsonDocument(QJsonObject{{"schema","PGN_COHORT_ACTIVATION_V1"},{"state","starting_candidate"},{"restoration_completed",false}}).toJson());journal.close();
  pgn::ui::ComponentVersionsDialog recovery(context);recovery.show();recovery.presentLocal({{"manifest_state","valid"},{"components",installed}});recovery.presentPublished({{"schema","PGN_AUTHENTICATED_COMPONENT_VIEW_V1"},{"publisher_authenticated",true},{"components",available}});app.processEvents();
  // 81a4a63: no separate "Restore previous version" button any more; the main button becomes "Retry update".
- const QString interrupted="The last update was interrupted. Retry to restart Horizon before installing the update.";
+ const QString interrupted="The last update was interrupted. Retry to finish it, then check for updates again.";
  auto* retry=recovery.findChild<QPushButton*>("pgn-components-prepare");check(!recovery.findChild<QPushButton*>("pgn-components-recover"));
  check(retry&&retry->isVisible()&&retry->isEnabled()&&retry->text()=="Retry update");
  check(!recovery.findChild<QPushButton*>("pgn-components-install")->isVisible());

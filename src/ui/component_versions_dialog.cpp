@@ -976,7 +976,7 @@ void ComponentVersionsDialog::updateRecovery(){
                       (recoveryNeeded_||(!localBusy_&&!selected().isEmpty())));
  if(recoveryNeeded_){
   prepare_->show();install_->hide();
-  setStatus("The last update was interrupted. Retry to restart Horizon before installing the update.");
+  setStatus("The last update was interrupted. Retry to finish it, then check for updates again.");
  }
  previousVersion_=recoveryNeeded_||updateRestartRequired()||genesis.isEmpty()?std::nullopt
   :pgn::update::componentUpdatePreviousVersion(genesis,QFileInfo(context_.manifestPath).absolutePath());
@@ -1243,7 +1243,7 @@ void ComponentVersionsDialog::followDetachedInstall(pgn::update::DetachedCompone
  setProperty("pgn_update_result_file",detachedInstall_.resultPath);
  installStarted_=true;
  setBusy(true);
- setStatus(recovering?"Completing the interrupted update, then restarting Horizon…"
+ setStatus(recovering?"Finishing the interrupted update. Horizon may restart…"
            :preparedRequest_.value("action")=="rollback"?"Restoring the previous version, then restarting Horizon…"
            :"Verifying the installation, then restarting Horizon…");
  resultPoll_->start();
