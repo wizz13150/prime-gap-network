@@ -153,6 +153,9 @@ def _service_lock(path):
         yield
 
 
+RECHECK = 600  # seconds: the lists on the disk are read again at least this often
+
+
 class RecoveryService:
     def __init__(self, path, root, genesis, rpc, scan, compute, *, clock=time.monotonic,
                  replication=None, executor=None, closing=None):
@@ -583,9 +586,18 @@ class RecoveryService:
         self.charge_time()
         self.publish()
 
+    def _nothing_new(self):
+        """Without a new block the comparison would read the same chain again and find the same lists."""
+        if self.inventory is None:
+            return False
+        try:
+            return self.rpc.call('getbestblockhash', []) == self.inventory.tip
+        except (OSError, RuntimeError, ValueError):
+            return False
+
     def run(self):
         self.publish()
-        next_scan = self.clock()
+        next_scan = compared = self.clock()
         next_view = self.clock()
         devices = None
         while not self.closing.is_set():
@@ -593,6 +605,8 @@ class RecoveryService:
             exchanges = self.replication and (self.replication.pending or self.replication.replies)
             now = self.clock()
             scan_due = now >= next_scan and (not exchanges or now >= next_scan + 15)
+            if scan_due and not self.refresh_requested and now < compared + RECHECK and self._nothing_new():
+                scan_due, next_scan = False, now + 60
             if self.active is None and (self.refresh_requested or (self.phase not in _RUNNING and scan_due)):
                 asked, self.refresh_requested = self.refresh_requested, False
                 self.close_store()
@@ -605,7 +619,8 @@ class RecoveryService:
                     if self.state.get('refreshStep'):
                         self.state['refreshStep'] = ''
                         self.publish()
-                next_scan = self.clock() + 60
+                compared = self.clock()
+                next_scan = compared + 60
             try:
                 self.transfer()
             except (OSError, sqlite3.Error, ValueError, RuntimeError):
