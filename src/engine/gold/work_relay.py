@@ -295,7 +295,7 @@ def _evict(queue, index, last=False):
 
 class _Peer:
     __slots__ = ("known", "sent", "invq", "wanted", "outstanding", "blocked_until", "strikes", "silent", "quiet_until",
-                 "misses", "urgent_inv", "urgent_get")
+                 "misses", "urgent_inv", "urgent_get", "spoke")
 
     def __init__(self, cap):
         self.known = _Lru(cap)       # hashes this neighbour has or was told about
@@ -309,6 +309,7 @@ class _Peer:
         self.urgent_get = OrderedDict()
         self.outstanding = {}        # own exchange id -> (type, [(hash, size)], deadline)
         self.blocked_until = 0.0
+        self.spoke = False           # it has announced what it holds (see heard)
         self.silent = 0              # own offers unanswered in a row (an old engine never answers)
         self.quiet_until = 0.0       # backed off until then: one probe offer at a time, then wait again
         self.strikes = deque(maxlen=4 * INVALID_LIMIT)  # times of invalid pieces from it
@@ -359,6 +360,7 @@ class WorkRelay:
         self.background_kinds = frozenset()
         self._writes, self._writer = queue.Queue(MAX_BACKGROUND), None
         self._peers = {}                  # peer id -> _Peer
+        self.only_notes = False           # this node cannot judge a piece yet: what neighbours announce is noted, not asked
         self._next_refresh = 0.0
         self._rr = 0
         self._lock = threading.RLock()
@@ -892,6 +894,24 @@ class WorkRelay:
             state.quiet_until = now + delay
             self.stats["silent_backoff"] += 1
 
+    def forget_heard(self):
+        """What the neighbours said before is old: heard() waits for each of them to speak again."""
+        with self._lock:
+            for state in self._peers.values():
+                state.spoke = False
+
+    def heard(self):
+        """Has every neighbour said what it holds, and is every urgent piece they named (reservations first) here?"""
+        with self._lock:
+            if not self._peers or not all(state.spoke for state in self._peers.values()):
+                return False
+            if any(kind in CONTROL_KINDS for _, _, kind, _ in self._bodies):
+                return False
+            here = {h for _, h, _, _ in self._bodies}  # a report that waits for its judgement tells nothing about tickets
+            named = {h for state in self._peers.values() for h in _live(state.urgent_get, state.wanted)}
+            named.update(h for h in self._in_flight if h in self._urgent.items)
+            return all(h in here or h in self._store or h in self._seen or h in self._pending for h in named)
+
     def _undo(self, peer, state, kind, items):
         """An own offer was refused or expired unanswered: its work goes back to the queues."""
         if kind == "inv":
@@ -970,7 +990,8 @@ class WorkRelay:
             announcement = self._build_inv(state)
             if announcement:
                 return announcement
-        return (self._build_get(peer, state, now, urgent_only=control or len(self._bodies) >= MAX_BODIES)
+        return (not self.only_notes
+                and self._build_get(peer, state, now, urgent_only=control or len(self._bodies) >= MAX_BODIES)
                 or self._build_inv(state, urgent_only=control))
 
     @staticmethod
@@ -1117,11 +1138,12 @@ class WorkRelay:
         if type(urgent) is not list or any(type(i) is not int or not 0 <= i < len(hashes) for i in urgent):
             raise ValueError("bad urgent list")
         urgent = set(urgent)
-        carried = self._carried(frame, hashes, sizes, urgent)
+        carried = {} if self.only_notes else self._carried(frame, hashes, sizes, urgent)
         # A known answer that overflowed the receive queue must use an ordinary GET.
         urgent.difference_update(i for i, (kind, _) in carried.items() if kind in ANSWER_KINDS)
         for i in urgent:
             self._urgent.add(hashes[i], True)
+        state.spoke = True
         if not self._muted(state, now):
             for i, (h, size) in enumerate(zip(hashes, sizes)):
                 state.known.add(h)
