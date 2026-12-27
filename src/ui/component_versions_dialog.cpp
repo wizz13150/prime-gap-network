@@ -918,7 +918,12 @@ QStringList ComponentVersionsDialog::selected()const{
  QStringList result;for(int row=0;row<components_->rowCount();++row){const auto* item=components_->item(row,0);if(item&&(item->flags()&Qt::ItemIsUserCheckable)&&item->checkState()==Qt::Checked)result.append(item->data(Qt::UserRole).toString());}return result;
 }
 QString ComponentVersionsDialog::statusText()const{return status_->text();}
-void ComponentVersionsDialog::installAll(){installStep_=InstallStep::Asked;followInstallAll();}
+void ComponentVersionsDialog::installAll(){
+ installStep_=InstallStep::Asked;
+ // A command comes sooner than a click: the installed files are read first.
+ if(!recoveryNeeded_&&inventoryProfileIdentity_!=componentProfileIdentity(context_))refreshLocal();
+ followInstallAll();
+}
 // Each step is taken once: a step that ends without its result ends the request, and the status says why.
 void ComponentVersionsDialog::followInstallAll(){
  if(installStep_==InstallStep::None||busy_||localBusy_||installStarted_)return;

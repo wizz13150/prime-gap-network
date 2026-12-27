@@ -473,7 +473,12 @@ int main(int argc, char** argv)
     if (verb == "backup") return backup(extra);
     if (verb == "link") return link(extra, words.value(1), script);
     if (verb == "address") {
-        const auto seen = look(false);
+        auto seen = look(false);
+        // A Horizon that has just opened learns it a few seconds later.
+        for (int looks = 0; !seen.code && looks < 20 && !seen.state.contains("mining_address"); ++looks) {
+            QThread::msleep(1000);
+            seen = look(false);
+        }
         if (seen.code) return fail(Exit(seen.code), seen.reason);
         const auto address = seen.state.value("mining_address").toString();
         if (address.isEmpty()) return fail(Refused, QStringLiteral("The mining address is not known yet. Try again in a moment."));
