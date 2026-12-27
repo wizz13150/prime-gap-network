@@ -426,12 +426,18 @@ void clocks()
 
     // What it worked on in all: each object with its own time, the most costly first, then from zero again.
     const auto work = costs.work(3);
-    CHECK(work.size() == 3);
+    CHECK(work.size() == 4);  // the three asked for, then the sum of all of them
     CHECK(work[0].toArray()[0].toString() == "QObject pgn-card-reading (Timer)" && work[0].toArray()[1].toInteger() >= 620 &&
           work[0].toArray()[2].toInteger() == 1);
     CHECK(work[1].toArray()[0].toString() == "QObject pgn-window (DeferredDelete)");
     CHECK(work[2].toArray()[0].toString() == "QObject pgn-window (Timer)" && work[2].toArray()[2].toInteger() == 2);
+    CHECK(work[3].toArray()[0].toString() == "everything" && work[3].toArray()[1].toInteger() >= 1145 && work[3].toArray()[2].toInteger() == 5);
     CHECK(costs.work().isEmpty());
+
+    // The number of a computer in the name of a box is not for the history.
+    quick.setObjectName("pgn-computers-see-d2bd222f00aa11bb22cc33dd44ee55ff");
+    costs.measure(&quick, QEvent::Paint, [&] { return true; });
+    CHECK(costs.work()[0].toArray()[0].toString() == QStringLiteral("QObject pgn-computers-see-… (Paint)"));
 }
 
 // The last sample of a real tester report (RTX 5070 Ti, Light Miner), with its
