@@ -218,6 +218,19 @@ int log(int count, bool script, const cli::Style& style)
     }
     return Done;
 }
+// The key of the Mining wallet, made when mining starts for the first time (light_wallet_worker.py).
+QString miningKey()
+{
+#ifdef Q_OS_WIN
+    return dataRoot() + QStringLiteral("/light-worker/work-key.dpapi");
+#else
+    return dataRoot() + QStringLiteral("/light-worker/work-key.secret-ref");
+#endif
+}
+#ifndef Q_OS_WIN
+// Longer than the name of an entry of the keyring, the file holds the key itself (linux_light_key_vault.h).
+bool keyInFile() { return QFileInfo(miningKey()).size() > 64; }
+#endif
 cli::Talk conversation()
 {
     return {[](const QString& text) { print(stdout, text); }, []() -> std::optional<QString> {
@@ -250,11 +263,10 @@ int setup()
     if (app::followCommandLink(QCoreApplication::applicationDirPath(), true)) print(stdout, QStringLiteral("\nThe command is now %1").arg(app::commandLink()));
 #ifndef Q_OS_WIN
     // The program that will make the key says whether a keyring can hold it.
-    const QDir state(data + QStringLiteral("/light-worker"));
-    if (!QFileInfo::exists(state.filePath(QStringLiteral("work-key.secret-ref")))
+    if (!QFileInfo::exists(miningKey())
         && QProcess::execute(QCoreApplication::applicationDirPath() + QStringLiteral("/EngineRuntime/light/pgn-light-key-provider"), {QStringLiteral("--keyring")}) == 3)
         print(stdout, QStringLiteral("\nNo open keyring here: without a window, Horizon keeps the key of your Mining wallet in a file\n"
-                                     "that only this account can read. Keep this account to yourself.\n%1\n").arg(state.filePath(QStringLiteral("work-key.secret-ref"))));
+                                     "that only this account can read. Keep this account to yourself.\n%1\n").arg(miningKey()));
 #endif
     print(stdout, QStringLiteral("\nSaved. Open Horizon with: pgn open\n"));
     return applied.roleSaved ? Done : Refused;
@@ -387,6 +399,9 @@ int backup(const QString& place)
                                              : "This wallet isn't encrypted: anyone who gets this file can spend its coins.");
     if (told.value("same_drive").toBool()) say("It is on the same drive as the wallet: copy it to another drive or computer.");
     if (told.value("mining_wallet").toBool()) say("Your Mining wallet is not in this file: mining rewards can't be restored from it.");
+#ifndef Q_OS_WIN
+    if (keyInFile()) print(stdout, QStringLiteral("The key of the Mining wallet is this file. Copy it too, and keep the copy private:\n%1\n").arg(miningKey()));
+#endif
     return Done;
 }
 int link(const QString& action, const QString& name, bool script)
@@ -482,6 +497,8 @@ int main(int argc, char** argv)
     if (verb == "link") return link(extra, words.value(1), script);
     if (verb == "address") {
         auto seen = look(false);
+        if (!seen.code && !seen.state.contains("mining_address") && !QFileInfo::exists(miningKey()))
+            return fail(Refused, QStringLiteral("No mining address yet: it is made when this computer mines for the first time. See: pgn start"));
         // A Horizon that has just opened learns it a few seconds later.
         for (int looks = 0; !seen.code && looks < 20 && !seen.state.contains("mining_address"); ++looks) {
             QThread::msleep(1000);
