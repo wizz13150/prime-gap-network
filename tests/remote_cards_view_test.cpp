@@ -191,8 +191,8 @@ int main(int argc, char** argv)
     check(obey(here, true) == "done: Already mining." && local == 1, "a program that starts is not started again");
     check(obey(here, false).startsWith("done: Stops") && drained == 2 && local == 1, "a program that starts stops too");
     starting(true);
+    check(obey(here, true) == "done: Already waiting to start." && local == 1, "a start asked meanwhile changes nothing");
     check(obey(here, false) == "done: off" && drained == 2 && local == 2, "a stop ends the wait before the next start");
-    check(obey(here, true) == "done: on" && local == 3, "a start asked meanwhile does not wait");
     pgn::ui::bindMinerIntent(canvas.get(), {});
 
     // The inventory of this computer stops: its last numbers are not told as present ones.

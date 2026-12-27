@@ -944,10 +944,10 @@ public:
             done(false, "This card is changing. Try again in a moment.");
         } else if (start && on && state.draining) {
             done(false, "This card is finishing its ticket. Ask again once it has stopped.");
-        } else if (start == on && !(start && waiting) && (start || !state.draining)) {
-            done(true, start ? "Already mining." : "Already stopped.");
+        } else if (start == on && (start || !state.draining)) {
+            done(true, !start ? "Already stopped." : waiting ? "Already waiting to start." : "Already mining.");
         } else if (start) {
-            toggle(true); // a miner that waits to start again starts now
+            toggle(true);
         } else if (waiting && !state.draining) {
             toggle(false); // between two runs no ticket is being computed: off ends the wait
         } else {

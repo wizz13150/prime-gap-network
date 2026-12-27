@@ -656,8 +656,8 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  pgn::app::HorizonCommands commands;
  QObject::connect(&scopeLifecycle,&QLocalServer::newConnection,&app,[&]{
   while(scopeLifecycle.hasPendingConnections()){
-   auto* socket=scopeLifecycle.nextPendingConnection();socket->setReadBufferSize(1024);auto* patience=new QTimer(socket);patience->setSingleShot(true);patience->callOnTimeout(socket,&QLocalSocket::disconnectFromServer);patience->start(2000);
-   const auto activate=[socket,patience,&commands,&scopeWindow]{if(!socket->canReadLine())return;const auto line=socket->readLine(1024);if(pgn::app::HorizonCommands::understands(line)){patience->start(60000);commands.answer(socket,line);return;}if(line=="activate\n"&&scopeWindow){scopeWindow->showNormal();scopeWindow->raise();scopeWindow->activateWindow();}socket->disconnectFromServer();};
+   auto* socket=scopeLifecycle.nextPendingConnection();socket->setReadBufferSize(pgn::app::HorizonCommands::LineBytes);auto* patience=new QTimer(socket);patience->setSingleShot(true);patience->callOnTimeout(socket,&QLocalSocket::disconnectFromServer);patience->start(2000);
+   const auto activate=[socket,patience,&commands,&scopeWindow]{if(!socket->canReadLine())return;const auto line=socket->readLine(pgn::app::HorizonCommands::LineBytes);if(pgn::app::HorizonCommands::understands(line)){QObject::disconnect(socket,&QLocalSocket::readyRead,nullptr,nullptr);patience->start(pgn::app::HorizonCommands::PatienceMs);commands.answer(socket,line);return;}if(line=="activate\n"&&scopeWindow){scopeWindow->showNormal();scopeWindow->raise();scopeWindow->activateWindow();}socket->disconnectFromServer();};
    QObject::connect(socket,&QLocalSocket::readyRead,&app,activate);QObject::connect(socket,&QLocalSocket::disconnected,socket,&QObject::deleteLater);if(socket->canReadLine())QTimer::singleShot(0,socket,activate);
   }
  });

@@ -29,6 +29,8 @@ public:
     std::function<QJsonObject(const QJsonObject& wish)> link;
     std::function<void()> quit;
 
+    static constexpr qint64 LineBytes = 16384;     // the longest question
+    static constexpr int PatienceMs = 600000;      // a wallet backup may take this long; one question per connection
     static bool understands(const QByteArray& line) { return line.startsWith('{'); }
 
     void answer(QLocalSocket* socket, const QByteArray& line)
@@ -65,7 +67,12 @@ public:
             });
         } else if (op == "link") {
             if (!link) return refuse(QStringLiteral("Only a Full Node links computers. This Horizon is a Light Miner."));
-            reply(link(question.value("wish").toObject()));
+            const auto wish = question.value("wish").toObject();
+            const auto told = link(wish);
+            static const QStringList quiet{"", "cancel", "finish"};
+            if (const auto what = wish.value("op").toString(); !quiet.contains(what))
+                diagnostics::recordEvent("command_line", {{"action", "link"}, {"wish", what}, {"done", told.value("done")}, {"reason", told.value("reason")}});
+            reply(told);
         } else if (op == "quit") {
             if (!quit) return refuse(QStringLiteral("Horizon is still opening. Try again in a moment."));
             diagnostics::recordEvent("command_line", {{"action", op}, {"done", true}});

@@ -13,6 +13,7 @@
 #include "ui/public_profile_button.h"
 #include "ui/render/remote_card.h"
 #include "ui/render/remote_work.h"
+#include "ui/screenless.h"
 #include "ui/social_view.h"
 #include "wallet/core_runtime.h"
 
@@ -99,6 +100,10 @@ public:
     {
         static const QStringList known{"add", "join", "compared", "allow", "cancel", "finish", "remove"};
         const auto op = wish.value("op").toString();
+        // A right given to another computer needs a person here: in the window when there is one.
+        static const QStringList giving{"add", "join", "compared", "allow", "on"};
+        if (!ui::screenless() && giving.contains(op))
+            return {{"done", false}, {"window", true}, {"reason", "Horizon has a window on this computer. Use PROFILE, Your computers there."}};
         if (op == "off" || op == "on") { // needs neither the node nor the network
             access(op == "on");
             return {{"done", problem_.isEmpty()}, {"reason", problem_}, {"off", refused()}};
@@ -112,6 +117,7 @@ public:
         now.insert("off", refused() || state_.value("off").toBool());
         if (!problem_.isEmpty()) now.insert("problem", problem_);
         now.insert("done", problem_.isEmpty());
+        now.insert("window", !ui::screenless());
         if (!problem_.isEmpty()) now.insert("reason", problem_);
         return now;
     }

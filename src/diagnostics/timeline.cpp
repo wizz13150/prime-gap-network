@@ -241,6 +241,8 @@ Said say(const QString& kind, const QJsonObject& d)
         const auto action = text(d, "action");
         const auto order = action == "quit" ? QStringLiteral("The command line asked Horizon to close")
             : action == "backup" ? QStringLiteral("The command line asked for a wallet backup")
+            : action == "link" ? QStringLiteral("The command line asked the linked computers: ") + (QHash<QString, QString>{{"add", "show a code"}, {"join", "use a code"}, {"compared", "the numbers were compared"},
+                  {"allow", "change what one may do here"}, {"remove", "unlink one"}, {"off", "refuse every remote access"}, {"on", "allow remote access again"}}.value(text(d, "wish"), QStringLiteral("something unknown")))
             : action == "update" ? QStringLiteral("The command line asked for the update")
             : QStringLiteral("The command line asked %1 to %2").arg(card(text(d, "device")), action == "start" ? QStringLiteral("start") : QStringLiteral("stop after its ticket"));
         return d.value("done").toBool() ? Said{G::Engine, Tone::Normal, order} : Said{G::Engine, Tone::Watch, with(order + QStringLiteral(": not done"), text(d, "reason"))};

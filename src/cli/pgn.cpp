@@ -51,7 +51,7 @@ R"(pgn: PGN Horizon from a terminal
   pgn version
 
 A card is its number in `pgn cards`, or a part of its name.
---json gives the answer of status, cards and log to a script.
+--json gives the answer of status, cards, log and link list to a script.
 Exit codes: 0 done, 1 refused, 2 unknown command, 3 Horizon is not running.
 )";
 
@@ -87,8 +87,30 @@ Reply ask(const QJsonObject& question, int patience)
     QLocalSocket socket;
     socket.connectToServer(app::horizonScopeName(dataRoot(), QStringLiteral(PGN_GOLD_TESTNET_GENESIS)));
     if (!socket.waitForConnected(1500)) return {};
-#ifndef Q_OS_WIN
-    // The name is in a folder everybody writes to: only the Horizon of this very user is believed.
+    // Another user of this computer can take the name first: only the Horizon of this very user is believed.
+#ifdef Q_OS_WIN
+    const auto user = [](HANDLE process) {
+        QByteArray told;
+        HANDLE token{};
+        if (process && OpenProcessToken(process, TOKEN_QUERY, &token)) {
+            DWORD size{};
+            GetTokenInformation(token, TokenUser, nullptr, 0, &size);
+            QByteArray room(qsizetype(size), 0);
+            if (size && GetTokenInformation(token, TokenUser, room.data(), size, &size)) {
+                const auto sid = reinterpret_cast<const TOKEN_USER*>(room.constData())->User.Sid;
+                told = QByteArray(static_cast<const char*>(sid), qsizetype(GetLengthSid(sid)));
+            }
+            CloseHandle(token);
+        }
+        return told;
+    };
+    ULONG owner{};
+    if (!GetNamedPipeServerProcessId(HANDLE(socket.socketDescriptor()), &owner)) return {};
+    const auto process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, owner);
+    const auto theirs = user(process);
+    if (process) CloseHandle(process);
+    if (theirs.isEmpty() || theirs != user(GetCurrentProcess())) return {};
+#else
     ucred peer{};
     socklen_t size = sizeof peer;
     if (getsockopt(int(socket.socketDescriptor()), SOL_SOCKET, SO_PEERCRED, &peer, &size) != 0 || peer.uid != getuid()) return {};
@@ -373,6 +395,8 @@ int link(const QString& action, const QString& name, bool script)
     if (action == "on") return print(stdout, QStringLiteral("Remote access is allowed again, with the rights given before.\n")), Done;
     if (action == "list") return print(stdout, script ? json(told.value.value("computers")) : cli::computersText(told.value)), Done;
     if (!terminal(stdin)) return fail(Usage, QStringLiteral("pgn link asks questions: run it in a terminal."));
+    if (action != "remove" && told.value.value("window").toBool())
+        return fail(Refused, QStringLiteral("Horizon has a window on this computer. Use PROFILE, Your computers there."));
     const auto talk = conversation();
     if (named) {
         const auto one = cli::computerNamed(told.value, name);

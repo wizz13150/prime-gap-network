@@ -919,13 +919,19 @@ QStringList ComponentVersionsDialog::selected()const{
 }
 QString ComponentVersionsDialog::statusText()const{return status_->text();}
 void ComponentVersionsDialog::installAll(){installStep_=InstallStep::Asked;followInstallAll();}
+// Each step is taken once: a step that ends without its result ends the request, and the status says why.
 void ComponentVersionsDialog::followInstallAll(){
  if(installStep_==InstallStep::None||busy_||localBusy_||installStarted_)return;
- if(!preparedRequest_.isEmpty()){installStep_=InstallStep::None;installPrepared();}
- else if(installStep_==InstallStep::Preparing)installStep_=InstallStep::None; // refused: the status says why
- else if(recoveryNeeded_||(publishedFresh_&&!selected().isEmpty())){installStep_=InstallStep::Preparing;prepareSelected();}
- else if(publishedFresh_)installStep_=InstallStep::None;
- else refreshPublished();
+ const auto take=[this,alive=QPointer(this)](InstallStep step,void(ComponentVersionsDialog::*act)()){
+  installStep_=step;(this->*act)();
+  if(alive&&!busy_&&!installStarted_)installStep_=InstallStep::None;
+ };
+ if(updateRestartRequired())installStep_=InstallStep::None;
+ else if(!preparedRequest_.isEmpty()){installStep_=InstallStep::None;installPrepared();}
+ else if(installStep_==InstallStep::Preparing)installStep_=InstallStep::None;
+ else if(recoveryNeeded_||(publishedFresh_&&!selected().isEmpty()))take(InstallStep::Preparing,&ComponentVersionsDialog::prepareSelected);
+ else if(publishedFresh_||installStep_==InstallStep::Checking)installStep_=InstallStep::None;
+ else take(InstallStep::Checking,&ComponentVersionsDialog::refreshPublished);
 }
 void ComponentVersionsDialog::setBusy(bool busy){
  busy_=busy;
@@ -1056,6 +1062,7 @@ void ComponentVersionsDialog::refreshLocal(){
   if(componentProfileIdentity(weak->context_)!=profile){weak->invalidatePreparedUpdate();return;}
   weak->inventoryProfileIdentity_=profile;weak->presentLocal(value);weak->refresh_->setEnabled(true);
   if(weak->context_.fetchOnOpen)weak->refreshPublished();
+  weak->followInstallAll();
  });
  watcher->setFuture(QtConcurrent::run([context=context_]{return inspectResolvedLocalComponentVersions(context,ComponentInventory::Manifest);}));
 }

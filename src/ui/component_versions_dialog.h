@@ -85,7 +85,7 @@ private:
  QPushButton *refresh_{},*selectAll_{},*prepare_{},*install_{},*cancel_{},*restore_{};
  std::optional<QString> previousVersion_;
  bool downloading_{};
- enum class InstallStep { None, Asked, Preparing } installStep_{};
+ enum class InstallStep { None, Asked, Checking, Preparing } installStep_{};
  bool keepDownloadInBackground();
  void restorePrevious();
  pgn::update::ComponentUpdateService* service_{};pgn::update::ComponentUpdateDeployment deployment_;
