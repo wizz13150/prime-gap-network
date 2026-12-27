@@ -1,7 +1,9 @@
+#include "cli/setup.h"
 #include "cli/state.h"
 
 #include <QJsonDocument>
 #include <iostream>
+#include <memory>
 #include <stdexcept>
 
 using namespace pgn::cli;
@@ -48,7 +50,21 @@ int main() try {
     require(choose(cards, "3090").cards.size() == 1 && choose(cards, "gpu-abc").cards.size() == 1, "by name or identifier");
     require(choose(cards, "rtx").cards.isEmpty() && choose(cards, "rtx").error.contains("Several"), "never a guess between two cards");
     require(!choose(cards, "4090").error.isEmpty() && !choose({}, {}).error.isEmpty(), "an unknown card is refused");
-    std::cout << "PASS cli state: cards, linked computers, amounts, hidden amounts, colours, choice of a card\n";
+    const auto answered = [](QStringList lines, pgn::app::FirstRunAnswers from, bool used) {
+        auto left = std::make_shared<QStringList>(std::move(lines));
+        return askSetup({[](const QString&) {}, [left]() -> std::optional<QString> { if (left->isEmpty()) return {}; return left->takeFirst(); }}, from, used);
+    };
+    using pgn::app::HorizonRole;
+    const auto usual = answered({"", "", "", "", ""}, pgn::app::firstRunDefaults(), false);
+    require(usual && usual->role == HorizonRole::FullNode && !usual->extraCorpusWanted && usual->name.isEmpty() && !usual->publishName && usual->autoMine && !usual->mineAtEveryOpening, "Enter everywhere: the usual choices, nothing published");
+    const auto light = answered({"n", "PGN", "  Ada ", "what", "", "no", "y"}, pgn::app::firstRunDefaults(), false);
+    require(light && light->role == HorizonRole::LightMiner && light->name == "Ada" && !light->publishName && !light->autoMine && light->mineAtEveryOpening, "a Light Miner is not asked for the corpus, and a name is published on a clear yes only");
+    require(answered({"", "y", "Ada", "yes", "", ""}, pgn::app::firstRunDefaults(), false)->publishName, "a clear yes publishes");
+    require(!answered({"", ""}, pgn::app::firstRunDefaults(), false), "leaving in the middle answers nothing");
+    auto before = *light; before.publishName = true;
+    const auto kept = answered({"", "", "", ""}, before, true);
+    require(kept && kept->role == HorizonRole::LightMiner && kept->name == "Ada" && kept->publishName && !kept->autoMine && kept->mineAtEveryOpening, "on a computer already used, Enter keeps everything");
+    std::cout << "PASS cli state: setup, cards, linked computers, amounts, hidden amounts, colours, choice of a card\n";
     return 0;
 } catch (const std::exception& error) {
     std::cerr << "FAIL " << error.what() << '\n';

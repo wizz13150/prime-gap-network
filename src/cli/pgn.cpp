@@ -1,8 +1,11 @@
 // `pgn`: Horizon from a terminal. It asks the Horizon that runs for this user (src/app/horizon_commands.h) and prints
 // the answer; it mines nothing, opens no wallet and listens to nothing.
+#include "app/horizon_ui_lease.h"
 #include "app/horizon_user_paths.h"
+#include "cli/setup.h"
 #include "cli/state.h"
 #include "diagnostics/timeline.h"
+#include "update/mining_requested_marker.h"
 
 #include <QCoreApplication>
 #include <QElapsedTimer>
@@ -32,6 +35,7 @@ R"(pgn: PGN Horizon from a terminal
   pgn start [card]      start mining, on every card or on one
   pgn stop [card]       stop after the current ticket: nothing is lost
   pgn log               the latest events (-n 50: the last 50)
+  pgn setup             the first questions: Full Node or Light Miner, name, mining
   pgn open              open Horizon (--no-window: on a computer without a screen)
   pgn quit              close Horizon properly
   pgn version
@@ -162,6 +166,35 @@ int log(int count, bool script, const cli::Style& style)
     }
     return Done;
 }
+int setup()
+{
+    if (!terminal(stdin)) return fail(Usage, QStringLiteral("pgn setup asks questions: run it in a terminal."));
+    const auto data = dataRoot();
+    // Two Horizons never write the same settings; the lock also stops one from opening meanwhile.
+    const app::HorizonUiLease lease(data + QStringLiteral("/.horizon-ui-" PGN_GOLD_TESTNET_GENESIS ".lock"));
+    if (!lease.error().isEmpty()) return fail(Refused, lease.error());
+    if (!lease.owned()) return fail(Refused, QStringLiteral("Horizon is running. Close it first with: pgn quit"));
+    if (const auto error = app::installHorizonSettings(); !error.isEmpty()) return fail(Refused, error);
+    QSettings settings;
+    const auto role = app::horizonRoleFile(data);
+    const auto usual = [] { auto one = app::firstRunDefaults(); one.autoMine = true; return one; }();
+    const bool used = app::firstRunDone(settings) || QFileInfo::exists(role);
+    const auto current = used ? app::currentFirstRunAnswers(settings, app::readStartupRole(true, true, role).role,
+        !update::interruptedMiningRequest(data, QStringLiteral(PGN_GOLD_TESTNET_GENESIS)).isEmpty()) : usual;
+    const cli::Talk talk{[](const QString& text) { print(stdout, text); }, []() -> std::optional<QString> {
+        QByteArray line;
+        for (int c; (c = std::fgetc(stdin)) != EOF;) { if (c == '\n') return QString::fromUtf8(line); if (line.size() < 1000) line += char(c); }
+        return {};
+    }};
+    const auto answers = cli::askSetup(talk, current, used);
+    if (!answers) return fail(Refused, QStringLiteral("\nNothing was changed."));
+    app::FirstRunHooks hooks;
+    hooks.forgetMining = [&data] { try { update::clearMiningRequested(data); } catch (const std::exception& error) { print(stderr, QString::fromUtf8(error.what()) + '\n'); } };
+    const auto applied = app::applyFirstRun(*answers, settings, role, QStringLiteral("completed"), hooks, used ? &current : nullptr);
+    for (const auto& warning : applied.warnings) print(stderr, warning + '\n');
+    print(stdout, QStringLiteral("\nSaved. Open Horizon with: pgn open\n"));
+    return applied.roleSaved ? Done : Refused;
+}
 int open(bool window)
 {
     if (ask({{"op", "status"}, {"fresh", false}}, 1500).running) {
@@ -179,6 +212,7 @@ int open(bool window)
     horizon.setProgram(program);
     auto environment = QProcessEnvironment::systemEnvironment();
     if (!window) {
+        if (!QFileInfo::exists(app::horizonRoleFile(dataRoot()))) return fail(Refused, QStringLiteral("Answer the first questions once: pgn setup"));
         environment.insert(QStringLiteral("QT_QPA_PLATFORM"), QStringLiteral("offscreen"));
         environment.insert(QStringLiteral("PGN_HORIZON_NO_FIRST_RUN"), QStringLiteral("1"));
         horizon.setArguments({QStringLiteral("--start-hidden")});
@@ -242,6 +276,7 @@ int main(int argc, char** argv)
     if (verb == "cards") return cards(script, style);
     if (verb == "start" || verb == "stop") return order(verb == "start", extra);
     if (verb == "log") return log(count, script, style);
+    if (verb == "setup") return setup();
     if (verb == "open") return open(!hidden);
     if (verb == "quit") return quit();
     if (verb == "version" || verb == "--version") {
