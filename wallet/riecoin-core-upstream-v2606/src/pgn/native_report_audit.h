@@ -11,6 +11,7 @@
 #include <pgn/native_report_commitment.h>
 #include <pgn/audit_lease_clock.h>
 #include <pgn/testnet_service_activation.h>
+#include <pgn/ticket_start_target.h>
 #include <crypto/sha256.h>
 #include <univalue.h>
 #include <util/strencodings.h>
@@ -119,7 +120,7 @@ struct NativeReportAudit {
     std::string owner_reveal;
     bool compact_gold_proof{};
     std::optional<int32_t> planned_lane{};
-    std::optional<int32_t> ticket_start{}; // the block whose next target judges its gaps (ticket_start_target.h), else the one of its audit
+    std::optional<TicketStart> ticket_start{}; // where its gaps are judged, else at the block of its audit
     bool AllCommitted()const{return jobs[0]&&jobs[1]&&jobs[0]->stage!=NativeAuditJob::Assigned&&jobs[1]->stage!=NativeAuditJob::Assigned;}
     bool Audited()const{return jobs[0]&&jobs[1]&&jobs[0]->stage==NativeAuditJob::Passed&&jobs[1]->stage==NativeAuditJob::Passed&&details_root.has_value();}
 };

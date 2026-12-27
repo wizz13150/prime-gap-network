@@ -92,7 +92,7 @@ CandidateReservationCheck DeriveNativePlannedReservation(const CCoinsView& view,
 
 CandidateReservationCheck DeriveNativeCompactGoldReservation(const CCoinsView& view,const CBlockIndex& parent,
     const ChainRangePolicy& policy,const NativeRequestHistoryArchive& history,RequestHistoryArchiveBudget archive,
-    ScriptWorkBudget signatures,const compact_gold_audit::GoldClaim& claim,const Digest& batch)
+    ScriptWorkBudget signatures,const compact_gold_audit::GoldClaim& claim,const Digest& batch,int64_t placed_time)
 {
     AssertLockHeld(cs_main);
     using namespace compact_gold_audit;
@@ -121,7 +121,7 @@ CandidateReservationCheck DeriveNativeCompactGoldReservation(const CCoinsView& v
         NativeCandidateReservation::PlannedRange{{ToHash(ticket),start,end-start,100},claim.owner,
             plan->AnchorHeight(),parent.nHeight,plan->Anchor(),parent.GetBlockHash(),
             NativeCandidateReservation::CompactGoldSource::StagedClaim,{},
-            claim.lease ? TicketStartBlock(GoldChainRulesFor(policy.Chain()),parent,claim.lease->deadline) : std::nullopt}};
+            claim.lease ? TicketStartOf(GoldChainRulesFor(policy.Chain()),parent,placed_time,claim.lease->deadline) : std::nullopt}};
     return {CandidateReservationVerdict::BoundToNativeHistory,std::move(reservation),{}};
 }
 
@@ -164,8 +164,8 @@ CandidateReservationCheck DeriveNativeAuditedGoldFollowupReservation(const CCoin
     NativeCandidateReservation result{parent.GetBlockHash(),policy.Id(),report.commitment.ticket,
         NativeCandidateReservation::PlannedRange{row.range,row.owner,challenge->nHeight,report.height,
             challenge->GetBlockHash(),report.block,NativeCandidateReservation::CompactGoldSource::AuditedFollowup,*physical,
-            claim->lease && opening->pprev ? TicketStartBlock(GoldChainRulesFor(policy.Chain()),*opening->pprev,claim->lease->deadline)
-                                           : std::nullopt}};
+            claim->lease && opening->pprev ? TicketStartOf(GoldChainRulesFor(policy.Chain()),*opening->pprev,opening->GetBlockTime(),
+                                                               claim->lease->deadline) : std::nullopt}};
     if (!NativeCandidateReservationAtParent(view,parent,policy,result))
         return {CandidateReservationVerdict::InvalidParent,{},{}};
     return {CandidateReservationVerdict::BoundToNativeHistory,std::move(result),{}};

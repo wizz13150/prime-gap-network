@@ -32,9 +32,9 @@ RPCMethod getpgnrosetteclaims()
                 throw JSONRPCError(RPC_INVALID_PARAMETER,"Invalid rosette claim encoding");
             const auto audits=ReadRpcAuditLedger(manager,history,tip);
             if (!audits) throw JSONRPCError(RPC_VERIFY_ERROR,"Authenticated audit history unavailable");
-            const auto verified=VerifyNativeGoldRosetteClaims(carrier,tip,*audits,limits,[&](const CBlockIndex& earlier) {
+            const auto verified=VerifyNativeGoldRosetteClaims(carrier,tip,*audits,limits,[&](const CBlockIndex& earlier,int64_t waited) {
                 return ReadChainSciencePolicy(view,earlier,history.archive,budget.schedule.archive,budget.policy,
-                    &budget.schedule,&budget.signature,ReplayCacheStorage::MemoryOnly,&tip).policy;
+                    &budget.schedule,&budget.signature,ReplayCacheStorage::MemoryOnly,&tip,waited).policy;
             });
             if (!verified) throw JSONRPCError(RPC_VERIFY_ERROR,"Rosette claim does not match settled audit history");
             const bool one_payment=OnePaymentPerGap(GoldChainRulesFor(chain),tip.GetMedianTimePast());

@@ -8,6 +8,7 @@
 #include <pgn/gold_steady_target.h>
 #include <pgn/native_gold_hourly_target.h>
 #include <pgn/gold_chain_rules.h>
+#include <pgn/ticket_start_target.h>
 #include <numeric>
 #include <coins.h>
 #include <chain.h>
@@ -17,7 +18,7 @@ namespace pgn::core {
 namespace {using namespace science_policy_codec;}
 ChainSciencePolicyCheck ReadChainSciencePolicy(const CCoinsView& view,const CBlockIndex& parent,
     const NativeRequestHistoryArchive& archive,RequestHistoryArchiveBudget archiveBudget,RangePolicyReadBudget budget,
-    const RangeScheduleBudget* schedule,const ScriptWorkBudget* signature,ReplayCacheStorage storage,const CBlockIndex* authenticated_tip){
+    const RangeScheduleBudget* schedule,const ScriptWorkBudget* signature,ReplayCacheStorage storage,const CBlockIndex* authenticated_tip,int64_t waited){
     const auto& tip=authenticated_tip?*authenticated_tip:parent;
     if (tip.GetAncestor(parent.nHeight)!=&parent) return {ChainRangePolicyVerdict::InvalidParent,{}};
     auto payload=ReadCandidateGenesisPolicyPayload(view,tip,archive,archiveBudget,budget,SciencePolicyEnvelopeTag);
@@ -58,7 +59,9 @@ ChainSciencePolicyCheck ReadChainSciencePolicy(const CCoinsView& view,const CBlo
             // Six Golds an hour: the target of every block on top of this parent (gold_hourly_target.h).
             const auto tickets=[&](const CBlockIndex& block){
                 return hourly_gold::AuditedTickets(view,tip,block,payload.genesis->Chain(),archive);};
-            const auto quote=SteadyTargetActive(gold_rules,parent.GetMedianTimePast())
+            const auto quote=SettledTargetActive(gold_rules,parent.GetMedianTimePast())
+                ?steady_gold::SettledQuote(parent,target->minimum_q16,target->maximum_q16,tickets,waited)
+                :SteadyTargetActive(gold_rules,parent.GetMedianTimePast())
                 ?steady_gold::Quote(parent,target->minimum_q16,target->maximum_q16,tickets)
                 :hourly_gold::Quote(parent,target->minimum_q16,target->maximum_q16,tickets,
                     HourlyTenthsActive(gold_rules,parent.GetMedianTimePast()));
@@ -76,6 +79,25 @@ ChainSciencePolicyCheck ReadChainSciencePolicy(const CCoinsView& view,const CBlo
     }else if(hourly_active)return {ChainRangePolicyVerdict::InvalidConfiguration,{}};
     HashWriter hash{TaggedHash("PGN/UNAPPROVED/CHAIN-SCIENCE-POLICY/1")};hash<<payload.genesis->Chain()<<payload.genesis->Block()<<payload.payload;
     return {ChainRangePolicyVerdict::Confirmed,ChainSciencePolicy{payload.genesis->Chain(),payload.genesis->Block(),hash.GetHash(),std::move(*definition),effective_parent}};
+}
+std::vector<WaitingTarget> ReadWaitingTargets(const CCoinsView& view,const CBlockIndex& parent,const CBlockIndex& tip,
+    const NativeRequestHistoryArchive& archive,RequestHistoryArchiveBudget archiveBudget,RangePolicyReadBudget budget){
+    const auto payload=ReadCandidateGenesisPolicyPayload(view,tip,archive,archiveBudget,budget,NativeRetargetPolicyTag);
+    if(!payload.genesis||!SettledTargetActive(GoldChainRulesFor(payload.genesis->Chain()),parent.GetMedianTimePast()))return {};
+    const auto target=DecodeNativeRetargetPayload(payload.payload);
+    const auto bounds=target?steady_gold::BoundsOf(target->minimum_q16,target->maximum_q16):std::nullopt;
+    const auto count=bounds?steady_gold::Settle(parent,[&](const CBlockIndex& block){
+        return hourly_gold::AuditedTickets(view,tip,block,payload.genesis->Chain(),archive);}):std::nullopt;
+    if(!count)return {};
+    std::vector<WaitingTarget> targets;
+    constexpr int64_t week{7*24*3600};
+    auto merit=steady_gold::SettledHundredths(*count,0,*bounds);
+    for(int64_t waited=TicketWaitStep;merit>bounds->minimum&&waited<=week;waited+=TicketWaitStep){
+        const auto next=steady_gold::SettledHundredths(*count,waited,*bounds);
+        if(next<merit)targets.push_back({waited,steady_gold::Written(next,target->maximum_q16).header_q16});
+        merit=next;
+    }
+    return targets;
 }
 bool ChainSciencePolicyOnBranch(const CCoinsView& view,const CBlockIndex& parent,const ChainSciencePolicy& policy){
     AssertLockHeld(cs_main);const auto head=view.GetPgnFactHead();

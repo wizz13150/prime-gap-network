@@ -169,13 +169,23 @@ std::optional<ChainSciencePolicy> ReadTicketSciencePolicy(const CCoinsView& view
     const NativeRequestHistoryArchive& history,const NativeBlockScienceBudget& budget,
     const NativeCandidateReservation& reservation,const ChainSciencePolicy& science)
 {
-    const auto started=reservation.TicketStart();
-    if (!started || *started==parent.nHeight) return science;
-    const auto* block=parent.GetAncestor(*started);
+    const auto started=reservation.Started();
+    if (!started || *started==TicketStart{parent.nHeight}) return science;
+    const auto* block=parent.GetAncestor(started->height);
     if (!block) return {};
     const auto start=ReadChainSciencePolicy(view,*block,history,budget.schedule.archive,budget.policy,&budget.schedule,
-        &budget.signature,ReplayCacheStorage::MemoryOnly,&parent).policy;
+        &budget.signature,ReplayCacheStorage::MemoryOnly,&parent,started->waited).policy;
     return start ? std::optional{science.WithTargetOf(*start)} : std::nullopt;
+}
+std::optional<uint32_t> ReadTicketTarget(const CCoinsView& view,const CBlockIndex& tip,const NativeRequestHistoryArchive& history,
+    const NativeBlockScienceBudget& budget,const TicketStart& start)
+{
+    const auto* next=tip.GetAncestor(start.height+1);
+    if (!next) return {};
+    if (!start.waited) return next->nBits;
+    const auto policy=ReadChainSciencePolicy(view,*next->pprev,history,budget.schedule.archive,budget.policy,&budget.schedule,
+        &budget.signature,ReplayCacheStorage::MemoryOnly,&tip,start.waited).policy;
+    return policy ? NativeScientificHeaderTarget(*policy) : std::nullopt;
 }
 bool HasNativeCandidateBlockScienceEnvelope(const CBlock& block){
     if(block.vtx.empty()||!block.vtx.front())return false;
@@ -366,7 +376,7 @@ NativeBlockScienceCheck VerifyNativeCandidateBlockScience(const CCoinsView& view
         if (!detached_audits || detached_audits->contains(proof->request))
             return {NativeBlockScienceVerdict::ScienceRejected,{},{}};
         reservation=DeriveNativeCompactGoldReservation(view,parent,*ranges.policy,history,budget.schedule.archive,
-            budget.signature,*claim,*batch).reservation;
+            budget.signature,*claim,*batch,block.GetBlockTime()).reservation;
     } else {
         // A follow-up reuses the already included report. It opens no new batch.
         if (autonomous && (HasReportBatchRoot(coinbase) || std::ranges::any_of(coinbase.vout,
@@ -415,9 +425,9 @@ NativeBlockScienceCheck VerifyNativeCandidateBlockScience(const CCoinsView& view
                     !AppendRosetteAuditSources(view,parent,*parent.pprev,history,*previous,ranges.policy->Definition(),prior_ledger))
                     return {NativeBlockScienceVerdict::ScienceRejected,{},{}};
             }
-            const auto science_at=[&](const CBlockIndex& earlier) {
+            const auto science_at=[&](const CBlockIndex& earlier,int64_t waited) {
                 return ReadChainSciencePolicy(view,earlier,history,budget.schedule.archive,budget.policy,&budget.schedule,
-                    &budget.signature,ReplayCacheStorage::MemoryOnly,&parent).policy;
+                    &budget.signature,ReplayCacheStorage::MemoryOnly,&parent,waited).policy;
             };
             auto own=VerifyNativeGoldRosetteClaims(coinbase,parent,*parent_ledger,rosette_budget,science_at,rosette_work);
             if (!own || std::ranges::any_of(*own,[&](const auto& item) {

@@ -490,7 +490,7 @@ RPCMethod getpgnscientificwork(){
    if (!ledger || ledger->contains(*id)) throw JSONRPCError(RPC_VERIFY_ERROR,"Gold report is already projected");
    const auto batch=ReadNativeGoldBatchRoot(request.params[4]);
    reservation=DeriveNativeCompactGoldReservation(active.CoinsTip(),tip,*range.policy,history.archive,budget.schedule.archive,
-       budget.signature,*claim,batch).reservation;
+       budget.signature,*claim,batch,GetTime()).reservation;
   } else if (!request.params[4].isNull()) {
    throw JSONRPCError(RPC_INVALID_PARAMETER,"A Gold batch requires a signed claim");
   } else if(!candidate.isNull()){
@@ -1671,11 +1671,11 @@ RPCMethod getpgnauditstate(){
        row.pushKV("ticket_request",report.report.commitment.request.GetHex());
    }
    if (report.ticket_start) {
-       const auto* judged=tip.GetAncestor(*report.ticket_start+1);
-       if (judged) {
-           row.pushKV("ticket_target_q16",uint64_t(judged->nBits));
-           row.pushKV("ticket_target_height",judged->nHeight);
-       }
+       const auto target=ReadTicketTarget(manager.ActiveChainstate().CoinsTip(),tip,history.archive,
+           *manager.m_options.pgn_candidate_science_budget,*report.ticket_start);
+       if (!target) throw JSONRPCError(RPC_MISC_ERROR,"Target of the start of the ticket held");
+       row.pushKV("ticket_target_q16",uint64_t(*target));
+       row.pushKV("ticket_target_height",report.ticket_start->height+1);
    }
    if (report.compact_gold_proof && report.jobs[0] && report.jobs[1] &&
        report.jobs[0]->passed_height==report.report.height && report.jobs[1]->passed_height==report.report.height) {
@@ -1981,21 +1981,23 @@ RPCMethod getpgnworkview(){
      const bool early=std::ranges::all_of(row.jobs,[&](const auto& job){
       return job&&job->passed_height==row.report.height&&job->issued==row.jobs.front()->issued;
      });
-     const auto target_height=row.ticket_start ? *row.ticket_start+1 :
+     const auto target_height=row.ticket_start ? row.ticket_start->height+1 :
          early ? row.jobs.front()->issued : row.report.height;
      const auto* judged=tip.GetAncestor(target_height);
-     if(judged&&judged->pprev&&judged->nNonce==0){
+     const auto target=!judged ? std::nullopt : row.ticket_start ? ReadTicketTarget(view,tip,history.archive,
+         *manager.m_options.pgn_candidate_science_budget,*row.ticket_start) : std::optional{judged->nBits};
+     if(target&&judged->pprev&&judged->nNonce==0){
       const auto median=judged->pprev->GetMedianTimePast();
       const auto hourly=ConfiguredNativeHourlyMerit(chain);
       if((hourly&&hourly->median_time<=median)||
          (HourlyTenthsActive(chain_rules,median)&&!SteadyTargetActive(chain_rules,median))){
-       const auto quote=pgn::discussion::DecodeHourlyTarget(judged->nBits,std::numeric_limits<uint32_t>::max());
+       const auto quote=pgn::discussion::DecodeHourlyTarget(*target,std::numeric_limits<uint32_t>::max());
        if(quote){
         report.pushKV("rosette_target_numerator",quote->proof_numerator);
         report.pushKV("rosette_target_denominator",quote->proof_denominator);
        }
       }else{
-       report.pushKV("rosette_target_numerator",judged->nBits);
+       report.pushKV("rosette_target_numerator",*target);
        report.pushKV("rosette_target_denominator",65536);
       }
      }

@@ -129,7 +129,7 @@ inline bool AppendAcceptedEarlyGoldAudits(const ChainstateManager& manager, cons
                                                        compact_gold_audit::GoldPhysicalClaimKey(audit_chain,audited.range));
        const auto* placed=fact ? BranchIndex(tip,manager.m_blockman.LookupBlockIndex(fact->block)) : nullptr;
        if (!placed || !placed->pprev) return false;
-       row->ticket_start=TicketStartBlock(rules,*placed->pprev,audited.lease->deadline);
+       row->ticket_start=TicketStartOf(rules,*placed->pprev,placed->GetBlockTime(),audited.lease->deadline);
    }
    if(!row || !NativeAuditReportQualified(ledger,*row) || !ledger.emplace(request,std::move(*row)).second)
       return false;

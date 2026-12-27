@@ -16,7 +16,7 @@ class ChainSciencePolicy {
         :m_chain(chain),m_genesis(genesis),m_id(id),m_effective_parent(effective_parent),m_definition(std::move(definition)){}
     friend ChainSciencePolicyCheck ReadChainSciencePolicy(const CCoinsView&,const CBlockIndex&,
         const NativeRequestHistoryArchive&,RequestHistoryArchiveBudget,RangePolicyReadBudget,
-        const RangeScheduleBudget*,const ScriptWorkBudget*,ReplayCacheStorage,const CBlockIndex*);
+        const RangeScheduleBudget*,const ScriptWorkBudget*,ReplayCacheStorage,const CBlockIndex*,int64_t);
 public:
     ChainSciencePolicy(const ChainSciencePolicy&)=default;
     ChainSciencePolicy& operator=(const ChainSciencePolicy&)=default;
@@ -37,10 +37,16 @@ struct ChainSciencePolicyCheck {ChainRangePolicyVerdict verdict;std::optional<Ch
 // Pure payload validation only, never a native admission/configuration seal.
 std::optional<ScienceVerificationDefinition> DecodeCandidateScienceVerificationDefinitionPayload(const Bytes&,RangePolicyReadBudget);
 std::optional<CScript> BuildCandidateSciencePolicyEnvelope(const ScienceVerificationDefinition&,RangePolicyReadBudget);
+// `waited`: of the ticket judged on top of this parent (TicketStart); a block header has none.
 ChainSciencePolicyCheck ReadChainSciencePolicy(const CCoinsView&,const CBlockIndex&,
     const NativeRequestHistoryArchive&,RequestHistoryArchiveBudget,RangePolicyReadBudget,
     const RangeScheduleBudget* schedule=nullptr,const ScriptWorkBudget* signature=nullptr,
-    ReplayCacheStorage storage=ReplayCacheStorage::Persistent,const CBlockIndex* authenticated_tip=nullptr);
+    ReplayCacheStorage storage=ReplayCacheStorage::Persistent,const CBlockIndex* authenticated_tip=nullptr,
+    int64_t waited=0);
+// The waits after `parent` that lower the target of a ticket, each with its target, the shortest first. None before the rule.
+struct WaitingTarget {int64_t waited;uint32_t q16;};
+std::vector<WaitingTarget> ReadWaitingTargets(const CCoinsView&,const CBlockIndex& parent,const CBlockIndex& tip,
+    const NativeRequestHistoryArchive&,RequestHistoryArchiveBudget,RangePolicyReadBudget);
 bool ChainSciencePolicyOnBranch(const CCoinsView&,const CBlockIndex&,const ChainSciencePolicy&);
 // This fixes the initial candidate verifier configuration only: no retarget,
 // proof-weight/fork rule, economics, coverage or approved mainnet profile.
