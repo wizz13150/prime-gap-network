@@ -1,4 +1,4 @@
-"""R40. An RTX 30 keeps the published image; an RTX 40 gets its own, or a clear refusal.
+"""Dedicated GPU images share a host and are admitted independently.
 
 Nothing is executed: the images are small inert files, and no GPU is used.
 """
@@ -35,8 +35,11 @@ PUBLISHED = {
     ('linux', 120): '80996328BEDBE84DD9DD25D5AB82EDE53897E83B21540F9A7B35378C37350859',
 }
 OLD, ADA, PROOF = b'published sm86 image', b'separate RTX 40 image', b'inert proof library'
+TURING = b'separate Turing image'
 RTX30 = dict(id='GPU-30303030-0000-0000-0000-000000000030', name='GeForce RTX 3090', compute_capability='8.6')
 RTX40 = dict(id='GPU-40404040-0000-0000-0000-000000000040', name='GeForce RTX 4070', compute_capability='8.9')
+RTX20 = dict(id='GPU-20202020-0000-0000-0000-000000000020', name='GeForce RTX 2060', compute_capability='7.5',
+             memory_total_bytes=str(6 << 30), memory_used_bytes='0')
 
 
 def sha(data):
@@ -64,9 +67,13 @@ class Rtx40Image(unittest.TestCase):
                 profile_k=profile, build_arch=86, exact_proof_manifest_sha256=sha(manifest))), encoding='utf-8')
         for profile in contract.ADA_PROFILES:
             self.image(89, profile).write_bytes(ADA)
+        self.image(75, 64).write_bytes(TURING)
         for change in (patch.dict(capabilities.IMAGES, {(PLATFORM, 86): sha(OLD), (PLATFORM, 89): sha(ADA)}),
                        patch.dict(contract.ADA_IMAGES, {PLATFORM: sha(ADA)}),
-                       patch.dict(contract.ADA_PROOF_MANIFESTS, {PLATFORM: sha(manifest)})):
+                       patch.dict(contract.ADA_PROOF_MANIFESTS, {PLATFORM: sha(manifest)}),
+                       patch.dict(contract.TURING_IMAGES, {PLATFORM: sha(TURING)}),
+                       patch.dict(contract.TURING_PROOF_MANIFESTS, {PLATFORM: sha(manifest)}),
+                       patch.object(contract, 'TURING_SOURCE_MANIFEST', sha(b'Turing source'))):
             change.start()
             self.addCleanup(change.stop)
 
@@ -189,6 +196,68 @@ class Rtx40Image(unittest.TestCase):
         self.assertEqual(refused['id'], RTX40['id'])
         self.assertIn('RTX 40 engine file is missing', refused['reason'])
 
+    def test_turing_and_rtx30_get_separate_authenticated_images(self):
+        result = self.prepare(RTX20, RTX30)
+        self.assertEqual(result['unsupported'], [])
+        turing, ampere = result['profiles']
+        self.assertEqual(turing['implementation_architecture'], 75)
+        self.assertEqual(turing['max_profile_k'], 32)
+        args = turing['network_arguments']
+        self.assertEqual(args[args.index('--architecture') + 1], '75')
+        self.assertEqual(ampere['implementation_architecture'], 86)
+        self.assertNotIn('max_profile_k', ampere)
+        metadata = contract.module_metadata(self.image(75, 32))
+        self.assertEqual(metadata['build_arch'], 75)
+        self.assertEqual(metadata['profile_k'], 32)
+        self.assertEqual(metadata['image_sha256'], sha(TURING))
+
+    def test_turing_never_accepts_an_ampere_identity(self):
+        old = contract.module_metadata(self.image(86, 32))
+        with patch.object(runtime, 'module_metadata', return_value=old):
+            result = self.prepare(RTX20, RTX30)
+        self.assertEqual([row['gpu_uuid'] for row in result['profiles']], [RTX30['id']])
+        self.assertIn('Unqualified Turing engine artifact', result['unsupported'][0]['reason'])
+
+    def test_turing_profiles_reserve_display_space(self):
+        for total, used, expected in ((4, 0, 16), (6, 0, 32), (8, 0, 32), (11, 0, 64),
+                                      (4, 2, 8), (6, 2, 16)):
+            with self.subTest(total=total, used=used):
+                card = dict(RTX20, memory_total_bytes=str(total << 30), memory_used_bytes=str(used << 30))
+                result = self.prepare(card)
+                self.assertEqual(result['unsupported'], [])
+                self.assertEqual(result['profiles'][0]['max_profile_k'], expected)
+        for used, reason in ((str(3 << 30), 'Insufficient free GPU memory'),
+                             (None, 'GPU memory could not be measured')):
+            with self.subTest(used=used):
+                card = dict(RTX20, memory_total_bytes=str(4 << 30), memory_used_bytes=used)
+                result = self.prepare(card, RTX30)
+                self.assertEqual([row['gpu_uuid'] for row in result['profiles']], [RTX30['id']])
+                self.assertIn(reason, result['unsupported'][0]['reason'])
+
+    def test_turing_refusal_is_per_card(self):
+        image = self.image(75, 64)
+        for contents, qualified, reason in ((None, True, 'missing'),
+                                            (b'damaged', True, 'damaged'),
+                                            (TURING, False, 'qualified engine')):
+            with self.subTest(reason=reason):
+                if contents is None:
+                    image.unlink()
+                else:
+                    image.write_bytes(contents)
+                with patch.dict(contract.TURING_IMAGES, {PLATFORM: sha(TURING) if qualified else ''}):
+                    result = self.prepare(RTX20, RTX30)
+                self.assertEqual([row['gpu_uuid'] for row in result['profiles']], [RTX30['id']])
+                (refused,) = result['unsupported']
+                self.assertEqual(refused['id'], RTX20['id'])
+                self.assertIn(reason, refused['reason'])
+
+    def test_turing_image_is_only_selected_for_exact_7_5(self):
+        for capability in ('7.0', '6.1', '5.2'):
+            with self.subTest(capability=capability):
+                result = self.prepare(dict(RTX20, compute_capability=capability), RTX30)
+                self.assertEqual([row['gpu_uuid'] for row in result['profiles']], [RTX30['id']])
+                self.assertEqual(result['unsupported'][0]['id'], RTX20['id'])
+
     def test_a_damaged_rtx30_image_is_still_an_error(self):
         self.image(86, 64).write_bytes(b'damaged')
         with self.assertRaisesRegex(ValueError, 'Native image differs'):
@@ -219,12 +288,19 @@ class Rtx40Pins(unittest.TestCase):
             (proof / 'manifest.json').write_text('{"libraries":[]}')
             plan = json.loads(subprocess.run(
                 [sys.executable, '-I', str(ROOT / 'tools/build_native_cuda.py'), '--output', str(Path(work) / 'out'),
-                 '--proof-runtime', str(proof), '--architectures', '86', '89', '--dry-run'],
+                 '--proof-runtime', str(proof), '--architectures', '86', '89', '75', '--dry-run'],
                 capture_output=True, text=True, timeout=30, check=True).stdout)
-        old, ada = (row['command'] for row in plan['outputs'])
+        published, rtx40, turing = plan['outputs']
+        old, ada = published['command'], rtx40['command']
         self.assertEqual(Path(ada[-1]).name, 'prime-gap-worker-sm89-k64' + SUFFIX)
         self.assertEqual(old[:-1], ada[:-1])
         self.assertIn('-arch=sm_86', ada)
+        self.assertEqual(turing['source_manifest_sha256'], contract.TURING_SOURCE_MANIFEST)
+        command = turing['command']
+        self.assertEqual(Path(command[-1]).name, 'prime-gap-worker-sm75-k64' + SUFFIX)
+        self.assertIn('-gencode=arch=compute_75,code=sm_75', command)
+        self.assertIn('-DPGN_RELEASE_BUILD_ARCH=75', command)
+        self.assertNotIn('-dlto', command)
 
 
 if __name__ == '__main__':

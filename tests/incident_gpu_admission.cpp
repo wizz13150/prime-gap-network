@@ -55,12 +55,18 @@ QJsonObject admission(const QJsonObject& adapter){
     observed.sharedMemPerBlockOptin=adapter.value("shared").toInt(99024);
     observed.canMapHostMemory=adapter.value("mapped").toBool(true);
     observed.maxThreadsPerBlock=adapter.value("threads").toInt(512);
+#ifdef PGN_TEST_TURING
+    image=75;
+    if(printDeviceInfo()!=0)std::abort();
+    return {{"sm75",admitDevice()==0}};
+#else
     image=86;
     if(printDeviceInfo()!=0)std::abort();
     const bool sm86=admitDevice()==0;
     image=120;
     const bool sm120=admitDevice()==0;
     return {{"sm86",sm86},{"sm120",sm120}};
+#endif
 }
 QJsonObject light(const QJsonObject& value){
     const QString state=QDir::currentPath();
