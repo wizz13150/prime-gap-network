@@ -639,6 +639,18 @@ class PlacedBatchTravelTest(Line):
             with mock.patch.object(batches, "own_placements", return_value=[]):  # its block left the branch
                 self.assertEqual(kind.pieces(), [])
 
+    def test_only_a_batch_that_gives_its_root_is_kept(self):
+        batches, read = self.a.gateway.gold_settlement.batches, []
+        rows = batches.placement_rows
+        def altered(*args):
+            read.append(args)
+            return [(*row[:3], "ee" * 32, *row[4:]) for row in rows(*args)]
+        with mock.patch.object(batches, "placement_rows", altered):
+            for turn in (1, 2):
+                self.assertEqual(self.a.kind("placed-batch").pieces(), [])
+                self.assertEqual(len(read), turn)  # read again: never kept
+        self.assertEqual(len(self.a.kind("placed-batch").pieces()), 1)
+
     def test_a_received_piece_is_kept_once_and_announced_on(self):
         piece = self.a.kind("placed-batch").pieces()[0]
         kind = self.b.kind("placed-batch")
