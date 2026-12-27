@@ -144,7 +144,7 @@ class VanityView final:public QWidget {
  std::vector<RuntimeWaiter> runtimeWaiters_,queuedRuntimeWaiters_;bool runtimeChecking_{},runtimeCheckFull_{},queuedRuntimeFull_{};
  std::uint64_t startCheck_{},startCheckSerial_{};
 public:
- explicit VanityView(QString root,pgn::wallet::CoreRuntime* runtime,QString vaultDirectory,bool testnet):root_(std::move(root)),vaultDirectory_(std::move(vaultDirectory)),testnet_(testnet),runtime_(runtime){
+ explicit VanityView(QString root,pgn::wallet::CoreRuntime* runtime,QString vaultDirectory,bool testnet,QWidget* parent):QWidget(parent),root_(std::move(root)),vaultDirectory_(std::move(vaultDirectory)),testnet_(testnet),runtime_(runtime){
   setObjectName("pgn-vanity-generator");setStyleSheet(vanityStyle());
   auto* layout=new QVBoxLayout(this);layout->setContentsMargins(20,14,20,14);layout->setSpacing(12);
   // What the page does, and on which network.
@@ -609,7 +609,7 @@ private:
 
 };
 }
-QWidget* createVanityView(const QString& root,pgn::wallet::CoreRuntime* runtime,const QString& vaultDirectory,bool testnet){return new VanityView(root,runtime,vaultDirectory,testnet);}
+QWidget* createVanityView(const QString& root,pgn::wallet::CoreRuntime* runtime,const QString& vaultDirectory,bool testnet,QWidget* parent){return new VanityView(root,runtime,vaultDirectory,testnet,parent);}
 void bindVanityGpu(QWidget* wallet,const VanityGpuServices& services){if(wallet)if(auto* view=dynamic_cast<VanityView*>(wallet->findChild<QWidget*>("pgn-vanity-generator")))view->setGpuServices(services);}
 bool drainVanityForClose(QWidget* wallet,std::function<void()> done){if(wallet)if(auto* view=dynamic_cast<VanityView*>(wallet->findChild<QWidget*>("pgn-vanity-generator")))return view->drainForClose(std::move(done));return false;}
 

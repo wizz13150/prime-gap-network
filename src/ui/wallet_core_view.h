@@ -15,8 +15,8 @@ class NetworkMetricsHub;
 using WalletAccountRequest=std::function<void(const QString&,const QJsonArray&,std::function<void(QJsonValue,QString)>)>;
 using WalletObservationSink=std::function<void(const std::optional<pgn::wallet::ChainObservation>&)>;
 QWidget* createWalletCoreView(const QString& productRoot, WalletObservationSink observe={}, bool testnet=false,
-                              WalletAccountRequest protectedWallet={}, bool hasProtectedWallet=false);
-QWidget* createLightWalletAccountView(WalletAccountRequest,NetworkMetricsHub*,bool testnet);
+                              WalletAccountRequest protectedWallet={}, bool hasProtectedWallet=false, QWidget* parent=nullptr);
+QWidget* createLightWalletAccountView(WalletAccountRequest,NetworkMetricsHub*,bool testnet,QWidget* parent=nullptr);
 bool showProtectedWalletReceive(QWidget*);
 void bindWalletStartupAttention(QWidget*,std::function<void(QString)>);
 void bindWalletUpdates(QWidget*,std::function<void()>);

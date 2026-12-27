@@ -84,10 +84,10 @@ public:
   }
   tools->addSpacing(8);
   refresh_=new QPushButton("Refresh");refresh_->setObjectName("pgn-peers-refresh");refresh_->setToolTip("Read the peers of this node again.");dressRefreshButton(refresh_);tools->addWidget(refresh_);layout->addLayout(tools);
-  pages_=new QStackedWidget;pages_->setObjectName("pgn-peers-pages");layout->addWidget(pages_,1);
+  pages_=new QStackedWidget(this);pages_->setObjectName("pgn-peers-pages");layout->addWidget(pages_,1);
 
   // The map, its legend, and the detail card.
-  auto* mapPage=new QWidget;auto* mapRow=new QHBoxLayout(mapPage);mapRow->setContentsMargins(0,0,0,0);mapRow->setSpacing(10);
+  auto* mapPage=new QWidget(pages_);auto* mapRow=new QHBoxLayout(mapPage);mapRow->setContentsMargins(0,0,0,0);mapRow->setSpacing(10);
   auto* mapColumn=new QVBoxLayout;mapColumn->setSpacing(6);
   auto* mapFrame=new QFrame;mapFrame->setObjectName("pgn-peers-map-frame");auto* mapBox=new QVBoxLayout(mapFrame);mapBox->setContentsMargins(1,1,1,1);
   map_=new PeerMapWidget;mapBox->addWidget(map_);mapColumn->addWidget(mapFrame,1);

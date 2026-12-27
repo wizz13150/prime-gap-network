@@ -118,6 +118,7 @@
 #include "ui/community_view.h"
 #include "ui/network_work_view.h"
 #include "ui/node_presence.h"
+#include "ui/tab_pages.h"
 #include "ui/tab_keys.h"
 #include "ui/chain_catch_up.h"
 #include "ui/restart_node_button.h"
@@ -894,8 +895,8 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  if(const auto* screen=window.screen()){const auto size=screen->availableGeometry().size();window.resize(qMin(1380,qMax(800,size.width()-32)),qMin(970,qMax(600,size.height()-48)));}
  else window.resize(1380,970);
  window.setStyleSheet("QMainWindow,QWidget{background:#010b10;color:#c9eee7;}"+HorizonWorkspaceControlStyle());
- auto* shell=new QWidget;auto* box=new QVBoxLayout(shell);box->setContentsMargins(0,0,0,0);box->setSpacing(0);
-  auto* top=new QFrame;top->setObjectName("horizonCoinNavigation");top->setStyleSheet(HorizonPrimaryNavigationStyle());auto* topBox=new QHBoxLayout(top);topBox->setContentsMargins(14,5,14,5);topBox->setSpacing(8);top->setFixedHeight(43);
+ auto* shell=new QWidget(&window);auto* box=new QVBoxLayout(shell);box->setContentsMargins(0,0,0,0);box->setSpacing(0);
+  auto* top=new QFrame(shell);top->setObjectName("horizonCoinNavigation");top->setStyleSheet(HorizonPrimaryNavigationStyle());auto* topBox=new QHBoxLayout(top);topBox->setContentsMargins(14,5,14,5);topBox->setSpacing(8);top->setFixedHeight(43);
  auto* homeButton=new QPushButton("HOME\nLAST 24 HOURS",top);
  homeButton->setObjectName("pgn-primary-home-tab");homeButton->setCheckable(true);
  homeButton->setFixedSize(HorizonPrimaryTabWidth,33);homeButton->setCursor(Qt::PointingHandCursor);topBox->addWidget(homeButton);
@@ -1077,14 +1078,19 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  sharePrimaryWidth();pgn->widthNeeded=sharePrimaryWidth;
  for(auto* tab:{homeButton,walletButton,socialButton})new pgn::ui::PrimaryTabLight(tab);
  topBox->addStretch(1);
-  auto* tabs=new QTabWidget;auto* canvas=pgn::ui::createMiningCanvas();
-  auto* miningPage=new QWidget;miningPage->setObjectName("pgn-mining-page");auto* miningLayout=new QVBoxLayout(miningPage);miningLayout->setContentsMargins(0,0,0,0);miningLayout->setSpacing(0);
-  pgn::ui::configureMiningDashboard(canvas);miningLayout->addWidget(canvas);auto* ticketProgressRail=new pgn::ui::MiningTicketProgress;miningLayout->addWidget(ticketProgressRail);ticketProgressRail->bindSourceCanvas(canvas);
+  // Every page is made in its place. Made apart and attached later, the style of all it holds is worked out again, at the
+  // opening and for the hidden pages too: 1.6 s of the 4 s of an opening on 27 Dec 2026.
+  auto* major=new QStackedWidget(shell);major->setObjectName("pgn-primary-workspaces");major->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Ignored);
+  auto* miningWorkspace=new QWidget(major);auto* miningBox=new QVBoxLayout(miningWorkspace);miningBox->setContentsMargins(0,0,0,0);miningBox->setSpacing(0);major->addWidget(miningWorkspace);
+  auto* tabs=new QTabWidget(miningWorkspace);miningBox->addWidget(tabs,1);
+  auto* tabPages=pgn::ui::tabPages(tabs);
+  auto* miningPage=new QWidget(tabPages);auto* canvas=pgn::ui::createMiningCanvas(miningPage);miningPage->setObjectName("pgn-mining-page");auto* miningLayout=new QVBoxLayout(miningPage);miningLayout->setContentsMargins(0,0,0,0);miningLayout->setSpacing(0);
+  pgn::ui::configureMiningDashboard(canvas);miningLayout->addWidget(canvas);auto* ticketProgressRail=new pgn::ui::MiningTicketProgress(miningPage);miningLayout->addWidget(ticketProgressRail);ticketProgressRail->bindSourceCanvas(canvas);
   // GA (9 Dec 2026): this person's miners on the network today, from the Social leaderboard; empty until it arrives.
   auto* ownMinersBand=new QLabel(miningPage);ownMinersBand->setObjectName("pgn-mining-own-miners");ownMinersBand->setWordWrap(true);ownMinersBand->setStyleSheet("font:12px 'Segoe UI';color:#9fb3c8;padding:6px 18px;");ownMinersBand->hide();miningLayout->addWidget(ownMinersBand);
   auto* testnetSummary=new QLabel("TESTNET · connecting to the mining engine",miningPage);testnetSummary->setObjectName("pgn-testnet-mining-summary");testnetSummary->setStyleSheet("font:12px monospace;color:#69efc5;padding:14px 18px;");testnetSummary->setWordWrap(true);auto* miningToggle=new QPushButton("Start mining",miningPage);miningToggle->setObjectName("pgn-testnet-mining-toggle");miningToggle->setCheckable(true);miningToggle->setMinimumHeight(36);miningToggle->hide();auto* testnetProgress=new QProgressBar(miningPage);testnetProgress->setObjectName("pgn-testnet-ticket-progress");testnetProgress->setRange(0,1000);testnetProgress->setFormat("Range progress · %p%");testnetSummary->hide();testnetProgress->hide();
   const auto legacyArchiveGenesis=explicitLegacyRoot&&goldOnlyTestnet?installedGenesis:QString{};
-  auto* miningResults=pgn::ui::createMiningResultsView(root,nullptr,testnetMode,goldOnlyTestnet,legacyArchiveGenesis);ticketProgressRail->bindResultsView(miningResults);auto* resultScroll=new QScrollArea;resultScroll->setObjectName("pgn-mining-results-scroll");resultScroll->setWidgetResizable(true);resultScroll->setFrameShape(QFrame::NoFrame);resultScroll->setWidget(miningResults);
+  auto* resultScroll=new QScrollArea(miningPage);auto* miningResults=pgn::ui::createMiningResultsView(root,resultScroll->viewport(),testnetMode,goldOnlyTestnet,legacyArchiveGenesis);ticketProgressRail->bindResultsView(miningResults);resultScroll->setObjectName("pgn-mining-results-scroll");resultScroll->setWidgetResizable(true);resultScroll->setFrameShape(QFrame::NoFrame);resultScroll->setWidget(miningResults);
   if(lightStatus){
    lightStatus->onHead=[miningResults,installedGenesis,homeFeed,lightStatus](qint64 height,const QString& tip){
     pgn::ui::observeMiningNetworkTip(miningResults,installedGenesis,tip,height);
@@ -1098,7 +1104,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   // In a short window the content keeps its readable minimum and scrolls;
   // the viewport itself may shrink so expanded Records never crosses footer.
   resultScroll->setMinimumHeight(0);resultScroll->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Ignored);miningLayout->addWidget(resultScroll,1);
-  auto* records=pgn::ui::createRecordSubmissionView(root,nullptr,testnetMode);inspectRecords=records;pgn::ui::bindRecordEligibility(records,[miningResults,ticketProgressRail,homeFeed](const QJsonArray& pairs){pgn::ui::presentMiningRecordEligibility(miningResults,pairs);ticketProgressRail->setRecordEligibility(pairs);homeFeed->candidates(pairs);});miningLayout->addWidget(records);tabs->addTab(miningPage,"Mining");
+  auto* records=pgn::ui::createRecordSubmissionView(root,miningPage,testnetMode);inspectRecords=records;pgn::ui::bindRecordEligibility(records,[miningResults,ticketProgressRail,homeFeed](const QJsonArray& pairs){pgn::ui::presentMiningRecordEligibility(miningResults,pairs);ticketProgressRail->setRecordEligibility(pairs);homeFeed->candidates(pairs);});miningLayout->addWidget(records);tabs->addTab(miningPage,"Mining");
  auto* productivityTimer=new QTimer(&window);productivityTimer->setObjectName("pgn-productivity-clock");productivityTimer->setInterval(1000);QObject::connect(productivityTimer,&QTimer::timeout,&window,[canvas,miningResults,&inspectWallet]{const auto width=inspectWallet?inspectWallet->property("pgn_network_ticket_width").toString():QString{};pgn::ui::presentMiningProductivity(miningResults,pgn::ui::miningDeviceRates(canvas),width);});productivityTimer->start();
  auto* bookings=new pgn::booking::BookingModel(root,&window);
  pgn::ui::bindBookingModel(canvas,bookings);
@@ -1179,7 +1185,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    workReader(offset,{},std::move(consume));
   },[workReader](const QString& id,auto consume){
    workReader(0,id,std::move(consume));
-  },nullptr,[&inspectWallet,lightStatus](const QString& start,const QString& end,int bins,auto consume){
+  },tabPages,[&inspectWallet,lightStatus](const QString& start,const QString& end,int bins,auto consume){
    if(lightStatus)lightStatus->readTicketAtlas(start,end,bins,std::move(consume));
    else pgn::ui::readWalletTicketAtlas(inspectWallet,start,end,bins,std::move(consume));
   });
@@ -1242,7 +1248,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
       current->genesis==snapshot.value("genesis").toString()&&
       current->tipHash==snapshot.value("bestblockhash").toString()&&
       current->height==snapshot.value("height").toInteger(-1);
-  });community=networkWork;}else community=pgn::ui::createCommunityView(bookings,nullptr,[canvas](const QString& id){return pgn::ui::miningDeviceAccent(canvas,id);});tabs->addTab(community,testnetMode?"Network work":"Community");
+  });community=networkWork;}else community=pgn::ui::createCommunityView(bookings,tabPages,[canvas](const QString& id){return pgn::ui::miningDeviceAccent(canvas,id);});tabs->addTab(community,testnetMode?"Network work":"Community");
  // The graph of tab 02 colours the blocks whose Gold beat the best merit of the chain (Alex, 22 Dec 2026).
  std::function<void(const QJsonArray&)> showRecordBlocks;
 #if defined(Q_OS_WIN) || defined(PGN_LINUX_NUMBER_LENS)
@@ -1307,7 +1313,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  });
  auto* lensArchive=pgn::ui::createArchiveBrowser(root,lensGraph);
  inspectArchive=lensArchive->findChild<QWidget*>("pgn-native-archive-view");
- auto* lens=new QWidget;
+ auto* lens=new QWidget(tabPages);
  auto* lensBox=new QVBoxLayout(lens);lensBox->setContentsMargins(0,0,0,0);lensBox->setSpacing(0);
  pgn::ui::NumberLensSources lensSources;
  lensSources.atlas=[lightStatus,&inspectWallet](const QString& start,const QString& end,int bins,pgn::ui::NumberLensReply consume){
@@ -1334,11 +1340,11 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   lensSources.blocks=pgn::wallet::lazyCoreBlockSource([&inspectWallet]{return pgn::ui::walletNetworkRuntime(inspectWallet);});
   lensSources.gapFile=pgn::app::mutableDataRoot(root)+"/runtime/published-gaps.bin";
  }
- auto* lensViews=pgn::ui::createNumberLensViews(std::move(lensSources));
+ auto* lensViews=pgn::ui::createNumberLensViews(std::move(lensSources),lens);
  if(lensViews){lensBox->addWidget(lensViews);lensGraph->setParent(lens);lensGraph->hide();}
  else lensBox->addWidget(lensGraph);
  tabs->addTab(lens,"Number lens");
- auto* benchmark=pgn::ui::createBenchmarkView(root);tabs->addTab(benchmark,"Benchmark");
+ auto* benchmark=pgn::ui::createBenchmarkView(root,tabPages);tabs->addTab(benchmark,"Benchmark");
  // Removed inherited navigation does not erase the underlying PGN tools.
  // Persistent nonmodal dialogs preserve selections/history across closing.
  QPointer<pgn::ui::HorizonRoleSelector> roleSelector;
@@ -1509,9 +1515,6 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  };
  new pgn::ui::MiningWorkerCloseGuard(&window,[cpuFleet,&window]{window.setProperty("pgn_closing",true);return cpuFleet->requestClose();});
  for(const auto& endpoint:configuredLocalCpus)cpuFleet->add(endpoint);
- auto* miningWorkspace=new QWidget;auto* miningBox=new QVBoxLayout(miningWorkspace);miningBox->setContentsMargins(0,0,0,0);miningBox->setSpacing(0);
- miningBox->addWidget(tabs,1);
- auto* major=new QStackedWidget;major->setObjectName("pgn-primary-workspaces");major->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Ignored);major->addWidget(miningWorkspace);
   markStartup(4,"Opening the wallet connection and device controls");
   // The leaderboard is built later; it learns the mining address through this hook.
   auto ownMiningAddress=std::make_shared<std::function<void(QString)>>();
@@ -1585,7 +1588,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     pgn::ui::observeMiningNetworkTip(miningResults,observation?observation->genesis:QString{},
         observation?observation->tipHash:QString{},observation?observation->height:-1);
   pgn::ui::presentNetwork(canvas,observation);
- },testnetMode,protectedWallet,protectedAtStartup);
+ },testnetMode,protectedWallet,protectedAtStartup,major);
   else{
    auto* hub=new pgn::ui::NetworkMetricsHub([lightStatus](int span,auto consume){
     if(lightStatus)lightStatus->readNetworkHistory(span,std::move(consume));
@@ -1593,7 +1596,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    },&window);
    if(networkPower)hub->readPower=[networkPower](const std::vector<qint64>& times){return networkPower->at(times);};
    if(networkPower)hub->powerRevision=[networkPower]{return networkPower->revision();};
-   inspectWallet=pgn::ui::createLightWalletAccountView(protectedWallet,hub,testnetMode);
+   inspectWallet=pgn::ui::createLightWalletAccountView(protectedWallet,hub,testnetMode,major);
    if(lightStatus){
     const auto miningHead=std::move(lightStatus->onHead);
     lightStatus->onHead=[miningHead,hub,installedGenesis](qint64 height,const QString& tip){
@@ -1706,7 +1709,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  {const QPointer<pgn::ui::SocialLinkFetcher> linkFetcher(new pgn::ui::SocialLinkFetcher(pgn::ui::linkNetwork(new QNetworkAccessManager(qApp)),pgn::ui::SocialLinkFetcher::DeadlineMs,qApp));
   socialServices.linkPreview=[linkFetcher](QString url,auto done){if(linkFetcher)linkFetcher->fetch(url,std::move(done));else done(std::nullopt);};
   socialServices.linkPreviewStop=[linkFetcher]{if(linkFetcher)linkFetcher->stop();};}
- auto* social=new pgn::ui::SocialView(socialRoot+"/drafts.json",std::move(socialServices));
+ auto* social=new pgn::ui::SocialView(socialRoot+"/drafts.json",std::move(socialServices),major);
  if(useLocalCore&&goldOnlyTestnet){
   *computers=new pgn::app::HorizonDevices(&window,pgn::ui::walletNetworkRuntime(inspectWallet),canvas,ticketProgressRail,miningResults,social,root,installedGenesis);
   (*computers)->shownElsewhere=[feed=QPointer(homeFeed)]{return feed&&feed->shown();};
@@ -2032,7 +2035,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   auto* diagnostics=pgn::ui::createDiagnosticCaptureView(exporter,diagnosticSample);
   // Diagnostic study of 9 Dec 2026, step 3: the checks first ("Health"); the recording, export, storage and
   // reset stay whole in "Advanced tools".
-  auto* diagnosticsPage=new QWidget;diagnosticsPage->setObjectName("pgn-diagnostics-page");
+  auto* diagnosticsPage=new QWidget(tabPages);diagnosticsPage->setObjectName("pgn-diagnostics-page");
   auto* diagnosticsSections=new QTabWidget(diagnosticsPage);diagnosticsSections->setObjectName("pgn-diagnostics-sections");diagnosticsSections->tabBar()->setStyleSheet(pgn::ui::WalletTabStyle());  // the sub-tabs of the Wallet
   auto* doctor=pgn::ui::createDiagnosticDoctorView();auto* timelinePage=pgn::ui::createDiagnosticTimelineView();diagnosticsSections->addTab(doctor,"Health");diagnosticsSections->addTab(timelinePage,"Timeline");diagnosticsSections->addTab(diagnostics,"Advanced tools");
   {auto* box=new QVBoxLayout(diagnosticsPage);box->setContentsMargins(0,0,0,0);box->addWidget(diagnosticsSections);}
@@ -2575,7 +2578,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  status->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
  auto* hardwareNotice=new QLabel("GPU OBSERVATION PENDING");hardwareNotice->setObjectName("pgn-native-hardware-notice");
  hardwareNotice->setStyleSheet("font-size:11px;color:#9ab6c1;");
- auto* footer=new QWidget;footer->setObjectName("pgn-application-status-footer");footer->setStyleSheet("#pgn-application-status-footer{background:#071820;border-top:1px solid #23424c;}");
+ auto* footer=new QWidget(shell);footer->setObjectName("pgn-application-status-footer");footer->setStyleSheet("#pgn-application-status-footer{background:#071820;border-top:1px solid #23424c;}");
  auto* footerBox=new QVBoxLayout(footer);footerBox->setContentsMargins(12,5,12,5);footerBox->setSpacing(3);
  auto* connectionRow=new QHBoxLayout;connectionRow->setSpacing(12);networkSummary->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);connectionRow->addWidget(networkSummary,1);
  new pgn::ui::ChainCatchUpLine(footer,networkSummary);

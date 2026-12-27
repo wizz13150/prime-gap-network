@@ -1,6 +1,7 @@
 #include "ui/date_text.h"
 #include "ui/social_view.h"
 #include "ui/social_links_widget.h"
+#include "ui/tab_pages.h"
 #include "ui/social_news_widget.h"
 #include "ui/loading_outline.h"
 #include "ui/refresh_button.h"
@@ -167,9 +168,9 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
     connect(&leaderboardWarmTimer_,&QTimer::timeout,this,&SocialView::warmLeaderboard);
     setObjectName("pgn-social-workspace");
     setStyleSheet(SocialLightStyle()+SocialChatContrastStyle()+SocialReadableStyle()+SocialConversationStyle()+SocialWorkspaceRefinement());
-    auto* box=vertical(this);box->setSpacing(0);tabs_=new QTabWidget;tabs_->setProperty("socialSurface",true);tabs_->setObjectName("pgn-social-sections");
+    auto* box=vertical(this);box->setSpacing(0);tabs_=new QTabWidget(this);tabs_->setProperty("socialSurface",true);tabs_->setObjectName("pgn-social-sections");
     for(int i=0;i<4;++i){
-        auto& p=pages_[i];auto* page=new QWidget;if(i==0)page->setObjectName("pgn-social-chat-surface");if(i==3)page->setObjectName("pgn-social-leaderboard-surface");auto* layout=vertical(page,14);
+        auto& p=pages_[i];auto* page=new QWidget(tabPages(tabs_));if(i==0)page->setObjectName("pgn-social-chat-surface");if(i==3)page->setObjectName("pgn-social-leaderboard-surface");auto* layout=vertical(page,14);
         auto* tools=new QHBoxLayout;tools->setSpacing(8);
         if(i==0){channelTitle_=text("Conversation");channelTitle_->setProperty("heading",true);channelTitle_->setObjectName("pgn-social-global-channel");tools->addWidget(channelTitle_);
             channelDescription_=new ElidedLine;channelDescription_->setObjectName("pgn-social-channel-description");channelDescription_->setProperty("caption",true);channelDescription_->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);tools->addWidget(channelDescription_,1);}

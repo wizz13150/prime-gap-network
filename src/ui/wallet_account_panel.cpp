@@ -3,6 +3,7 @@
 #include "ui/network_metrics_view.h"
 #include "ui/refresh_button.h"
 #include "ui/render/chart_chip.h"
+#include "ui/tab_pages.h"
 #include "ui/wallet_history_tools.h"
 #include "ui/wallet_message_dialog.h"
 #include "wallet/currency_units.h"
@@ -107,7 +108,7 @@ WalletAccountPanel::WalletAccountPanel(WalletAccountRequest request, std::functi
     for (auto* button : {unlock_, lock_, passphrase_, backup_, refresh_}) identity->addWidget(button, 0, Qt::AlignVCenter);
     box->addLayout(identity);
 
-    tabs_ = new QTabWidget;
+    tabs_ = new QTabWidget(this);
     tabs_->addTab(balancesPage(metrics), "Balances");
     createSendPage();
     tabs_->addTab(sendPage_, "Send");
@@ -191,7 +192,7 @@ QString WalletAccountPanel::walletTitle() const
 // ---- Balances ----------------------------------------------------------------------------------------------------
 QWidget* WalletAccountPanel::balancesPage(NetworkMetricsHub* metrics)
 {
-    auto* page = new QWidget;
+    auto* page = new QWidget(tabPages(tabs_));
     auto* box = new QVBoxLayout(page);
     box->setContentsMargins(0, 8, 0, 4);
     box->setSpacing(8);
@@ -567,7 +568,7 @@ void WalletAccountPanel::openWithPassphrase()
 // ---- Receive -----------------------------------------------------------------------------------------------------
 QWidget* WalletAccountPanel::receivePage()
 {
-    auto* page = receivePage_ = new QWidget;
+    auto* page = receivePage_ = new QWidget(tabPages(tabs_));
     auto* row = new QHBoxLayout(page);
     row->setContentsMargins(0, 12, 0, 4);
     row->setSpacing(12);
@@ -918,7 +919,7 @@ void WalletAccountPanel::showReceivingSetup()
 // ---- History -----------------------------------------------------------------------------------------------------
 QWidget* WalletAccountPanel::historyPage()
 {
-    auto* page = historyPage_ = new QWidget;
+    auto* page = historyPage_ = new QWidget(tabPages(tabs_));
     auto* box = new QVBoxLayout(page);
     box->setContentsMargins(0, 10, 0, 4);
     box->setSpacing(8);
