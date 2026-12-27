@@ -121,7 +121,7 @@ public:
   managementBox->setContentsMargins(20,8,20,16);managementBox->setSpacing(10);
   auto* backToOverview=new QPushButton("← Back to overview");backToOverview->setObjectName("pgn-wallet-overview");
   backToOverview->setAccessibleName("Back to overview");backToOverview->setToolTip("Back to overview (Alt+Left)");
-  headingRow->addWidget(backToOverview);backToOverview->hide();managementScroll->setWidget(managementContent);  // where "Manage wallets…" was
+  headingRow->addWidget(backToOverview);backToOverview->hide();setTabOrder(manageWallets,backToOverview);managementScroll->setWidget(managementContent);  // where "Manage wallets…" was
   walletPages->addWidget(managementScroll);walletPages->setCurrentIndex(0);
   connect(manageWallets,&QPushButton::clicked,this,[walletPages,backToOverview]{
    walletPages->setCurrentIndex(1);backToOverview->setFocus(Qt::OtherFocusReason);

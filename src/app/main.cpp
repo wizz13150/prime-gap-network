@@ -2224,6 +2224,10 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   }
   tabs->addTab(diagnosticsPage,"Diagnostics");
  }
+ // The Tab key goes through the whole top bar before the pages, which are made earlier than its right half.
+ auto* last=top->findChild<QWidget*>("pgn-primary-social-tab");
+ for(const char* name:{"pgn-startup-gateway-exchanges","pgn-startup-role-switch","pgn-public-profile","pgn-hide-to-tray"})
+  if(auto* next=top->findChild<QWidget*>(name)){QWidget::setTabOrder(last,next);last=next;}
  // Build the shared navigation after every page is present. The temporary
  // testnet recorder has its own page and remains idle until explicitly started.
  auto* miningNavigation=testnetMode

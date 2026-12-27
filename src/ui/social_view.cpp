@@ -425,6 +425,10 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
         if(page.ranking)SocialFaces::shared().watch(page.ranking->viewport());
     }
     network_=text({});network_->setObjectName("pgn-social-network");network_->setAlignment(Qt::AlignRight|Qt::AlignVCenter);contextBox->addWidget(network_,1);box->addWidget(context);
+    // The Tab key reaches the sections and the account before the pages, which are made first.
+    QWidget* last=tabs_->previousInFocusChain();while(last!=tabs_&&!(last->focusPolicy()&Qt::TabFocus))last=last->previousInFocusChain();
+    for(auto* button:nav->findChildren<QPushButton*>()){setTabOrder(last,button);last=button;}
+    setTabOrder(last,account_);
     status_=text({});status_->setProperty("socialSurface",true);status_->setProperty("socialChrome",true);status_->setObjectName("pgn-social-status");status_->setFixedHeight(22);status_->setContentsMargins(0,0,0,0);status_->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Fixed);status_->setMinimumWidth(180);status_->setMaximumWidth(540);contextBox->insertWidget(1,status_);box->addWidget(tabs_,1);
     tabs_->setFocusPolicy(Qt::NoFocus);tabs_->tabBar()->setFocusPolicy(Qt::NoFocus);
     auto* periodClock=new QTimer(this);
