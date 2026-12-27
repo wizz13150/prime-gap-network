@@ -8,6 +8,8 @@
    "Diagnostics · The log says what the start of a node waited for, and what the window worked on."
   ],
   "improved": [
+   "Difficulty · From 28 December 2026 at 19:00 UTC, each ticket counts for the time when it was computed, over the last two hours. A long wait between two blocks no longer makes the difficulty fall and jump back.",
+   "Wallet · In the Network graph, the difficulty takes almost half of the height, so its moves can be read.",
    "Start · The window is ready sooner, the node reads its chain on several processor cores, and the card no longer waits while every ticket already computed is opened.",
    "Start · A node calls the neighbours of its last run as it opens. It waits a few seconds to have their blocks and reservations before its first ticket.",
    "Mining (tab 01) · The window works less while a card mines: the cards and the rail are drawn far less often.",
@@ -26,8 +28,8 @@
   ],
   "impact": {
    "miner": "Your card starts sooner after you open Horizon, and the window leaves more of the processor to mining.",
-   "node": "The node works less beside a mining card. The rules of the chain do not change.",
-   "light_miner": "Beta 146 to 152 work together. Your tickets, audits and payments work as before."
+   "node": "Update every node before 28 December 2026 at 19:00 UTC: the new difficulty starts then, and an older node would follow another chain. The node also works less beside a mining card.",
+   "light_miner": "Update before 28 December 2026 at 19:00 UTC, like everyone. Your tickets, audits and payments work as before."
   }
  },
  {

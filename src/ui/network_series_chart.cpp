@@ -364,7 +364,8 @@ NetworkSeriesChart::Layout NetworkSeriesChart::layout() const
         return out;
     }
     const double free = std::max(2., bottom - top - TierGapPx);
-    const double lower = std::clamp(std::round(free * .27), 1., 120.);
+    // Robert, 27 Dec 2026: at a quarter of the height its moves could not be read.
+    const double lower = std::max(1., std::round(free * .45));
     out.rate = QRectF(left, top, std::max(1., right - left), std::max(1., free - lower));
     out.merit = QRectF(left, out.rate.bottom() + TierGapPx, std::max(1., right - left), lower);
     return out;

@@ -210,7 +210,7 @@ public:
         auto* curves=curves_=new LegendSwitches("pgn-wallet-network-chart-",{},"Click to hide or show it on the graph",{
             {"power","Network power",NetworkSeriesChart::rateColor(),true,"What the graphics cards at work compute: the ranges each miner started in an hour, divided by that time."},
             {"smooth","1 h average",NetworkSeriesChart::smoothColor(),true,"Dashed line: the network power averaged over the hour before. "
-                "The difficulty does not follow this line: it rises when Golds are found faster than one every 10 minutes and falls back, never below its floor, when they are slower."},
+                "The difficulty follows the audited tickets instead, for one Gold every 10 minutes on average, and never goes below its floor."},
             {"difficulty","Difficulty",NetworkSeriesChart::meritColor()},
             {"blocks","Blocks",NetworkSeriesChart::railColor(),false}},true,this);
         curves->onToggle=[this,curves](const QString&){chart_->setHidden(curves->hidden());};
