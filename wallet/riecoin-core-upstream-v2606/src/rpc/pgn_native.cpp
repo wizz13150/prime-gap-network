@@ -490,7 +490,7 @@ RPCMethod getpgnscientificwork(){
    if (!ledger || ledger->contains(*id)) throw JSONRPCError(RPC_VERIFY_ERROR,"Gold report is already projected");
    const auto batch=ReadNativeGoldBatchRoot(request.params[4]);
    reservation=DeriveNativeCompactGoldReservation(active.CoinsTip(),tip,*range.policy,history.archive,budget.schedule.archive,
-       budget.signature,*claim,batch,GetTime()).reservation;
+       budget.signature,*claim,batch,std::max<int64_t>(GetTime(),tip.GetMedianTimePast()+1)).reservation;
   } else if (!request.params[4].isNull()) {
    throw JSONRPCError(RPC_INVALID_PARAMETER,"A Gold batch requires a signed claim");
   } else if(!candidate.isNull()){

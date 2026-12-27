@@ -98,7 +98,8 @@ struct SettledCount {
  *  tickets only and the next ones the others; divided by the time of the blocks that take them, the rate falls by half
  *  and jumps back (27.61 instead of 28.35 at block 998). Divided by the time between two marks, it does not move.
  *  Nobody works before the first block of a chain but on its first tickets: the genesis, often dated days earlier, counts
- *  as ten minutes before it. Otherwise those days held a new chain at its floor for two hours (bench, 27 Dec 2026). */
+ *  as ten minutes before it. Otherwise those days held a new chain at its floor for two hours (bench, 27 Dec 2026).
+ *  The window is SettledWindow, read up to WidestWindow when what lies just before it went FarFaster. */
 template <typename Index, typename Tickets>
 std::optional<SettledCount> Settle(const Index& parent, Tickets&& tickets)
 {
