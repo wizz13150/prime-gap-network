@@ -48,6 +48,7 @@ int main() try {
 
     require(choose(cards, {}).cards.size() == 2, "without a name, every card");
     require(choose(cards, "2").cards[0].toObject().value("name") == "RTX 3060", "by number");
+    require(!choose(cards, "9").error.isEmpty() && !choose(cards, "0").error.isEmpty(), "a small number is never a part of a name");
     require(choose(cards, "3090").cards.size() == 1 && choose(cards, "gpu-abc").cards.size() == 1, "by name or identifier");
     require(choose(cards, "rtx").cards.isEmpty() && choose(cards, "rtx").error.contains("Several"), "never a guess between two cards");
     require(!choose(cards, "4090").error.isEmpty() && !choose({}, {}).error.isEmpty(), "an unknown card is refused");

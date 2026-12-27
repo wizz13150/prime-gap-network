@@ -68,6 +68,8 @@ int fail(Exit code, const QString& reason)
 }
 QString dataRoot() { return app::resolvedMutableDataRoot(QCoreApplication::applicationDirPath(), QStringLiteral(PGN_GOLD_TESTNET_GENESIS), false); }
 
+QString lockFile() { return dataRoot() + QStringLiteral("/.horizon-ui-" PGN_GOLD_TESTNET_GENESIS ".lock"); }
+
 struct Reply {
     bool running{};
     QJsonObject value;
@@ -173,7 +175,7 @@ int setup()
     if (!terminal(stdin)) return fail(Usage, QStringLiteral("pgn setup asks questions: run it in a terminal."));
     const auto data = dataRoot();
     // Two Horizons never write the same settings; the lock also stops one from opening meanwhile.
-    const app::HorizonUiLease lease(data + QStringLiteral("/.horizon-ui-" PGN_GOLD_TESTNET_GENESIS ".lock"));
+    const app::HorizonUiLease lease(lockFile());
     if (!lease.error().isEmpty()) return fail(Refused, lease.error());
     if (!lease.owned()) return fail(Refused, QStringLiteral("Horizon is running. Close it first with: pgn quit"));
     if (const auto error = app::installHorizonSettings(); !error.isEmpty()) return fail(Refused, error);
@@ -271,7 +273,7 @@ int quit()
     if (!reply.value.value("done").toBool()) return fail(Refused, reply.value.value("reason").toString(Silent));
     print(stdout, QStringLiteral("Horizon is closing: the cards, then the node...\n"));
     for (QElapsedTimer age = [] { QElapsedTimer one; one.start(); return one; }(); age.elapsed() < 180000; QThread::msleep(500))
-        if (!ask({{"op", "status"}, {"fresh", false}}, 500).running) {
+        if (app::HorizonUiLease(lockFile()).owned()) { // held until its very end
             print(stdout, QStringLiteral("Horizon is closed.\n"));
             return Done;
         }

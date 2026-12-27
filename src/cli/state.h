@@ -150,7 +150,7 @@ inline QString statusText(const QJsonObject& state, const Style& style)
     QStringList words;
     if (node.contains("block")) words << QStringLiteral("Block %1").arg(node.value("block").toInteger());
     if (node.contains("state")) words << node.value("state").toString();
-    if (node.contains("peers")) words << (node.value("peers").toInteger() == 1 ? QStringLiteral("1 peer") : QStringLiteral("%1 peers").arg(node.value("peers").toInteger()));
+    if (node.value("peers").toInteger() > 0) words << (node.value("peers").toInteger() == 1 ? QStringLiteral("1 peer") : QStringLiteral("%1 peers").arg(node.value("peers").toInteger()));
     if (node.value("light_miners").toInteger() > 0) words << QStringLiteral("serves %1 Light Miner%2").arg(node.value("light_miners").toInteger()).arg(node.value("light_miners").toInteger() == 1 ? "" : "s");
     if (node.contains("difficulty")) words << QStringLiteral("difficulty %1").arg(number(node.value("difficulty").toDouble(), 2));
     lines << row(QStringLiteral("Node"), words.isEmpty() ? QStringList{style.bad(QStringLiteral("Not ready yet"))} : words);
@@ -180,9 +180,16 @@ inline Choice choose(const QJsonArray& cards, const QString& wanted)
     if (cards.isEmpty()) return {{}, QStringLiteral("Horizon sees no graphics card on this computer.")};
     if (wanted.isEmpty()) return {cards, {}};
     QJsonArray found;
+    // A small number is a place in the list and nothing else: "9" never means the RTX 3090.
+    bool place = false;
+    const auto number = wanted.toInt(&place);
+    place = place && number < 100;
     for (const auto& item : cards) {
         const auto card = item.toObject();
-        if (wanted == QString::number(card.value("number").toInt())) return {QJsonArray{card}, {}};
+        if (place) {
+            if (number == card.value("number").toInt()) return {QJsonArray{card}, {}};
+            continue;
+        }
         if (card.value("name").toString().contains(wanted, Qt::CaseInsensitive) ||
             (wanted.size() >= 6 && card.value("id").toString().startsWith(wanted, Qt::CaseInsensitive))) found.append(card);
     }
