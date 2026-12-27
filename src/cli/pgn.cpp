@@ -3,6 +3,7 @@
 #include "app/horizon_ui_lease.h"
 #include "app/horizon_user_paths.h"
 #include "app/pgn_command.h"
+#include "cli/dashboard.h"
 #include "cli/link.h"
 #include "cli/service.h"
 #include "cli/setup.h"
@@ -37,6 +38,7 @@ enum Exit { Done = 0, Refused = 1, Usage = 2, NotRunning = 3 };
 constexpr auto Help =
 R"(pgn: PGN Horizon from a terminal
 
+  pgn                   the live screen: cards, gaps, wallet, and a menu for the mouse or the keys
   pgn status            node, tickets, wallet and cards (--watch: follow it live)
   pgn cards             the graphics cards and what they do
   pgn start [card]      start mining, on every card or on one
@@ -55,7 +57,7 @@ R"(pgn: PGN Horizon from a terminal
   pgn version
 
 A card is its number in `pgn cards`, or a part of its name.
---json gives the answer of status, cards, log, corpus and link list to a script.
+--json gives the answer of status, cards, log, corpus, update and link list to a script.
 Exit codes: 0 done, 1 refused, 2 unknown command, 3 Horizon is not running.
 )";
 
@@ -170,6 +172,9 @@ int status(bool watch, bool script, const cli::Style& style)
     for (int turn = 0;; ++turn) {
         const auto seen = look(turn % 15 == 0);
         if (seen.code && (!watch || turn == 0)) return fail(Exit(seen.code), seen.reason);
+        // Whoever reads the lines is told that Horizon is gone, and once it reads no more, this ends.
+        if (seen.code && script) print(stdout, json(QJsonObject{{"running", seen.code != NotRunning}, {"reason", seen.reason}}));
+        if (script && std::ferror(stdout)) return Refused;
         const auto text = seen.code ? seen.reason + '\n' : script ? json(seen.state) : cli::statusText(seen.state, style);
         if (watch && !script && terminal(stdout)) print(stdout, QStringLiteral("\x1b[H\x1b[2J") + text + '\n' + style.quiet(QStringLiteral("Ctrl+C to leave. Mining goes on.")) + '\n');
         else if (!seen.code) print(stdout, text);
@@ -386,7 +391,7 @@ int service(const QString& action)
     return Done;
 #endif
 }
-int updates(const QString& action)
+int updates(const QString& action, bool script)
 {
     if (!action.isEmpty() && action != "install") return fail(Usage, QStringLiteral("Use: pgn update, or pgn update install"));
     QElapsedTimer age;
@@ -397,10 +402,15 @@ int updates(const QString& action)
     if (!now.running) return fail(NotRunning, Closed);
     if (now.value.isEmpty()) return fail(Refused, Silent);
     if (now.value.contains("reason")) return fail(Refused, now.value.value("reason").toString());
-    const auto words = [](const QJsonObject& value) { return value.value("label").toString().remove(QStringLiteral("Updates · ")); };
+    const auto words = [](const QJsonObject& value) {
+        auto text = value.value("label").toString().remove(QStringLiteral("Updates · "));
+        if (!text.isEmpty()) text[0] = text.at(0).toUpper();
+        return text;
+    };
     const auto state = now.value.value("state").toString();
     if (state != "update" || action.isEmpty()) {
         const bool good = state == "update" || state == "current";
+        if (script) return print(stdout, json(QJsonObject{{"state", state}, {"text", words(now.value)}, {"detail", now.value.value("detail")}})), good ? Done : Refused;
         print(good ? stdout : stderr, QStringLiteral("Updates: ") + words(now.value) + '\n');
         if (!good && now.value.contains("detail")) print(stderr, now.value.value("detail").toString() + '\n');
         else if (state == "update") print(stdout, QStringLiteral("Install: pgn update install. Mining pauses while Horizon restarts.\n"));
@@ -488,7 +498,7 @@ int link(const QString& action, const QString& name, bool script)
     if (!told.value.value("done").toBool()) return fail(Refused, told.value.value("reason").toString(Silent));
     if (action == "off") return print(stdout, QStringLiteral("Remote access is off: no other computer sees or commands a card here.\n")), Done;
     if (action == "on") return print(stdout, QStringLiteral("Remote access is allowed again, with the rights given before.\n")), Done;
-    if (action == "list") return print(stdout, script ? json(told.value.value("computers")) : cli::computersText(told.value)), Done;
+    if (action == "list") return print(stdout, script ? json(QJsonObject{{"computers", told.value.value("computers")}, {"off", told.value.value("off").toBool()}, {"window", told.value.value("window").toBool()}}) : cli::computersText(told.value)), Done;
     if (!terminal(stdin)) return fail(Usage, QStringLiteral("pgn link asks questions: run it in a terminal."));
     if (action != "remove" && told.value.value("window").toBool())
         return fail(Refused, QStringLiteral("Horizon has a window on this computer. Use PROFILE, Your computers there."));
@@ -512,6 +522,22 @@ int link(const QString& action, const QString& name, bool script)
     if (told.value.value("off").toBool()) return fail(Refused, QStringLiteral("Remote access is off on this computer. Allow it again: pgn link on"));
     return cli::linkComputer(talk, [&](const QJsonObject& one) { return wish(one).value; }, [] { QThread::msleep(500); }) ? Done : Refused;
 }
+int address()
+{
+    auto seen = look(false);
+    if (!seen.code && !seen.state.contains("mining_address") && !QFileInfo::exists(miningKey()))
+        return fail(Refused, QStringLiteral("No mining address yet: it is made when this computer mines for the first time. See: pgn start"));
+    // A Horizon that has just opened learns it a few seconds later.
+    for (int looks = 0; !seen.code && looks < 20 && !seen.state.contains("mining_address"); ++looks) {
+        QThread::msleep(1000);
+        seen = look(false);
+    }
+    if (seen.code) return fail(Exit(seen.code), seen.reason);
+    const auto address = seen.state.value("mining_address").toString();
+    if (address.isEmpty()) return fail(Refused, QStringLiteral("The mining address is not known yet. Try again in a moment."));
+    print(stdout, address + '\n');
+    return Done;
+}
 int quit()
 {
     const auto reply = ask({{"op", "quit"}}, 5000);
@@ -525,6 +551,22 @@ int quit()
             return Done;
         }
     return fail(Refused, QStringLiteral("Horizon is still closing after 3 minutes."));
+}
+// The live screen: it runs these same commands, and gives the terminal back to those that ask questions.
+int dashboard()
+{
+    cli::Dashboard screen([](const QStringList& words) {
+        const auto verb = words.value(0);
+        const int code = verb == "setup" ? setup() : verb == "link" ? link(words.value(1), words.value(2), false) : address();
+        print(stdout, QStringLiteral("\nPress Enter to go back to the screen."));
+        conversation().hear();
+        return code;
+    });
+    if (!screen.open()) return print(stdout, QString::fromUtf8(Help)), Done;
+    const int code = QCoreApplication::exec();
+    screen.close();
+    print(stdout, screen.running() ? QStringLiteral("This screen is closed. Horizon goes on as it was.\n") : QStringLiteral("This screen is closed.\n"));
+    return code;
 }
 }
 
@@ -552,6 +594,7 @@ int main(int argc, char** argv)
         words.remove(at, 2);
     }
     const auto verb = words.isEmpty() ? QString{} : words.takeFirst();
+    if (verb.isEmpty() && !help && !script && colours && terminal(stdin)) return dashboard();
     if (help || verb.isEmpty() || verb == "help") return print(stdout, QString::fromUtf8(Help)), Done;
     if (hidden && verb != "open") return fail(Usage, QStringLiteral("Use --no-window with: pgn open --no-window"));
     const auto extra = words.value(0);
@@ -565,25 +608,11 @@ int main(int argc, char** argv)
     if (verb == "open") return open(!hidden);
     if (verb == "quit") return quit();
     if (verb == "service") return service(extra);
-    if (verb == "update") return updates(extra);
+    if (verb == "update") return updates(extra, script);
     if (verb == "backup") return backup(extra);
     if (verb == "link") return link(extra, words.value(1), script);
     if (verb == "corpus") return corpus(extra, words.value(1), script, style);
-    if (verb == "address") {
-        auto seen = look(false);
-        if (!seen.code && !seen.state.contains("mining_address") && !QFileInfo::exists(miningKey()))
-            return fail(Refused, QStringLiteral("No mining address yet: it is made when this computer mines for the first time. See: pgn start"));
-        // A Horizon that has just opened learns it a few seconds later.
-        for (int looks = 0; !seen.code && looks < 20 && !seen.state.contains("mining_address"); ++looks) {
-            QThread::msleep(1000);
-            seen = look(false);
-        }
-        if (seen.code) return fail(Exit(seen.code), seen.reason);
-        const auto address = seen.state.value("mining_address").toString();
-        if (address.isEmpty()) return fail(Refused, QStringLiteral("The mining address is not known yet. Try again in a moment."));
-        print(stdout, address + '\n');
-        return Done;
-    }
+    if (verb == "address") return address();
     if (verb == "version" || verb == "--version") {
         // The version of this package, Horizon open or not; a program built by hand asks the one that runs.
         QFile package(QCoreApplication::applicationDirPath() + QStringLiteral("/components.json"));

@@ -43,6 +43,7 @@ void presentAdditionalDevice(QWidget*,const FrontierTelemetrySnapshot&);
 void presentRemoteCards(QWidget*,const QString& computer,const QString& name,qint64 ageMs,const QJsonArray& cards);
 bool remoteMiningCard(QWidget*,const QString& computer,const QString& id);  // shown here as a card of that computer
 QJsonArray miningCardsOfThisComputer(QWidget*);
+QJsonObject miningCardMeasures(QWidget*);  // speed, watts and temperature by card, those of linked computers included; no old value
 // An order of another computer of this person: start, or stop after the ticket, through the doors of the clicks made here.
 void obeyMiningOrder(QWidget*,const QString& card,bool start,const QString& by,std::function<void(bool done,const QString& reason)>);
 bool obeyingRemoteOrder(QWidget*);  // while its door is being opened: such an order moves no other card and opens no window

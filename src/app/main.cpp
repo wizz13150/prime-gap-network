@@ -159,6 +159,7 @@
 #include "ui/range_calendar.h"
 #include "ui/horizon_tray.h"
 #include "app/home_feed.h"
+#include "app/card_measures.h"
 #include "app/horizon_commands.h"
 #include "app/pgn_command.h"
 #include "ui/screenless.h"
@@ -2401,11 +2402,11 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   if(homeFeed->homeVisible())home->present(homeFeed->packet(now));
   if(traySummary&&horizonTray->card()->dashboardVisible())traySummary->present(homeFeed->summary(now));
  };
- commands.status=[homeFeed,canvas,releaseVersion,toolsButton](bool fresh,pgn::app::HorizonCommands::Answer reply){
-  homeFeed->tell(fresh,[canvas,releaseVersion,toolsButton,reply=std::move(reply)](QJsonObject state){
+ commands.status=[homeFeed,canvas,ticketProgressRail,releaseVersion,toolsButton](bool fresh,pgn::app::HorizonCommands::Answer reply){
+  homeFeed->tell(fresh,[canvas,ticketProgressRail,releaseVersion,toolsButton,reply=std::move(reply)](QJsonObject state){
    QJsonArray here;
    for(const auto& item:pgn::ui::miningCardsOfThisComputer(canvas)){auto card=item.toObject();card.remove("view");here.append(card);}
-   state.insert("version",releaseVersion);state.insert("here",here);state.insert("mining_address",toolsButton->property("pgn_public_audit_address").toString());
+   state.insert("version",releaseVersion);state.insert("here",here);state.insert("measures",pgn::app::cardMeasures(canvas,*ticketProgressRail));state.insert("mining_address",toolsButton->property("pgn_public_audit_address").toString());
    reply(state);
   });
  };

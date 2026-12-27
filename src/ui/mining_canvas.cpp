@@ -772,6 +772,22 @@ public:
         return out;
     }
 
+    QJsonObject cardMeasures() const
+    {
+        QJsonObject out;
+        const auto add = [&out](const QString& id, const FrontierTelemetrySnapshot& lane, const FrontierResourceDevice* device) {
+            QJsonObject one;
+            if (minerLaneLive(lane) && lane.e2ePositionsPerSecond) one["speed"] = *lane.e2ePositionsPerSecond;
+            if (device && device->powerWatts) one["watts"] = *device->powerWatts;
+            if (device && device->temperatureC) one["celsius"] = *device->temperatureC;
+            out.insert(id.toLower(), one);
+        };
+        const bool measured = resourceSampleFresh();
+        for (const auto& card : miningLaneCards()) if (card.kind == "GPU") add(card.stableId, card.snapshot, measured ? resourceDevice(card.stableId) : nullptr);
+        for (const auto& card : m_remoteCards) if (card.fresh()) add(card.device.deviceId, card.lane, &card.device);
+        return out;
+    }
+
     // RR (Robert, 12 Dec 2026): display-only live values between two 5 s inventories.
     // Patches only a card the inventory already presented and only while that inventory is
     // fresh (resourceSampleFresh, 15 s); never adds a history point and never renews the
@@ -6546,6 +6562,7 @@ void presentRemoteCards(QWidget* widget,const QString& computer,const QString& n
  static_cast<ObservatoryCanvas*>(widget)->setRemoteCards(computer,std::move(cards));
 }
 bool remoteMiningCard(QWidget* widget,const QString& computer,const QString& id){const auto* card=static_cast<ObservatoryCanvas*>(widget)->remoteCard(id);return card&&card->computer==computer;}
+QJsonObject miningCardMeasures(QWidget* widget){return static_cast<ObservatoryCanvas*>(widget)->cardMeasures();}
 QJsonArray miningCardsOfThisComputer(QWidget* widget){return static_cast<ObservatoryCanvas*>(widget)->cardsOfThisComputer();}
 void obeyMiningOrder(QWidget* widget,const QString& card,bool start,const QString& by,std::function<void(bool,const QString&)> done){
  static_cast<ObservatoryCanvas*>(widget)->obeyOrder(card,start,by,std::move(done));

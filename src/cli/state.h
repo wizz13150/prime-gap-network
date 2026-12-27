@@ -34,6 +34,13 @@ inline QJsonObject state(const QJsonObject& page)
         copy(row, "merit", card, "best_merit");
         copy(row, "audits", card, "audits");
     };
+    // What each card measures now, and the gaps of its ticket.
+    const auto measures = page.value("measures").toObject();
+    const auto measured = [&](const QJsonObject& row, QJsonObject& card) {
+        const auto now = measures.value(row.value("id").toString().toLower()).toObject();
+        for (const auto* name : {"speed", "watts", "celsius"}) copy(now, name, card, name);
+        if (card.contains("ticket")) copy(now, "gaps", card, "ticket_gaps");
+    };
     const auto home = page.value("node").toObject(), money = page.value("wallet").toObject();
     QJsonObject node;
     node["mode"] = home.value("full").toBool() ? "Full Node" : "Light Miner";
@@ -58,12 +65,14 @@ inline QJsonObject state(const QJsonObject& page)
             rows.removeAt(i);
             break;
         }
+        measured(one, card);
         cards.append(card);
     }
     for (const auto& item : std::as_const(rows)) {
         const auto row = item.toObject();
         QJsonObject card{{"name", row.value("device")}, {"mining", row.value("running").toBool()}, {"answers", !row.value("late").toBool()}};
         work(row, card);
+        measured(row, card);
         elsewhere.append(card);
     }
 
@@ -78,11 +87,25 @@ inline QJsonObject state(const QJsonObject& page)
         copy(day, "mine", last, "my_tickets");
         if (day.contains("earned") && !money.value("hidden").toBool()) last["earned"] = amount(day.value("earned"));
         out["last_24_hours"] = last;
+        QJsonObject best;
+        const auto gap = [&](const QJsonObject& from, const char* name) {
+            if (from.value("gap").toInteger() > 0) best[QLatin1String(name)] = QJsonObject{{"gap", from.value("gap")}, {"merit", from.value("merit")}};
+        };
+        gap(day.value("personal").toObject(), "mine");
+        gap(day.value("gap").toObject(), "day");
+        gap(page.value("chain").toObject().value("record").toObject(), "record");
+        if (!best.isEmpty()) out["best_gaps"] = best;
     }
     if (money.contains("balance")) {
         QJsonObject wallet{{"balance", amount(money.value("balance"))}, {"unit", page.value("unit")}};
         if (money.contains("immature")) wallet["maturing"] = amount(money.value("immature"));
         out["wallet"] = wallet;
+        QJsonArray paid;
+        for (const auto& item : page.value("payments").toArray()) {
+            const auto one = item.toObject();
+            paid.append(QJsonObject{{"for", one.value("tier")}, {"time", one.value("time")}, {"amount", amount(one.value("amount"))}});
+        }
+        if (!paid.isEmpty()) out["payments"] = paid;
     }
     return out;
 }
