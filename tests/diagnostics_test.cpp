@@ -664,6 +664,15 @@ void observing()
     setGpuLimit(sample, "THERMAL");
     observer.observe(sample, now += 5000);
     CHECK(countKind(recorder.history().events, "gpu_limit") == 2 && lastOf(recorder.history().events, "gpu_limit").value("limit") == "THERMAL");
+    // A hot card goes in and out of its limit several times a minute: still one line, until it stays out.
+    for (int index = 0; index < 60; ++index) {
+        setGpuLimit(sample, index % 4 ? "NONE" : "THERMAL");
+        observer.observe(sample, now += 5000);
+    }
+    CHECK(countKind(recorder.history().events, "gpu_limit") == 2);
+    setGpuLimit(sample, "NONE");
+    for (int index = 0; index < 30; ++index) observer.observe(sample, now += 5000);
+    CHECK(countKind(recorder.history().events, "gpu_limit") == 3 && lastOf(recorder.history().events, "gpu_limit").value("limit") == "NONE");
     // The miner's own packets and process, then the nodes.
     const QJsonObject packet{{"phase", "computing"}, {"message", "Computing"}, {"result_scope", QJsonObject{{"best", "GAPS"}}}};
     for (int index = 0; index < 10; ++index) observer.miner("packet", packet, now);

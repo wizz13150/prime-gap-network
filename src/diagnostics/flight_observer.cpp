@@ -11,6 +11,7 @@ constexpr qint64 minute = 60000;
 constexpr qint64 chainStallMs = 45 * minute;
 constexpr qint64 progressStallMs = 2 * minute;
 constexpr qint64 heartbeatMs = 5 * minute;
+constexpr qint64 limitOverMs = 2 * minute;
 
 QJsonObject picked(const QJsonObject& source, std::initializer_list<const char*> keys)
 {
@@ -144,8 +145,12 @@ void FlightObserver::observeGpus(const QJsonObject& hardware, qint64 nowMs)
         const auto id = device.value("id").toString();
         if (device.value("throttle_authoritative").toBool()) {
             // A working card touches its power limit at every other reading: only heat and hardware are worth a line.
+            // A hot card leaves its limit and comes back several times a minute: it is over once it stays away.
             const auto limit = device.value("throttle_class").toString();
-            recorder_.transition("throttle:" + id, {{"device", name}, {"limit", limit == "POWER/CURRENT" ? QStringLiteral("NONE") : limit}}, "gpu_limit");
+            const bool free = limit == "NONE" || limit == "POWER/CURRENT";
+            if (!free) limitedAt_[id] = nowMs;
+            if (!free || !limitedAt_.contains(id) || nowMs - limitedAt_.value(id) >= limitOverMs)
+                recorder_.transition("throttle:" + id, {{"device", name}, {"limit", free ? QStringLiteral("NONE") : limit}}, "gpu_limit");
         }
         if (!device.value("utilization_percent").isDouble()) continue;
         const auto load = device.value("utilization_percent").toDouble();

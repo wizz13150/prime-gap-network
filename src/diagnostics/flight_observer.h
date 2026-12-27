@@ -35,6 +35,7 @@ private:
 
     FlightRecorder& recorder_;
     QHash<QString, Gpu> gpus_;
+    QHash<QString, qint64> limitedAt_;  // when heat or its hardware last slowed a card
     bool requested_ = false;
     QString phase_;
     qint64 firstSeen_ = 0, requestedSince_ = 0, lastComputing_ = 0, lastPacket_ = 0, packets_ = 0;
