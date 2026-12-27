@@ -262,7 +262,7 @@ class CompactAuditHandoff:
         self._handover_idle = True
         self._handovers = deque()              # (key, path, state, report, transport failures)
         self._rosette_after = ""
-        self._rosette_retry_after = 0
+        self._rosette_waits = {}  # proof file: the time from which a refused one may be offered again
         self._rosette_scan = self._pending_rosettes(restart=True)
         self._rosettes_again = monotonic() + ROSETTES_AGAIN_SECONDS
         self._tickets_taken = False  # the chain takes the rosettes of a ticket without a Gold (ticket_rosettes_from)
@@ -853,7 +853,8 @@ class CompactAuditHandoff:
             return False
 
     def _stage_rosettes(self, head, script, state, *, handover=False):
-        """Split a refused batch so its other claims can still reach the relay."""
+        """Split a refused batch so its other claims can still reach the relay. False: the node took nothing, its
+        proof stays to be offered."""
         def accepted(part):
             try:
                 self.client.stage_rosette_claims(head, part)
@@ -863,9 +864,11 @@ class CompactAuditHandoff:
                     raise  # an outage: the whole batch stays retained
                 return False
 
-        if accepted(script) or handover or (rules_for(self.client.genesis).open_audits and not self._tickets_taken
-                                            and self._won_no_gold(state)):
-            return
+        if accepted(script):
+            return True
+        if handover or (rules_for(self.client.genesis).open_audits and not self._tickets_taken
+                        and self._won_no_gold(state)):
+            return False
         pending, declined = [self._rosette_entries(script)], False
         while pending:
             entries = pending.pop()
@@ -879,6 +882,7 @@ class CompactAuditHandoff:
         if declined:
             # HTTP 400 also covers branch-dependent failures. Keep the whole proof.
             raise RosetteClaimsDeclined(ROSETTE_REFUSAL)
+        return True
 
     @staticmethod
     def _rosette_entries(script):
@@ -995,9 +999,11 @@ class CompactAuditHandoff:
             raise ValueError("Retained Gold rosette proof exceeds its bound")
         # A rosette proof cannot reopen a ticket after a settlement reorg.
         # Only the legacy settlement path retires the sealed calculation.
-        if raw:
-            self._stage_rosettes(head, self._retained_rosette_script(raw, report), state, handover=handover)
+        taken = not raw or self._stage_rosettes(head, self._retained_rosette_script(raw, report), state,
+                                                handover=handover)
         if ack is not None:
+            if not taken:
+                return
             # Keep the original archive for a later draw. A second cold pass
             # must not rebuild this generation after delivery or an empty result.
             atomic_bytes(ack, b"")
@@ -1013,17 +1019,17 @@ class CompactAuditHandoff:
             if row["genesis"] == self.client.genesis and row["owner"] == self.cycle.script:
                 if _ROSETTE_NAME.fullmatch(row["after"]):
                     self._rosette_after = row["after"]
-                    retry_after = row.get("retry_after")
-                    if type(retry_after) is int:
-                        self._rosette_retry_after = retry_after
-                    if restart and self._rosette_retry_after:
-                        remaining = min(self._rosette_retry_after - time(), ROSETTES_AGAIN_SECONDS)
-                        if remaining > 0:
-                            self._rosettes_again = monotonic() + remaining
-                            return
+                if restart:
+                    # Each refused proof keeps its own hour across a restart, and never holds the others.
+                    now = time()
+                    self._rosette_waits = {name: min(until, now + ROSETTES_AGAIN_SECONDS)
+                                           for name, until in row.get("refused", {}).items()
+                                           if type(until) is int and until > now}
+                    if self._rosette_waits:
+                        self._rosettes_again = monotonic() + min(self._rosette_waits.values()) - now
         except FileNotFoundError:
             pass
-        except (KeyError, OSError, TypeError, ValueError, RecursionError) as error:
+        except (AttributeError, KeyError, OSError, TypeError, ValueError, RecursionError) as error:
             self._attention("Rosette scan will restart at the beginning", error)
         if folder.is_dir():
             for page in self._archive_pages(folder, self._rosette_after, pattern=_ROSETTE_NAME):
@@ -1037,14 +1043,15 @@ class CompactAuditHandoff:
             return  # an active record's proof is not part of this scan
         try:
             row = dict(genesis=self.client.genesis, owner=self.cycle.script, after=prepared.name)
-            retry_after = self._rosette_retry_after
+            waits = {name: until for name, until in self._rosette_waits.items()
+                     if until > time() and name != prepared.name}
             if refused:
-                retry_after = int(time()) + ROSETTES_AGAIN_SECONDS + 1
-            if retry_after:
-                row["retry_after"] = retry_after
+                waits[prepared.name] = int(time()) + ROSETTES_AGAIN_SECONDS
+            self._rosette_waits = dict(sorted(waits.items(), key=lambda wait: wait[1])[-256:])
+            if self._rosette_waits:
+                row["refused"] = {name: int(until) for name, until in self._rosette_waits.items()}
             atomic_bytes(prepared.parent / "rosettes.cursor", canonical_bytes(row))
             self._rosette_after = prepared.name
-            self._rosette_retry_after = retry_after
         except (OSError, TypeError, ValueError) as error:
             self._attention("Rosette scan continues in memory", error)
 
@@ -1054,6 +1061,8 @@ class CompactAuditHandoff:
             if monotonic() >= self._rosettes_again:
                 self._rosettes_again = monotonic() + ROSETTES_AGAIN_SECONDS
                 self._rosette_scan = self._pending_rosettes()
+            return
+        if self._rosette_waits.get(prepared.name, 0) > time():
             return
         suffix = prepared.suffix.removeprefix(".rosettes")
         late = "." + suffix.removeprefix("-")

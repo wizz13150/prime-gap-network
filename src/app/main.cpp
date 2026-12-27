@@ -812,8 +812,11 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  }
  closeOwned=[&window,&app]{if(window.close())QTimer::singleShot(0,&app,&QCoreApplication::quit);};
  scopeWindow=&window;
+ // True while a card or an audit is at work here, until its miner has written what it holds and ended.
+ const auto gatewayStillUsed=std::make_shared<std::function<bool()>>();
  // Windows ends the session. An ordinary close stops the miners, then the node: Windows may not wait that long, so here
- // the node is asked at once, beside the rest of the close, and again if it was still starting or too busy.
+ // the node is asked at once, beside the rest of the close, and again if it was still starting or too busy. Windows is
+ // answered once the node and every miner have ended.
  const auto nodeStopped=std::make_shared<bool>(false);
  const auto stopNode=std::make_shared<std::function<void()>>();
  *stopNode=[&window,&inspectWallet,&closeOwned,useLocalCore,noWindow,nodeStopped,again=std::weak_ptr(stopNode)]{
@@ -832,7 +835,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   if(noWindow)restart.reset();
   (*stopNode)();
   if(closeOwned)closeOwned();
- },[nodeStopped]{return *nodeStopped;}},noWindow);
+ },[nodeStopped,gatewayStillUsed]{return *nodeStopped&&!(*gatewayStillUsed&&(*gatewayStillUsed)());}},noWindow);
  if(!sessionEnd.ready()){std::cerr<<"The Windows session shutdown listener could not start.\n";return exitGuard.status(7);}
  if(!noWindow)app.installNativeEventFilter(&sessionEnd);
  window.setProperty("pgn_update_application_root",pgn::app::cleanApplicationRoot(root));
@@ -944,7 +947,6 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   const bool peerLightMiner=issuerFreeChain&&!useLocalCore;
   const auto lightGatewayDirectory=QDir(pgn::app::mutableDataRoot(root)).filePath("runtime/light-gateway");
   // A gateway of this computer goes on serving while a miner here finishes its ticket and the window closes.
-  const auto gatewayStillUsed=std::make_shared<std::function<bool()>>();
   const auto keepGateway=[gatewayStillUsed]{return *gatewayStillUsed&&(*gatewayStillUsed)();};
   if(peerLightMiner)(new pgn::app::HorizonLightGateway(&window,root,lightGatewayDirectory,installedGenesis,
       pgn::wallet::managedCoreBundleRoot(root,applicationDirectory),pgn::wallet::defaultCoreDataDirectory(installedGenesis),lightState))->keepWhile(keepGateway);

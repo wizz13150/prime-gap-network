@@ -7,7 +7,9 @@ namespace pgn::ui {
 // Before QApplication. True when Horizon was asked to run without a window.
 inline bool prepareScreenless(int argc, char** argv)
 {
-    bool requested = qEnvironmentVariableIsSet("PGN_HORIZON_HEADLESS");
+    // The older way to ask, two variables, is the same request.
+    bool requested = qEnvironmentVariableIsSet("PGN_HORIZON_HEADLESS") ||
+        (qEnvironmentVariableIsSet("PGN_HORIZON_NO_FIRST_RUN") && qgetenv("QT_QPA_PLATFORM") == "offscreen");
     for (int i = 1; !requested && i < argc; ++i)
         requested = std::string_view(argv[i]) == "--no-window";
     if (!requested) return false;

@@ -86,9 +86,10 @@ private:
             const auto told = QJsonDocument::fromJson(line.toUtf8()).object();
             if (told.contains("reason")) return lost(told.value("running").toBool(), told.value("reason").toString());
             const bool back = state_.isEmpty();
+            const auto chosen = cards().at(view_.card).toObject().value("id").toString();
             state_ = told;
             missing_ = false;
-            view_.card = std::clamp<int>(view_.card, 0, std::max<int>(0, int(cards().size()) - 1));
+            view_.card = std::max(0, place(chosen)); // the same card, wherever it is in the list now
             if (back && (view_.page == "closed" || view_.page == "opening")) go(QStringLiteral("board"));
             refresh();
         });
@@ -104,6 +105,18 @@ private:
         refresh();
     }
     QJsonArray cards() const { return state_.value("cards").toArray(); }
+    int place(const QString& id) const
+    {
+        const auto all = cards();
+        for (int i = 0; i < all.size(); ++i) if (all.at(i).toObject().value("id").toString() == id) return i;
+        return -1;
+    }
+    // The order names the card and says what is shown now: a list that changes meanwhile turns it to no other card.
+    static QString orderFor(const QJsonObject& card)
+    {
+        const bool runs = card.value("mining").toBool() || card.value("waiting").toBool();
+        return QStringLiteral("card-%1:%2").arg(runs ? QStringLiteral("stop") : QStringLiteral("start"), card.value("id").toString());
+    }
 
     void tick()
     {
@@ -239,7 +252,7 @@ private:
                 const bool runs = card.value("mining").toBool() || card.value("waiting").toBool();
                 on += runs;
                 const auto now = work(card);
-                item(QStringLiteral("switch:") + QString::number(card.value("number").toInt()), screen::cardName(card.value("name").toString()),
+                item(orderFor(card), screen::cardName(card.value("name").toString()),
                      card.value("stopping").toBool() ? QStringLiteral("Stops after its ticket.")
                      : runs ? (now.isEmpty() ? QStringLiteral("On, waiting for work.") : now + '.') + QStringLiteral(" Open: stop it after this ticket.")
                             : QStringLiteral("Off. Open: start mining with it."));
@@ -329,7 +342,9 @@ private:
         const auto sheet = view_.page == "board" ? screen::board(state_, view_, width, height)
             : view_.page == "events" ? screen::events(state_, view_, events_, width, height)
             : [&] { const auto one = page(); view_.line = std::clamp<int>(view_.line, 0, std::max<int>(0, int(one.items.size()) - 1));
+                    items_ = one.items;
                     return screen::choices(state_, view_, one.title, one.items, one.told, width, height); }();
+        switch_ = orderFor(cards().at(view_.card).toObject());
         places_ = sheet.places();
         console_.paint(sheet.lines());
     }
@@ -386,24 +401,25 @@ private:
         if (key == "earlier" || key == "later") return move(key == "earlier" ? -1 : 1, screen::eventRows(console_.size().height()) - 1);
         if (word == "card") { view_.card = rest.toInt(); return refresh(); }
         if (key == "open" || word == "line") {
-            const auto items = page().items;
             const int at = word == "line" ? rest.toInt() : view_.line;
-            if (at < 0 || at >= items.size()) return;
+            if (at < 0 || at >= items_.size()) return;
             view_.line = at;
             if (view_.page == "menu") menuLine_ = at;
-            return choose(items.at(at).key);
+            return choose(QString(items_.at(at).key)); // as drawn; a copy, the page may change under it
         }
-        if (key == "switch") return choose(QStringLiteral("switch:%1").arg(view_.card + 1));
+        if (key == "switch") return choose(QString(switch_));
     }
     void choose(const QString& key)
     {
         const auto word = key.section(':', 0, 0), rest = key.section(':', 1);
         if (word == "page") return go(rest);
         if (key == "back") return act(key);
-        if (word == "switch") {
-            const auto card = cards().at(rest.toInt() - 1).toObject();
-            if (card.isEmpty() || card.value("stopping").toBool()) return;
-            const bool runs = card.value("mining").toBool() || card.value("waiting").toBool();
+        if (word == "card-stop" || word == "card-start") {
+            if (rest.isEmpty()) return;
+            const auto card = cards().at(place(rest)).toObject();
+            if (card.isEmpty()) return note(QStringLiteral("This card is no longer there."), true);
+            if (card.value("stopping").toBool()) return;
+            const bool runs = word == "card-stop";
             return order({runs ? QStringLiteral("stop") : QStringLiteral("start"), rest}, runs ? QStringLiteral("Asking it to stop after its ticket...") : QStringLiteral("Starting..."));
         }
         if (key == "start" || key == "stop") return order({key}, key == "start" ? QStringLiteral("Starting every card...") : QStringLiteral("Asking every card to stop after its ticket..."));
@@ -423,6 +439,8 @@ private:
     QTimer paint_, clock_;
     screen::View view_{QStringLiteral("opening")};
     QVector<screen::Place> places_;
+    QVector<screen::Choice> items_; // of the page drawn last
+    QString switch_;                // the order of the card chosen on the board, as drawn last
     QJsonObject state_, links_, corpus_, update_;
     QVector<screen::Line> events_, answer_;
     QPointer<QProcess> order_;

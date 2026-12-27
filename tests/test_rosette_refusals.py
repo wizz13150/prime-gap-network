@@ -166,7 +166,7 @@ class Refusals(RosetteFlow):
         self.assertEqual(self.sent, [r.script_of(claim)] * 2)
         self.assertFalse(self.prepared.exists())
 
-    def test_restart_waits_but_an_open_scan_still_offers_the_next_proof(self):
+    def test_a_restart_keeps_the_hour_of_a_refused_proof_and_offers_the_others(self):
         self.won_a_block()
         claim, = self.claims(1)
         refused_script = r.script_of(claim)
@@ -181,15 +181,13 @@ class Refusals(RosetteFlow):
 
         now = [1_798_000_000.0]
         with patch.object(worker, "monotonic", lambda: now[0]), patch.object(worker, "time", lambda: now[0]):
-            miner = self.passes(1)
+            self.passes(1)
             self.assertEqual(self.sent, [refused_script])
             cursor = worker.read_state(self.path.parent / "rosettes.cursor")
-            retry_after = cursor["retry_after"]
-            self.assertIn(retry_after - now[0], (worker.ROSETTES_AGAIN_SECONDS, worker.ROSETTES_AGAIN_SECONDS + 1))
+            retry_after = cursor["refused"][self.prepared.name]
+            self.assertEqual(retry_after - now[0], worker.ROSETTES_AGAIN_SECONDS)
             self.passes(3)
-            self.assertEqual(self.sent, [refused_script], "a restart does not repeat the refused proof")
-            self.passes(2, miner)
-            self.assertEqual(self.sent, [refused_script, other_script], "the ongoing pass still reaches the next proof")
+            self.assertEqual(self.sent, [refused_script, other_script], "the refused proof waits alone")
             self.assertEqual(self.prepared.read_bytes(), refused_script.encode("ascii"))
 
             self.rpc.refused.clear()
@@ -200,6 +198,21 @@ class Refusals(RosetteFlow):
             self.passes(3)
             self.assertEqual(self.sent, [refused_script, other_script, refused_script])
         self.assertFalse(self.prepared.exists())
+
+    def test_a_late_archive_refused_before_activation_is_not_marked_done(self):
+        refused, = self.claims(1)
+        self.rpc.refused.add(refused.gap)
+        late = self.archive.with_name(self.archive.name.replace(".settled", ".superseded-" + "a" * 64))
+        self.archive.rename(late)
+        prepared = self.new_worker()._rosette_path(late)
+        prepared.write_bytes(r.script_of(refused).encode("ascii"))
+        future = replace(worker.rules_for(self.client.genesis), ticket_rosettes_from=self.core.height + 2)
+        self.client.status = lambda: dict(ready=True, head_hash=self.core.head, head_height=self.core.height)
+        with patch.object(worker, "rules_for", return_value=future):
+            self.passes(6)
+        self.assertIn(r.script_of(refused), self.sent)
+        self.assertTrue(prepared.is_file())
+        self.assertFalse(list(late.parent.glob("*rosettes-kept-*")))
 
     def test_an_outage_between_two_halves_loses_nothing(self):
         self.won_a_block()

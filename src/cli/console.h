@@ -50,7 +50,7 @@ public:
         settle_.setInterval(60);
         settle_.callOnTimeout(this, [this] { tell(keys_.settle()); });
         if (tcsetattr(STDIN_FILENO, TCSAFLUSH, &raw) != 0) return false;
-        for (const int each : {SIGTERM, SIGHUP}) std::signal(each, [](int number) {
+        for (const int each : Ends) std::signal(each, [](int number) {
             [[maybe_unused]] const auto written = ::write(STDOUT_FILENO, Leave, sizeof Leave - 1);
             tcsetattr(STDIN_FILENO, TCSANOW, &before());
             _exit(128 + number);
@@ -75,7 +75,7 @@ public:
 #ifdef Q_OS_WIN
         SetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), before_);
 #else
-        for (const int each : {SIGTERM, SIGHUP}) std::signal(each, SIG_DFL);
+        for (const int each : Ends) std::signal(each, SIG_DFL);
         tcsetattr(STDIN_FILENO, TCSAFLUSH, &before());
 #endif
     }
@@ -161,6 +161,7 @@ private:
     DWORD before_{};
     bool down_{};
 #else
+    static constexpr int Ends[] = {SIGINT, SIGQUIT, SIGTERM, SIGHUP};
     static termios& before() { static termios one{}; return one; }
     void read()
     {

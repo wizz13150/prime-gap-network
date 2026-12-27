@@ -25,10 +25,11 @@ inline QJsonObject state(const QJsonObject& page)
         if (const auto value = from.value(QLatin1String(key)); !value.isUndefined() && !value.isNull()) to.insert(QLatin1String(name), value);
     };
     const auto work = [&copy](const QJsonObject& row, QJsonObject& card) {
-        if (row.value("ticket").toString().isEmpty()) return;
+        // Nothing of a card that no longer answers is told as if it were now.
+        if (row.value("ticket").toString().isEmpty() || row.value("late").toBool()) return;
         copy(row, "ticket", card, "ticket");
         copy(row, "stage", card, "stage");
-        copy(row, "progress", card, "progress");
+        if (!row.value("stale").toBool()) copy(row, "progress", card, "progress");
         copy(row, "eta", card, "seconds_left");
         copy(row, "best", card, "best_gap");
         copy(row, "merit", card, "best_merit");

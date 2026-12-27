@@ -1,7 +1,7 @@
 #pragma once
 // Windows shuts down, restarts or signs the user out (24 Dec 2026). Windows ends a program as soon as it has answered
 // WM_ENDSESSION. Horizon answered at once, and its node died in the middle of its work, ended with Horizon by Horizon's
-// own job (horizon_child_job.h). So Horizon answers only once its node has stopped by itself. The time is Windows' to
+// own job (horizon_child_job.h). So Horizon answers only once its node and its miners have stopped by themselves. The time is Windows' to
 // give: it shows the reason below and waits, or ends everything; `limit` only keeps a node that never stops from
 // holding the computer.
 #include <QAbstractNativeEventFilter>
@@ -20,15 +20,15 @@
 
 namespace pgn::app {
 inline constexpr int SessionEndLimitMs{90000};
-inline constexpr int SessionEndCloseMs{3000}; // once the node has stopped, for the rest of the close
+inline constexpr int SessionEndCloseMs{3000}; // once they have stopped, for the rest of the close
 
 // What is done, apart from the messages of Windows. `begin` asks the node to stop and Horizon to close, and returns;
-// `nodeStopped` is asked until it says yes. Quitting the application also ends the wait.
+// `workEnded` is asked until it says yes. Quitting the application also ends the wait.
 class SessionEnd final {
 public:
-    SessionEnd(std::function<void()> begin, std::function<bool()> nodeStopped, int limitMs = SessionEndLimitMs,
+    SessionEnd(std::function<void()> begin, std::function<bool()> workEnded, int limitMs = SessionEndLimitMs,
                int closeMs = SessionEndCloseMs)
-        : begin_(std::move(begin)), nodeStopped_(std::move(nodeStopped)), limitMs_(limitMs), closeMs_(closeMs) {}
+        : begin_(std::move(begin)), workEnded_(std::move(workEnded)), limitMs_(limitMs), closeMs_(closeMs) {}
     // Windows says it once to every window of Horizon: the first one waits, the others have nothing to add. True for the
     // one that waited.
     bool ended()
@@ -41,7 +41,7 @@ public:
         total.start();
         QTimer look;
         QObject::connect(&look, &QTimer::timeout, &waiting, [&] {
-            if (!stopped.isValid() && nodeStopped_()) stopped.start();
+            if (!stopped.isValid() && workEnded_()) stopped.start();
             if ((stopped.isValid() && stopped.elapsed() >= closeMs_) || total.elapsed() >= limitMs_) waiting.quit();
         });
         look.start(20);
@@ -51,7 +51,7 @@ public:
 
 private:
     std::function<void()> begin_;
-    std::function<bool()> nodeStopped_;
+    std::function<bool()> workEnded_;
     int limitMs_, closeMs_;
     bool started_{};
 };

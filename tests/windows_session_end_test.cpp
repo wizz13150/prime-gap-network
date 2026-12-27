@@ -60,6 +60,7 @@ int main(int argc, char** argv)
     QFile source(argc > 1 ? QString::fromLocal8Bit(argv[1]) : QString{});
     const auto text = source.open(QIODevice::ReadOnly) ? source.readAll() : QByteArray{};
     check(text.contains("installNativeEventFilter(&sessionEnd)"), "Horizon listens to the end of the session");
+    check(text.contains("return *nodeStopped&&!(*gatewayStillUsed&&(*gatewayStillUsed)())"), "and answers Windows once the node and every miner have ended");
     if (!failures) QTextStream(stdout) << "windows-session-end: ok\n";
     return failures;
 }

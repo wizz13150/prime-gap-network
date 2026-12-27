@@ -594,6 +594,9 @@ int main(int argc, char** argv)
         words.remove(at, 2);
     }
     const auto verb = words.isEmpty() ? QString{} : words.takeFirst();
+#ifndef Q_OS_WIN
+    if (!watch) std::signal(SIGPIPE, SIG_IGN); // an order goes on to its last card, even once nobody reads its answers
+#endif
     if (verb.isEmpty() && !help && !script && colours && terminal(stdin)) return dashboard();
     if (help || verb.isEmpty() || verb == "help") return print(stdout, QString::fromUtf8(Help)), Done;
     if (hidden && verb != "open") return fail(Usage, QStringLiteral("Use --no-window with: pgn open --no-window"));

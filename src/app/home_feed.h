@@ -211,6 +211,7 @@ public:
             QJsonObject row{{"id", card.id}, {"device", card.name}, {"running", works(card)}, {"ticket", ticket}, {"audits", card.audits},
                 {"stage", card.ending ? QStringLiteral("Last ticket") : card.frame.value("phase").toString()}};
             if (card.late) row["late"] = true;
+            if (card.frame.value("source_stale") == true) row["stale"] = true;
             if (card.progress && *card.progress >= 0 && *card.progress <= 1) row["progress"] = *card.progress;
             if (card.eta && *card.eta >= 0 && !card.late && card.frame.value("source_stale") != true) row["eta"] = qint64(*card.eta);
             auto found = best_.value(card.id);

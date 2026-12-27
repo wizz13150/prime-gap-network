@@ -57,6 +57,17 @@ int main(int argc, char** argv) try {
         require(text.contains(QString::fromUtf8(wanted)), wanted);
     require(!text.contains('\x1b') && statusText(now, {true}).contains("\x1b[36mMining\x1b[0m"), "colours only when asked");
 
+    // What is no longer heard is not told as if it were now.
+    auto silent = page;
+    auto rows = page.value("mining").toObject().value("cards").toArray();
+    auto distant = rows[1].toObject(); distant["ticket"] = "5250"; distant["stage"] = "Searching"; distant["progress"] = 0.4; rows[1] = distant;
+    auto own = rows[0].toObject(); own["stale"] = true; rows[0] = own;
+    silent["mining"] = QJsonObject{{"cards", rows}};
+    const auto gone = state(silent);
+    require(!gone.value("linked_computers").toArray()[0].toObject().contains("ticket"), "a computer that no longer answers shows no ticket at work");
+    const auto held = gone.value("cards").toArray()[0].toObject();
+    require(held.value("ticket") == "5253" && !held.contains("progress"), "measures that stopped show no progress");
+
     // On, but no ticket yet: neither mining nor off.
     auto early = page;
     auto here = page.value("here").toArray();
