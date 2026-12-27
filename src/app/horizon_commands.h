@@ -26,6 +26,7 @@ public:
     std::function<void(const QString& card, bool start, std::function<void(bool, const QString&)>)> order;
     std::function<QJsonObject(bool install)> update;
     std::function<void(const QString& place, Answer)> backup;
+    std::function<QJsonObject(const QJsonObject& wish)> link;
     std::function<void()> quit;
 
     static bool understands(const QByteArray& line) { return line.startsWith('{'); }
@@ -62,6 +63,9 @@ public:
                 diagnostics::recordEvent("command_line", {{"action", op}, {"done", told.value("done")}, {"reason", told.value("reason")}});
                 reply(told);
             });
+        } else if (op == "link") {
+            if (!link) return refuse(QStringLiteral("Only a Full Node links computers. This Horizon is a Light Miner."));
+            reply(link(question.value("wish").toObject()));
         } else if (op == "quit") {
             if (!quit) return refuse(QStringLiteral("Horizon is still opening. Try again in a moment."));
             diagnostics::recordEvent("command_line", {{"action", op}, {"done", true}});

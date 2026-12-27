@@ -865,6 +865,8 @@ public:
         update();
     }
 
+    void setMinerIntent(std::function<pgn::ui::MinerIntent(const QString&)> read) { m_minerIntent = std::move(read); }
+
     void setDeviceDrainHandler(std::function<bool(const QString&)> handler)
     {
         m_deviceDrainHandler = std::move(handler);
@@ -925,8 +927,9 @@ public:
         observeDeviceControl(card->stableId, card->snapshot);
         DeviceControlState& state = m_deviceControls[card->stableId];
         // A miner that starts, or waits to start again, computes nothing yet: it is on all the same.
-        const bool waiting = card->snapshot.raw.value("pgn_device_waiting").toBool();
-        const bool on = state.enabled || waiting || card->snapshot.raw.value("pgn_device_wanted").toBool();
+        const auto intent = m_minerIntent ? m_minerIntent(card->stableId) : pgn::ui::MinerIntent::Off;
+        const bool waiting = intent == pgn::ui::MinerIntent::WaitsToStart;
+        const bool on = state.enabled || intent != pgn::ui::MinerIntent::Off;
         const auto toggle = [&](bool enabled) {
             state.enabledBeforeRequest = !enabled;
             state.enabled = enabled;
@@ -941,14 +944,14 @@ public:
             done(false, "This card is changing. Try again in a moment.");
         } else if (start && on && state.draining) {
             done(false, "This card is finishing its ticket. Ask again once it has stopped.");
-        } else if (start == on && (start || !state.draining)) {
+        } else if (start == on && !(start && waiting) && (start || !state.draining)) {
             done(true, start ? "Already mining." : "Already stopped.");
         } else if (start) {
-            toggle(true);
+            toggle(true); // a miner that waits to start again starts now
         } else if (waiting && !state.draining) {
             toggle(false); // between two runs no ticket is being computed: off ends the wait
         } else {
-            if (state.draining || (m_deviceDrainHandler && state.drainAvailable && (state.draining = m_deviceDrainHandler(card->stableId)))) done(true, "Stops after its ticket.");
+            if (state.draining || (m_deviceDrainHandler && (state.draining = m_deviceDrainHandler(card->stableId)))) done(true, "Stops after its ticket.");
             else done(false, "This card cannot stop after its ticket right now. Try again in a moment.");
             update();
         }
@@ -6319,6 +6322,7 @@ private:
     QVector<UiTooltipHit> m_uiTooltipHits;
     std::function<void(const FrontierDeviceControlCommand&)> m_deviceControlHandler;
     std::function<bool(const QString&)> m_deviceDrainHandler;
+    std::function<pgn::ui::MinerIntent(const QString&)> m_minerIntent;
     std::function<void(const QString&, const QString&, const QString&, bool)> m_remoteControlHandler;
     QHash<QString, std::function<void(bool, const QString&)>> m_orders;
     bool m_orderAsked{false};
@@ -6604,6 +6608,9 @@ void bindMiningResourceControls(QWidget* widget,std::function<void(const QString
 void selectMiningCard(QWidget* widget,const QString& id){static_cast<ObservatoryCanvas*>(widget)->setSelectedMiningCard(id);}
 void bindMiningCardSelection(QWidget* widget,std::function<void(const QString&)> handler){
  static_cast<ObservatoryCanvas*>(widget)->setCardSelectHandler(std::move(handler));
+}
+void bindMinerIntent(QWidget* widget, std::function<MinerIntent(const QString&)> read) {
+ static_cast<ObservatoryCanvas*>(widget)->setMinerIntent(std::move(read));
 }
 void bindMiningDrain(QWidget* widget, std::function<bool(const QString&)> handler) {
  static_cast<ObservatoryCanvas*>(widget)->setDeviceDrainHandler(std::move(handler));

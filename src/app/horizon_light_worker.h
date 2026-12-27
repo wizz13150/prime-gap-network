@@ -202,7 +202,6 @@ public:
         return {{"pgn_work_role", observed.value("work_role") == "audit" ? "audit" : "search"},
                 {"pgn_device_enabled", m_reconnecting || ((computing || m_stopping || m_draining) && followed)},
                 {"pgn_device_draining", m_draining}, {"pgn_device_drain_available", canDrain()},
-                {"pgn_device_wanted", m_requested}, {"pgn_device_waiting", m_reconnecting},
                 {"pgn_process_running", computing}, {"pgn_cumulative_tests", observed.value("tests")},
                 {"pgn_source_time_ns", observed.value("compute_time_ns")}, {"pgn_compute_epoch", epoch},
                 {"pgn_clock_namespace", observed.value("ticket_id")}};

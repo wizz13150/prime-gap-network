@@ -1,4 +1,5 @@
 #include "app/pgn_command.h"
+#include "cli/link.h"
 #include "cli/service.h"
 #include "cli/setup.h"
 #include "cli/state.h"
@@ -88,7 +89,45 @@ int main() try {
         require(!app::followCommandLink(old, true, link) && !QFileInfo(link).isSymLink(), "another program of that name stays");
     }
 #endif
-    std::cout << "PASS cli state: service, setup, cards, linked computers, amounts, hidden amounts, colours, choice of a card\n";
+    {
+        // The service answers a wish with what it knew before it, as the real one does.
+        struct Service {
+            QString step = "linked", next, problem;
+            QStringList heard;
+            QJsonObject answer(const QJsonObject& wish)
+            {
+                const auto op = wish.value("op").toString();
+                const QJsonObject before{{"step", step}, {"code", "ABCD-EFGH"}, {"number", "123 456"}, {"other", "Office"}, {"problem", problem},
+                                         {"cards", QJsonArray{QJsonObject{{"id", "aa"}, {"name", "RTX 3090"}}, QJsonObject{{"id", "bb"}, {"name", "RTX 3060"}}}}};
+                if (op.isEmpty()) { if (!next.isEmpty()) step = std::exchange(next, {}); return before; }
+                heard << (op == "allow" ? QString::fromUtf8(QJsonDocument(wish.value("cards").toArray()).toJson(QJsonDocument::Compact)) : op == "compared" ? (wish.value("same").toBool() ? "same" : "differs") : op);
+                if (op == "cancel" || op == "finish") next = "list";
+                else if (op == "add") next = "code";
+                else if (op == "join") { if (wish.value("code") == "wrong") problem = "This code is not complete."; else next = "compare"; }
+                else if (op == "compared") { next = wish.value("same").toBool() ? "allow" : "failed"; if (next == "failed") problem = "The numbers differ."; }
+                else if (op == "allow") next = "linked";
+                return before;
+            }
+        };
+        const auto run = [](QStringList lines, Service& service) {
+            QString said;
+            const bool linked = linkComputer({[&](const QString& text) { said += text; }, [&]() -> std::optional<QString> { if (lines.isEmpty()) return {}; return lines.takeFirst(); }},
+                [&](const QJsonObject& wish) { return service.answer(wish); }, [] {});
+            return std::pair(linked, said);
+        };
+        Service good, refused, differs, wrong, gone;
+        const auto [linked, said] = run({"wxyz", "y", "y", "", "n"}, good);
+        require(linked && good.heard == QStringList({"cancel", "add", "join", "same", R"([{"command":false,"id":"aa","see":true},{"command":false,"id":"bb","see":false}])", "finish"}), "a link asks each question once, and allows only what was said");
+        require(said.contains("123 456") && said.count("same number?") == 1 && said.endsWith("Linked with Office.\n"), "both numbers are compared by a person");
+        require(!run({"wxyz", "n"}, differs).first && !differs.heard.contains("same") && differs.heard.last() == "cancel", "numbers that differ end the link");
+        require(!run({"wxyz", ""}, refused).first && !refused.heard.contains("same"), "Enter never says that the numbers are the same");
+        require(!run({"wrong"}, wrong).first && wrong.heard.last() == "cancel", "a wrong code says why");
+        require(!run({"wxyz", "y"}, gone).first && gone.heard.last() == "cancel", "leaving in the middle links nothing");
+        const auto mine = parsed(R"({"computers":[{"id":"1","name":"Home","here":true,"cards":["RTX 3090"]},{"id":"2","name":"Office","online":true,"cards":[],"allowed":[{"name":"RTX 3090","see":true,"command":true}]},{"id":"3","name":"Officer"}],"off":true})");
+        require(computerNamed(mine, "office").value("id") == "2" && computerNamed(mine, "offi").isEmpty() && computerNamed(mine, "home").isEmpty(), "never a guess between two computers");
+        require(computersText(mine).contains("Here it may use RTX 3090 (see, start and stop)") && computersText(mine).contains("Remote access is off"), "the list says what each may do");
+    }
+    std::cout << "PASS cli state: link, service, setup, cards, linked computers, amounts, hidden amounts, colours, choice of a card\n";
     return 0;
 } catch (const std::exception& error) {
     std::cerr << "FAIL " << error.what() << '\n';

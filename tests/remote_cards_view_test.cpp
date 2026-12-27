@@ -183,17 +183,17 @@ int main(int argc, char** argv)
 
     // Its program starts, or waits to start again: nothing is computed yet, and the order counts all the same.
     const auto starting = [&](bool waiting) {
-        auto one = lane(mine, false);
-        one.raw["pgn_device_enabled"] = waiting; one.raw["pgn_device_wanted"] = true; one.raw["pgn_device_waiting"] = waiting;
-        one.raw["pgn_device_drain_available"] = !waiting;
-        pgn::ui::presentDevice(canvas.get(), one);
+        measure(false);
         app.processEvents();
+        pgn::ui::bindMinerIntent(canvas.get(), [=](const QString&) { return waiting ? pgn::ui::MinerIntent::WaitsToStart : pgn::ui::MinerIntent::On; });
     };
     starting(false);
     check(obey(here, true) == "done: Already mining." && local == 1, "a program that starts is not started again");
     check(obey(here, false).startsWith("done: Stops") && drained == 2 && local == 1, "a program that starts stops too");
     starting(true);
     check(obey(here, false) == "done: off" && drained == 2 && local == 2, "a stop ends the wait before the next start");
+    check(obey(here, true) == "done: on" && local == 3, "a start asked meanwhile does not wait");
+    pgn::ui::bindMinerIntent(canvas.get(), {});
 
     // The inventory of this computer stops: its last numbers are not told as present ones.
     const auto told = [&] { return pgn::ui::miningCardsOfThisComputer(canvas.get())[0].toObject()["view"].toObject(); };

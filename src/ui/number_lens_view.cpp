@@ -1302,7 +1302,7 @@ public:
         surface_->onLensRefresh = [this] { refresh(); };
         surface_->onLensEvent = [this](const QJsonObject& message) { receive(message); };
         layout->addWidget(surface_);
-        if (!screenless()) QTimer::singleShot(WarmUpMs, this, [this] { if (!started_) { surface_->setPrewarming(true); begin(); } });
+        QTimer::singleShot(WarmUpMs, this, [this] { if (!started_) { surface_->setPrewarming(true); begin(); } });
     }
 
 protected:

@@ -93,6 +93,29 @@ public:
         dialog_->activateWindow();
     }
 
+    // The same list and the same steps for a command given on this computer (`pgn link`). What it knows is told back;
+    // the identities of the chat are left out.
+    QJsonObject steer(const QJsonObject& wish)
+    {
+        static const QStringList known{"add", "join", "compared", "allow", "cancel", "finish", "remove"};
+        const auto op = wish.value("op").toString();
+        if (op == "off" || op == "on") { // needs neither the node nor the network
+            access(op == "on");
+            return {{"done", problem_.isEmpty()}, {"reason", problem_}, {"off", refused()}};
+        }
+        const bool taken = op.isEmpty() || (known.contains(op) && say(wish));
+        auto now = state_;
+        if (state_.isEmpty() || !taken) return {{"done", false}, {"reason", problem_.isEmpty() ? QStringLiteral("Waiting for the node of this computer.") : problem_}};
+        QJsonArray computers;
+        for (const auto& value : state_.value("computers").toArray()) { auto one = value.toObject(); one.remove("subject"); computers.append(one); }
+        now.insert("computers", computers);
+        now.insert("off", refused() || state_.value("off").toBool());
+        if (!problem_.isEmpty()) now.insert("problem", problem_);
+        now.insert("done", problem_.isEmpty());
+        if (!problem_.isEmpty()) now.insert("reason", problem_);
+        return now;
+    }
+
 private:
     struct Work { QString computer, card, name; QJsonObject frame; qint64 ageMs{}; QElapsedTimer received; bool old{}; };
     static QString cardToken(QString uuid) { return uuid.remove("GPU-", Qt::CaseInsensitive).remove('-').toLower(); }

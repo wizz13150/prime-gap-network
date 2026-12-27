@@ -105,7 +105,7 @@ def build(work,jobs,inputs):
     app=work/'app';core=work/'core';host=work/'host';updater=work/'updater';cpu=work/'cpu';light=work/'light'
     run('cmake','-S',ROOT,'-B',app,'-G','Ninja','-DCMAKE_BUILD_TYPE=Release',
         '-DPGN_GOLD_TESTNET_GENESIS='+GENESIS)
-    run('cmake','--build',app,'--target','PGN-Horizon','pgn-gap-evidence','--parallel',jobs)
+    run('cmake','--build',app,'--target','PGN-Horizon','pgn','pgn-gap-evidence','--parallel',jobs)
     run('cmake','-S',ROOT/'wallet/riecoin-core-upstream-v2606','-B',core,'-G','Ninja',
         '-DCMAKE_BUILD_TYPE=Release','-DBUILD_GUI=OFF','-DBUILD_TESTS=OFF','-DBUILD_BENCH=OFF',
         '-DBUILD_DAEMON=ON','-DBUILD_CLI=ON','-DENABLE_WALLET=ON','-DWITH_ZMQ=OFF','-DWITH_USDT=OFF')
@@ -138,6 +138,7 @@ def assemble(output,inputs,app,core,host,updater,cpu,light):
     if output.exists():raise ValueError('Use a new output directory; existing runtime is retained')
     output.mkdir(parents=True)
     shutil.copy2(app/'PGN-Horizon',output/'PGN-Horizon')
+    shutil.copy2(app/'pgn',output/'pgn')
     shutil.copy2(app/'pgn-gap-evidence',output/'pgn-native-gap-evidence')
     assets=app/'assets/audit-animation.rcc'
     if assets.exists():

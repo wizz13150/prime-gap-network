@@ -20,6 +20,7 @@
 #include <QWebEngineUrlSchemeHandler>
 #include <QWebEngineView>
 #include "ui/audit3d/page_bubble.h"
+#include "ui/screenless.h"
 #include <functional>
 
 namespace pgn::audit3d {
@@ -120,7 +121,7 @@ public:
     std::function<void(QJsonObject)> onAtlas;
 
     void start(const QString& assets, const QString&, const QString&, const QString& entry) {
-        if (page_) return;
+        if (page_ || ui::screenless()) return;
         const QFileInfo info(assets);
         prefix_ = "/pgn-audit-" + QUuid::createUuid().toString(QUuid::WithoutBraces);
         if (!info.isFile() || info.isSymLink() || info.size() > 100 * 1024 * 1024 ||

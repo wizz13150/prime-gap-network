@@ -3,6 +3,7 @@
 #include "app/horizon_ui_lease.h"
 #include "app/horizon_user_paths.h"
 #include "app/pgn_command.h"
+#include "cli/link.h"
 #include "cli/service.h"
 #include "cli/setup.h"
 #include "cli/state.h"
@@ -42,6 +43,7 @@ R"(pgn: PGN Horizon from a terminal
   pgn setup             the first questions: Full Node or Light Miner, name, mining
   pgn open              open Horizon (--no-window: on a computer without a screen)
   pgn update            is there a new version? (pgn update install: take it)
+  pgn link              link this computer with another of yours (also: list, allow, remove, off, on)
   pgn backup [folder]   save a checked copy of the wallet
   pgn quit              close Horizon properly
   pgn service install   Ubuntu: open Horizon without a window with this session (service remove: no longer)
@@ -193,6 +195,14 @@ int log(int count, bool script, const cli::Style& style)
     }
     return Done;
 }
+cli::Talk conversation()
+{
+    return {[](const QString& text) { print(stdout, text); }, []() -> std::optional<QString> {
+        QByteArray line;
+        for (int c; (c = std::fgetc(stdin)) != EOF;) { if (c == '\n') return QString::fromUtf8(line); if (line.size() < 1000) line += char(c); }
+        return {};
+    }};
+}
 int setup()
 {
     if (!terminal(stdin)) return fail(Usage, QStringLiteral("pgn setup asks questions: run it in a terminal."));
@@ -208,12 +218,7 @@ int setup()
     const bool used = app::firstRunDone(settings) || QFileInfo::exists(role);
     const auto current = used ? app::currentFirstRunAnswers(settings, app::readStartupRole(true, true, role).role,
         !update::interruptedMiningRequest(data, QStringLiteral(PGN_GOLD_TESTNET_GENESIS)).isEmpty()) : usual;
-    const cli::Talk talk{[](const QString& text) { print(stdout, text); }, []() -> std::optional<QString> {
-        QByteArray line;
-        for (int c; (c = std::fgetc(stdin)) != EOF;) { if (c == '\n') return QString::fromUtf8(line); if (line.size() < 1000) line += char(c); }
-        return {};
-    }};
-    const auto answers = cli::askSetup(talk, current, used);
+    const auto answers = cli::askSetup(conversation(), current, used);
     if (!answers) return fail(Refused, QStringLiteral("\nNothing was changed."));
     app::FirstRunHooks hooks;
     hooks.forgetMining = [&data] { try { update::clearMiningRequested(data); } catch (const std::exception& error) { print(stderr, QString::fromUtf8(error.what()) + '\n'); } };
@@ -352,6 +357,40 @@ int backup(const QString& place)
     if (told.value("mining_wallet").toBool()) say("Your Mining wallet is not in this file: mining rewards can't be restored from it.");
     return Done;
 }
+int link(const QString& action, const QString& name, bool script)
+{
+    static const QStringList known{"", "list", "allow", "remove", "off", "on"};
+    const bool named = action == "allow" || action == "remove";
+    if (!known.contains(action) || named == name.isEmpty())
+        return fail(Usage, QStringLiteral("Use: pgn link, pgn link list, pgn link allow NAME, pgn link remove NAME, pgn link off, pgn link on"));
+    const auto wish = [](const QJsonObject& one) { return ask({{"op", "link"}, {"wish", one}}, 10000); };
+    const auto told = wish(action == "off" || action == "on" ? QJsonObject{{"op", action}} : QJsonObject{});
+    if (!told.running) return fail(NotRunning, Closed);
+    if (!told.value.value("done").toBool()) return fail(Refused, told.value.value("reason").toString(Silent));
+    if (action == "off") return print(stdout, QStringLiteral("Remote access is off: no other computer sees or commands a card here.\n")), Done;
+    if (action == "on") return print(stdout, QStringLiteral("Remote access is allowed again, with the rights given before.\n")), Done;
+    if (action == "list") return print(stdout, script ? json(told.value.value("computers")) : cli::computersText(told.value)), Done;
+    if (!terminal(stdin)) return fail(Usage, QStringLiteral("pgn link asks questions: run it in a terminal."));
+    const auto talk = conversation();
+    if (named) {
+        const auto one = cli::computerNamed(told.value, name);
+        const auto called = one.value("name").toString();
+        if (one.isEmpty()) return fail(Usage, QStringLiteral("No linked computer is called \"%1\". See: pgn link list").arg(name));
+        QJsonObject change{{"op", action}, {"device", one.value("id")}};
+        if (action == "allow") {
+            const auto cards = cli::askRights(talk, called, one.value("allowed").toArray());
+            if (!cards) return fail(Refused, QStringLiteral("\nNothing was changed."));
+            change.insert("cards", *cards);
+        } else if (const auto sure = cli::yes(talk, QStringLiteral("Unlink %1? Both computers forget each other.").arg(called), false); !sure || !*sure)
+            return fail(Refused, QStringLiteral("Nothing was changed."));
+        const auto answer = wish(change);
+        if (!answer.value.value("done").toBool()) return fail(Refused, answer.value.value("reason").toString(answer.running ? Silent : Closed));
+        print(stdout, action == "allow" ? QStringLiteral("Saved.\n") : QStringLiteral("%1 is unlinked.\n").arg(called));
+        return Done;
+    }
+    if (told.value.value("off").toBool()) return fail(Refused, QStringLiteral("Remote access is off on this computer. Allow it again: pgn link on"));
+    return cli::linkComputer(talk, [&](const QJsonObject& one) { return wish(one).value; }, [] { QThread::msleep(500); }) ? Done : Refused;
+}
 int quit()
 {
     const auto reply = ask({{"op", "quit"}}, 5000);
@@ -394,8 +433,8 @@ int main(int argc, char** argv)
     const auto verb = words.isEmpty() ? QString{} : words.takeFirst();
     if (help || verb.isEmpty() || verb == "help") return print(stdout, QString::fromUtf8(Help)), Done;
     const auto extra = words.value(0);
-    if (extra.startsWith('-') || words.size() > 1 || (!extra.isEmpty() && verb != "start" && verb != "stop" && verb != "service" && verb != "update" && verb != "backup"))
-        return fail(Usage, QStringLiteral("Not understood: %1. See: pgn help").arg(extra.startsWith('-') || words.size() < 2 ? extra : words.at(1)));
+    if (extra.startsWith('-') || words.size() > (verb == "link" ? 2 : 1) || (!extra.isEmpty() && verb != "start" && verb != "stop" && verb != "service" && verb != "update" && verb != "backup" && verb != "link"))
+        return fail(Usage, QStringLiteral("Not understood: %1. See: pgn help").arg(extra.startsWith('-') || words.size() < 2 ? extra : words.last()));
     if (verb == "status") return status(watch, script, style);
     if (verb == "cards") return cards(script, style);
     if (verb == "start" || verb == "stop") return order(verb == "start", extra);
@@ -406,6 +445,7 @@ int main(int argc, char** argv)
     if (verb == "service") return service(extra);
     if (verb == "update") return updates(extra);
     if (verb == "backup") return backup(extra);
+    if (verb == "link") return link(extra, words.value(1), script);
     if (verb == "version" || verb == "--version") {
         const auto seen = look(false);
         if (seen.code) return fail(Exit(seen.code), seen.reason);

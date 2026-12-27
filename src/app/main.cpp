@@ -2605,6 +2605,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  auto* connectionRow=new QHBoxLayout;connectionRow->setSpacing(12);networkSummary->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);connectionRow->addWidget(networkSummary,1);
  new pgn::ui::ChainCatchUpLine(footer,networkSummary);
  auto* componentStatus=new pgn::ui::ComponentStatusStrip(pgn::ui::walletComponentVersionsContext(root,pgn::wallet::coreRuntimeDirectory(root,testnetMode),testnetMode),footer);connectionRow->addWidget(componentStatus);footerBox->addLayout(connectionRow);
+ if(*computers)commands.link=[computers](const QJsonObject& wish){return *computers?(*computers)->steer(wish):QJsonObject{{"done",false},{"reason","Horizon is closing."}};};
  commands.backup=[wallet=QPointer(inspectWallet)](const QString& place,pgn::app::HorizonCommands::Answer reply){pgn::ui::backUpWalletCore(wallet,place,std::move(reply));};
  commands.update=[strip=QPointer(componentStatus)](bool install){
   if(!strip)return QJsonObject{{"done",false},{"reason","Horizon is closing."}};
@@ -3287,6 +3288,10 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     *pendingControl=id;
    });
    // Off menu, "Stop after this ticket" (19 Dec 2026): the card's worker finishes its ticket and taken audits, then ends.
+   pgn::ui::bindMinerIntent(canvas,[lightWorker,cardWorkers,device](const QString& deviceId){
+    const auto* worker=deviceId.compare(device->deviceId,Qt::CaseInsensitive)==0?lightWorker:cardWorkers->worker(deviceId);
+    return !worker||!worker->requested()?pgn::ui::MinerIntent::Off:worker->reconnecting()?pgn::ui::MinerIntent::WaitsToStart:pgn::ui::MinerIntent::On;
+   });
    pgn::ui::bindMiningDrain(canvas,[lightWorker,cardWorkers,device,canvas,pendingUpdateResume,recordMiningRequested,switchTo,switchFrom,switchStarted,switchRun,state](const QString& deviceId){
     if(deviceId.compare(device->deviceId,Qt::CaseInsensitive)!=0&&cardWorkers->contains(deviceId)){
      // Voie B: "Stop after this ticket" on another card stops only its worker, after its ticket.
