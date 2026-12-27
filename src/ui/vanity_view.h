@@ -10,7 +10,7 @@ struct VanityGpuServices {
     std::function<void(const QString&,std::function<void(QString)>)> pause;
     std::function<void(const QString&,bool,std::function<void(QString)>)> release;
 };
-QWidget* createVanityView(const QString& root,pgn::wallet::CoreRuntime* runtime=nullptr,const QString& vaultDirectory={},bool testnet=false);
+QWidget* createVanityView(const QString& root,pgn::wallet::CoreRuntime* runtime=nullptr,const QString& vaultDirectory={},bool testnet=false,QWidget* parent=nullptr);
 void bindVanityGpu(QWidget* wallet,const VanityGpuServices&);
 bool drainVanityForClose(QWidget* wallet,std::function<void()>);
 }

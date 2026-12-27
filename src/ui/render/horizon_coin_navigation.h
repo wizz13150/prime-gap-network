@@ -49,6 +49,7 @@ inline QFrame* HorizonCoinNavigation(QTabWidget* tabs,
         "QPushButton:focus{border-color:#7eafb8;}"
         "QPushButton:checked:focus{border-left-color:#ffad4a;}"));
     navigation->ensurePolished();
-    for(auto* button:group->buttons()) { button->ensurePolished(); button->setFixedHeight(45); }
+    // The height of their two lines, never more than the bar holds.
+    for(auto* button:group->buttons()) { button->ensurePolished(); button->setMaximumHeight(45); }
     return navigation;
 }
