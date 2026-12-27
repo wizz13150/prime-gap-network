@@ -29,7 +29,7 @@ int main(int argc, char** argv)
     pass(80);
     Paints paints(canvas);  // the canvas keeps its own beat, a whole painting a second
     pass(1000);
-    check(paints.count == 0 && paints.whole <= 9, QString("at rest the cards were painted %1 + %2 times").arg(paints.count).arg(paints.whole));
+    check(paints.count == 0 && paints.whole <= 2, QString("at rest the cards were painted %1 + %2 times").arg(paints.count).arg(paints.whole));
     const auto calmBefore = shot(canvas, true);
 
     // A new measurement: the arc slides, and only its square is painted.
@@ -48,7 +48,7 @@ int main(int argc, char** argv)
     const auto after = shot(canvas, true);
     paints.reset();
     pass(1000);
-    check(paints.count == 0 && paints.whole <= 9, QString("painted %1 + %2 times after the end").arg(paints.count).arg(paints.whole));
+    check(paints.count == 0 && paints.whole <= 2, QString("painted %1 + %2 times after the end").arg(paints.count).arg(paints.whole));
     check(after != calmBefore, "the new measurement is not shown");
 
     // The end of the movement and a plain painting are the same image, to the pixel.
@@ -92,7 +92,7 @@ int main(int argc, char** argv)
               << " of the arcs, " << paints.mean() << " ms" << std::endl;
     paints.reset();
     pass(1000);
-    check(paints.count == 0 && paints.whole <= 9, QString("painted %1 + %2 times after the start").arg(paints.count).arg(paints.whole));
+    check(paints.count == 0 && paints.whole <= 2, QString("painted %1 + %2 times after the start").arg(paints.count).arg(paints.whole));
     const auto running = shot(canvas, true);
     sheet("15A");
     canvas->setProperty("pgn_mining_startup_sides", QPoint());  // a next ticket: no start

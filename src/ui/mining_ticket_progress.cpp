@@ -5,6 +5,7 @@
 #include "ui/gap_flow_motion.h"
 #include "ui/position_formats.h"
 #include "ui/ticket_flow_evidence.h"
+#include "ui/render/gap_field.h"
 #include "ui/report_visual.h"
 #include <QPainter>
 #include <QPainterPath>
@@ -495,7 +496,9 @@ MiningTicketProgress::MiningTicketProgress(QWidget* parent):QWidget(parent){
    // The words and the track change with a measurement, which asks for all of it; between two of them only the field breathes.
    const bool fieldOnly=height()==PrimaryWorkHeight&&!startup.visible&&!startupWasShown&&!steps_.moving(clock_.elapsed())&&!resourceChanged&&wasMoving==flow_.moving();
    if(!fieldOnly)update();
-   else if(clock_.elapsed()-fieldAt_>=(pressure(clock_.elapsed())>0||fieldPressure_>0?ShakenFieldMs:QuietFieldMs)){stripStale_=true;update(0,0,width(),StripHeight);}
+   else if(const bool shaken=pressure(clock_.elapsed())>0||fieldPressure_>0;(shaken||flow_.moving())&&clock_.elapsed()-fieldAt_>=(shaken?ShakenFieldMs:QuietFieldMs)){
+    stripStale_=true;update(0,0,width(),StripHeight);
+   }
    ensureOverlay();if(overlay_){overlay_->synchronize();overlay_->repaintSky();}
   }});timer_.start();
 }
@@ -768,15 +771,14 @@ void MiningTicketProgress::draw(QPainter& painter){
  // The spindle breathes only while work moves, and holds its shape when it stops.
  const double seconds=railBeat_.advance(clock_.elapsed(),flow_.moving()||startup.visible);setProperty("pgn_ticket_rail_beat",seconds);
  const double pressure=this->pressure(clock_.elapsed());
- // The wide line of the field is long to draw: it is kept as a picture, whatever asks for the rail meanwhile. Where it
+ // The field is kept as a picture, whatever asks for the rail meanwhile. Where it
  // stops, it is drawn as it stands.
  const qreal pixels=devicePixelRatioF();const QSize fieldSize(qCeil(width()*pixels),qCeil((field.bottom()+24)*pixels));
  if(fieldPicture_.size()!=fieldSize||fieldPicture_.devicePixelRatio()!=pixels||fieldAccent_!=accent||
     ((fieldPressure_!=pressure||fieldBeat_!=seconds)&&(clock_.elapsed()-fieldAt_>=(pressure>0||fieldPressure_>0?ShakenFieldMs:QuietFieldMs)||(pressure<=0&&!flow_.moving()&&!startup.visible)))){
  fieldAt_=clock_.elapsed();fieldAccent_=accent;fieldPressure_=pressure;fieldBeat_=seconds;
- if(fieldPicture_.size()!=fieldSize)fieldPicture_=QPixmap(fieldSize);
+ if(fieldPicture_.size()!=fieldSize)fieldPicture_=QImage(fieldSize,QImage::Format_ARGB32_Premultiplied);
  fieldPicture_.setDevicePixelRatio(pixels);fieldPicture_.fill(Qt::transparent);
- QPainter fieldPainter(&fieldPicture_);fieldPainter.setRenderHint(QPainter::Antialiasing);
  const auto contour=[&](int side,double u){
   const double x=std::lerp(field.left(),field.right(),u);
   const double center=std::exp(-std::pow((u-.5)/.09,2.));
@@ -785,15 +787,13 @@ void MiningTicketProgress::draw(QPainter& painter){
   const double breath=(std::sin(u*16+seconds*.9)+std::sin(u*29-seconds*.7))*(1.+pressure*1.5);
   return QPointF(x,field.center().y()+side*(5+center*(11+pressure*3)+collector*8)*envelope+breath*envelope);
  };
- QPainterPath silhouette;
- for(int side:{-1,1})for(int i=0;i<=128;++i){const double u=side<0?i/128.:1.-i/128.;const auto point=contour(side,u);if(side==-1&&i==0)silhouette.moveTo(point);else silhouette.lineTo(point);}
- silhouette.closeSubpath();
- QLinearGradient mist(field.left(),field.center().y(),field.right(),field.center().y());
- mist.setColorAt(0,QColor(5,25,29,25));mist.setColorAt(.48,QColor(7,53,58,140));mist.setColorAt(.85,QColor(9,47,51,115));mist.setColorAt(1,QColor(5,25,29,25));
- fieldPainter.setBrush(Qt::NoBrush);fieldPainter.setPen(QPen(faded(accent,12),8));fieldPainter.drawPath(silhouette);
- fieldPainter.setBrush(mist);fieldPainter.setPen(QPen(faded(accent,90),.9));fieldPainter.drawPath(silhouette);
+ GapField drawn;
+ for(int i=0;i<=GapField::Segments;++i){const double u=double(i)/GapField::Segments;drawn.top[i]=contour(-1,u);drawn.bottom[i]=contour(1,u);}
+ drawn.mist={{{0,QColor(5,25,29,25)},{.48,QColor(7,53,58,140)},{.85,QColor(9,47,51,115)},{1,QColor(5,25,29,25)}}};
+ drawn.wide=faded(accent,12);drawn.thin=faded(accent,90);
+ drawn.draw(fieldPicture_);
  }
- painter.drawPixmap(0,0,fieldPicture_);
+ painter.drawImage(0,0,fieldPicture_);
  // The ticket's exact fraction has its own quiet track. The deforming field
  // above is event presentation and can never advance this measurement.
  constexpr double trackY=84.,trackHeight=9.;
