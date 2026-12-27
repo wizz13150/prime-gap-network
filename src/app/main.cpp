@@ -165,6 +165,9 @@
 #ifdef _WIN32
 #include "cli/service.h"
 #endif
+#if defined(PGN_LINUX_NUMBER_LENS)
+#include "ui/web/pages.h"
+#endif
 #include "ui/home_summary.h"
 #include "ui/home_view.h"
 #include "ui/local_page.h"
@@ -345,8 +348,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  }
  SetCurrentProcessExplicitAppUserModelID(L"PGN.Horizon.Desktop");
 #endif
- pgn::ui::prepareScreenless(argc,argv);
- pgn::ui::AuditAnimationView::registerLocalRenderer();
+ if(!pgn::ui::prepareScreenless(argc,argv))pgn::ui::AuditAnimationView::registerLocalRenderer();
  pgn::app::HorizonApplication app(argc,argv);
  const bool noWindow=pgn::ui::screenless();
  if(noWindow)app.setQuitOnLastWindowClosed(false);
@@ -1280,7 +1282,11 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  // The graph of tab 02 colours the blocks whose Gold beat the best merit of the chain (Alex, 22 Dec 2026).
  std::function<void(const QJsonArray&)> showRecordBlocks;
 #if defined(Q_OS_WIN) || defined(PGN_LINUX_NUMBER_LENS)
- if(networkWork){auto* animation=new pgn::ui::AuditAnimationView([&inspectWallet,useLocalCore,gatewayStatus,goldOnlyTestnet](qint64 height,const QString& hash,const QJsonArray& watched,auto done){
+ if(networkWork
+#if defined(PGN_LINUX_NUMBER_LENS)
+    && pgn::web::pagesAvailable()
+#endif
+ ){auto* animation=new pgn::ui::AuditAnimationView([&inspectWallet,useLocalCore,gatewayStatus,goldOnlyTestnet](qint64 height,const QString& hash,const QJsonArray& watched,auto done){
   if(useLocalCore){
    pgn::ui::readWalletAuditActivity(inspectWallet,height,hash,watched,
     [gatewayStatus,goldOnlyTestnet,height,hash,watched,done=std::move(done)](QJsonObject confirmed,QString error)mutable{

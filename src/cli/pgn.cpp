@@ -308,23 +308,17 @@ int open(bool window)
     if (!QFileInfo(program).isExecutable()) return fail(Refused, QStringLiteral("PGN-Horizon is not beside this command."));
     QProcess horizon;
     horizon.setProgram(program);
-    auto environment = QProcessEnvironment::systemEnvironment();
     if (!window) {
         if (const auto error = cli::headlessSetupError(app::horizonRoleFile(dataRoot())); !error.isEmpty()) return fail(Refused, error);
-        environment.insert(QStringLiteral("QT_QPA_PLATFORM"), QStringLiteral("offscreen"));
-        environment.insert(QStringLiteral("PGN_HORIZON_NO_FIRST_RUN"), QStringLiteral("1"));
-#ifdef Q_OS_WIN
         horizon.setArguments({QStringLiteral("--no-window"), QStringLiteral("--start-hidden")});
+#ifdef Q_OS_WIN
         horizon.setStandardInputFile(QProcess::nullDevice());
         horizon.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* args) {
             args->flags &= ~CREATE_NEW_CONSOLE;
             args->flags |= DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
         });
-#else
-        horizon.setArguments({QStringLiteral("--start-hidden")});
 #endif
     }
-    horizon.setProcessEnvironment(environment);
     horizon.setStandardOutputFile(QProcess::nullDevice());
     horizon.setStandardErrorFile(QProcess::nullDevice());
     if (!horizon.startDetached()) return fail(Refused, QStringLiteral("Horizon could not be started: ") + horizon.errorString());

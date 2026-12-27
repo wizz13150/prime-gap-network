@@ -26,8 +26,8 @@
 #include <QHBoxLayout>
 #ifdef Q_OS_WIN
 #include "ui/audit3d/audit_native_surface.h"
-#elif defined(PGN_LINUX_NUMBER_LENS)
-#include "ui/audit3d/audit_linux_surface.h"
+#elif defined(Q_OS_LINUX)
+#include "ui/web/pages.h"
 #endif
 namespace pgn::ui{
 namespace {
@@ -38,8 +38,8 @@ constexpr int fastReplyMs=150;
 constexpr int fastRepliesBeforeStep=8;
 }
 void AuditAnimationView::registerLocalRenderer(){
-#if defined(PGN_LINUX_NUMBER_LENS)
- pgn::audit3d::registerAuditAssetScheme();
+#if defined(Q_OS_LINUX)
+ pgn::web::loadPages();
 #endif
 }
 struct AuditAnimationView::Impl{
@@ -81,8 +81,13 @@ struct AuditAnimationView::Impl{
  }
  Reader reader;Projection projection;QTimer timer;QLabel* status{};QPushButton* previewButton{};qint64 height{};QString hash;QJsonArray watched,displayed;QJsonObject last;
  bool busy{},reset{true},started{},ready{},preview{},warming{},graphRead{};quint64 generation{};int fastReplies{};QTimer reprojectSoon;
-#if defined(Q_OS_WIN) || defined(PGN_LINUX_NUMBER_LENS)
+#ifdef Q_OS_WIN
  pgn::audit3d::Surface* surface{};
+#elif defined(Q_OS_LINUX)
+ pgn::web::AuditSurface* surface{};
+#endif
+#if defined(Q_OS_WIN) || defined(Q_OS_LINUX)
+ QWidget* widget{};
 #endif
 };
 AuditAnimationView::AuditAnimationView(Reader reader,Projection projection,QWidget* parent):QWidget(parent),impl_(std::make_unique<Impl>()){
@@ -94,54 +99,63 @@ AuditAnimationView::AuditAnimationView(Reader reader,Projection projection,QWidg
  impl_->status=new QLabel(QStringLiteral("Connecting to current audit activity\u2026"));impl_->status->setStyleSheet("color:#93b8c4;font:11px 'Segoe UI';");impl_->status->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);line->addWidget(impl_->status,1);
  auto* previewButton=new QPushButton("Preview animation",this);impl_->previewButton=previewButton;previewButton->setEnabled(false);previewButton->setObjectName("pgn-preview-audit-animation");previewButton->hide();box->addWidget(band);
  connect(previewButton,&QPushButton::clicked,this,[this]{preview();});
-#if defined(Q_OS_WIN) || defined(PGN_LINUX_NUMBER_LENS)
- impl_->surface=new pgn::audit3d::Surface(this);box->addWidget(impl_->surface,1);
- impl_->surface->onPreview=[this]{preview();};
- impl_->surface->onAtlas=[this](const QJsonObject& command){
-  if(command.value("action")=="graph_period"){
-   // The graph lights the period it shows: none after a zoom or a pan, All after a double-click.
-   if(auto* group=impl_->periods){
-    const auto period=command.value("period");
-    auto* lit=period.isDouble()?group->button(period.toInt()):nullptr;
-    group->setExclusive(false);
-    for(auto* button:group->buttons())button->setChecked(button==lit);
-    group->setExclusive(true);
-   }
-   return;
-  }
-  if(command.value("action")=="graph_info"){
-   // A miner's name is part of it: shown as text, never as markup.
-   if(impl_->graphInfo){
-    const auto said=command.value("text").toString().left(300);
-    // A best merit named at the end of the line wears the colour the page was given for it (Alex, 22 Dec 2026).
-    impl_->graphInfo->setFacts(said,said.contains(QStringLiteral(" \u00b7 Best merit "))?QColor(command.value("ink").toString()):QColor{});
-    impl_->arrangeLine(*this);
-   }
-   return;
-  }
-  if(command.value("action")=="graph_winner"){
-   if(impl_->graphShown()&&isVisible())
-    impl_->series.winner(command.value("height").toInt(),command.value("tip").toString());
-   return;
-  }
-  if(onAtlasCommand)onAtlasCommand(command);
-  reproject();
- };
- impl_->surface->onWatched=[this](const QJsonArray& ids){if(!impl_->preview)impl_->displayed=ids;};
- impl_->surface->onReady=[this]{
-  impl_->series.reset();
-  if(impl_->animation){
-   impl_->animation->setEnabled(true);
-   if(impl_->graphShown())impl_->showGraph();
-  }
-  impl_->ready=true;impl_->previewButton->setEnabled(true);if(!isVisible()&&!impl_->warming)impl_->surface->suspend();refresh();};
- impl_->surface->onError=[this](const QString& said){
-  // What a script of the page threw is no sentence for a reader; the property of the surface keeps it for a report.
-  const QString error=said.startsWith("Uncaught")?QStringLiteral("The 3D animation cannot be shown on this computer"):said;
-  impl_->previewButton->setEnabled(false);impl_->status->setText(error);setProperty("pgn_audit_animation_error",error);impl_->arrangeLine(*this);};
-#else
- impl_->status->setText("The articulated audit renderer is currently available on Windows");previewButton->setEnabled(false);box->addStretch();
+#ifdef Q_OS_WIN
+ impl_->widget=impl_->surface=new pgn::audit3d::Surface(this);
+#elif defined(Q_OS_LINUX)
+ impl_->surface=pgn::web::createAuditSurface(this);
+ if(impl_->surface)impl_->widget=impl_->surface->widget();
 #endif
+#if defined(Q_OS_WIN) || defined(Q_OS_LINUX)
+ if(impl_->surface){
+  box->addWidget(impl_->widget,1);
+  impl_->surface->onPreview=[this]{preview();};
+  impl_->surface->onAtlas=[this](const QJsonObject& command){
+   if(command.value("action")=="graph_period"){
+    // The graph lights the period it shows: none after a zoom or a pan, All after a double-click.
+    if(auto* group=impl_->periods){
+     const auto period=command.value("period");
+     auto* lit=period.isDouble()?group->button(period.toInt()):nullptr;
+     group->setExclusive(false);
+     for(auto* button:group->buttons())button->setChecked(button==lit);
+     group->setExclusive(true);
+    }
+    return;
+   }
+   if(command.value("action")=="graph_info"){
+    // A miner's name is part of it: shown as text, never as markup.
+    if(impl_->graphInfo){
+     const auto said=command.value("text").toString().left(300);
+     // A best merit named at the end of the line wears the colour the page was given for it (Alex, 22 Dec 2026).
+     impl_->graphInfo->setFacts(said,said.contains(QStringLiteral(" \u00b7 Best merit "))?QColor(command.value("ink").toString()):QColor{});
+     impl_->arrangeLine(*this);
+    }
+    return;
+   }
+   if(command.value("action")=="graph_winner"){
+    if(impl_->graphShown()&&isVisible())
+     impl_->series.winner(command.value("height").toInt(),command.value("tip").toString());
+    return;
+   }
+   if(onAtlasCommand)onAtlasCommand(command);
+   reproject();
+  };
+  impl_->surface->onWatched=[this](const QJsonArray& ids){if(!impl_->preview)impl_->displayed=ids;};
+  impl_->surface->onReady=[this]{
+   impl_->series.reset();
+   if(impl_->animation){
+    impl_->animation->setEnabled(true);
+    if(impl_->graphShown())impl_->showGraph();
+   }
+   impl_->ready=true;impl_->previewButton->setEnabled(true);if(!isVisible()&&!impl_->warming)impl_->surface->suspend();refresh();};
+  impl_->surface->onError=[this](const QString& said){
+   // What a script of the page threw is no sentence for a reader; the property of the surface keeps it for a report.
+   const QString error=said.startsWith("Uncaught")?QStringLiteral("The 3D animation cannot be shown on this computer"):said;
+   impl_->previewButton->setEnabled(false);impl_->status->setText(error);setProperty("pgn_audit_animation_error",error);impl_->arrangeLine(*this);};
+ }else
+#endif
+ {
+  impl_->status->setText("The articulated audit renderer is currently available on Windows");previewButton->setEnabled(false);box->addStretch();
+ }
  impl_->timer.setInterval(auditPollMs);connect(&impl_->timer,&QTimer::timeout,this,[this]{refresh();});impl_->timer.start();
  QTimer::singleShot(1200,this,[this]{prepareRenderer();});
  impl_->reprojectSoon.setSingleShot(true);impl_->reprojectSoon.setInterval(120);connect(&impl_->reprojectSoon,&QTimer::timeout,this,[this]{reproject();});
@@ -158,8 +172,8 @@ void AuditAnimationView::observeTicketSeries(std::function<void(const QString&, 
  impl_->series.onCommitted=std::move(receive);
 }
 void AuditAnimationView::setTicketSeriesReader(TicketSeriesReader::Read read){
-#if defined(Q_OS_WIN) || defined(PGN_LINUX_NUMBER_LENS)
- if(impl_->animation||!read)return;
+#if defined(Q_OS_WIN) || defined(Q_OS_LINUX)
+ if(!impl_->surface||impl_->animation||!read)return;
  impl_->series.read=std::move(read);
  impl_->series.publish=[this](QJsonObject message){
   const auto action=message.value("action");
@@ -217,7 +231,7 @@ void AuditAnimationView::setTicketSeriesReader(TicketSeriesReader::Read read){
 #endif
 }
 QString AuditAnimationView::loadingStep()const{
-#if defined(Q_OS_WIN) || defined(PGN_LINUX_NUMBER_LENS)
+#if defined(Q_OS_WIN) || defined(Q_OS_LINUX)
  if(!impl_->animation||!impl_->graphShown()||!property("pgn_audit_animation_error").toString().isEmpty())return {};
  if(!impl_->ready)return QStringLiteral("Opening the graph\u2026");
  return impl_->graphRead?QString{}:QStringLiteral("Reading the graph\u2026");
@@ -226,19 +240,23 @@ QString AuditAnimationView::loadingStep()const{
 #endif
 }
 AuditAnimationView::~AuditAnimationView(){
-#if defined(Q_OS_WIN) || defined(PGN_LINUX_NUMBER_LENS)
- impl_->surface->onReady={};impl_->surface->onPreview={};impl_->surface->onError={};impl_->surface->onWatched={};delete impl_->surface;impl_->surface=nullptr;
+#if defined(Q_OS_WIN) || defined(Q_OS_LINUX)
+ if(impl_->surface){
+  impl_->surface->onReady={};impl_->surface->onPreview={};impl_->surface->onError={};impl_->surface->onWatched={};
+  delete impl_->widget;impl_->widget=nullptr;impl_->surface=nullptr;
+ }
 #endif
 }
 void AuditAnimationView::prepareForStartup(std::function<void()> finished){
-#if defined(Q_OS_WIN) || defined(PGN_LINUX_NUMBER_LENS)
- impl_->warming=true;impl_->surface->resize(std::max(1,window()->width()-36),260);impl_->surface->setPrewarming(true);prepareRenderer();refresh();
+#if defined(Q_OS_WIN) || defined(Q_OS_LINUX)
+ if(!impl_->surface){if(finished)finished();return;}
+ impl_->warming=true;impl_->widget->resize(std::max(1,window()->width()-36),260);impl_->surface->setPrewarming(true);prepareRenderer();refresh();
  auto* poll=new QTimer(this);poll->setInterval(25);auto elapsed=std::make_shared<QElapsedTimer>();elapsed->start();
  connect(poll,&QTimer::timeout,this,[this,poll,elapsed,finished=std::move(finished)]{
   // A hidden WebView may suspend animation frames. Startup needs decoded
   // assets and the queued verified view, not a paint of an invisible tab.
   const bool prepared=impl_->ready&&property("pgn_audit_initial_map_queued").toBool();
-  if(!prepared&&impl_->surface->property("pgn_audit3d_error").toString().isEmpty()&&elapsed->elapsed()<8000)return;
+  if(!prepared&&impl_->widget->property("pgn_audit3d_error").toString().isEmpty()&&elapsed->elapsed()<8000)return;
   poll->stop();poll->deleteLater();impl_->warming=false;impl_->surface->setPrewarming(false);
   setProperty("pgn_audit_startup_prepared",prepared);setProperty("pgn_audit_startup_prepare_ms",elapsed->elapsed());
   if(!isVisible()){impl_->surface->suspend();impl_->reset=true;}if(finished)finished();
@@ -248,8 +266,8 @@ void AuditAnimationView::prepareForStartup(std::function<void()> finished){
 #endif
 }
 void AuditAnimationView::prepareRenderer(){
-#if defined(Q_OS_WIN) || defined(PGN_LINUX_NUMBER_LENS)
- if(impl_->started)return;
+#if defined(Q_OS_WIN) || defined(Q_OS_LINUX)
+ if(!impl_->surface||impl_->started)return;
  const QDir root(QCoreApplication::applicationDirPath());
  const auto assets=root.filePath("assets/audit-animation.rcc");
  const QFileInfo resource(assets);
@@ -288,26 +306,27 @@ void AuditAnimationView::showEvent(QShowEvent* event){
  QTimer::singleShot(0,this,[this]{refresh();powerChanged();});
 }
 void AuditAnimationView::hideEvent(QHideEvent* event){impl_->series.stop();++impl_->generation;impl_->reset=true;impl_->preview=false;impl_->displayed={};
-#if defined(Q_OS_WIN) || defined(PGN_LINUX_NUMBER_LENS)
- impl_->surface->suspend();
+#if defined(Q_OS_WIN) || defined(Q_OS_LINUX)
+ if(impl_->surface)impl_->surface->suspend();
 #endif
  QWidget::hideEvent(event);}
 // A drag of the split resizes this view at each move. The page follows by itself; the map is projected again once the
 // drag rests, not at each move (Alex, 22 Dec 2026: "ultra fluide").
 void AuditAnimationView::resizeEvent(QResizeEvent* event){QWidget::resizeEvent(event);impl_->reprojectSoon.start();}
 void AuditAnimationView::reproject(){
-#if defined(Q_OS_WIN) || defined(PGN_LINUX_NUMBER_LENS)
- if(impl_->ready&&(isVisible()||impl_->warming)&&impl_->projection){const auto projected=impl_->projection(auditAnimationRows(impl_->last),impl_->surface);impl_->surface->project(projected);if(!impl_->last.isEmpty()&&!projected.value("__atlas").toObject().isEmpty())setProperty("pgn_audit_initial_map_queued",true);}
+#if defined(Q_OS_WIN) || defined(Q_OS_LINUX)
+ if(impl_->ready&&(isVisible()||impl_->warming)&&impl_->projection){const auto projected=impl_->projection(auditAnimationRows(impl_->last),impl_->widget);impl_->surface->project(projected);if(!impl_->last.isEmpty()&&!projected.value("__atlas").toObject().isEmpty())setProperty("pgn_audit_initial_map_queued",true);}
 #endif
 }
 void AuditAnimationView::preview(){
-#if defined(Q_OS_WIN) || defined(PGN_LINUX_NUMBER_LENS)
- if(!impl_->ready||impl_->graphShown())return;++impl_->generation;impl_->preview=true;impl_->status->setText(QStringLiteral("Animation preview \u00b7 simulated activity"));impl_->surface->preview(impl_->projection?impl_->projection({},impl_->surface):QJsonObject{});
+#if defined(Q_OS_WIN) || defined(Q_OS_LINUX)
+ if(!impl_->ready||impl_->graphShown())return;++impl_->generation;impl_->preview=true;impl_->status->setText(QStringLiteral("Animation preview \u00b7 simulated activity"));impl_->surface->preview(impl_->projection?impl_->projection({},impl_->widget):QJsonObject{});
  const auto generation=impl_->generation;QTimer::singleShot(35000,this,[this,generation]{if(generation!=impl_->generation||!isVisible())return;impl_->preview=false;impl_->reset=true;refresh();});
 #endif
 }
 void AuditAnimationView::refresh(){
-#if defined(Q_OS_WIN) || defined(PGN_LINUX_NUMBER_LENS)
+#if defined(Q_OS_WIN) || defined(Q_OS_LINUX)
+ if(!impl_->surface)return;
  if((isVisible()||impl_->warming)&&!impl_->started)prepareRenderer();
  if((!isVisible()&&!impl_->warming)||!impl_->ready||impl_->busy||impl_->preview||!impl_->reader)return;
  impl_->busy=true;const auto generation=impl_->generation;const bool reset=impl_->reset;const QPointer<AuditAnimationView> guard(this);
@@ -347,7 +366,7 @@ void AuditAnimationView::refresh(){
   guard->setProperty("pgn_audit_animation_live_jobs",auditAnimationLiveJobs(view));
   const auto liveRows=view.value("live_audits").toObject().value("rows").toArray();
   guard->setProperty("pgn_audit_animation_live_reports",liveRows.size());
-  const auto projected=d.projection?d.projection(rows,d.surface):QJsonObject{};d.surface->present({{"view",view},{"reset",reset},{"age_ms",0},{"projection",projected}});if(!projected.value("__atlas").toObject().isEmpty())guard->setProperty("pgn_audit_initial_map_queued",true);
+  const auto projected=d.projection?d.projection(rows,d.widget):QJsonObject{};d.surface->present({{"view",view},{"reset",reset},{"age_ms",0},{"projection",projected}});if(!projected.value("__atlas").toObject().isEmpty())guard->setProperty("pgn_audit_initial_map_queued",true);
  });
 #endif
 }

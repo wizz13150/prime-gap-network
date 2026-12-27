@@ -8,8 +8,8 @@
 #ifdef Q_OS_WIN
 #include "ui/audit3d/audit_native_surface.h"
 #define PGN_WEB_PAGE 1
-#elif defined(PGN_LINUX_NUMBER_LENS)
-#include "ui/audit3d/audit_linux_surface.h"
+#elif defined(Q_OS_LINUX)
+#include "ui/web/pages.h"
 #define PGN_WEB_PAGE 1
 #endif
 
@@ -21,19 +21,27 @@ public:
     explicit WebPage(QString file) : file_(std::move(file))
     {
 #ifdef PGN_WEB_PAGE
-        surface_ = new audit3d::Surface(this);
+#ifdef Q_OS_WIN
+        widget_ = surface_ = new audit3d::Surface(this);
+#else
+        surface_ = web::createAuditSurface(this);
+        if (!surface_) return;
+        widget_ = surface_->widget();
+#endif
         surface_->onReady = [this] { if (onReady) onReady(); };
         surface_->onError = [this](const QString& error) { if (onError) onError(error); };
         surface_->onAtlas = [this](const QJsonObject& asked) { if (onCommand) onCommand(asked); };
-        setFocusProxy(surface_);
+        setFocusProxy(widget_);
 #endif
     }
     ~WebPage() override
     {
 #ifdef PGN_WEB_PAGE
-        surface_->onReady = {};
-        surface_->onError = {};
-        surface_->onAtlas = {};
+        if (surface_) {
+            surface_->onReady = {};
+            surface_->onError = {};
+            surface_->onAtlas = {};
+        }
 #endif
     }
     QSize minimumSizeHint() const override { return {0, 0}; }
@@ -42,18 +50,20 @@ public:
     {
         if (std::exchange(started_, true)) return;
 #ifdef PGN_WEB_PAGE
-        const QDir root(QCoreApplication::applicationDirPath());
-        surface_->start(root.filePath("assets/audit-animation.rcc"),
-            QDir(QStandardPaths::writableLocation(QStandardPaths::CacheLocation)).filePath("audit3d-v1"),
-            root.filePath("WebView2Loader.dll"), file_);
-#else
-        QTimer::singleShot(0, this, [this] { if (onError) onError(QStringLiteral("This system has no web component.")); });
+        if (surface_) {
+            const QDir root(QCoreApplication::applicationDirPath());
+            surface_->start(root.filePath("assets/audit-animation.rcc"),
+                QDir(QStandardPaths::writableLocation(QStandardPaths::CacheLocation)).filePath("audit3d-v1"),
+                root.filePath("WebView2Loader.dll"), file_);
+            return;
+        }
 #endif
+        QTimer::singleShot(0, this, [this] { if (onError) onError(QStringLiteral("This system has no web component.")); });
     }
     void present(const QJsonObject& packet) override
     {
 #ifdef PGN_WEB_PAGE
-        surface_->present(packet);
+        if (surface_) surface_->present(packet);
 #else
         Q_UNUSED(packet);
 #endif
@@ -64,15 +74,20 @@ protected:
     {
         QWidget::resizeEvent(event);
 #ifdef PGN_WEB_PAGE
-        surface_->setGeometry(rect());
+        if (widget_) widget_->setGeometry(rect());
 #endif
     }
 
 private:
     QString file_;
     bool started_{};
-#ifdef PGN_WEB_PAGE
+#ifdef Q_OS_WIN
     audit3d::Surface* surface_{};
+#elif defined(Q_OS_LINUX)
+    web::AuditSurface* surface_{};
+#endif
+#ifdef PGN_WEB_PAGE
+    QWidget* widget_{};
 #endif
 };
 

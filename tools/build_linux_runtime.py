@@ -139,6 +139,7 @@ def assemble(output,inputs,app,core,host,updater,cpu,light):
     output.mkdir(parents=True)
     shutil.copy2(app/'PGN-Horizon',output/'PGN-Horizon')
     shutil.copy2(app/'pgn',output/'pgn')
+    shutil.copy2(app/'libpgn-pages.so',output/'libpgn-pages.so')
     shutil.copy2(app/'pgn-gap-evidence',output/'pgn-native-gap-evidence')
     assets=app/'assets/audit-animation.rcc'
     if assets.exists():
