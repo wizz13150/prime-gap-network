@@ -15,10 +15,12 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 SOURCE = Path(os.environ.get("PGN_GOLD_SOURCE") or Path(__file__).resolve().parents[1] / "src/engine/gold")
 sys.path[:0] = [str(SOURCE), str(SOURCE.parents[1] / "protocol"), str(SOURCE.parent / "runtime_host")]
 
+from gold_chain_rules import SHORT_MATURITY_FROM  # noqa: E402
 from light_wallet_worker import RECIPIENT, Wallet, WalletError, atomic_amount, read_request  # noqa: E402
 
 GENESIS = "11" * 32
@@ -224,6 +226,16 @@ class Outputs(unittest.TestCase):
 
     def test_a_mature_coinbase(self):
         self.assertTrue(self.wallet.coin(Gateway(self.coin(coinbase=True, confirmations=101)), TXID, 1, SCRIPT))
+
+    def test_the_shorter_wait_of_a_mined_coin(self):
+        young, begins = self.coin(coinbase=True, confirmations=37), 1_900_000_000
+        with mock.patch.dict(SHORT_MATURITY_FROM, {GENESIS: begins}):
+            told = {**HEAD, "median_time": begins}
+            self.assertTrue(self.wallet.coin(Gateway(young), TXID, 1, SCRIPT, head=told))
+            for head, coin in ((HEAD, young), ({**HEAD, "median_time": begins - 1}, young),
+                               (told, self.coin(coinbase=True, confirmations=36))):
+                with self.assertRaises(WalletError):
+                    self.wallet.coin(Gateway(coin), TXID, 1, SCRIPT, head=head)
 
     def test_the_head_must_not_move(self):
         with self.assertRaises(WalletError):

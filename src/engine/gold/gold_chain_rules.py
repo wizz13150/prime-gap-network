@@ -293,11 +293,10 @@ def reserved_seconds_until(genesis, end):
 SHORT_MATURITY_FROM = {"551f12d3bf09cd5a48522b80be1846b2df42713422ef93602ceaf86aaa7437bd": 0}
 
 
-def reward_confirmations(genesis, now):
-    """What a wallet without a node counts on. The median time runs about an hour behind the clock: an hour more, and
-    the network never refuses a coin shown as available."""
+def reward_confirmations(genesis, median_time):
+    """What a wallet without a node counts on, from the median time its full node says; 101 as long as it says none."""
     change = SHORT_MATURITY_FROM.get(genesis, 0)
-    return 37 if change and now >= change + 2 * 3600 else 101
+    return 37 if change and type(median_time) is int and median_time >= change else 101
 
 
 def rules_for(genesis):

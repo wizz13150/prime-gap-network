@@ -47,9 +47,11 @@ class Chain:
         self.events = list(events)
         self.pages = []
         self.tamper = None
+        self.median = None
 
     def status(self):
-        return {"ready": True, "head_hash": block(self.height), "head_height": self.height}
+        head = {"ready": True, "head_hash": block(self.height), "head_height": self.height}
+        return head if self.median is None else {**head, "median_time": self.median}
 
     def _exchange(self, method, route, schema, scope):
         after, after_hash = scope["after"], scope["after_hash"]
@@ -186,9 +188,10 @@ class History(unittest.TestCase):
         chain = Chain(200, [receive(1, 164, coinbase=True), receive(2, 165, coinbase=True)])
         begins = 1_900_000_000
         with mock.patch.dict(gold_chain_rules.SHORT_MATURITY_FROM, {GENESIS: begins}):
-            for now, needed, sums in ((begins + 7199, 101, ("0", "2000")), (begins + 7200, 37, ("1000", "1000"))):
-                with mock.patch("light_wallet_history.time.time", return_value=now):
-                    summary = self.read_all(chain)
+            for median, needed, sums in ((None, 101, ("0", "2000")), (begins - 1, 101, ("0", "2000")),
+                                         (begins, 37, ("1000", "1000"))):
+                chain.median = median
+                summary = self.read_all(chain)
                 self.assertEqual(summary["reward_confirmations"], needed)
                 self.assertEqual(summary["reward_confirmations_since"], begins if needed == 37 else 0)
                 self.assertEqual((summary["available_atomic"], summary["immature_atomic"]), sums)

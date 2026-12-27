@@ -7,6 +7,7 @@ import re
 from threading import Lock, Thread, local
 from time import monotonic, time
 
+from gold_chain_rules import SHORT_MATURITY_FROM
 from horizon_core_rpc import CoreRpcError
 
 
@@ -387,6 +388,8 @@ class LightGateway:
         _wire(_hash(info.get("bestblockhash")) and _uint(blocks, 1 << 31)
               and _uint(headers, 1 << 31) and type(info.get("initialblockdownload")) is bool,
               "chain head")
+        if _uint(info.get("mediantime"), 1 << 63):
+            self._median_time = info["mediantime"]
         return {
             "genesis": self.genesis,
             "head_hash": info["bestblockhash"],
@@ -410,6 +413,8 @@ class LightGateway:
         tip, target = self.__dict__.get("_gold_target", (None, 0))
         if tip == status["head_hash"]:
             status["gold_target_q16"] = target
+        if SHORT_MATURITY_FROM.get(self.genesis) and "_median_time" in self.__dict__:
+            status["median_time"] = self._median_time  # a wallet without a node judges its mined coins with it
         return status
 
     def _check_genesis(self):

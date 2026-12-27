@@ -2,7 +2,6 @@
 
 from contextlib import closing
 import sqlite3
-import time
 
 from gold_chain_rules import SHORT_MATURITY_FROM, reward_confirmations
 from light_work_client import WorkConnectionError
@@ -71,7 +70,7 @@ def confirmed_wallet_summary(path, client, script, payment=None, confirm_txid=No
         result = {"scanned_through": end, "chain_height": height}
         if end != height:
             return result
-        needed = reward_confirmations(client.genesis, time.time())
+        needed = reward_confirmations(client.genesis, head.get("median_time"))
         mature = height + 1 - needed
         available, immature = db.execute("""SELECT
             COALESCE(sum(CASE WHEN coinbase=0 OR r.height<=? THEN amount END),0),

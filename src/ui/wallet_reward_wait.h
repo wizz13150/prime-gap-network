@@ -11,8 +11,8 @@ inline int walletRewardConfirmations() { return walletRewardConfirmationsRead; }
 inline qint64 walletRewardConfirmationsSince() { return walletRewardConfirmationsSinceRead; }
 inline void readWalletRewardConfirmations(const QJsonObject& mine)
 {
-    const auto needed = mine.value("reward_confirmations").toInt(101);
-    if (mine.isEmpty() || needed < 1 || needed > 101) return;
+    const auto needed = mine.value("reward_confirmations").toInt();
+    if (needed < 1 || needed > 101) return; // a reading still under way changes nothing
     walletRewardConfirmationsRead = needed;
     walletRewardConfirmationsSinceRead = needed == 101 ? 0 : mine.value("reward_confirmations_since").toInteger();
 }

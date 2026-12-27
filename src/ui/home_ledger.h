@@ -360,7 +360,9 @@ private:
         blocks.prepare("SELECT height,time FROM block WHERE height>=?");
         blocks.addBindValue(matureFrom - 11);
         if (blocks.exec()) while (blocks.next()) times[blocks.value(0).toInt()] = blocks.value(1).toLongLong();
-        const int shorter = ask.waitSince ? firstMedianSince(times, matureFrom, height, ask.waitSince) : height + 1;
+        // Held before the first block looked at, the shorter wait is that of every reward here.
+        int shorter = ask.waitSince ? firstMedianSince(times, matureFrom - 1, height, ask.waitSince) : height + 1;
+        if (shorter < matureFrom) shorter = 0;
         for (const auto& owner : ask.wallet) {
             Query q(base);
             q.prepare(QString::fromLatin1(Grouped).arg("owner=?"));
