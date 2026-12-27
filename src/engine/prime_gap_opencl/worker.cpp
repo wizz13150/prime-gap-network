@@ -14,7 +14,9 @@
 #include <array>
 #include <charconv>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
+#include <iomanip>
 #include <iostream>
 #include <optional>
 #include <stdexcept>
@@ -27,11 +29,13 @@ using namespace pgn_opencl;
 using Number = pgn_cpu::PgnNumber;
 using Clock = std::chrono::steady_clock;
 
-constexpr uint32_t sieveLimit = 4093;
+constexpr uint32_t sieveLimit = pgn_cpu::PGN_SIEVE_LIMIT;
 constexpr uint32_t tileWords = pgn_cpu::PGN_TILE_WORDS;
-constexpr uint32_t gpuChunk = 32 * tileWords * 16;
-constexpr uint32_t cpuChunk = 256;
+constexpr uint32_t tileSpan = pgn_cpu::PGN_TILE_SPAN;
+constexpr uint32_t lotSpan = 3500 * tileSpan;
+constexpr uint32_t cpuLot = 2 * tileSpan;
 constexpr uint64_t fixtureLimit = 1048576;
+constexpr size_t lanes = 64;
 constexpr double dispatchLimitMs = 100;
 
 uint64_t low64(Number n) {
@@ -89,200 +93,374 @@ struct Range {
     uint64_t length;
 };
 
-Range checkedRange(std::string_view start, uint64_t length) {
-    const auto number = parseNumber(start);
-    const auto lower = parseNumber("148000000000000000000");
+Range checkedRange(Number number, uint64_t length, bool cpu) {
+    const auto lower = cpu ? pgn_cpu::pgn_number(0u, 0u, 1u)
+                           : parseNumber("148000000000000000000");
     const auto upper = parseNumber("295000000000000000000");
     if (length == 0 || !pgn_cpu::pgn_at_least(number, lower) ||
         !pgn_cpu::pgn_at_least(upper, number) ||
         !pgn_cpu::pgn_at_least(upper, withOffset(number, length - 1)))
-        throw std::runtime_error("Range must be nonempty and within the supported 68-bit interval");
+        throw std::runtime_error("Range is empty or outside the supported interval");
     return {number, length};
 }
 
-std::vector<uint32_t> sievePrimes() {
-    std::vector<uint32_t> primes;
-    std::array<bool, sieveLimit + 1> composite{};
-    for (uint32_t p = 2; p <= sieveLimit; ++p) {
-        if (composite[p])
-            continue;
-        primes.push_back(p);
-        for (uint32_t multiple = p * p; multiple <= sieveLimit; multiple += p)
-            composite[multiple] = true;
-    }
-    return primes;
+constexpr std::array<std::array<uint32_t, 4>, 5> patternPrimes{{
+    {{11, 13, 17, 0}}, {{19, 23, 0, 0}}, {{29, 31, 0, 0}},
+    {{37, 41, 0, 0}}, {{43, 47, 0, 0}}
+}};
+
+uint32_t ceilDiv(uint32_t n, uint32_t unit) {
+    return n / unit + (n % unit != 0u);
 }
 
-struct Words {
-    std::vector<uint32_t> sieve;
-    std::vector<uint32_t> primes;
-};
-
-uint32_t wordCount(uint32_t count) {
-    return (count + 31) / 32;
+uint32_t rounded(uint32_t n, uint32_t unit) {
+    return ceilDiv(n, unit) * unit;
 }
 
-class CpuScan {
-    const std::vector<uint32_t> smallPrimes = sievePrimes();
-    uint32_t chunk;
+struct Tables {
+    std::vector<uint32_t> primes, patterns;
+    uint32_t medium = 0;
 
-public:
-    explicit CpuScan(uint32_t chunkSize = cpuChunk) : chunk(chunkSize) {}
-    uint32_t chunkSize() const { return chunk; }
-
-    Words scan(Number n, uint32_t count, bool) const {
-        Words words{std::vector<uint32_t>(wordCount(count)), std::vector<uint32_t>(wordCount(count))};
-        std::array<uint32_t, tileWords> tile;
-        tile.fill(UINT32_MAX);
-        pgn_cpu::local_size = 32;
-        for (pgn_cpu::group_id = 0; pgn_cpu::group_id * tileWords < words.sieve.size();
-             ++pgn_cpu::group_id)
-            pgn_cpu::pgn_sieve(n.word[0], n.word[1], n.word[2], count, smallPrimes.data(),
-                               uint32_t(smallPrimes.size()), words.sieve.data(), tile.data());
-        for (pgn_cpu::global_id = 0; pgn_cpu::global_id < words.primes.size(); ++pgn_cpu::global_id)
-            pgn_cpu::pgn_walk(n.word[0], n.word[1], n.word[2], count, 0,
-                              words.sieve.data(), words.primes.data());
-        return words;
+    Tables() {
+        std::vector<bool> composite(sieveLimit + 1u);
+        for (uint32_t p = 2; p <= sieveLimit; ++p) {
+            if (composite[p])
+                continue;
+            if (p <= sieveLimit / p) {
+                for (uint32_t multiple = p * p; multiple <= sieveLimit; multiple += p)
+                    composite[multiple] = true;
+            }
+            if (p <= pgn_cpu::PGN_SMALL_LIMIT)
+                continue;
+            uint32_t inverse = 1u;
+            while ((p * inverse) % 210u != 1u)
+                ++inverse;
+            primes.insert(primes.end(), {p, uint32_t((uint64_t(1) << 32) / p), inverse});
+            medium += p <= pgn_cpu::PGN_MEDIUM_LIMIT;
+        }
+        for (const auto &group : patternPrimes) {
+            uint32_t period = 1u;
+            for (const auto p : group) {
+                if (p)
+                    period *= p;
+            }
+            for (uint32_t cycle = 0; cycle < period; ++cycle) {
+                std::array<uint32_t, 3> words{};
+                for (uint32_t slot = 0; slot < 96u; ++slot) {
+                    const uint32_t value = cycle * 420u + pgn_cpu::pgn_value(slot);
+                    for (const auto p : group) {
+                        if (p && value % p == 0u) {
+                            words[slot / 32u] |= 1u << (slot % 32u);
+                            break;
+                        }
+                    }
+                }
+                patterns.insert(patterns.end(), words.begin(), words.end());
+            }
+        }
+        if (patterns.size() != pgn_cpu::PGN_PATTERN_WORDS)
+            throw std::runtime_error("Presieve table geometry disagrees with the kernels");
     }
+
+    uint32_t primeCount() const { return uint32_t(primes.size() / 3u); }
 };
 
-class GpuScan {
-    const std::vector<uint32_t> smallPrimes = sievePrimes();
-    uint32_t chunk;
-    size_t local;
-    Queue queue;
-    Program program;
-    Kernel sieve;
-    Kernel walk;
-    Buffer primeTable;
-    Buffer sieveWords;
-    Buffer primeWords;
-    size_t walkGroups = 1;
+struct Batch {
+    Number origin;
+    uint64_t offset;
+    uint32_t begin, end, span, sliceSpan;
 
-    static uint32_t capacity(const Device &device, size_t tableBytes) {
-        if (device.local_mem_bytes < tileWords * sizeof(uint32_t) || device.max_work_group_size == 0)
-            throw std::runtime_error("Device cannot hold an OpenCL sieve work group");
-        if (device.max_alloc_bytes < tableBytes || device.global_mem_bytes < tableBytes)
-            throw std::runtime_error("Device cannot hold the small-prime table");
-        const auto bytes = std::min(device.max_alloc_bytes, (device.global_mem_bytes - tableBytes) / 2);
-        const auto words = std::min<uint64_t>(bytes / sizeof(uint32_t), wordCount(gpuChunk));
-        if (words == 0)
-            throw std::runtime_error("Device cannot hold the bitmaps");
-        return uint32_t(words * 32);
-    }
-
-    double launch(const Kernel &kernel, size_t groups, double &total) {
-        const double ms = queue.dispatch(kernel, groups * local, local);
-        total += ms;
-        maxMs = std::max(maxMs, ms);
-        if (ms >= dispatchLimitMs)
-            throw std::runtime_error("Kernel exceeded the 100 ms dispatch budget");
-        return ms;
-    }
-
-    static void rangeArgs(Kernel &kernel, Number n, uint32_t count) {
-        for (unsigned i = 0; i < 3; ++i)
-            kernel.scalar(i, n.word[i]);
-        kernel.scalar(3, count);
-    }
-
-public:
-    double sieveMs = 0, walkMs = 0, maxMs = 0;
-
-    GpuScan(const Runtime &runtime, const Device &device)
-        : chunk(capacity(device, smallPrimes.size() * sizeof(uint32_t))),
-          local(std::min<size_t>(32, device.max_work_group_size)),
-          queue(runtime, device), program(queue.build(openclKernelSource)),
-          sieve(program.kernel("pgn_sieve")), walk(program.kernel("pgn_walk")),
-          primeTable(queue.buffer(smallPrimes.size() * sizeof(uint32_t))),
-          sieveWords(queue.buffer(wordCount(chunk) * sizeof(uint32_t))),
-          primeWords(queue.buffer(wordCount(chunk) * sizeof(uint32_t))) {
-        queue.write(primeTable, smallPrimes.data(), smallPrimes.size() * sizeof(uint32_t));
-        sieve.buffer(4, primeTable);
-        sieve.scalar(5, uint32_t(smallPrimes.size()));
-        sieve.buffer(6, sieveWords);
-        sieve.local(7, tileWords * sizeof(uint32_t));
-        walk.buffer(5, sieveWords);
-        walk.buffer(6, primeWords);
-    }
-
-    uint32_t chunkSize() const { return chunk; }
-
-    Words scan(Number n, uint32_t count, bool keepBitmap) {
-        const uint32_t words = wordCount(count);
-        rangeArgs(sieve, n, count);
-        launch(sieve, (words + tileWords - 1) / tileWords, sieveMs);
-        rangeArgs(walk, n, count);
-        for (size_t first = 0; first < words;) {
-            const size_t groups = std::min(walkGroups, (words - first + local - 1) / local);
-            walk.scalar(4, uint32_t(first));
-            const double ms = launch(walk, groups, walkMs);
-            first += groups * local;
-            if (ms < 15 && groups == walkGroups && walkGroups < 32)
-                walkGroups *= 2;
-            if (ms > 40)
-                walkGroups = std::max<size_t>(1, walkGroups / 2);
-        }
-        Words result{{}, std::vector<uint32_t>(words)};
-        queue.read(primeWords, result.primes.data(), words * sizeof(uint32_t));
-        if (keepBitmap) {
-            result.sieve.resize(words);
-            queue.read(sieveWords, result.sieve.data(), words * sizeof(uint32_t));
-        }
-        return result;
-    }
+    uint32_t count() const { return ceilDiv(end - begin, sliceSpan); }
+    uint32_t links() const { return ceilDiv(count(), pgn_cpu::PGN_LINK_WIDTH); }
+    uint32_t words() const { return span / 420u * 3u; }
 };
 
 using Gap = std::array<uint64_t, 2>;
+using Stats = std::array<uint64_t, 4>;
 struct Result {
-    Words words;
+    std::vector<uint32_t> sieve, primes;
     std::vector<Gap> gaps;
-    uint64_t countedGaps = 0;
+    Stats stats{};
+    uint64_t localMarks = 0, globalMarks = 0, squares = 0, patternLoads = 0;
 };
+
+void addStats(Result &to, const Stats &from) {
+    for (size_t i = 0; i < from.size(); ++i)
+        to.stats[i] += from[i];
+}
+
+uint32_t gapCapacity(uint32_t span, uint32_t threshold) {
+    // At most one joins the preceding batch; all interior intervals are disjoint.
+    return span / threshold + 1u;
+}
+
+uint32_t gapStride(uint32_t slice, uint32_t threshold) {
+    return (slice - 1u) / threshold + 1u;
+}
 
 bool cpuPrime(Number n) {
     return pgn_mr96::prime12(low64(n), n.word[2]) == 1;
 }
 
-template <typename Scanner>
-Result scan(Scanner &scanner, const Range &range, uint32_t threshold, uint32_t emit,
-            bool keepBitmap, bool verifyEveryBit) {
-    Result result;
-    std::optional<uint64_t> previous;
-    for (uint64_t offset = 0; offset < range.length;) {
-        const auto count = uint32_t(std::min<uint64_t>(scanner.chunkSize(), range.length - offset));
-        const Number start = withOffset(range.start, offset);
-        const auto words = scanner.scan(start, count, keepBitmap);
-        if (keepBitmap) {
-            result.words.sieve.insert(result.words.sieve.end(), words.sieve.begin(), words.sieve.end());
-            result.words.primes.insert(result.words.primes.end(), words.primes.begin(), words.primes.end());
-        }
-        for (uint32_t word = 0; word < words.primes.size(); ++word) {
-            const uint32_t bits = words.primes[word];
-            if (!bits && !verifyEveryBit)
-                continue;
-            for (uint32_t bit = 0; bit < 32 && word * 32 + bit < count; ++bit) {
-                const uint32_t within = word * 32 + bit;
-                const bool prime = ((bits >> bit) & 1u) != 0;
-                if (verifyEveryBit && prime != cpuPrime(withOffset(start, within)))
-                    throw std::runtime_error("CPU fixture disagrees with the existing primality proof");
-                if (!prime)
-                    continue;
-                const uint64_t position = offset + within;
-                if (previous && position - *previous >= threshold) {
-                    if (!cpuPrime(withOffset(range.start, *previous)) ||
-                        !cpuPrime(withOffset(range.start, position)))
-                        throw std::runtime_error("CPU proof rejected a gap endpoint");
-                    ++result.countedGaps;
-                    if (position - *previous >= emit)
-                        result.gaps.push_back({*previous, position});
-                }
-                previous = position;
+class CpuScan {
+    Tables tables;
+    uint64_t tail = pgn_cpu::pgn_no_tail;
+    uint32_t threshold;
+
+public:
+    explicit CpuScan(uint32_t gap) : threshold(gap) {}
+
+    void scan(const Batch &b, Result &out) {
+        using namespace pgn_cpu;
+        std::vector<uint> bitmap(b.words());
+        std::vector<PgnSlice> slices(b.count());
+        std::vector<PgnLink> partials(b.links());
+        const uint stride = gapStride(b.sliceSpan, threshold);
+        std::vector<uint64_t> scratch(size_t(b.count()) * stride * 2u);
+        const uint capacity = gapCapacity(b.span, threshold);
+        std::vector<uint64_t> rows(size_t(capacity) * 2u);
+        auto *gaps = rows.data();
+        Stats stats{};
+        std::array<uint, tileWords> tile{};
+        local_size = lanes;
+        pgn_local_marks = pgn_global_marks = pgn_squares = 0;
+        for (group_id = 0; group_id * tileSpan < b.span; ++group_id)
+            pgn_sieve(b.origin.word[0], b.origin.word[1], b.origin.word[2], b.span,
+                      tables.primes.data(), tables.medium, tables.patterns.data(),
+                      bitmap.data(), tile.data());
+        const auto segments = ceilDiv(b.span, PGN_SEGMENT_SPAN);
+        for (group_id = 0; group_id < segments; ++group_id)
+            pgn_large(b.origin.word[0], b.origin.word[1], b.origin.word[2], b.span,
+                      tables.primes.data(), tables.medium, tables.primeCount(), bitmap.data());
+        for (global_id = 0; global_id < b.count(); ++global_id)
+            pgn_walk(b.origin.word[0], b.origin.word[1], b.origin.word[2], b.begin, b.end, b.sliceSpan,
+                     threshold, b.offset, 0u, b.count(), bitmap.data(), slices.data(),
+                     stride, scratch.data());
+        for (global_id = 0; global_id < b.links(); ++global_id)
+            pgn_links(b.count(), threshold, b.offset, slices.data(), &tail, stride,
+                      scratch.data(), partials.data());
+        pgn_commit(b.count(), b.links(), b.offset, slices.data(), partials.data(), &tail, stats.data());
+        if (stats[3] > capacity)
+            throw std::runtime_error("CPU fixture output overflow");
+        for (global_id = 0; global_id < b.links(); ++global_id)
+            pgn_pack(b.count(), stride, slices.data(), partials.data(), scratch.data(),
+                     capacity, stats.data(), gaps);
+        for (uint32_t i = 0; i < stats[3]; ++i)
+            out.gaps.push_back({gaps[2u * i], gaps[2u * i + 1u]});
+        addStats(out, stats);
+        out.localMarks += pgn_local_marks;
+        out.globalMarks += pgn_global_marks;
+        out.squares += pgn_squares;
+        out.patternLoads += uint64_t(b.words()) * patternPrimes.size();
+
+        // Expand the actual wheel and independently enumerate the fixture's survivors.
+        auto slot = pgn_lower_slot(b.begin);
+        for (uint value = b.begin; value < b.end; ++value) {
+            const auto index = uint32_t(b.offset + value);
+            const uint bit = 1u << (index % 32u);
+            const bool represented = pgn_value(slot) == value;
+            const bool marked = !represented || ((bitmap[slot / 32u] >> (slot % 32u)) & 1u);
+            slot += represented;
+            if (marked) {
+                out.sieve[index / 32u] |= bit;
+            } else {
+                PgnWalkCounts diagnostic{};
+                if (pgn_prime(withOffset(b.origin, value), &diagnostic))
+                    out.primes[index / 32u] |= bit;
             }
         }
-        offset += count;
     }
-    return result;
+
+};
+
+struct Timing {
+    double table = 0, local = 0, large = 0, walk = 0, links = 0, transfer = 0, proof = 0;
+    double longest = 0, launchOverhead = 0;
+    uint64_t sent = 0, received = 0, launches = 0;
+};
+
+double elapsedMs(Clock::time_point start) {
+    return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+}
+
+class GpuScan {
+    Tables tables;
+    uint32_t threshold;
+    size_t local;
+    uint32_t capacity, stride;
+    Queue queue;
+    Program program;
+    Kernel sieve, large, walk, links, commit, pack;
+    Buffer primeTable, patternTable, bitmap, slices, partials, tail, scratch, rows, stats;
+    Timing timing;
+    uint32_t walkLimit;
+
+    void launch(const Kernel &kernel, size_t global, size_t workGroup, double &total) {
+        const auto start = Clock::now();
+        const double ms = queue.dispatch(kernel, global, workGroup);
+        total += ms;
+        timing.longest = std::max(timing.longest, ms);
+        timing.launchOverhead += std::max(0.0, elapsedMs(start) - ms);
+        ++timing.launches;
+        if (ms >= dispatchLimitMs)
+            throw std::runtime_error("Kernel exceeded 100 ms (" + std::to_string(ms) + " ms)");
+    }
+
+    void upload(const Buffer &target, const void *data, size_t bytes) {
+        const auto start = Clock::now();
+        queue.write(target, data, bytes);
+        timing.table += elapsedMs(start);
+        timing.sent += bytes;
+    }
+
+    void download(const Buffer &source, void *data, size_t bytes) {
+        const auto start = Clock::now();
+        queue.read(source, data, bytes);
+        timing.transfer += elapsedMs(start);
+        timing.received += bytes;
+    }
+
+    static void setOrigin(Kernel &k, Number n) {
+        for (unsigned i = 0; i < 3; ++i)
+            k.scalar(i, n.word[i]);
+    }
+
+    size_t global(uint32_t work) const { return rounded(work, uint32_t(local)); }
+
+public:
+    GpuScan(const Runtime &runtime, const Device &device, uint32_t gap, uint32_t maxSpan)
+        : threshold(gap), local(std::min(lanes, device.max_work_group_size)),
+          capacity(gapCapacity(maxSpan, threshold)),
+          stride(gapStride(pgn_cpu::PGN_SLICE_SPAN, threshold)), queue(runtime, device),
+          program(queue.build(openclKernelSource)), sieve(program.kernel("pgn_sieve")),
+          large(program.kernel("pgn_large")),
+          walk(program.kernel("pgn_walk")), links(program.kernel("pgn_links")),
+          commit(program.kernel("pgn_commit")), pack(program.kernel("pgn_pack")),
+          primeTable(queue.buffer(tables.primes.size() * sizeof(uint32_t))),
+          patternTable(queue.buffer(tables.patterns.size() * sizeof(uint32_t))),
+          bitmap(queue.buffer(size_t(maxSpan / 420u) * 3u * sizeof(uint32_t))),
+          slices(queue.buffer(size_t(ceilDiv(maxSpan, pgn_cpu::PGN_SLICE_SPAN)) *
+                              sizeof(pgn_cpu::PgnSlice))),
+          partials(queue.buffer(size_t(ceilDiv(maxSpan, pgn_cpu::PGN_SLICE_SPAN *
+                                                                      pgn_cpu::PGN_LINK_WIDTH)) *
+                                sizeof(pgn_cpu::PgnLink))),
+          tail(queue.buffer(sizeof(uint64_t))),
+          scratch(queue.buffer(size_t(ceilDiv(maxSpan, pgn_cpu::PGN_SLICE_SPAN)) * stride * sizeof(Gap))),
+          rows(queue.buffer(size_t(capacity) * sizeof(Gap))), stats(queue.buffer(sizeof(Stats))),
+          walkLimit(8192u * std::min(threshold, 960u) / 960u) {
+        if (device.local_mem_bytes < 16u * 1024u || local == 0)
+            throw std::runtime_error("OpenCL requires 16 KiB of local memory and a work group");
+        upload(primeTable, tables.primes.data(), tables.primes.size() * sizeof(uint32_t));
+        upload(patternTable, tables.patterns.data(), tables.patterns.size() * sizeof(uint32_t));
+        const uint64_t empty = pgn_cpu::pgn_no_tail;
+        upload(tail, &empty, sizeof(empty));
+        sieve.buffer(4, primeTable);
+        sieve.scalar(5, tables.medium);
+        sieve.buffer(6, patternTable);
+        sieve.buffer(7, bitmap);
+        sieve.local(8, 16u * 1024u);
+        large.buffer(4, primeTable);
+        large.scalar(5, tables.medium);
+        large.scalar(6, tables.primeCount());
+        large.buffer(7, bitmap);
+        walk.scalar(6, threshold);
+        walk.buffer(10, bitmap);
+        walk.buffer(11, slices);
+        walk.scalar(12, stride);
+        walk.buffer(13, scratch);
+        links.scalar(1, threshold);
+        links.buffer(3, slices);
+        links.buffer(4, tail);
+        links.scalar(5, stride);
+        links.buffer(6, scratch);
+        links.buffer(7, partials);
+        commit.buffer(3, slices);
+        commit.buffer(4, partials);
+        commit.buffer(5, tail);
+        commit.buffer(6, stats);
+        pack.scalar(1, stride);
+        pack.buffer(2, slices);
+        pack.buffer(3, partials);
+        pack.buffer(4, scratch);
+        pack.scalar(5, capacity);
+        pack.buffer(6, stats);
+        pack.buffer(7, rows);
+    }
+
+    void scan(const Batch &b, Result &out) {
+        setOrigin(sieve, b.origin);
+        sieve.scalar(3, b.span);
+        launch(sieve, ceilDiv(b.span, tileSpan) * local, local, timing.local);
+        setOrigin(large, b.origin);
+        large.scalar(3, b.span);
+        const uint32_t segments = ceilDiv(b.span, pgn_cpu::PGN_SEGMENT_SPAN);
+        launch(large, segments * local, local, timing.large);
+        setOrigin(walk, b.origin);
+        walk.scalar(3, b.begin);
+        walk.scalar(4, b.end);
+        walk.scalar(5, b.sliceSpan);
+        walk.scalar(7, b.offset);
+        for (uint32_t first = 0; first < b.count();) {
+            const uint32_t step = std::min(walkLimit, b.count() - first);
+            walk.scalar(8, first);
+            walk.scalar(9, first + step);
+            const double before = timing.walk;
+            launch(walk, global(step), local, timing.walk);
+            const double ms = timing.walk - before;
+            if (ms > 45)
+                walkLimit = std::max(1u, walkLimit / 2u);
+            else if (ms < 18 && step == walkLimit && walkLimit < 32768u)
+                walkLimit *= 2u;
+            first += step;
+        }
+        links.scalar(0, b.count());
+        links.scalar(2, b.offset);
+        launch(links, global(b.links()), local, timing.links);
+        commit.scalar(0, b.count());
+        commit.scalar(1, b.links());
+        commit.scalar(2, b.offset);
+        launch(commit, 1, 1, timing.links);
+        Stats batchStats{};
+        download(stats, batchStats.data(), sizeof(batchStats));
+        const auto n = batchStats[3];
+        if (n > capacity)
+            throw std::runtime_error("OpenCL result capacity exceeded");
+        if (n) {
+            pack.scalar(0, b.count());
+            launch(pack, global(b.links()), local, timing.links);
+            const size_t previous = out.gaps.size();
+            out.gaps.resize(previous + n);
+            download(rows, out.gaps.data() + previous, n * sizeof(Gap));
+        }
+        addStats(out, batchStats);
+    }
+
+    Timing &times() { return timing; }
+};
+
+template <typename Scanner>
+void scanPiece(Scanner &scanner, const Range &range, uint32_t lot, uint32_t slice,
+               uint32_t lead, Result &result) {
+    for (uint64_t cursor = 0; cursor < range.length;) {
+        const auto begin = uint32_t((cursor % 420u + lead) % 420u);
+        const auto origin = pgn_cpu::pgn_sub(withOffset(range.start, cursor),
+                                             pgn_cpu::pgn_number(begin, 0u, 0u));
+        const auto count = uint32_t(std::min<uint64_t>(lot, range.length - cursor));
+        const auto stop = begin + count;
+        // The clipped prefix can have a negative offset modulo 2^64.
+        scanner.scan({origin, cursor - begin, begin, stop, rounded(stop, 420u), slice}, result);
+        cursor += count;
+    }
+}
+
+void verifyGaps(const Range &range, const Result &result) {
+    uint64_t previous = 0;
+    for (const auto &g : result.gaps) {
+        if (g[0] < previous || g[1] >= range.length || g[0] >= g[1] ||
+            !cpuPrime(withOffset(range.start, g[0])) || !cpuPrime(withOffset(range.start, g[1])))
+            throw std::runtime_error("Native CPU proof or ordered gap check failed");
+        previous = g[1];
+    }
 }
 
 void printWords(const std::vector<uint32_t> &words) {
@@ -295,20 +473,29 @@ void printWords(const std::vector<uint32_t> &words) {
     std::cout << ']';
 }
 
-void printResult(const Range &range, uint32_t threshold, uint32_t emit, const Result &result) {
-    std::cout << "{\"schema\":\"PGN_OPENCL_PROTOTYPE_V1\",\"start\":\"" << decimal(range.start)
+void printResult(const Range &range, uint32_t threshold, uint32_t emit,
+                 const Result &result) {
+    std::cout << "{\"schema\":\"PGN_OPENCL_V2\",\"start\":\"" << decimal(range.start)
               << "\",\"length\":" << range.length << ",\"positions\":" << range.length
               << ",\"threshold\":" << threshold << ",\"emit_threshold\":" << emit
-              << ",\"sieve_limit\":" << sieveLimit << ",\"gap_count\":" << result.countedGaps;
-    if (!result.words.primes.empty()) {
+              << ",\"sieve_limit\":" << sieveLimit << ",\"gap_count\":" << result.gaps.size()
+              << ",\"base2_tests\":" << result.stats[0] << ",\"extra_base_tests\":" << result.stats[1]
+              << ",\"jumps\":" << result.stats[2];
+    if (!result.primes.empty()) {
         std::cout << ",\"bitmap\":";
-        printWords(result.words.primes);
+        printWords(result.primes);
         std::cout << ",\"sieve\":";
-        printWords(result.words.sieve);
+        printWords(result.sieve);
+        std::cout << ",\"operations\":{\"pattern_loads\":" << result.patternLoads
+                  << ",\"local_marks\":" << result.localMarks
+                  << ",\"global_marks\":" << result.globalMarks
+                  << ",\"montgomery_squares\":" << result.squares << '}';
     }
     std::cout << ",\"gaps\":[";
     bool first = true;
     for (const auto &gap : result.gaps) {
+        if (gap[1] - gap[0] < emit)
+            continue;
         if (!first)
             std::cout << ',';
         first = false;
@@ -318,23 +505,56 @@ void printResult(const Range &range, uint32_t threshold, uint32_t emit, const Re
     std::cout << "]}\n";
 }
 
-void printTime(Clock::time_point start, uint64_t count) {
-    const double seconds = std::chrono::duration<double>(Clock::now() - start).count();
-    std::cerr << "Wall time " << seconds << " s, " << double(count) / seconds << " integers/s\n";
+void printCudaGaps(const Range &range, uint32_t emit, const Result &result) {
+    std::cout << std::fixed << std::setprecision(4);
+    for (const auto &gap : result.gaps) {
+        const uint64_t length = gap[1] - gap[0];
+        if (length < emit)
+            continue;
+        const auto lower = withOffset(range.start, gap[0]);
+        const auto upper = withOffset(range.start, gap[1]);
+        const double magnitude = std::ldexp(double(lower.word[2]), 64) + double(low64(lower));
+        std::cout << "[phase0-gpu] GAP merit=" << double(length) / std::log(magnitude)
+                  << " gap=" << length << " lower=" << decimal(lower)
+                  << " upper=" << decimal(upper)
+                  << " verified=1 proof=EXACT_ENDPOINTS_MR_COMPOSITE record=off table=unknown\n";
+    }
+}
+
+void printTime(const Timing &time, double wall, uint64_t count, const Result &result) {
+    const auto stage = [count](const char *name, double ms, uint64_t bytes = 0) {
+        const double rate = ms > 0 ? double(count) / (ms * 1.0e6) : 0.0;
+        std::cerr << name << ' ' << ms << " ms " << rate << " G integers/s "
+                  << bytes << " transfer bytes\n";
+    };
+    std::cerr << std::fixed << std::setprecision(3);
+    stage("Table upload", time.table, time.sent);
+    stage("Pattern and local sieve", time.local);
+    stage("Large-prime sieve", time.large);
+    stage("Prime walk", time.walk);
+    stage("Stitch and counters", time.links);
+    stage("Result download", time.transfer, time.received);
+    stage("Native endpoint proof", time.proof);
+    stage("Wall", wall, time.sent + time.received);
+    std::cerr << "Dispatches " << time.launches << ", longest " << time.longest << " ms"
+              << ", host dispatch and wait overhead " << time.launchOverhead << " ms\n"
+              << "Base-2 tests " << result.stats[0] << ", extra bases " << result.stats[1]
+              << ", jumps " << result.stats[2] << ", qualifying gaps " << result.gaps.size() << '\n';
 }
 
 void usage() {
     std::cout << "prime-gap-worker-opencl --list | --self-test | --range <start> <length>\n"
-                 "  --device <index> --gap-min <n> --emit-min-gap <n> --bitmap --time\n"
-                 "  Combine --self-test with --range for a CPU fixture with both bitmaps.\n";
+                 "  --device <index or exact name> --gap-min <n> --emit-min-gap <n> --time\n"
+                 "  --self-test --range <start> <length> [--fixture-cut <integers>]\n";
 }
 
 int run(int argc, char **argv) {
-    bool list = false, cpu = false, time = false, bitmap = false;
-    uint64_t deviceIndex = 0;
+    bool list = false, cpu = false, time = false;
+    std::string_view deviceSelector = "0";
     uint32_t threshold = 960;
+    uint32_t fixtureCut = 0;
     std::optional<uint32_t> emit;
-    std::optional<Range> range;
+    std::optional<Range> requested;
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg = argv[i];
         const auto next = [&]() -> std::string_view {
@@ -351,13 +571,16 @@ int run(int argc, char **argv) {
             cpu = true;
         } else if (arg == "--time") {
             time = true;
-        } else if (arg == "--bitmap") {
-            bitmap = true;
         } else if (arg == "--device") {
-            deviceIndex = parseU64(next());
+            deviceSelector = next();
         } else if (arg == "--range") {
-            const auto start = next();
-            range = checkedRange(start, parseU64(next()));
+            const auto start = parseNumber(next());
+            requested = Range{start, parseU64(next())};
+        } else if (arg == "--fixture-cut") {
+            const uint64_t cut = parseU64(next());
+            if (!cut || cut > fixtureLimit)
+                throw std::runtime_error("Fixture cut is outside the fixture limits");
+            fixtureCut = uint32_t(cut);
         } else if (arg == "--gap-min" || arg == "--emit-min-gap") {
             const uint64_t minimum = parseU64(next());
             const auto maximum = arg == "--gap-min" ? uint64_t(INT32_MAX) : uint64_t(UINT32_MAX);
@@ -373,7 +596,7 @@ int run(int argc, char **argv) {
     }
 
     if (list) {
-        if (cpu || range)
+        if (cpu || requested)
             throw std::runtime_error("Use --list on its own");
         const Runtime runtime;
         const auto &devices = runtime.devices();
@@ -388,48 +611,75 @@ int run(int argc, char **argv) {
             std::cout << "No OpenCL GPU found\n";
         return 0;
     }
-    if (!range && !cpu) {
+    if (!requested && !cpu) {
         usage();
         return 1;
     }
+    if (fixtureCut && !cpu)
+        throw std::runtime_error("Fixture cuts require --self-test");
     const auto started = Clock::now();
-    if (cpu && !range) {
-        CpuScan scanner(2 * tileWords * 32);
-        CpuScan narrowScanner;
-        const auto fixture = checkedRange("150034613206400186773", 4097);
-        const auto result = scan(scanner, fixture, 960, 960, true, true);
-        const auto narrow = scan(narrowScanner, fixture, 960, 960, true, false);
-        if (result.gaps != std::vector<Gap>{{1000, 2220}} || result.gaps != narrow.gaps ||
-            result.words.sieve != narrow.words.sieve || result.words.primes != narrow.words.primes)
-            throw std::runtime_error("CPU fixture disagrees with the known gap or changes with the chunk size");
-        std::cout << "CPU self-test passed\n";
-        if (time)
-            printTime(started, fixture.length);
-        return 0;
-    }
-    if ((bitmap || cpu) && range->length > fixtureLimit)
-        throw std::runtime_error("Bitmap fixtures are limited to 1048576 integers");
-    const uint32_t emitThreshold = emit.value_or(threshold);
+    const auto fixture = Range{parseNumber("150034613206400186773"), 4097};
+    const auto input = requested.value_or(fixture);
+    const auto range = checkedRange(input.start, input.length, cpu);
+    const auto lead = pgn_cpu::pgn_root(range.start, 420u, uint32_t((uint64_t(1) << 32) / 420u));
+    const auto emitThreshold = emit.value_or(threshold);
+    Result result;
     if (cpu) {
-        CpuScan scanner;
-        const auto result = scan(scanner, *range, threshold, emitThreshold, true, true);
-        if (time)
-            printTime(started, range->length);
-        printResult(*range, threshold, emitThreshold, result);
+        if (range.length > fixtureLimit)
+            throw std::runtime_error("CPU fixtures are limited to 1048576 integers");
+        const size_t words = (size_t(range.length) + 31u) / 32u;
+        result.sieve.resize(words);
+        result.primes.resize(words);
+        CpuScan scanner(threshold);
+        const uint32_t slice = fixtureCut ? std::max(1u, fixtureCut / 2u)
+                                         : uint32_t(pgn_cpu::PGN_SLICE_SPAN);
+        scanPiece(scanner, range, fixtureCut ? fixtureCut : cpuLot, slice, lead, result);
+        verifyGaps(range, result);
+        if (!requested && threshold == 960 && result.gaps != std::vector<Gap>{{1000u, 2220u}})
+            throw std::runtime_error("CPU fixture missed the known gap");
+        if (!requested)
+            std::cout << "CPU self-test passed\n";
+        else
+            printResult(range, threshold, emitThreshold, result);
+        if (time) {
+            if (!requested)
+                printCudaGaps(range, emitThreshold, result);
+            std::cerr << "CPU fixture " << elapsedMs(started) << " ms, base-2 tests " << result.stats[0]
+                      << ", extra bases " << result.stats[1] << ", Montgomery squares " << result.squares << '\n';
+        }
         return 0;
     }
 
     const Runtime runtime;
-    if (deviceIndex >= runtime.devices().size())
-        throw std::runtime_error("Requested OpenCL GPU was not found");
-    GpuScan scanner(runtime, runtime.devices()[size_t(deviceIndex)]);
-    const auto result = scan(scanner, *range, threshold, emitThreshold, bitmap, false);
-    if (time) {
-        printTime(started, range->length);
-        std::cerr << "Sieve " << scanner.sieveMs << " ms, walk " << scanner.walkMs
-                  << " ms, longest kernel " << scanner.maxMs << " ms\n";
+    const auto &devices = runtime.devices();
+    const Device *selected = nullptr;
+    if (!deviceSelector.empty() && deviceSelector.find_first_not_of("0123456789") == std::string_view::npos) {
+        const auto index = parseU64(deviceSelector);
+        if (index < devices.size())
+            selected = &devices[size_t(index)];
+    } else {
+        const auto found = std::find_if(devices.begin(), devices.end(), [deviceSelector](const Device &device) {
+            return device.name == deviceSelector;
+        });
+        if (found != devices.end())
+            selected = &*found;
     }
-    printResult(*range, threshold, emitThreshold, result);
+    if (!selected)
+        throw std::runtime_error("Requested OpenCL GPU was not found");
+    const uint32_t lot = uint32_t(std::min<uint64_t>(lotSpan, range.length));
+    const uint32_t maxSpan = rounded(lot + 419u, 420u);
+    GpuScan scanner(runtime, *selected, threshold, maxSpan);
+    scanPiece(scanner, range, lot, pgn_cpu::PGN_SLICE_SPAN, lead, result);
+    const auto proofStart = Clock::now();
+    verifyGaps(range, result);
+    auto &timing = scanner.times();
+    timing.proof = elapsedMs(proofStart);
+    if (time) {
+        printCudaGaps(range, emitThreshold, result);
+        printTime(timing, elapsedMs(started), range.length, result);
+    } else {
+        printResult(range, threshold, emitThreshold, result);
+    }
     return 0;
 }
 } // namespace
