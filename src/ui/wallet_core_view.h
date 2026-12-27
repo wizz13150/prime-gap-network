@@ -33,6 +33,8 @@ void stopWalletCoreForUpdate(QWidget*,std::function<void(QString)>);
 void stopWalletCoreForClose(QWidget*,std::function<void(QString)>,std::function<void(QString)> waiting={},bool forUpdate=false);
 // Clean stop of the owned Core, then the same verified start as Horizon's own. An empty text = started again.
 void restartWalletCore(QWidget*,std::function<void(QString)>);
+// `pgn backup`: a checked copy of the open wallet in this folder or file; the answer says what the file holds.
+void backUpWalletCore(QWidget*,const QString& place,std::function<void(QJsonObject)>);
 void readWalletTicketPage(QWidget*,int,std::function<void(QJsonObject,QString)>);
 void readWalletPublicTicketView(QWidget*,int,std::function<void(QJsonObject,QString)>);
 void readWalletTicketDetails(QWidget*,const QString&,std::function<void(QJsonObject,QString)>);

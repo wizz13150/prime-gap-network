@@ -409,6 +409,26 @@ public:
  void setOpenUpdates(std::function<void()> open){openUpdates_=std::move(open);}
  void setCoreClosing(bool closing){coreClosing_=closing;}
  bool coreClosing()const{return coreClosing_;}
+ // The backup of the window, for a command: the same copy, the same checks, and what must be said about the file.
+ void backUpTo(QString place,std::function<void(QJsonObject)> consume){
+  const auto refuse=[consume](const QString& reason){consume({{"done",false},{"reason",reason}});};
+  if(!runtime_->displayWalletReady())return refuse("The wallet isn't open in PGN Core yet. Try again in a moment.");
+  const auto name=runtime_->walletManager()->displayWallet();
+  if(QFileInfo(place).isDir())place=QDir(place).filePath(pgn::wallet::walletBackupFileName(name,runtime_->chainName(),QDateTime::currentDateTime()));
+  runtime_->readOpenWallet(name,[self=QPointer(this),name,place,consume,refuse](QJsonValue read,QString error){
+   if(!self)return;
+   if(!error.isEmpty())return refuse(error);
+   const auto info=read.toObject();
+   self->runtime_->backupWallet(name,place,[self,info,consume,refuse](QJsonValue value,QString failure){
+    if(!failure.isEmpty())return refuse(failure);
+    auto copy=value.toObject();
+    copy.insert("done",true);copy.insert("encrypted",info.contains("unlocked_until"));
+    copy.insert("keys",info.value("private_keys_enabled").toBool(true));copy.insert("mining_wallet",self&&bool(self->miningRequest_));
+    if(self){self->backupGenesis_.reset();self->accountPanel_->presentIdentity();self->management_->refresh();}
+    consume(copy);
+   });
+  });
+ }
 private:
  void launchCore(){if(!coreClosing_)runtime_->launch();}
  bool coreClosing_{};
@@ -740,6 +760,10 @@ void stopWalletCoreForClose(QWidget* widget,std::function<void(QString)> done,st
  QObject::connect(timer,&QTimer::timeout,view,check);
  timer->start();
  QTimer::singleShot(0,timer,check);
+}
+void backUpWalletCore(QWidget* widget,const QString& place,std::function<void(QJsonObject)> consume){
+ if(auto* view=dynamic_cast<WalletCoreView*>(widget))view->backUpTo(place,std::move(consume));
+ else consume({{"done",false},{"reason","A Light Miner has no PGN Core wallet: only a Full Node does."}});
 }
 void restartWalletCore(QWidget* widget,std::function<void(QString)> done){
  auto* view=dynamic_cast<WalletCoreView*>(widget);if(!view){done("Wallet runtime is unavailable");return;}

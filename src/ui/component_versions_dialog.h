@@ -32,6 +32,10 @@ public:
  void reject()override;
  void refreshLocal();
  void refreshPublished();
+ // Every step of the buttons in their order, without a click: check, download, verify, restart and install.
+ void installAll();
+ bool installing()const{return installStep_!=InstallStep::None||busy_||localBusy_||installStarted_;}
+ QString statusText()const;
  void presentLocal(const QJsonObject&);
  void presentPublished(const QJsonObject&,const QString& status={});
  void presentReleaseNotes(const QJsonObject&);
@@ -53,6 +57,7 @@ private:
  void arrangeColumns();
  void fitContentHeight();
  void followDetachedInstall(pgn::update::DetachedComponentInstall,bool recovering);
+ void followInstallAll();
  void updateRows();void prepareSelected();void installPrepared();void setBusy(bool);void updateRecovery();
  bool selectable()const;
  QStringList selected()const;QJsonObject request(const QString&,const QStringList&)const;
@@ -80,6 +85,7 @@ private:
  QPushButton *refresh_{},*selectAll_{},*prepare_{},*install_{},*cancel_{},*restore_{};
  std::optional<QString> previousVersion_;
  bool downloading_{};
+ enum class InstallStep { None, Asked, Preparing } installStep_{};
  bool keepDownloadInBackground();
  void restorePrevious();
  pgn::update::ComponentUpdateService* service_{};pgn::update::ComponentUpdateDeployment deployment_;

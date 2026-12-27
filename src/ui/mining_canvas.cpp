@@ -924,25 +924,33 @@ public:
         }
         observeDeviceControl(card->stableId, card->snapshot);
         DeviceControlState& state = m_deviceControls[card->stableId];
-        if (!state.known || state.status == FrontierDeviceControlStatus::Pending) {
-            done(false, "This card is changing. Try again in a moment.");
-        } else if (start && state.enabled && state.draining) {
-            done(false, "This card is finishing its ticket. Ask again once it has stopped.");
-        } else if (start == state.enabled && (start || !state.draining)) {
-            done(true, start ? "Already mining." : "Already stopped.");
-        } else if (!start) {
-            if (state.draining || (offersDrain(state) && (state.draining = m_deviceDrainHandler(card->stableId)))) done(true, "Stops after its ticket.");
-            else done(false, "This card cannot stop after its ticket right now. Try again in a moment.");
-            update();
-        } else {
-            state.enabledBeforeRequest = false;
-            state.enabled = true;
+        // A miner that starts, or waits to start again, computes nothing yet: it is on all the same.
+        const bool waiting = card->snapshot.raw.value("pgn_device_waiting").toBool();
+        const bool on = state.enabled || waiting || card->snapshot.raw.value("pgn_device_wanted").toBool();
+        const auto toggle = [&](bool enabled) {
+            state.enabledBeforeRequest = !enabled;
+            state.enabled = enabled;
             state.toggleRequestPending = true;
             state.draining = false;
             m_orders.insert(card->stableId.toLower(), done);
             m_orderAsked = true;
             requestDeviceControl({card->stableId, card->kind, {}, {}, true});
             m_orderAsked = false;
+        };
+        if (!state.known || state.status == FrontierDeviceControlStatus::Pending) {
+            done(false, "This card is changing. Try again in a moment.");
+        } else if (start && on && state.draining) {
+            done(false, "This card is finishing its ticket. Ask again once it has stopped.");
+        } else if (start == on && (start || !state.draining)) {
+            done(true, start ? "Already mining." : "Already stopped.");
+        } else if (start) {
+            toggle(true);
+        } else if (waiting && !state.draining) {
+            toggle(false); // between two runs no ticket is being computed: off ends the wait
+        } else {
+            if (state.draining || (m_deviceDrainHandler && state.drainAvailable && (state.draining = m_deviceDrainHandler(card->stableId)))) done(true, "Stops after its ticket.");
+            else done(false, "This card cannot stop after its ticket right now. Try again in a moment.");
+            update();
         }
     }
 

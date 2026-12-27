@@ -162,6 +162,17 @@ public:
    return check;
   }));
  }
+ // What the footer says, for a command without a screen. The dialog's own words come first while it works.
+ QJsonObject told()const{
+  const bool working=!dialogLabel_.isEmpty();
+  return {{"state",working?dialogState_:state_},{"label",working?dialogLabel_:label_},{"detail",dialog_?dialog_->statusText():updateDetail_},{"working",dialog_&&dialog_->installing()}};
+ }
+ // The dialog does the work, so an update asked by a command passes every check of the buttons.
+ bool installAll(){
+  if(dialog_?dialog_->installing():state_!="update")return false;
+  if(!dialog_)openComponents();
+  dialog_->installAll();return true;
+ }
  void openComponents(){
   if(dialog_){dialog_->show();dialog_->raise();dialog_->activateWindow();return;}
   if(retry_)retry_->stop();

@@ -3,6 +3,7 @@
 #include "diagnostics/flight_recorder.h"
 
 #include <QByteArray>
+#include <QCoreApplication>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLocalSocket>
@@ -23,6 +24,8 @@ public:
 
     std::function<void(bool fresh, Answer)> status;
     std::function<void(const QString& card, bool start, std::function<void(bool, const QString&)>)> order;
+    std::function<QJsonObject(bool install)> update;
+    std::function<void(const QString& place, Answer)> backup;
     std::function<void()> quit;
 
     static bool understands(const QByteArray& line) { return line.startsWith('{'); }
@@ -47,10 +50,22 @@ public:
                 diagnostics::recordEvent("command_line", {{"action", op}, {"device", card}, {"done", done}, {"reason", reason}});
                 reply({{"done", done}, {"reason", reason}});
             });
+        } else if (op == "update") {
+            if (!update) return refuse(QStringLiteral("Horizon is still opening. Try again in a moment."));
+            const bool install = question.value("install").toBool();
+            const auto told = update(install);
+            if (install) diagnostics::recordEvent("command_line", {{"action", op}, {"done", told.value("done")}, {"reason", told.value("label")}});
+            reply(told);
+        } else if (op == "backup") {
+            if (!backup) return refuse(QStringLiteral("Horizon is still opening. Try again in a moment."));
+            backup(question.value("place").toString(), [reply, op](const QJsonObject& told) {
+                diagnostics::recordEvent("command_line", {{"action", op}, {"done", told.value("done")}, {"reason", told.value("reason")}});
+                reply(told);
+            });
         } else if (op == "quit") {
             if (!quit) return refuse(QStringLiteral("Horizon is still opening. Try again in a moment."));
             diagnostics::recordEvent("command_line", {{"action", op}, {"done", true}});
-            reply({{"done", true}});
+            reply({{"done", true}, {"pid", QCoreApplication::applicationPid()}});
             quit();
         } else refuse(QStringLiteral("This version of Horizon does not know this command."));
     }

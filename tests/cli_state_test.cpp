@@ -1,12 +1,16 @@
+#include "app/pgn_command.h"
 #include "cli/service.h"
 #include "cli/setup.h"
 #include "cli/state.h"
 
+#include <QFile>
 #include <QJsonDocument>
+#include <QTemporaryDir>
 #include <iostream>
 #include <memory>
 #include <stdexcept>
 
+namespace app = pgn::app;
 using namespace pgn::cli;
 
 static void require(bool condition, const char* what) { if (!condition) throw std::runtime_error(what); }
@@ -68,6 +72,22 @@ int main() try {
     require(kept && kept->role == HorizonRole::LightMiner && kept->name == "Ada" && kept->publishName && !kept->autoMine && kept->mineAtEveryOpening, "on a computer already used, Enter keeps everything");
     const auto unit = serviceUnit(QStringLiteral("/home/ada/PGN \"100%\"/pgn"));
     require(unit.contains(QStringLiteral("ExecStart=\"/home/ada/PGN \\\"100%%\\\"/pgn\" open --no-window\n")) && unit.contains("ExecStop=") && !unit.contains("%1"), "the service quotes its program");
+#ifndef Q_OS_WIN
+    {
+        QTemporaryDir home;
+        const auto put = [&](const QString& path) { QDir().mkpath(QFileInfo(path).absolutePath()); QFile file(path); require(file.open(QIODevice::WriteOnly), "a file for the link"); file.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner); };
+        const auto link = app::commandLink(home.path()), old = home.filePath("old"), next = home.filePath("next");
+        for (const auto& folder : {old, next}) for (const auto name : {"/pgn", "/PGN-Horizon"}) put(folder + name);
+        require(!app::followCommandLink(old, false, link) && !QFileInfo(link).isSymLink(), "Horizon makes no link by itself");
+        require(app::followCommandLink(old, true, link) && QFileInfo(link).symLinkTarget() == old + "/pgn", "the link is made when asked");
+        require(app::followCommandLink(next, false, link) && QFileInfo(link).symLinkTarget() == next + "/pgn", "the link follows an update");
+        QDir(next).removeRecursively();
+        require(app::followCommandLink(old, false, link) && QFileInfo(link).symLinkTarget() == old + "/pgn", "a link to a removed version is repaired");
+        QFile::remove(link);
+        put(link);
+        require(!app::followCommandLink(old, true, link) && !QFileInfo(link).isSymLink(), "another program of that name stays");
+    }
+#endif
     std::cout << "PASS cli state: service, setup, cards, linked computers, amounts, hidden amounts, colours, choice of a card\n";
     return 0;
 } catch (const std::exception& error) {

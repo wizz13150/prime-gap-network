@@ -160,6 +160,8 @@
 #include "ui/horizon_tray.h"
 #include "app/home_feed.h"
 #include "app/horizon_commands.h"
+#include "app/pgn_command.h"
+#include "ui/screenless.h"
 #include "ui/home_summary.h"
 #include "ui/home_view.h"
 #include "ui/local_page.h"
@@ -573,6 +575,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  // This is the Horizon that stays. From here on, everything
  // it starts ends with it, even if it crashes (horizon_child_job.h).
  if(const auto jobError=pgn::app::bindChildrenToHorizon();!jobError.isEmpty())std::cerr<<jobError.toStdString()<<"\n";
+ if(!updateHealthcheck)pgn::app::followCommandLink(applicationDirectory,false);
  // First launch of Beta 70 copies the data that earlier
  // versions left elsewhere into the Horizon home, verifies it and switches.
  // Never during the updater's health check: it expects the previous paths.
@@ -2602,6 +2605,14 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  auto* connectionRow=new QHBoxLayout;connectionRow->setSpacing(12);networkSummary->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);connectionRow->addWidget(networkSummary,1);
  new pgn::ui::ChainCatchUpLine(footer,networkSummary);
  auto* componentStatus=new pgn::ui::ComponentStatusStrip(pgn::ui::walletComponentVersionsContext(root,pgn::wallet::coreRuntimeDirectory(root,testnetMode),testnetMode),footer);connectionRow->addWidget(componentStatus);footerBox->addLayout(connectionRow);
+ commands.backup=[wallet=QPointer(inspectWallet)](const QString& place,pgn::app::HorizonCommands::Answer reply){pgn::ui::backUpWalletCore(wallet,place,std::move(reply));};
+ commands.update=[strip=QPointer(componentStatus)](bool install){
+  if(!strip)return QJsonObject{{"done",false},{"reason","Horizon is closing."}};
+  const bool started=!install||strip->installAll();
+  auto told=strip->told();told.insert("done",started);
+  if(!started)told.insert("reason",told.value("label"));
+  return told;
+ };
  pgn::ui::bindWalletUpdates(inspectWallet,[guard=QPointer(componentStatus)]{if(guard)guard->openComponents();});
  const auto openNewsLink=[major,tabs,miningPage,pgn,inspectWallet,walletButton,social,socialButton,toolsButton,componentStatus,
                           useLocalCore,networkWork,lightStatus,owner=QPointer<QWidget>(&window)](const pgn::social::news::Link& link){
@@ -3851,6 +3862,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   markStartup(6,"Interface ready");
   flightRecorder.startup(startupHistory);
   // Home is the first page: the loading screen leaves once it shows its figures.
+  if(pgn::ui::screenless()){startupWindow.finish({});return;}
   homeFeed->warming=true;homeFeed->readLedger();
   home->warm([&startupWindow,&window,homeFeed,auditAnimation,networkWork]{
    homeFeed->warming=false;

@@ -917,8 +917,19 @@ bool ComponentVersionsDialog::selectable()const{
 QStringList ComponentVersionsDialog::selected()const{
  QStringList result;for(int row=0;row<components_->rowCount();++row){const auto* item=components_->item(row,0);if(item&&(item->flags()&Qt::ItemIsUserCheckable)&&item->checkState()==Qt::Checked)result.append(item->data(Qt::UserRole).toString());}return result;
 }
+QString ComponentVersionsDialog::statusText()const{return status_->text();}
+void ComponentVersionsDialog::installAll(){installStep_=InstallStep::Asked;followInstallAll();}
+void ComponentVersionsDialog::followInstallAll(){
+ if(installStep_==InstallStep::None||busy_||localBusy_||installStarted_)return;
+ if(!preparedRequest_.isEmpty()){installStep_=InstallStep::None;installPrepared();}
+ else if(installStep_==InstallStep::Preparing)installStep_=InstallStep::None; // refused: the status says why
+ else if(recoveryNeeded_||(publishedFresh_&&!selected().isEmpty())){installStep_=InstallStep::Preparing;prepareSelected();}
+ else if(publishedFresh_)installStep_=InstallStep::None;
+ else refreshPublished();
+}
 void ComponentVersionsDialog::setBusy(bool busy){
  busy_=busy;
+ if(!busy&&installStep_!=InstallStep::None)QTimer::singleShot(0,this,[this]{followInstallAll();}); // once the caller has finished its step
  if(!busy)downloading_=false;
  components_->setColumnCount(4);
  components_->setColumnHidden(2,false);
@@ -1171,6 +1182,7 @@ bool ComponentVersionsDialog::offerCoreRepair(const QString& error){
  return true;
 }
 void ComponentVersionsDialog::presentUpdateFailure(const QString& detail){
+ installStep_=InstallStep::None;
  coreRepairOffered_=false;publishedFresh_=false;setBusy(false);updateRows();
  const auto message=pgn::update::componentUpdateFailureMessage(detail);const auto checked=published_.value("checked_at_utc").toString();
  const auto summary=message.section(" Details: ",0,0);

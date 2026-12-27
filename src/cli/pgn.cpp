@@ -2,6 +2,7 @@
 // the answer; it mines nothing, opens no wallet and listens to nothing.
 #include "app/horizon_ui_lease.h"
 #include "app/horizon_user_paths.h"
+#include "app/pgn_command.h"
 #include "cli/service.h"
 #include "cli/setup.h"
 #include "cli/state.h"
@@ -20,6 +21,8 @@
 #include <io.h>
 #include <windows.h>
 #else
+#include <csignal>
+#include <sys/socket.h>
 #include <unistd.h>
 #endif
 
@@ -38,6 +41,8 @@ R"(pgn: PGN Horizon from a terminal
   pgn log               the latest events (-n 50: the last 50)
   pgn setup             the first questions: Full Node or Light Miner, name, mining
   pgn open              open Horizon (--no-window: on a computer without a screen)
+  pgn update            is there a new version? (pgn update install: take it)
+  pgn backup [folder]   save a checked copy of the wallet
   pgn quit              close Horizon properly
   pgn service install   Ubuntu: open Horizon without a window with this session (service remove: no longer)
   pgn version
@@ -79,6 +84,12 @@ Reply ask(const QJsonObject& question, int patience)
     QLocalSocket socket;
     socket.connectToServer(app::horizonScopeName(dataRoot(), QStringLiteral(PGN_GOLD_TESTNET_GENESIS)));
     if (!socket.waitForConnected(1500)) return {};
+#ifndef Q_OS_WIN
+    // The name is in a folder everybody writes to: only the Horizon of this very user is believed.
+    ucred peer{};
+    socklen_t size = sizeof peer;
+    if (getsockopt(int(socket.socketDescriptor()), SOL_SOCKET, SO_PEERCRED, &peer, &size) != 0 || peer.uid != getuid()) return {};
+#endif
     socket.write(QJsonDocument(question).toJson(QJsonDocument::Compact) + '\n');
     QByteArray answer;
     QElapsedTimer age;
@@ -88,6 +99,18 @@ Reply ask(const QJsonObject& question, int patience)
         answer += socket.readAll();
     }
     return {true, QJsonDocument::fromJson(answer).object()};
+}
+bool alive(qint64 pid)
+{
+#ifdef Q_OS_WIN
+    const auto process = OpenProcess(SYNCHRONIZE, FALSE, DWORD(pid));
+    if (!process) return false;
+    const bool runs = WaitForSingleObject(process, 0) == WAIT_TIMEOUT;
+    CloseHandle(process);
+    return runs;
+#else
+    return pid > 0 && kill(pid_t(pid), 0) == 0;
+#endif
 }
 const auto Closed = QStringLiteral("Horizon is not running. Open it with: pgn open");
 // Horizon is there and said nothing: it is opening, or older than this command.
@@ -196,6 +219,7 @@ int setup()
     hooks.forgetMining = [&data] { try { update::clearMiningRequested(data); } catch (const std::exception& error) { print(stderr, QString::fromUtf8(error.what()) + '\n'); } };
     const auto applied = app::applyFirstRun(*answers, settings, role, QStringLiteral("completed"), hooks, used ? &current : nullptr);
     for (const auto& warning : applied.warnings) print(stderr, warning + '\n');
+    if (app::followCommandLink(QCoreApplication::applicationDirPath(), true)) print(stdout, QStringLiteral("\nThe command is now %1").arg(app::commandLink()));
     print(stdout, QStringLiteral("\nSaved. Open Horizon with: pgn open\n"));
     return applied.roleSaved ? Done : Refused;
 }
@@ -255,7 +279,9 @@ int service(const QString& action)
         return Done;
     }
     if (!QFileInfo::exists(app::horizonRoleFile(dataRoot()))) return fail(Refused, QStringLiteral("Answer the first questions once: pgn setup"));
-    const auto unit = cli::serviceUnit(QCoreApplication::applicationFilePath()).toUtf8();
+    if (!app::followCommandLink(QCoreApplication::applicationDirPath(), true))
+        return fail(Refused, QStringLiteral("%1 is another program: the service needs that name.").arg(app::commandLink()));
+    const auto unit = cli::serviceUnit(app::commandLink()).toUtf8();
     QSaveFile output(file);
     if (!QDir().mkpath(QFileInfo(file).absolutePath()) || !output.open(QIODevice::WriteOnly) || output.write(unit) != unit.size() || !output.commit())
         return fail(Refused, QStringLiteral("The service could not be written: ") + output.errorString());
@@ -266,14 +292,75 @@ int service(const QString& action)
     return Done;
 #endif
 }
+int updates(const QString& action)
+{
+    if (!action.isEmpty() && action != "install") return fail(Usage, QStringLiteral("Use: pgn update, or pgn update install"));
+    QElapsedTimer age;
+    age.start();
+    const auto told = [](bool install) { return ask({{"op", "update"}, {"install", install}}, 15000); };
+    auto now = told(false);
+    for (; now.value.value("state") == "checking" && age.elapsed() < 60000; now = told(false)) QThread::msleep(500);
+    if (!now.running) return fail(NotRunning, Closed);
+    if (now.value.isEmpty()) return fail(Refused, Silent);
+    if (now.value.contains("reason")) return fail(Refused, now.value.value("reason").toString());
+    const auto words = [](const QJsonObject& value) { return value.value("label").toString().remove(QStringLiteral("Updates · ")); };
+    const auto state = now.value.value("state").toString();
+    if (state != "update" || action.isEmpty()) {
+        const bool good = state == "update" || state == "current";
+        print(good ? stdout : stderr, QStringLiteral("Updates: ") + words(now.value) + '\n');
+        if (!good) print(stderr, now.value.value("detail").toString() + '\n');
+        else if (state == "update") print(stdout, QStringLiteral("Install: pgn update install. Mining pauses while Horizon restarts.\n"));
+        return good ? Done : Refused;
+    }
+    const auto started = told(true);
+    if (!started.value.value("done").toBool()) return fail(Refused, started.value.value("reason").toString(Silent));
+    QString last;
+    for (age.start(); age.elapsed() < 3600000; QThread::msleep(1000)) {
+        now = told(false);
+        if (!now.running) break; // it restarts
+        if (now.value.isEmpty()) continue;
+        if (!now.value.value("working").toBool()) return fail(Refused, now.value.value("detail").toString());
+        // The figures of a download move on one line of a terminal, and stay out of a file.
+        const auto text = words(now.value);
+        const auto step = text.section(' ', 0, 0);
+        if (terminal(stdout)) print(stdout, QStringLiteral("\r\x1b[K") + text);
+        else if (!step.isEmpty() && step.at(0).isLetter() && step != last) print(stdout, text + '\n');
+        last = step;
+    }
+    if (now.running) return fail(Refused, QStringLiteral("\nThe update is still running after an hour. See: pgn log"));
+    print(stdout, QStringLiteral("\nHorizon restarts...\n"));
+    for (age.start(); age.elapsed() < 300000; QThread::msleep(1000))
+        if (const auto seen = look(false); seen.code == Done) {
+            print(stdout, QStringLiteral("Horizon %1 is ready.\n").arg(seen.state.value("version").toString()));
+            return Done;
+        }
+    return fail(Refused, QStringLiteral("Horizon is not back after 5 minutes. See: pgn log"));
+}
+int backup(const QString& place)
+{
+    const auto target = QFileInfo(place.isEmpty() ? QDir::homePath() : place).absoluteFilePath();
+    const auto reply = ask({{"op", "backup"}, {"place", target}}, 600000);
+    if (!reply.running) return fail(NotRunning, Closed);
+    const auto& told = reply.value;
+    if (!told.value("done").toBool()) return fail(Refused, told.value("reason").toString(Silent));
+    print(stdout, QStringLiteral("Saved and checked: %1\n").arg(told.value("file").toString()));
+    const auto say = [](const char* text) { print(stdout, QString::fromUtf8(text) + '\n'); };
+    if (told.value("keys").toBool())
+        say(told.value("encrypted").toBool() ? "This wallet is encrypted: the file asks for the passphrase it has today."
+                                             : "This wallet isn't encrypted: anyone who gets this file can spend its coins.");
+    if (told.value("same_drive").toBool()) say("It is on the same drive as the wallet: copy it to another drive or computer.");
+    if (told.value("mining_wallet").toBool()) say("Your Mining wallet is not in this file: mining rewards can't be restored from it.");
+    return Done;
+}
 int quit()
 {
     const auto reply = ask({{"op", "quit"}}, 5000);
     if (!reply.running) return fail(NotRunning, QStringLiteral("Horizon is not running."));
     if (!reply.value.value("done").toBool()) return fail(Refused, reply.value.value("reason").toString(Silent));
     print(stdout, QStringLiteral("Horizon is closing: the cards, then the node...\n"));
+    const auto pid = reply.value.value("pid").toInteger();
     for (QElapsedTimer age = [] { QElapsedTimer one; one.start(); return one; }(); age.elapsed() < 180000; QThread::msleep(500))
-        if (app::HorizonUiLease(lockFile()).owned()) { // held until its very end
+        if (!alive(pid)) {
             print(stdout, QStringLiteral("Horizon is closed.\n"));
             return Done;
         }
@@ -307,7 +394,7 @@ int main(int argc, char** argv)
     const auto verb = words.isEmpty() ? QString{} : words.takeFirst();
     if (help || verb.isEmpty() || verb == "help") return print(stdout, QString::fromUtf8(Help)), Done;
     const auto extra = words.value(0);
-    if (extra.startsWith('-') || words.size() > 1 || (!extra.isEmpty() && verb != "start" && verb != "stop" && verb != "service"))
+    if (extra.startsWith('-') || words.size() > 1 || (!extra.isEmpty() && verb != "start" && verb != "stop" && verb != "service" && verb != "update" && verb != "backup"))
         return fail(Usage, QStringLiteral("Not understood: %1. See: pgn help").arg(extra.startsWith('-') || words.size() < 2 ? extra : words.at(1)));
     if (verb == "status") return status(watch, script, style);
     if (verb == "cards") return cards(script, style);
@@ -317,6 +404,8 @@ int main(int argc, char** argv)
     if (verb == "open") return open(!hidden);
     if (verb == "quit") return quit();
     if (verb == "service") return service(extra);
+    if (verb == "update") return updates(extra);
+    if (verb == "backup") return backup(extra);
     if (verb == "version" || verb == "--version") {
         const auto seen = look(false);
         if (seen.code) return fail(Exit(seen.code), seen.reason);

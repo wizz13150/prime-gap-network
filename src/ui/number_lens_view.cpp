@@ -1,4 +1,5 @@
 #include "ui/number_lens_view.h"
+#include "ui/screenless.h"
 
 #include <QWidget>
 #if defined(Q_OS_WIN) || defined(PGN_LINUX_NUMBER_LENS)
@@ -1301,7 +1302,7 @@ public:
         surface_->onLensRefresh = [this] { refresh(); };
         surface_->onLensEvent = [this](const QJsonObject& message) { receive(message); };
         layout->addWidget(surface_);
-        QTimer::singleShot(WarmUpMs, this, [this] { if (!started_) { surface_->setPrewarming(true); begin(); } });
+        if (!screenless()) QTimer::singleShot(WarmUpMs, this, [this] { if (!started_) { surface_->setPrewarming(true); begin(); } });
     }
 
 protected:
@@ -1422,7 +1423,7 @@ public:
         });
         view_->setPage(page_);
         layout->addWidget(view_);
-        QTimer::singleShot(WarmUpMs, this, [this] { begin(); });
+        if (!screenless()) QTimer::singleShot(WarmUpMs, this, [this] { begin(); });
     }
 
     ~LinuxNumberLensView() override { delete page_; }
