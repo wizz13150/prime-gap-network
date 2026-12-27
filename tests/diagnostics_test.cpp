@@ -1233,6 +1233,61 @@ QJsonObject withControl(QJsonObject report, const QString& stage, const QString&
     return report;
 }
 
+void settledReportDiagnostics()
+{
+    QTemporaryDir folder;
+    const auto now = QDateTime::currentMSecsSinceEpoch();
+    const auto reportPath = [&](int number) {
+        return folder.filePath(QStringLiteral("compact-audits/%1.json").arg(number, 64, 16, QLatin1Char('0')));
+    };
+    const auto writeReport = [&](int number, bool paid, qint64 pendingSince = 0) {
+        QJsonObject report{{"range", number - 1}, {"round", 1}};
+        if (paid) {
+            QJsonObject payment{{"first_seen_height", 42}};
+            if (number % 3 == 0) payment.insert("block", QString(64, 'a'));
+            else if (number % 3 == 1) payment.insert("settlement_block", QString(64, 'a'));
+            else payment.insert("settlement_block", QJsonValue::Null);
+            report.insert("retained_payment", payment);
+        }
+        if (pendingSince) report.insert("pending_since_ms", pendingSince);
+        return save(reportPath(number), QJsonDocument(report).toJson(QJsonDocument::Compact));
+    };
+    const auto readReport = [&] {
+        auto report = testerReport();
+        report["miner"] = minerInventory(folder.path(), now).description;
+        return report;
+    };
+
+    CHECK(writeReport(1, false, now - 45 * 60000));
+    CHECK(writeReport(2, false) && writeReport(3, false));
+    for (int number = 4; number <= 71; ++number) CHECK(writeReport(number, true));
+
+    auto report = readReport();
+    const auto miner = report.value("miner").toObject();
+    CHECK(miner.value("pending_reports").toArray().size() == 3);
+    CHECK(miner.value("retained_paid_reports").toArray().size() < 68);
+    const auto watch = checkOf(runChecks(report, {}), "TIX-03");
+    CHECK(watch.state == CheckState::Watch && watch.evidence.contains("3 report(s) waiting, the oldest 45 min old"));
+    CHECK(watch.evidence.contains("68 paid report(s) kept"));
+    auto summary = summaryText(report, {});
+    CHECK(summary.contains("Reports waiting: 3 (oldest 45 min old). Paid and kept in case the chain reorganizes: 68"));
+    CHECK(summary.contains("Pending report: ticket 1,") && !summary.contains("Pending report: ticket 71,"));
+
+    CHECK(writeReport(71, false, now - 60 * 60000)); // The worker has reopened the report.
+    CHECK(save(reportPath(70), "{\"retained_payment\":"));
+    report = readReport();
+    summary = summaryText(report, {});
+    CHECK(summary.contains("Reports waiting: 4 (oldest 1 h 0 min old). Paid and kept in case the chain reorganizes: 66"));
+    const auto reopened = checkOf(runChecks(report, {}), "TIX-03");
+    CHECK(reopened.state == CheckState::Watch && reopened.evidence.contains("1 unreadable report(s)"));
+
+    for (const int number : {1, 2, 3, 71}) CHECK(writeReport(number, true));
+    CHECK(save(reportPath(69), "{\"range\":\"9223372036854775807\"}"));
+    report = readReport();
+    CHECK(summaryText(report, {}).contains("Reports waiting: count unavailable"));
+    CHECK(checkOf(runChecks(report, {}), "TIX-03").state == CheckState::NotMeasured);
+}
+
 void checks()
 {
     // Never green without a measurement.
@@ -1455,6 +1510,15 @@ void timelineText()
     CHECK(e.sentence == "The nodes follow different chains" && e.tone == TimelineTone::Problem);
     e = timelineEntry(at("2026-12-09T05:00:00.000Z", "checks", {{"problem", 1}, {"watch", 2}, {"ok", 20}}));
     CHECK(e.sentence == "Checks: 1 problem(s), 2 to watch, 20 OK" && e.tone == TimelineTone::Problem);
+    CHECK(timelineEntry(at("2026-12-09T05:00:00.000Z", "miner_pending",
+                          {{"reports", QJsonArray{"fixture.json of 2026-12-09T05:00:00Z"}}, {"audits_to_deliver", 2}}))
+              .sentence == QStringLiteral("Report and receipt files seen: 1 · audits to deliver: 2"));
+    const auto paid = QStringLiteral("Gold report paid in a block · kept in case the chain reorganizes");
+    e = timelineEntry(at("2026-12-09T05:00:00.000Z", "miner_report", {{"message", paid}}));
+    CHECK(e.group == CheckGroup::Tickets && e.tone == TimelineTone::Normal && e.sentence == paid);
+    const auto reopened = QStringLiteral("Gold payment left the active chain · report waiting again");
+    e = timelineEntry(at("2026-12-09T05:00:00.000Z", "miner_message", {{"message", reopened}}));
+    CHECK(e.group == CheckGroup::Tickets && e.tone == TimelineTone::Watch && e.sentence == reopened);
     // An unknown kind is shown as it is, cleaned.
     e = timelineEntry(at("2026-12-09T05:00:00.000Z", "something_new", {{"peer", "203.0.113.99"}, {"cookie", "SECRET"}}));
     CHECK(e.sentence == "Something new" && !e.detail.contains("203.0.113.99") && !e.detail.contains("SECRET"));
@@ -1636,6 +1700,7 @@ int main(int argc, char** argv)
     timelineText();
     archives();
     minerFolder();
+    settledReportDiagnostics();
     nodeTests();
     completeReport();
     if (!failures) std::cout << "diagnostics: all checks passed\n";

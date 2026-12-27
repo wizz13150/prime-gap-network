@@ -17,6 +17,8 @@ QString eventLine(const QJsonObject& event)
 {
     QStringList details;
     const auto detail = event.value("d").toObject();
+    auto kind = event.value("kind").toString();
+    if (kind == "miner_pending") kind = "miner report and receipt files";
     for (auto item = detail.begin(); item != detail.end(); ++item) {
         const auto value = item.value();
         const auto text = value.isArray() ? value.toVariant().toStringList().join("; ")
@@ -25,7 +27,7 @@ QString eventLine(const QJsonObject& event)
         if (!text.isEmpty()) details.append(item.key() + '=' + text.simplified().left(120));
     }
     return QStringLiteral("  %1  %2  %3").arg(event.value("t").toString().left(19).replace('T', ' '),
-                                              event.value("kind").toString(), details.join(", "));
+                                              kind, details.join(", "));
 }
 
 } // namespace
@@ -97,10 +99,27 @@ QString summaryText(const QJsonObject& report, const QJsonArray& history)
                 row.value("network_state").toString(), audits.isEmpty() ? QString{} : "; audits: " + audits.join(", "));
         }
     }
-    for (const auto& value : reader.miner.value("pending_reports").toArray()) {
+    const auto pending = reader.miner.value("pending_reports");
+    if (pending.isArray()) {
+        const auto [waiting, paid, unreadable, oldest] = reader.reportCounts();
+        auto counts = waiting || !unreadable ? QStringLiteral("  Reports waiting: %1").arg(waiting)
+                                             : QStringLiteral("  Reports waiting: count unavailable");
+        if (waiting) counts += QStringLiteral(" (oldest %1 old)").arg(duration(oldest * minute));
+        if (paid) counts += QStringLiteral(". Paid and kept in case the chain reorganizes: %1").arg(paid);
+        if (unreadable) counts += QStringLiteral(". Unreadable or missing age: %1").arg(unreadable);
+        lines << counts;
+    }
+    for (const auto& value : pending.toArray()) {
         const auto row = value.toObject();
+        const auto age = row.value("age_min").toInteger(-1);
+        if (row.value("stage") == "unreadable file" || age < 0 || age > std::numeric_limits<qint64>::max() / minute)
+            continue;
         lines << QStringLiteral("  Pending report: ticket %1, %2, missing: %3, %4 old").arg(row.value("ticket").toString(),
-            row.value("stage").toString(), row.value("missing").toString(), duration(row.value("age_min").toInteger() * minute));
+            row.value("stage").toString(), row.value("missing").toString(), duration(age * minute));
+    }
+    for (const auto& value : reader.miner.value("retained_paid_reports").toArray()) {
+        const auto row = value.toObject();
+        lines << QStringLiteral("  Ticket %1: %2").arg(row.value("ticket").toString(), row.value("stage").toString());
     }
 
     QStringList events;

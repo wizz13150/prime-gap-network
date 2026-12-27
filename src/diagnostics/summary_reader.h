@@ -11,6 +11,7 @@
 #include <QRegularExpression>
 
 #include <algorithm>
+#include <limits>
 
 namespace pgn::diagnostics::detail {
 
@@ -121,6 +122,37 @@ public:
     }
 
     QString minerMessage() const { return sample.value("live").toObject().value("miner_message").toString(); }
+
+    struct ReportCounts {
+        qint64 waiting = 0, paid = 0, unreadable = 0, oldest = 0;
+    };
+
+    ReportCounts reportCounts() const
+    {
+        const auto counts = miner.value("report_counts").toObject();
+        const auto oldest = counts.value("oldest_waiting_min").toInteger(-1);
+        const auto waiting = counts.value("waiting").toInteger(-1);
+        const auto paid = counts.value("paid").toInteger(-1);
+        const auto unreadable = counts.value("unreadable").toInteger(-1);
+        constexpr auto maxAge = std::numeric_limits<qint64>::max() / minute;
+        if (waiting >= 0 && paid >= 0 && unreadable >= 0 && oldest >= 0 && oldest <= maxAge)
+            return {waiting, paid, unreadable, oldest};
+
+        // Older diagnostics only recorded the sampled rows.
+        ReportCounts result;
+        result.paid = miner.value("retained_paid_reports").toArray().size();
+        for (const auto& value : miner.value("pending_reports").toArray()) {
+            const auto row = value.toObject();
+            const auto age = row.value("age_min").toInteger(-1);
+            if (row.value("stage") == "unreadable file" || age < 0 || age > maxAge) {
+                ++result.unreadable;
+            } else {
+                ++result.waiting;
+                result.oldest = qMax(result.oldest, age);
+            }
+        }
+        return result;
+    }
 
     static QString nodeName(const QJsonObject& node)
     {
@@ -462,7 +494,8 @@ public:
         for (const auto& value : miner.value("pending_reports").toArray()) {
             const auto row = value.toObject();
             const auto age = row.value("age_min").toInteger();
-            if (age < reportOldMinutes || ++listed > 5) continue;
+            if (row.value("stage") == "unreadable file" || age < reportOldMinutes ||
+                age > std::numeric_limits<qint64>::max() / minute || ++listed > 5) continue;
             note(QStringLiteral("Your report for ticket %1 is %2 old and not final: %3; missing: %4.")
                      .arg(row.value("ticket").toString(), duration(age * minute), row.value("stage").toString(),
                           row.value("missing").toString()));

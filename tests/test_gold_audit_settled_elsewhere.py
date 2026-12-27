@@ -22,9 +22,10 @@ for path in ("src/engine/gold", "src/engine/runtime_host",
 import compact_audit_worker as worker_module
 from compact_audit_worker import (OPEN_SETTLED_KEEP_DEPTH, SUPERSEDED_ARCHIVE_DEPTH, CompactAuditHandoff,
                                   compact_report_path)
+from compact_gold_batches import CompactGoldBatches
 from gold_audit_proof import GoldReport
 from light_work_client import (LightWorkClient, WorkConfirmedForAnotherMiner, WorkConfirmedOtherReport,
-                               WorkConfirmedReportMismatch, WorkConnectionError)
+                               WorkConfirmedReportMismatch, WorkConnectionError, WorkServiceUnavailable)
 from report_commitment import canonical_bytes
 
 GENESIS = "7f" * 32
@@ -121,13 +122,27 @@ class WorkerSetsTheCopyAside(unittest.TestCase):
         self.gateway = GatewayAnswers()
         client._exchange = self.gateway
         self.messages = []
-        cycle = SimpleNamespace(client=client, outbox=SimpleNamespace(root=self.root), script=OWNER,
-                                _report_state_lock=Lock())
-        self.handoff = CompactAuditHandoff(cycle, None, None, self.messages.append)
+        self.cycle = SimpleNamespace(client=client, outbox=SimpleNamespace(root=self.root), script=OWNER,
+                                     _report_state_lock=Lock())
+        self.restart()
         self.clock = [1000.0]
         patcher = mock.patch.object(worker_module, "monotonic", lambda: self.clock[0])
         patcher.start()
         self.addCleanup(patcher.stop)
+
+    def restart(self):
+        self.handoff = CompactAuditHandoff(self.cycle, None, None, self.messages.append)
+
+    def beta_open_payment(self):
+        state = dict(self.states[SETTLED], early_proof={"blind": "00" * 32,
+                                                       "count_root": self.states[SETTLED]["count_root"]})
+        path = compact_report_path(self.root, SETTLED)
+        path.write_bytes(canonical_bytes(state) + b"\n")
+        report = report_of(state)
+        paid = settled_for(OWNER, HEAD_HEIGHT - 1, challenge_anchor=ANCHOR,
+                           report_root=report.identity[::-1].hex(), details_root=report.scientific_root)
+        self.enterContext(mock.patch.object(worker_module, "rules_for", return_value=SimpleNamespace(open_audits=True)))
+        return path, state, paid
 
     def scan(self, head, seconds, step=0.5):
         """Look at the retained reports as often as the miner does, for `seconds` of its clock."""
@@ -223,23 +238,157 @@ class WorkerSetsTheCopyAside(unittest.TestCase):
             self.assertFalse(path.exists(), "deep enough: cleared as before")
         # Without open audits nothing changes: a settled record is cleared at once.
         path.write_bytes(canonical_bytes(state) + b"\n")
-        self.handoff._settled_seen.clear()
         self.scan("a6" * 32, 1)
         self.assertFalse(path.exists())
 
     def test_the_settling_block_height_counts_when_the_node_gives_it(self):
         state = dict(self.states[PENDING], early_proof={"blind": "00" * 32})
-        report = report_of(state)
         with mock.patch.object(worker_module, "rules_for", lambda genesis: SimpleNamespace(open_audits=True)):
             def recent(head_height, settled_at):
-                return self.handoff._settled_too_recently(report, state, dict(head_height=head_height),
-                                                          dict(settlement=dict(block="b1" * 32, height=settled_at)))
+                return self.handoff._settlement_retention(state, dict(head_height=head_height),
+                    dict(settlement=dict(block="b1" * 32, height=settled_at)))[1]
             self.assertTrue(recent(100, 100 - OPEN_SETTLED_KEEP_DEPTH + 1))
             self.assertFalse(recent(100, 100 - OPEN_SETTLED_KEEP_DEPTH))
-            self.assertTrue(self.handoff._settled_too_recently(report, state, {}, None), "no height: kept")
-            self.assertFalse(self.handoff._settled_too_recently(report, dict(state, early_proof=None),
-                                                               dict(head_height=100), None),
+            self.assertTrue(self.handoff._settlement_retention(state, {}, None)[1], "no height: kept")
+            self.assertFalse(self.handoff._settlement_retention(dict(state, early_proof=None),
+                                                                dict(head_height=100), None)[1],
                              "a report without an open audit proof is cleared as before")
+
+    def test_same_carrier_after_offline_reorg_cannot_resume_payment_depth(self):
+        path, original, paid = self.beta_open_payment()
+        self.assertNotIn("retained_payment", json.loads(path.read_bytes()))
+        batches = CompactGoldBatches.__new__(CompactGoldBatches)
+        batches.gateway = SimpleNamespace(genesis=GENESIS, _call=mock.Mock())
+
+        def confirmation(head, height):
+            audit = dict(request_id=SETTLED, audited=True, details_root=paid["details_root"],
+                         report_kind="gold", settlement_block=head,
+                         jobs=[dict(slot=slot, state="passed", passed_height=height) for slot in (0, 1)])
+            batches.gateway._call.return_value = dict(state=dict(bestblockhash=head),
+                                                      reports=[dict(paid, request_id=SETTLED)], audits=[audit])
+            return batches._confirmed_report(head, SETTLED)
+
+        self.gateway.confirmed[SETTLED] = confirmation(HEAD, HEAD_HEIGHT)
+
+        self.assertEqual(self.scan(HEAD, 0.5), [[PENDING]])
+        observed = json.loads(path.read_bytes())
+        self.assertEqual(observed.pop("retained_payment"),
+                         dict(settlement_block=None, first_seen_height=HEAD_HEIGHT))
+        self.assertGreater(observed.pop("pending_since_ms"), 0)
+        self.assertEqual(observed, original)
+
+        # A reorg replaced the payment while the miner was offline, without moving the carrier.
+        before = path.read_bytes()
+        self.restart()
+        self.gateway.head_height = HEAD_HEIGHT + OPEN_SETTLED_KEEP_DEPTH
+        replacement = confirmation(NEXT_HEAD, self.gateway.head_height)
+        self.assertEqual(replacement, self.gateway.confirmed[SETTLED])
+        self.gateway.confirmed[SETTLED] = replacement
+        self.assertEqual(self.scan(NEXT_HEAD, 0.5), [[PENDING]])
+        self.assertEqual(path.read_bytes(), before, "The diagnostic marker need not be rewritten on restart")
+
+        self.gateway.head_height += OPEN_SETTLED_KEEP_DEPTH - 1
+        self.assertEqual(self.scan("a3" * 32, 0.5), [[PENDING]])
+        self.assertTrue(path.is_file(), "The current worker has seen only eleven blocks since confirmation")
+        self.gateway.head_height += 1
+        self.assertEqual(self.scan("a4" * 32, 0.5), [[PENDING]])
+        self.assertFalse(path.exists())
+        self.assertEqual(json.loads(path.with_suffix(".json.settled").read_bytes()), original)
+
+    def test_orphaned_payment_after_restart_reopens_audit_and_restarts_depth(self):
+        path, original, paid = self.beta_open_payment()
+        self.gateway.confirmed[SETTLED] = paid
+        self.scan(HEAD, 0.5)
+        waiting_since = json.loads(path.read_bytes())["pending_since_ms"]
+        self.restart()
+
+        del self.gateway.confirmed[SETTLED]
+        self.gateway.head_height = HEAD_HEIGHT + OPEN_SETTLED_KEEP_DEPTH
+        self.assertCountEqual(self.scan(NEXT_HEAD, 0.5)[0], [SETTLED, PENDING])
+        self.assertEqual(json.loads(path.read_bytes()), dict(original, pending_since_ms=waiting_since))
+
+        self.gateway.confirmed[SETTLED] = dict(paid, block="b2" * 32, commitment_block="b2" * 32)
+        self.assertEqual(self.scan("a3" * 32, 0.5), [[PENDING]])
+        self.assertEqual(json.loads(path.read_bytes())["retained_payment"],
+                         dict(settlement_block=None, first_seen_height=self.gateway.head_height))
+
+    def test_legacy_carrier_marker_is_never_used_for_payment_depth(self):
+        path, original, paid = self.beta_open_payment()
+        legacy = dict(original, pending_since_ms=1000,
+                      retained_payment=dict(block=paid["block"], first_seen_height=HEAD_HEIGHT))
+        path.write_bytes(canonical_bytes(legacy) + b"\n")
+        self.restart()
+
+        self.gateway.head_height = HEAD_HEIGHT + OPEN_SETTLED_KEEP_DEPTH
+        self.gateway.confirmed[SETTLED] = paid
+        self.assertEqual(self.scan(NEXT_HEAD, 0.5), [[PENDING]])
+        self.assertTrue(path.is_file(), "The stored carrier does not identify the payment before the restart")
+        self.assertEqual(json.loads(path.read_bytes())["retained_payment"],
+                         dict(settlement_block=None, first_seen_height=self.gateway.head_height))
+
+    def test_confirmed_competing_report_clears_the_local_payments_marker(self):
+        path, original, paid = self.beta_open_payment()
+        self.gateway.confirmed[SETTLED] = paid
+        self.scan(HEAD, 0.5)
+        waiting_since = json.loads(path.read_bytes())["pending_since_ms"]
+        self.restart()
+
+        self.gateway.confirmed[SETTLED] = settled_for(OWNER, HEAD_HEIGHT)
+        self.assertEqual(self.scan(NEXT_HEAD, 0.5), [[PENDING]])
+        self.assertEqual(json.loads(path.read_bytes()), dict(original, pending_since_ms=waiting_since))
+        self.assertIn(OTHER, self.messages)
+
+    def test_a_truncated_paid_report_is_kept_without_being_read_as_confirmed(self):
+        path, _, paid = self.beta_open_payment()
+        self.gateway.confirmed[SETTLED] = paid
+        self.scan(HEAD, 0.5)
+        field = b'"retained_payment":'
+        prefix, found, _ = path.read_bytes().partition(field)
+        self.assertEqual(found, field)
+        truncated = prefix + field + b"{"
+        path.write_bytes(truncated)
+        self.restart()
+
+        self.gateway.head_height = HEAD_HEIGHT + OPEN_SETTLED_KEEP_DEPTH
+        self.assertEqual(self.scan(NEXT_HEAD, 0.5), [[PENDING]])
+        self.assertEqual(self.questions(SETTLED, NEXT_HEAD), 0)
+        self.assertEqual(path.read_bytes(), truncated)
+        self.assertFalse(path.with_suffix(".json.settled").exists())
+
+    def test_paid_report_near_size_limit_stays_readable_without_new_metadata(self):
+        path, original, paid = self.beta_open_payment()
+        empty_padded_report = canonical_bytes(dict(original, padding="")) + b"\n"
+        padding = "x" * (16 * 1024 - len(empty_padded_report))
+        legacy = canonical_bytes(dict(original, padding=padding)) + b"\n"
+        path.write_bytes(legacy)
+        self.gateway.confirmed[SETTLED] = paid
+
+        self.assertEqual(self.scan(HEAD, 0.5), [[PENDING]])
+        self.assertEqual(self.questions(SETTLED, HEAD), 1)
+        self.assertEqual(path.read_bytes(), legacy)
+        self.restart()
+        del self.gateway.confirmed[SETTLED]
+        self.assertCountEqual(self.scan(NEXT_HEAD, 0.5)[0], [SETTLED, PENDING])
+
+    def test_gateway_outage_does_not_use_or_clear_the_saved_payment(self):
+        path, _, paid = self.beta_open_payment()
+        self.gateway.confirmed[SETTLED] = paid
+        self.scan(HEAD, 0.5)
+        before = path.read_bytes()
+        self.restart()
+
+        self.gateway.head_height = HEAD_HEIGHT + OPEN_SETTLED_KEEP_DEPTH
+        with mock.patch.object(self.cycle.client, "_exchange", side_effect=WorkServiceUnavailable("offline")):
+            with self.assertRaises(WorkServiceUnavailable):
+                self.scan(NEXT_HEAD, 0.5)
+        self.assertEqual(path.read_bytes(), before)
+        self.assertFalse(path.with_suffix(".json.settled").exists())
+
+        self.assertEqual(self.scan(NEXT_HEAD, 0.5), [[PENDING]])
+        self.assertEqual(path.read_bytes(), before, "A fresh reply cannot identify the original payment block")
+        self.gateway.head_height += OPEN_SETTLED_KEEP_DEPTH
+        self.assertEqual(self.scan("a3" * 32, 0.5), [[PENDING]])
+        self.assertFalse(path.exists())
 
     def test_another_report_of_the_same_miner_stops_the_loop(self):
         # 8 December (task VR): the chain kept another report of this same miner for the request.

@@ -73,14 +73,20 @@ Said say(const QString& kind, const QJsonObject& d)
     if (kind == "mining_request_marker_error")
         return {G::Engine, Tone::Watch, QStringLiteral("The mining choice could not be saved · ") + text(d, "error")};
     if (kind == "mining_resume_after_interruption") return {G::Engine, Tone::Normal, QStringLiteral("Mining resumed after an interruption")};
-    if (kind == "miner_message") return {G::Engine, bad(text(d, "message")) ? Tone::Watch : Tone::Normal, QStringLiteral("The engine said: ") + text(d, "message")};
     if (kind == "miner_process") {
         const auto event = text(d, "event");
         return {G::Engine, bad(event) ? Tone::Problem : Tone::Normal, QStringLiteral("Mining program: ") + event};
     }
-    if (kind == "miner_report") {
+    if (kind == "miner_message" || kind == "miner_report") {
+        const auto message = text(d, "message");
+        if (message == QStringLiteral("Gold report paid in a block · kept in case the chain reorganizes"))
+            return {G::Tickets, Tone::Normal, message};
+        if (message == QStringLiteral("Gold payment left the active chain · report waiting again"))
+            return {G::Tickets, Tone::Watch, message};
+        if (kind == "miner_message")
+            return {G::Engine, bad(message) ? Tone::Watch : Tone::Normal, QStringLiteral("The engine said: ") + message};
         const auto status = d.value("http_status").toInt();
-        auto s = with(QStringLiteral("The engine reported: ") + text(d, "phase"), text(d, "message").left(120));
+        auto s = with(QStringLiteral("The engine reported: ") + text(d, "phase"), message.left(120));
         if (status) s += QStringLiteral(" (HTTP %1)").arg(status);
         return {G::Engine, status >= 400 ? Tone::Watch : Tone::Normal, s};
     }
@@ -102,7 +108,7 @@ Said say(const QString& kind, const QJsonObject& d)
                 with(QStringLiteral("CPU miner %1: %2").arg(text(d, "device_id"), text(d, "state")), error)};
     }
     if (kind == "miner_pending")
-        return {G::Tickets, Tone::Normal, QStringLiteral("Reports waiting: %1 · audits to deliver: %2")
+        return {G::Tickets, Tone::Normal, QStringLiteral("Report and receipt files seen: %1 · audits to deliver: %2")
                                               .arg(d.value("reports").toArray().size()).arg(d.value("audits_to_deliver").toInteger())};
 
     if (kind == "gpu") {

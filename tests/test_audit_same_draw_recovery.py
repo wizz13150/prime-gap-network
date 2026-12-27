@@ -176,7 +176,8 @@ class SameDraw(Dialogue):
         for depth in (OPEN_SETTLED_KEEP_DEPTH - 1, OPEN_SETTLED_KEEP_DEPTH):
             head = self.core.move(paid + depth)
             self.a.observe_compact_report.return_value = dict(
-                head_height=self.core.height, inclusion=dict(included, settlement=dict(height=paid)))
+                head_hash=head, head_height=self.core.height,
+                inclusion=dict(included, settlement=dict(block=self.core.at(paid), height=paid)))
             self.assertFalse(list(owner._inspect(head, rebind=True)))
             self.assertEqual(path.exists(), depth < OPEN_SETTLED_KEEP_DEPTH)
             self.assertEqual(marker.exists(), path.exists())

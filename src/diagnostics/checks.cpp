@@ -564,30 +564,24 @@ private:
             add("TIX-03", Group::Tickets, "Reports waiting", State::NotMeasured,
                 "Not read yet: the miner's reports are read only on request, never while the engine writes them.");
         } else {
-            const auto pending = r.miner.value("pending_reports").toArray();
-            qsizetype unreadable = 0;
-            qint64 oldest = 0;
-            for (const auto& value : pending) {
-                const auto row = value.toObject();
-                const auto age = row.value("age_min").toInteger(-1);
-                if (row.value("stage") == "unreadable file" || age < 0 || age > std::numeric_limits<qint64>::max() / minute) {
-                    ++unreadable;
-                    continue;
-                }
-                oldest = qMax(oldest, age);
-            }
+            const auto [waiting, paid, unreadable, oldest] = r.reportCounts();
             // A partial reading can still establish a warning, never a successful check.
-            const auto measured = pending.size() - unreadable;
             const auto state = oldest >= reportOldMinutes ? State::Watch : unreadable ? State::NotMeasured : State::Ok;
             QString evidence;
-            if (measured || !unreadable)
-                evidence = QStringLiteral("%1 report(s) not final, the oldest %2 old; watch from %3 min.")
-                                .arg(measured).arg(duration(oldest * minute)).arg(reportOldMinutes);
+            if (waiting)
+                evidence = QStringLiteral("%1 report(s) waiting, the oldest %2 old. Watch from %3 min.")
+                                .arg(waiting).arg(duration(oldest * minute)).arg(reportOldMinutes);
+            else if (!unreadable)
+                evidence = "No reports waiting.";
+            if (paid) {
+                if (!evidence.isEmpty()) evidence += ' ';
+                evidence += QStringLiteral("%1 paid report(s) kept in case the chain reorganizes.").arg(paid);
+            }
             if (unreadable) {
                 if (!evidence.isEmpty()) evidence += ' ';
                 evidence += QStringLiteral("%1 unreadable report(s) or missing age.").arg(unreadable);
             }
-            add("TIX-03", Group::Tickets, "Reports waiting", state, evidence, unreadable && !measured ? QString{} : network);
+            add("TIX-03", Group::Tickets, "Reports waiting", state, evidence, unreadable && !waiting ? QString{} : network);
         }
         if (!r.miner.value("audits_waiting_for_delivery").isArray()) {
             add("TIX-04", Group::Tickets, "Audits to deliver", State::NotMeasured, "Not read yet: read only on request.");
