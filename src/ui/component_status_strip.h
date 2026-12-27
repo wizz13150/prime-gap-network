@@ -165,7 +165,15 @@ public:
  // What the footer says, for a command without a screen. The dialog's own words come first while it works.
  QJsonObject told()const{
   const bool working=!dialogLabel_.isEmpty();
-  return {{"state",working?dialogState_:state_},{"label",working?dialogLabel_:label_},{"detail",dialog_?dialog_->statusText():updateDetail_},{"working",dialog_&&dialog_->installing()}};
+  // The installed files are still being read: what the footer says meanwhile is not the answer yet.
+  if(!working&&localBusy_)return {{"state","checking"},{"label","Updates · checking"}};
+  auto detail=dialog_?dialog_->statusText():updateDetail_;
+  if(detail.isEmpty()&&state_=="unknown"){
+   QStringList names;
+   for(const auto& id:componentIds())if(installed(id).value("state")!="matched_local_manifest")names<<id.toUpper();
+   detail="These installed files are not the published ones: "+names.join(", ")+".";
+  }
+  return {{"state",working?dialogState_:state_},{"label",working?dialogLabel_:label_},{"detail",detail},{"working",dialog_&&dialog_->installing()}};
  }
  // The dialog does the work, so an update asked by a command passes every check of the buttons.
  bool installAll(){

@@ -313,7 +313,7 @@ int updates(const QString& action)
     if (state != "update" || action.isEmpty()) {
         const bool good = state == "update" || state == "current";
         print(good ? stdout : stderr, QStringLiteral("Updates: ") + words(now.value) + '\n');
-        if (!good) print(stderr, now.value.value("detail").toString() + '\n');
+        if (!good && now.value.contains("detail")) print(stderr, now.value.value("detail").toString() + '\n');
         else if (state == "update") print(stdout, QStringLiteral("Install: pgn update install. Mining pauses while Horizon restarts.\n"));
         return good ? Done : Refused;
     }
@@ -344,6 +344,7 @@ int updates(const QString& action)
 int backup(const QString& place)
 {
     const auto target = QFileInfo(place.isEmpty() ? QDir::homePath() : place).absoluteFilePath();
+    if (!QFileInfo(target).isDir() && !QFileInfo(QFileInfo(target).absolutePath()).isDir()) return fail(Usage, QStringLiteral("There is no such folder: ") + target);
     const auto reply = ask({{"op", "backup"}, {"place", target}}, 600000);
     if (!reply.running) return fail(NotRunning, Closed);
     const auto& told = reply.value;
