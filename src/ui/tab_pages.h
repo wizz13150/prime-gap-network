@@ -9,7 +9,7 @@ namespace pgn::ui {
 // all it holds is worked out a second time, hidden pages too.
 inline QWidget* tabPages(const QTabWidget* tabs)
 {
-    return tabs->findChild<QStackedWidget*>(QString(), Qt::FindDirectChildrenOnly);
+    return tabs->findChild<QStackedWidget*>(QStringLiteral("qt_tabwidget_stackedwidget"), Qt::FindDirectChildrenOnly);
 }
 
 }  // namespace pgn::ui
