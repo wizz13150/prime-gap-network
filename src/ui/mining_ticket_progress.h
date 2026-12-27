@@ -91,6 +91,10 @@ private:
   }
  };
  MotionClock railBeat_,flowBeat_;
+ // The field and the track, kept drawn: the gaps fly over them thirty times a second.
+ void draw(QPainter&);
+ double pressure(qint64)const;
+ QPixmap strip_;bool stripStale_{true};
  QPixmap fieldPicture_;QColor fieldAccent_;double fieldPressure_{},fieldBeat_{-1};qint64 fieldAt_{};
  // Task CH: the real startup steps, observed between the request and the first GPU speed.
  StartupEpisode startup_;qint64 canvasPulseAt_{-1};

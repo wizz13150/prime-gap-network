@@ -219,11 +219,9 @@ public:
             // change is perceptible without turning the visualization into a
             // strobe or making repaint cost data-dependent.
             double workPerSecond = 0.0;
-            bool minerActive = false;
-            const auto includeLane = [&workPerSecond, &minerActive](
+            const auto includeLane = [&workPerSecond](
                                          const FrontierTelemetrySnapshot& lane) {
                 if (!minerLaneLive(lane)) return;
-                minerActive = true;
                 const auto workRate = FrontierFirstEmittedProducerRate(
                     {lane.gapPairsWindowPerSecond, lane.epochGapPairsPerSecond,
                      lane.gapPairsTestedPerSecond, lane.powmPerSecond});
@@ -250,9 +248,9 @@ public:
             const double phaseStep =
                 (0.0022 + 0.0218 * m_activityAnimationRatio) * elapsedScale;
             m_phase = std::fmod(m_phase + phaseStep, 1.0);
-            // No card at work: the image stays the same until a reading comes, and a reading paints by itself.
+            // The cards stay the same until a reading comes, and a reading paints by itself, a card at work or not.
             // Once a second is then enough, for the ages.
-            const bool still = property("pgn_compact_mining").toBool() && !minerActive && !underMouse() &&
+            const bool still = property("pgn_compact_mining").toBool() &&
                                property("pgn_mining_startup_step").toString().isEmpty();
             m_stillFrames = still ? m_stillFrames + 1 : 0;
             if (still && m_stillFrames % 8 != 1) return;
@@ -1358,9 +1356,9 @@ protected:
                 break;
             }
         }
-        if (uiTooltip != m_hoveredUiTooltip) {
+        if (uiTooltip != m_hoveredUiTooltip || !uiTooltip.isEmpty()) {
             m_hoveredUiTooltip = uiTooltip;
-            update();
+            update();  // it follows the pointer
         }
         if (!uiTooltip.isEmpty()) {
             setCursor(Qt::PointingHandCursor);

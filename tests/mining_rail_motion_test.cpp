@@ -116,6 +116,21 @@ int main(int argc, char** argv)
     Paints rest(rail), over(page.findChild<QWidget*>("pgn-card-gap-flow"));
     pass(1000);
     std::cout << "at rest: rail " << rest.count + rest.whole << ", flow " << over.count + over.whole << " paintings in a second" << std::endl;
+    // What flies over the rail asks for its strip alone, which is kept drawn: the same image as the whole rail gives.
+    const auto part = [&](const QRegion& region) {
+        QImage image(rail->size(), QImage::Format_RGB32);
+        image.fill(QColor("#02131a"));
+        rail->render(&image, {}, region);
+        return image.copy(0, 0, rail->width(), 88);
+    };
+    const auto whole = part(rail->rect()), kept = part(QRect(0, 0, rail->width(), 88)), again = part(QRect(0, 0, rail->width(), 88));
+    int apart = 0;
+    for (int y = 0; y < whole.height(); ++y)
+        for (int x = 0; x < whole.width(); ++x) {
+            const QColor a = whole.pixelColor(x, y), b = kept.pixelColor(x, y);
+            apart = std::max({apart, std::abs(a.red() - b.red()), std::abs(a.green() - b.green()), std::abs(a.blue() - b.blue())});
+        }
+    check(apart <= 2 && kept == again, QString("the kept strip is %1 levels away from the rail").arg(apart));
     std::cout << (failed ? "FAILED" : "PASS") << " mining rail motion" << std::endl;
     return failed ? 1 : 0;
 }

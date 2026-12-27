@@ -27,7 +27,7 @@ int main(int argc, char** argv)
     card(1.);
     page.show();
     pass(80);
-    Paints paints(canvas);  // the canvas keeps its own beat, eight whole paintings a second
+    Paints paints(canvas);  // the canvas keeps its own beat, a whole painting a second
     pass(1000);
     check(paints.count == 0 && paints.whole <= 9, QString("at rest the cards were painted %1 + %2 times").arg(paints.count).arg(paints.whole));
     const auto calmBefore = shot(canvas, true);

@@ -19,10 +19,14 @@
 #include <QRegularExpression>
 #include <QStringList>
 #include <cmath>
+#include <utility>
 
 namespace pgn::ui {
 namespace {
 constexpr int PrimaryWorkHeight=120, ConcurrentWorkRowHeight=24;
+constexpr int StripHeight=88;  // the field and the track, without a word: the part the gaps fly over
+// The field moves by a tenth of a pixel in this time. An arrival shakes it: it follows closer then.
+constexpr int QuietFieldMs=120,ShakenFieldMs=60;
 const QString chainSyncCaption=QStringLiteral("Waiting for chain synchronization");
 QJsonObject legacyAuditScope(const QJsonObject& frame){
  if(frame.value("work_role")!="search"||frame.value("source_stale").toBool()||
@@ -143,7 +147,7 @@ public:
   const QPoint offset=rail_->mapTo(parentWidget(),QPoint(0,0))-pos();
   QRegion safe(rect());
   for (const auto& port : ports_) safe-=QRegion(port.card.translated(-QPointF(pos())).adjusted(-2,-2,2,2).toAlignedRect());
-  return safe-QRegion(QRect(0,offset.y()+88,width(),rail_->height()-88));
+  return safe-QRegion(QRect(0,offset.y()+StripHeight,width(),rail_->height()-StripHeight));
  }
  // What is asked again is what is drawn: the cards and the tables under the sheet are left alone.
  void repaintSky() {
@@ -488,9 +492,10 @@ MiningTicketProgress::MiningTicketProgress(QWidget* parent):QWidget(parent){
    it->flow.expire(clock_.elapsed());backgroundMoving|=it->flow.moving()||!it->flow.events().isEmpty();
   }
   if(steps_.moving(clock_.elapsed())||backgroundMoving||resourceChanged||resourceActivity_.moving()||wasMoving!=flow_.moving()||flow_.moving()||workMarksActive(clock_.elapsed())||!flow_.events().isEmpty()||!flow_.collected().isEmpty()||!flow_.departing().isEmpty()||frame_.value("phase")=="Starting"||frame_.value("phase")=="Stopping"||startup.visible||startupWasShown!=startup.visible){
-   // The words under the track change with a measurement, which asks for them; between two of them only the field breathes.
+   // The words and the track change with a measurement, which asks for all of it; between two of them only the field breathes.
    const bool fieldOnly=height()==PrimaryWorkHeight&&!startup.visible&&!startupWasShown&&!steps_.moving(clock_.elapsed())&&!resourceChanged&&wasMoving==flow_.moving();
-   if(fieldOnly)update(0,0,width(),102);else update();
+   if(!fieldOnly)update();
+   else if(clock_.elapsed()-fieldAt_>=(pressure(clock_.elapsed())>0||fieldPressure_>0?ShakenFieldMs:QuietFieldMs)){stripStale_=true;update(0,0,width(),StripHeight);}
    ensureOverlay();if(overlay_){overlay_->synchronize();overlay_->repaintSky();}
   }});timer_.start();
 }
@@ -718,8 +723,27 @@ void MiningTicketProgress::paintConcurrentWork(QPainter& painter){
  setProperty("pgn_ticket_concurrent_work",rows);
 }
 
-void MiningTicketProgress::paintEvent(QPaintEvent*){
- QPainter painter(this);painter.setRenderHint(QPainter::Antialiasing);
+double MiningTicketProgress::pressure(qint64 now)const{
+ double strongest=0.;
+ for(const auto& event:flow_.events()){
+  const auto age=now-event.born;const auto timing=gapFlightTiming(event.tier);
+  if(age>=timing.inboundMs&&age<=timing.reactionEndMs())
+   strongest=std::max(strongest,std::sin(double(age-timing.inboundMs)/timing.reactionMs*3.14159265));
+ }
+ return strongest;
+}
+void MiningTicketProgress::paintEvent(QPaintEvent* event){
+ // Every change asks for the whole rail. What asks for the strip alone is the field, or what flies over it.
+ const bool stripOnly=event->region().boundingRect().bottom()<StripHeight&&!visibleRegion().subtracted(event->region()).isEmpty();
+ QPainter painter(this);
+ if(!stripOnly){stripStale_=true;draw(painter);return;}
+ const qreal pixels=devicePixelRatioF();const QSize size(qCeil(width()*pixels),qCeil(StripHeight*pixels));
+ if(strip_.size()!=size||strip_.devicePixelRatio()!=pixels){strip_=QPixmap(size);strip_.setDevicePixelRatio(pixels);stripStale_=true;}
+ if(std::exchange(stripStale_,false)){strip_.fill(Qt::transparent);QPainter kept(&strip_);draw(kept);}
+ painter.drawPixmap(0,0,strip_);
+}
+void MiningTicketProgress::draw(QPainter& painter){
+ painter.setRenderHint(QPainter::Antialiasing);
  const auto phase=frame_.value("phase").toString("Waiting for a ticket");const bool active=phase=="Searching",transition=phase=="Starting"||phase=="Stopping",storageWait=phase=="Waiting for storage";
  const auto role=frame_.value("work_role").toString();
  const bool audit=role=="audit"||(role.isEmpty()&&frame_.value("audit_service").toObject().value("active_role")=="audit");
@@ -743,18 +767,12 @@ void MiningTicketProgress::paintEvent(QPaintEvent*){
  const auto field=bar();
  // The spindle breathes only while work moves, and holds its shape when it stops.
  const double seconds=railBeat_.advance(clock_.elapsed(),flow_.moving()||startup.visible);setProperty("pgn_ticket_rail_beat",seconds);
- double pressure=0.;
- for(const auto& event:flow_.events()){
-  const auto age=clock_.elapsed()-event.born;
-  const auto timing=gapFlightTiming(event.tier);
-  if(age>=timing.inboundMs&&age<=timing.reactionEndMs())
-   pressure=std::max(pressure,std::sin(double(age-timing.inboundMs)/timing.reactionMs*3.14159265));
- }
- // The field moves by less than a pixel from one drawing to the next, and its wide line is long to draw: it is drawn
- // fifteen times a second on a picture, whatever asks for the rail meanwhile. Where it stops, it is drawn as it stands.
+ const double pressure=this->pressure(clock_.elapsed());
+ // The wide line of the field is long to draw: it is kept as a picture, whatever asks for the rail meanwhile. Where it
+ // stops, it is drawn as it stands.
  const qreal pixels=devicePixelRatioF();const QSize fieldSize(qCeil(width()*pixels),qCeil((field.bottom()+24)*pixels));
  if(fieldPicture_.size()!=fieldSize||fieldPicture_.devicePixelRatio()!=pixels||fieldAccent_!=accent||
-    ((fieldPressure_!=pressure||fieldBeat_!=seconds)&&(clock_.elapsed()-fieldAt_>=60||(pressure<=0&&!flow_.moving()&&!startup.visible)))){
+    ((fieldPressure_!=pressure||fieldBeat_!=seconds)&&(clock_.elapsed()-fieldAt_>=(pressure>0||fieldPressure_>0?ShakenFieldMs:QuietFieldMs)||(pressure<=0&&!flow_.moving()&&!startup.visible)))){
  fieldAt_=clock_.elapsed();fieldAccent_=accent;fieldPressure_=pressure;fieldBeat_=seconds;
  if(fieldPicture_.size()!=fieldSize)fieldPicture_=QPixmap(fieldSize);
  fieldPicture_.setDevicePixelRatio(pixels);fieldPicture_.fill(Qt::transparent);
