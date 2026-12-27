@@ -3099,8 +3099,18 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
         environment.insert("PGN_HORIZON_LIGHT_LOCAL_ARCH",QString::number(chosen.value("implementation_architecture").toInt()));
        }
       }
-      const auto match=std::find_if(sample->devices.cbegin(),sample->devices.cend(),[&profileGpu](const auto& gpu){
-       return gpu.deviceId.compare(profileGpu,Qt::CaseInsensitive)==0;
+      // An RTX 20 or GTX 16 without its engine cannot start, even named by an explicit profile: the probe says why.
+      // One that mines is not judged again: its own work takes the memory the probe counts.
+      QString turingRefusal;
+      if(!lightWorker->running())for(const auto& row:value.value("devices").toArray()){
+       const auto adapter=row.toObject();
+       if(adapter.value("compute_capability")!="7.5"||adapter.value("engine_qualified").toBool()
+          ||(!profileGpu.isEmpty()&&adapter.value("id").toString().compare(profileGpu,Qt::CaseInsensitive)!=0))continue;
+       turingRefusal=adapter.value("engine_refusal_reason").toString();
+       break;
+      }
+      const auto match=std::find_if(sample->devices.cbegin(),sample->devices.cend(),[&profileGpu,&turingRefusal](const auto& gpu){
+       return turingRefusal.isEmpty()&&gpu.deviceId.compare(profileGpu,Qt::CaseInsensitive)==0;
       });
       if(match!=sample->devices.cend()){
        if(cardWorkersLive)cardWorkers->rememberAttached(match->deviceId);
@@ -3213,15 +3223,9 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
         canvas->setProperty("pgn_managed_source_device",QString{});
         *device=FrontierResourceDevice{};
        }
-       const auto reported=value.value("devices").toArray();
-       const bool unqualifiedTuring=std::any_of(reported.cbegin(),reported.cend(),[&profileGpu](const auto& row){
-        const auto adapter=row.toObject();
-        return adapter.value("compute_capability")=="7.5"&&!adapter.value("engine_qualified").toBool()
-            &&(profileGpu.isEmpty()||adapter.value("id").toString().compare(profileGpu,Qt::CaseInsensitive)==0);
-       });
        const auto reason=profileGpu.isEmpty()?QString("No compatible NVIDIA GPU"):QString("Configured GPU not detected");
        pgn::ui::presentMiningStartup(canvas,ticketProgressRail,"gpu_unavailable",
-         unqualifiedTuring?QString("No qualified engine for Turing (RTX 20 / GTX 16)"):reason);
+         turingRefusal.isEmpty()?reason:turingRefusal);
       }
       pgn->present(pgn::ui::miningCardStates(canvas));
      });
@@ -3468,7 +3472,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    }();
    recordMiningRequested("device card");
   });
-   const auto attachWorker=[&window,closeOwned,&startOwned,&stopOwned,ownedGpuSelected,
+   const auto attachWorker=[&window,closeOwned,gatewayStillUsed,&startOwned,&stopOwned,ownedGpuSelected,
    canvas,hardwareNotice,cpuFleet,ticketProgressRail,miningResults,records,testnetSummary,testnetProgress,pgn,status,gpuControls,inspectWallet,toolsButton,pendingUpdateResume,recordMiningRequested](const QJsonObject& profile,QPushButton* miningToggle){
    const auto device=profile.value("gpu_uuid").toString();
    if(device.isEmpty()||gpuControls->contains(device.toLower()))return;
@@ -3623,6 +3627,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    pgn::ui::bindVanityGpu(inspectWallet,vanityGpu);
    auto* closeAttempt=new pgn::ui::MiningWorkerCloseAttempt(&window,stream);
    closeAttempt->onReady=closeOwned;
+   *gatewayStillUsed=[cpu=QPointer(cpuFleet),worker=QPointer(stream)]{return (worker&&worker->state()!=QProcess::NotRunning)||(cpu&&!cpu->allStopped());};
    closeAttempt->onWaiting=[pendingNetwork,testnetSummary,ticketProgressRail,canvas]{
     *pendingNetwork=false;testnetSummary->setText("Closing · saving checkpoint and releasing GPU");auto frame=canvas->property("pgn_network_ticket_frame").toJsonObject();frame.insert("phase","Stopping");ticketProgressRail->present(frame);
    };

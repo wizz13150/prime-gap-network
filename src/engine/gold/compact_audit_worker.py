@@ -1003,7 +1003,7 @@ class CompactAuditHandoff:
                                                 handover=handover)
         if ack is not None:
             if not taken:
-                return
+                raise RosetteClaimsDeclined(ROSETTE_REFUSAL)
             # Keep the original archive for a later draw. A second cold pass
             # must not rebuild this generation after delivery or an empty result.
             atomic_bytes(ack, b"")
@@ -1047,9 +1047,10 @@ class CompactAuditHandoff:
                      if until > time() and name != prepared.name}
             if refused:
                 waits[prepared.name] = int(time()) + ROSETTES_AGAIN_SECONDS
-            self._rosette_waits = dict(sorted(waits.items(), key=lambda wait: wait[1])[-256:])
+            self._rosette_waits = dict(sorted(waits.items(), key=lambda wait: wait[1])[-4096:])
             if self._rosette_waits:
-                row["refused"] = {name: int(until) for name, until in self._rosette_waits.items()}
+                # As many as read_state takes back; the older ones are offered once more after a restart.
+                row["refused"] = {name: int(until) for name, until in list(self._rosette_waits.items())[-64:]}
             atomic_bytes(prepared.parent / "rosettes.cursor", canonical_bytes(row))
             self._rosette_after = prepared.name
         except (OSError, TypeError, ValueError) as error:
@@ -1062,7 +1063,9 @@ class CompactAuditHandoff:
                 self._rosettes_again = monotonic() + ROSETTES_AGAIN_SECONDS
                 self._rosette_scan = self._pending_rosettes()
             return
-        if self._rosette_waits.get(prepared.name, 0) > time():
+        wait = self._rosette_waits.get(prepared.name, 0) - time()
+        if wait > 0:
+            self._rosettes_again = min(self._rosettes_again, monotonic() + wait)
             return
         suffix = prepared.suffix.removeprefix(".rosettes")
         late = "." + suffix.removeprefix("-")

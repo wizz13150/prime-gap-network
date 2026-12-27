@@ -37,7 +37,7 @@ int main(int argc, char** argv) try {
     QCoreApplication application(argc, argv);
     const auto page = parsed(R"({"now":1798236720,"unit":"tPGN","version":"Beta 153","mining_address":"tpgn1qexample","height":1141,"difficulty":27.5,
       "node":{"full":true,"peers":8,"light":3,"chain":"Gold testnet","sync":"Up to date"},
-      "wallet":{"hidden":false,"balance":1148260,"immature":-5},
+      "wallet":{"hidden":false,"balance":1148260,"immature":-5},"measures":{"gpu-abcdef12":{"speed":925,"gaps":[1176,1080]}},
       "chain":{"spans":[{"ranges":286,"mine":121,"earned":70200,"blocks":18}]},
       "here":[{"id":"GPU-abcdef12","name":"RTX 3090","mining":true,"stopping":false},{"id":"GPU-ffff0000","name":"RTX 3060","mining":false,"stopping":false}],
       "mining":{"cards":[{"id":"gpu-ABCDEF12","device":"RTX 3090","running":true,"ticket":"5253","stage":"Searching","progress":0.68,"eta":100,"best":1176,"merit":25.341},
@@ -66,7 +66,7 @@ int main(int argc, char** argv) try {
     const auto gone = state(silent);
     require(!gone.value("linked_computers").toArray()[0].toObject().contains("ticket"), "a computer that no longer answers shows no ticket at work");
     const auto held = gone.value("cards").toArray()[0].toObject();
-    require(held.value("ticket") == "5253" && !held.contains("progress"), "measures that stopped show no progress");
+    require(held.value("ticket") == "5253" && !held.contains("progress") && !held.contains("ticket_gaps") && cards[0].toObject().contains("ticket_gaps"), "measures that stopped show no progress and no gaps");
 
     // On, but no ticket yet: neither mining nor off.
     auto early = page;

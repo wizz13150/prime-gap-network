@@ -211,9 +211,10 @@ public:
             QJsonObject row{{"id", card.id}, {"device", card.name}, {"running", works(card)}, {"ticket", ticket}, {"audits", card.audits},
                 {"stage", card.ending ? QStringLiteral("Last ticket") : card.frame.value("phase").toString()}};
             if (card.late) row["late"] = true;
-            if (card.frame.value("source_stale") == true) row["stale"] = true;
+            const bool stale = card.frame.value("source_stale") == true || card.frame.value("sample_stale") == true;
+            if (stale) row["stale"] = true;
             if (card.progress && *card.progress >= 0 && *card.progress <= 1) row["progress"] = *card.progress;
-            if (card.eta && *card.eta >= 0 && !card.late && card.frame.value("source_stale") != true) row["eta"] = qint64(*card.eta);
+            if (card.eta && *card.eta >= 0 && !card.late && !stale) row["eta"] = qint64(*card.eta);
             auto found = best_.value(card.id);
             if (found.ticket != ticket) found = {ticket};
             if (card.frame.value("work_role") != "audit" && card.frame.value("scopes").toObject().contains("ticket")) found = bestOf(card.frame, ticket);

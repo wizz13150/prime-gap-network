@@ -146,6 +146,7 @@ private:
         view_.first = 0;
         view_.note.clear();
         answer_.clear();
+        items_.clear(); // Enter chooses what this page has drawn, nothing of the one before
         read();
         refresh();
     }

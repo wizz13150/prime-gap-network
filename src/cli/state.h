@@ -24,23 +24,25 @@ inline QJsonObject state(const QJsonObject& page)
     const auto copy = [](const QJsonObject& from, const char* key, QJsonObject& to, const char* name) {
         if (const auto value = from.value(QLatin1String(key)); !value.isUndefined() && !value.isNull()) to.insert(QLatin1String(name), value);
     };
-    const auto work = [&copy](const QJsonObject& row, QJsonObject& card) {
+    // What each card measures now.
+    const auto measures = page.value("measures").toObject();
+    const auto measured = [&](const QJsonObject& row) { return measures.value(row.value("id").toString().toLower()).toObject(); };
+    const auto sensors = [&](const QJsonObject& row, QJsonObject& card) {
+        for (const auto* name : {"speed", "watts", "celsius"}) copy(measured(row), name, card, name);
+    };
+    const auto work = [&](const QJsonObject& row, QJsonObject& card) {
         // Nothing of a card that no longer answers is told as if it were now.
         if (row.value("ticket").toString().isEmpty() || row.value("late").toBool()) return;
         copy(row, "ticket", card, "ticket");
         copy(row, "stage", card, "stage");
-        if (!row.value("stale").toBool()) copy(row, "progress", card, "progress");
+        if (!row.value("stale").toBool()) {
+            copy(row, "progress", card, "progress");
+            copy(measured(row), "gaps", card, "ticket_gaps");
+        }
         copy(row, "eta", card, "seconds_left");
         copy(row, "best", card, "best_gap");
         copy(row, "merit", card, "best_merit");
         copy(row, "audits", card, "audits");
-    };
-    // What each card measures now, and the gaps of its ticket.
-    const auto measures = page.value("measures").toObject();
-    const auto measured = [&](const QJsonObject& row, QJsonObject& card) {
-        const auto now = measures.value(row.value("id").toString().toLower()).toObject();
-        for (const auto* name : {"speed", "watts", "celsius"}) copy(now, name, card, name);
-        if (card.contains("ticket")) copy(now, "gaps", card, "ticket_gaps");
     };
     const auto home = page.value("node").toObject(), money = page.value("wallet").toObject();
     QJsonObject node;
@@ -66,14 +68,14 @@ inline QJsonObject state(const QJsonObject& page)
             rows.removeAt(i);
             break;
         }
-        measured(one, card);
+        sensors(one, card);
         cards.append(card);
     }
     for (const auto& item : std::as_const(rows)) {
         const auto row = item.toObject();
         QJsonObject card{{"name", row.value("device")}, {"mining", row.value("running").toBool()}, {"answers", !row.value("late").toBool()}};
         work(row, card);
-        measured(row, card);
+        sensors(row, card);
         elsewhere.append(card);
     }
 

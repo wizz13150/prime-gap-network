@@ -5,7 +5,7 @@ from horizon_core_rpc import CoreRpc,CoreRpcError
 from horizon_engine_capabilities import qualified_workers,ADA_ARCHITECTURE
 from horizon_scientific_bundle import DESCRIPTOR,qualified_bundle_workers,UnsupportedScientificArchitecture
 from horizon_hardware_probe import probe
-from pgn_native_contract import TURING_ARCHITECTURE,TURING_PROFILES,module_metadata
+from pgn_native_contract import TURING_ARCHITECTURE,TURING_PROFILES
 
 def owned_address(rpc,label):
  try:known=rpc.call('getaddressesbylabel',[label],wallet=True)
@@ -107,14 +107,9 @@ def prepare(bundle,state_root,connection,hardware,*,rpc=None,module_checker=qual
    max_profile,memory_refusal=turing_memory_profile(device)
   checker=qualified_bundle_workers if module_checker is qualified_workers and(bundle/DESCRIPTOR).exists()else module_checker
   try:
-   if arch==TURING_ARCHITECTURE and checker is qualified_workers:
-    profile=max_profile or TURING_PROFILES[0]
-    metadata=module_metadata(bundle/'bin'/f'prime-gap-worker-sm{arch}-k{profile}{suffix}')
-    if metadata['build_arch']!=arch or metadata['profile_k']!=profile:
-     raise ValueError('Unqualified Turing engine artifact')
-   else:
-    checker(bundle,arch)
    if memory_refusal:raise ValueError(memory_refusal)
+   # The launch checks every image up to the same ceiling.
+   checker(bundle,arch,**({'max_profile_k':max_profile}if arch==TURING_ARCHITECTURE else{}))
   except UnsupportedScientificArchitecture as error:
    unsupported.append(dict(id=identity,reason=str(error)));continue
   except (OSError,ValueError) as error:
