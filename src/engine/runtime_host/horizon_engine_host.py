@@ -20,7 +20,7 @@ import time
 
 from pgn_artifact_lease import ArtifactLease
 from pgn_exact_prefix import certify
-from pgn_native_contract import fields, file_sha, module_metadata, piece_fields
+from pgn_native_contract import TURING_ARCHITECTURE, fields, file_sha, module_metadata, piece_fields
 from pgn_owned import create_owned, run_checked
 from pgn_plan import choose_plan, query_plan
 from pgn_prime_proof import PrimeProof
@@ -36,6 +36,7 @@ from pgn_index import SessionIndexWalBudgetExceeded
 from horizon_engine_capabilities import IMAGES, qualified_workers
 
 ENGINE_HOST_VERSION = "2026.11.24.114"
+GPU_ARCHITECTURES = (TURING_ARCHITECTURE, 86, 89, 120)
 
 GAP = re.compile(r"\bGAP merit=([0-9.eE+\-]+) gap=(\d+) lower=(\d+) upper=(\d+)")
 # Durable search progress at most once per interval; any other journal event
@@ -207,6 +208,12 @@ class EngineService:
         if not re.fullmatch(r"GPU-[0-9a-fA-F-]{36}", gpu_uuid):
             raise ValueError("Actual GPU UUID required")
         self.gpu_uuid, self.architecture = gpu_uuid, architecture
+        if architecture == TURING_ARCHITECTURE:
+            if complement is not None:
+                raise ValueError("No qualified scientific source for Turing cards")
+            from horizon_hardware_probe import turing_profile_for_gpu
+            # A resident's own VRAM is already in use at later ticket boundaries.
+            self.turing_max_profile_k = turing_profile_for_gpu(self.bundle, gpu_uuid)
         self.complement = complement
         self.scientific_raw_report_provisional = getattr(complement, 'requires_preseal', False)
         self.observer = observer
@@ -239,6 +246,8 @@ class EngineService:
     def workers(self):
         if getattr(self, 'complement', None) is not None:
             return self.complement.workers()
+        if self.architecture == TURING_ARCHITECTURE:
+            return qualified_workers(self.bundle, self.architecture, max_profile_k=self.turing_max_profile_k)
         return qualified_workers(self.bundle,self.architecture)
 
     def require_report_finalization(self):
@@ -589,7 +598,9 @@ class EngineService:
                     chunk["plan"], chunk["threshold_binding"] = plan, plan["threshold_binding"]
                     store.save()
                 identity = chunk["identity"]
-                worker = next(path for k, path in candidates if k == identity["profile_k"])
+                worker = next((path for k, path in candidates if k == identity["profile_k"]), None)
+                if worker is None:
+                    raise ValueError(f"No qualified worker can resume retained profile K{identity['profile_k']}")
                 store.trusted_worker_path(worker)
                 piece_fields(pin, int(identity["start"]), int(identity["start"]) + int(identity["length"]))
                 native_positions, native_tests = store.restore_checkpoint(checkpoint)
@@ -815,7 +826,9 @@ def main():
         return relay_main([value for value in sys.argv[1:] if value != "--peer-relay"])
     if "--hardware" in sys.argv:
         from horizon_hardware_probe import main as hardware_main
-        return hardware_main()
+        network = Path(sys.executable).resolve().parent
+        bundle = network.parent if getattr(sys, "frozen", False) and network.name.casefold() == "network" else None
+        return hardware_main(bundle=bundle)
     if "--export-diagnostics" in sys.argv:
         from horizon_diagnostics import main as diagnostics_main
         return diagnostics_main()
@@ -836,7 +849,7 @@ def main():
     parser.add_argument("--bundle", required=True, type=Path)
     parser.add_argument("--state-root", required=True, type=Path)
     parser.add_argument("--gpu", required=True)
-    parser.add_argument("--architecture", required=True, type=int, choices=(86, 89, 120))
+    parser.add_argument("--architecture", required=True, type=int, choices=GPU_ARCHITECTURES)
     parser.add_argument("--job", type=Path)
     parser.add_argument("--piece-limit", type=int, default=64 * 10**12)
     parser.add_argument("--check-installation", action="store_true")
@@ -849,8 +862,9 @@ def main():
             return
         emit(event)
 
-    service = create_engine(args.bundle, args.state_root, args.gpu, args.architecture, emit_session_event)
+    service = None
     try:
+        service = create_engine(args.bundle, args.state_root, args.gpu, args.architecture, emit_session_event)
         if args.check_installation:
             workers = service.workers()
             actual_source=module_metadata(workers[0][1])['source_manifest_sha256']
@@ -873,7 +887,8 @@ def main():
         emit(dict(type="error", phase="FAILED", message=str(error)[:8192], network_accepted=False))
         return 1
     finally:
-        service.close()
+        if service is not None:
+            service.close()
     return 0
 
 

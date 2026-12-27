@@ -5,6 +5,7 @@ from horizon_core_rpc import CoreRpc,CoreRpcError
 from horizon_engine_capabilities import qualified_workers,ADA_ARCHITECTURE
 from horizon_scientific_bundle import DESCRIPTOR,qualified_bundle_workers,UnsupportedScientificArchitecture
 from horizon_hardware_probe import probe
+from pgn_native_contract import TURING_ARCHITECTURE,TURING_PROFILES,module_metadata
 
 def owned_address(rpc,label):
  try:known=rpc.call('getaddressesbylabel',[label],wallet=True)
@@ -46,6 +47,21 @@ def registered_wallet_address(rpc,genesis):
    if info.get('ismine')is True and info.get('iswatchonly')is not True and info.get('scriptPubKey')==member.get('signing_script'):return address
  return None
 
+def turing_memory_profile(device):
+ # memory_plan.h: two lanes, fixed tables, one descriptor and the CUDA margin.
+ # Keep another 512 MiB free beyond what the display and other clients already use.
+ try:
+  total,used=(int(device[field]) for field in ('memory_total_bytes','memory_used_bytes'))
+ except (KeyError,OverflowError,TypeError,ValueError):
+  return None,'Turing GPU memory could not be measured'
+ if not 0<=used<=total:
+  return None,'Turing GPU memory could not be measured'
+ available=total-used-(512<<20)
+ for profile in TURING_PROFILES:
+  required=(profile+2)*(128<<20)+1_914_316+81_980
+  if required<=available:return profile,None
+ return None,'Insufficient free GPU memory for the smallest Turing profile (k8)'
+
 def prepare(bundle,state_root,connection,hardware,*,rpc=None,module_checker=qualified_workers,cpu_only=False):
  bundle=Path(bundle).resolve(strict=True);state_root=Path(state_root).resolve()
  if not isinstance(connection,dict)or connection.get('schema')!='PGN_CORE_LOCAL_CONNECTION_V1':raise ValueError('Verified local Core context required')
@@ -78,18 +94,31 @@ def prepare(bundle,state_root,connection,hardware,*,rpc=None,module_checker=qual
   return dict(schema='PGN_LOCAL_RUNTIME_PROFILES_V1',cpu_profile=profile,profiles=[],unsupported=[],
    mining_started=False,allocation_requested=False,audit_identity=dict(address=address,genesis=genesis,wallet=wallet))
  for device in devices:
-  identity=device.get('id');arch=device.get('implementation_architecture')
+  identity=device.get('id');capability=device.get('compute_capability')
+  arch=TURING_ARCHITECTURE if capability=='7.5' else device.get('implementation_architecture')
   if not isinstance(identity,str)or not re.fullmatch(r'GPU-[0-9a-fA-F-]{36}',identity)or identity in seen:raise ValueError('Unique actual GPU identity required')
   seen.add(identity)
   if arch is None:unsupported.append(dict(id=identity,reason='No qualified optimized image for this compute capability'));continue
   if type(arch)is not int:raise ValueError('Qualified implementation architecture required')
+  max_profile=memory_refusal=None
+  if arch==TURING_ARCHITECTURE:
+   if capability!='7.5':
+    unsupported.append(dict(id=identity,reason='The Turing engine requires CUDA compute capability 7.5'));continue
+   max_profile,memory_refusal=turing_memory_profile(device)
   checker=qualified_bundle_workers if module_checker is qualified_workers and(bundle/DESCRIPTOR).exists()else module_checker
-  try:checker(bundle,arch)
+  try:
+   if arch==TURING_ARCHITECTURE and checker is qualified_workers:
+    profile=max_profile or TURING_PROFILES[0]
+    metadata=module_metadata(bundle/'bin'/f'prime-gap-worker-sm{arch}-k{profile}{suffix}')
+    if metadata['build_arch']!=arch or metadata['profile_k']!=profile:
+     raise ValueError('Unqualified Turing engine artifact')
+   else:
+    checker(bundle,arch)
+   if memory_refusal:raise ValueError(memory_refusal)
   except UnsupportedScientificArchitecture as error:
    unsupported.append(dict(id=identity,reason=str(error)));continue
-  except ValueError as error:
-   # An RTX 40 without its own image must not stop the other cards of this computer.
-   if arch!=ADA_ARCHITECTURE:raise
+  except (OSError,ValueError) as error:
+   if arch not in (ADA_ARCHITECTURE,TURING_ARCHITECTURE):raise
    unsupported.append(dict(id=identity,reason=str(error)));continue
   address=registered or owned_address(rpc,'Horizon mining '+identity)
   # A network reset or wallet switch must never reopen an older ticket under
@@ -99,6 +128,7 @@ def prepare(bundle,state_root,connection,hardware,*,rpc=None,module_checker=qual
   network=['--network','--bundle',str(bundle),'--state-root',str(folder),'--gpu',identity,'--architecture',str(arch),'--rpc-port',str(port),'--cookie',cookie,'--genesis',genesis,'--wallet',wallet,'--miner',address,'--reward',address,'--pilot-coordination','--wait-for-network-sync','--bootstrap-height',str(checkpoint['height']),'--bootstrap-hash',checkpoint['hash']]
   if(bundle/DESCRIPTOR).exists():network.append('--require-scientific-source')
   profiles.append(dict(schema='PGN_LOCAL_WORKER_STREAM_V1',program=str(program),arguments=['--observe','--state-root',str(folder)],network_arguments=network,gpu_uuid=identity,device_name=device.get('name',identity),compute_capability=device.get('compute_capability'),implementation_architecture=arch,local=True,miner_address=address,reward_address=address,wait_for_network_sync=True))
+  if max_profile is not None:profiles[-1]['max_profile_k']=max_profile
  audit_address=profiles[0]['miner_address']if profiles else owned_address(rpc,'Horizon audit')
  return dict(audit_identity=dict(address=audit_address,genesis=genesis,wallet=wallet),schema='PGN_LOCAL_RUNTIME_PROFILES_V1',profiles=profiles,unsupported=unsupported,hardware=hardware,mining_started=False,allocation_requested=False)
 

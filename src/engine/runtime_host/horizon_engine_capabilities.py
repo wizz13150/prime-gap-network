@@ -2,7 +2,11 @@
 import os
 import re
 from pathlib import Path
-from pgn_native_contract import module_metadata, ADA_ARCHITECTURE, ADA_IMAGES, ADA_PROFILES
+from pgn_native_contract import (
+    module_metadata, ADA_ARCHITECTURE, ADA_IMAGES, ADA_PROFILES,
+    TURING_ARCHITECTURE, TURING_IMAGES, TURING_PROFILES, TURING_PROOF_MANIFESTS,
+    TURING_SOURCE_MANIFEST,
+)
 
 NATIVE_SOURCE = "96C600D3486DED57B400FCD4428E904F6A3743E49F587DC85E93847D9FFDDE13"
 IMAGES = {
@@ -12,6 +16,16 @@ IMAGES = {
     ("linux", 120): "80996328BEDBE84DD9DD25D5AB82EDE53897E83B21540F9A7B35378C37350859",
 }
 IMAGES.update({(platform, ADA_ARCHITECTURE): image for platform, image in ADA_IMAGES.items() if image})
+
+
+def turing_release_image(platform):
+    if TURING_SOURCE_MANIFEST and TURING_PROOF_MANIFESTS.get(platform):
+        return TURING_IMAGES.get(platform) or None
+    return None
+
+
+IMAGES.update({(platform, TURING_ARCHITECTURE): image for platform in TURING_IMAGES
+               if (image := turing_release_image(platform))})
 
 
 def qualified_presentation_identity(configuration, identity):
@@ -44,19 +58,29 @@ def qualified_presentation_identity(configuration, identity):
             and configuration.get('preseal_required')is True
             and 1<<66<=a<b<=10**21)
 
-def qualified_workers(bundle, architecture):
+def qualified_workers(bundle, architecture, *, max_profile_k=None):
     platform = "windows" if os.name == "nt" else "linux"
-    expected = IMAGES.get((platform, architecture))
     ada = architecture == ADA_ARCHITECTURE
+    turing = architecture == TURING_ARCHITECTURE
+    expected = turing_release_image(platform) if turing else IMAGES.get((platform, architecture))
     if expected is None and not ada:
+        if turing:
+            raise ValueError("This version has no qualified engine for Turing (RTX 20 / GTX 16) cards")
         raise ValueError("No qualified optimized engine for this architecture")
+    source = TURING_SOURCE_MANIFEST if turing else NATIVE_SOURCE
+    build_arch = 86 if ada else architecture
+    profiles = ADA_PROFILES if ada else TURING_PROFILES if turing else (64, 32, 16, 8)
+    if max_profile_k is not None:
+        if not turing or type(max_profile_k) is not int or max_profile_k not in profiles:
+            raise ValueError("Invalid Turing memory profile ceiling")
+        profiles = tuple(profile for profile in profiles if profile <= max_profile_k)
     suffix = ".exe" if os.name == "nt" else ""
     result = []
-    for profile in ADA_PROFILES if ada else (64, 32, 16, 8):
+    for profile in profiles:
         path = Path(bundle) / "bin" / f"prime-gap-worker-sm{architecture}-k{profile}{suffix}"
         metadata = module_metadata(path)
-        if (metadata["image_sha256"] != expected or metadata["source_manifest_sha256"] != NATIVE_SOURCE
-                or metadata["profile_k"] != profile or metadata["build_arch"] != (86 if ada else architecture)
+        if (metadata["image_sha256"] != expected or metadata["source_manifest_sha256"] != source
+                or metadata["profile_k"] != profile or metadata["build_arch"] != build_arch
                 or metadata.get("resident_job_schema") != "SCOUT_RESIDENT_JOB_V1"):
             raise ValueError("Unqualified engine artifact; no alternate backend is admitted")
         result.append((profile, path))

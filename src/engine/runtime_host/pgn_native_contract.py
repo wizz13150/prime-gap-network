@@ -219,34 +219,58 @@ ADA_PROOF_MANIFESTS = {
     "linux": "493948691171CBAEA3FAA7F3D9E156BA41F3CBDA7B2E768EB7AB0AA60C46B8E0",
 }
 
+TURING_ARCHITECTURE = 75
+TURING_PROFILES = (64, 32, 16, 8)
+TURING_IMAGES = {"windows": "", "linux": ""}
+TURING_PROOF_MANIFESTS = {"windows": "", "linux": ""}
+TURING_SOURCE_MANIFEST = "62B013720EFA4A024BFAD243B6E8391DC61EF9097DE5DB059F07D96967BF0FD3"
+ADA_SOURCE_MANIFEST = "96C600D3486DED57B400FCD4428E904F6A3743E49F587DC85E93847D9FFDDE13"
 
-def ada_metadata(worker):
-    """Built-in metadata of an RTX 40 image, or None for any other worker."""
-    name = re.fullmatch(r"prime-gap-worker-sm89-k(\d+)(?:\.exe)?", worker.name)
+
+def dedicated_metadata(worker):
+    """Authenticate an image whose metadata is part of the controller."""
+    name = re.fullmatch(r"prime-gap-worker-sm(75|89)-k(\d+)(?:\.exe)?", worker.name)
     if name is None:
         return None
+    architecture, profile = map(int, name.groups())
+    images = {
+        ADA_ARCHITECTURE: ("RTX 40", 86, ADA_PROFILES, ADA_IMAGES, ADA_PROOF_MANIFESTS,
+                           ADA_SOURCE_MANIFEST),
+        TURING_ARCHITECTURE: ("Turing (RTX 20 / GTX 16)", 75, TURING_PROFILES,
+                              TURING_IMAGES, TURING_PROOF_MANIFESTS, TURING_SOURCE_MANIFEST),
+    }
+    label, build_arch, profiles, digests, proof_manifests, source = images[architecture]
     platform = "windows" if os.name == "nt" else "linux"
-    if int(name[1]) not in ADA_PROFILES or not ADA_IMAGES[platform]:
-        raise ValueError("This version has no qualified engine for RTX 40 cards")
+    digest, proof = digests[platform], proof_manifests[platform]
+    if profile not in profiles or not (digest and proof and source):
+        raise ValueError(f"This version has no qualified engine for {label} cards")
     if not program_file(worker).is_file():
-        raise ValueError("The RTX 40 engine file is missing, please reinstall PGN Horizon: " + worker.name)
-    if file_digest(worker, release_artifact=True) != ADA_IMAGES[platform]:
-        raise ValueError("The RTX 40 engine file is damaged, please reinstall PGN Horizon: " + worker.name)
+        raise ValueError(f"The {label} engine file is missing, please reinstall PGN Horizon: " + worker.name)
+    if file_digest(worker, release_artifact=True) != digest:
+        raise ValueError(f"The {label} engine file is damaged, please reinstall PGN Horizon: " + worker.name)
     return dict(
         schema=MODULE_SCHEMA,
         resident_job_schema="SCOUT_RESIDENT_JOB_V1",
-        image_sha256=ADA_IMAGES[platform],
-        source_manifest_sha256="96C600D3486DED57B400FCD4428E904F6A3743E49F587DC85E93847D9FFDDE13",
+        image_sha256=digest,
+        source_manifest_sha256=source,
         gap_runtime_schema=PROTOCOL,
-        profile_k=int(name[1]),
-        build_arch=86,
-        exact_proof_manifest_sha256=ADA_PROOF_MANIFESTS[platform],
+        profile_k=profile,
+        build_arch=build_arch,
+        exact_proof_manifest_sha256=proof,
     )
+
+
+def ada_metadata(worker):
+    """Built-in metadata of an RTX 40 image, or None for any other worker."""
+    if not worker.name.startswith("prime-gap-worker-sm89-"):
+        return None
+    return dedicated_metadata(worker)
 
 
 def module_metadata(worker):
     worker = Path(worker).resolve()
-    m = ada_metadata(worker)
+    m = dedicated_metadata(worker)
+    allowed_build_arches = (86, 120) if m is None else (m["build_arch"],)
     if m is None:
         sidecar = worker.with_name(worker.name + ".module.json")
         if not sidecar.is_file() or sidecar.stat().st_size > 32768:
@@ -259,10 +283,7 @@ def module_metadata(worker):
     m["source_manifest_sha256"] = _digest(m.get("source_manifest_sha256"))
     if int(m.get("profile_k", 0)) not in (8, 16, 32, 64) or int(
         m.get("build_arch", 0)
-    ) not in (
-        86,
-        120,
-    ):
+    ) not in allowed_build_arches:
         raise ValueError("Invalid module profile/architecture metadata")
     if file_digest(worker, release_artifact=True) != m["image_sha256"]:
         raise ValueError("Native image differs from module metadata")

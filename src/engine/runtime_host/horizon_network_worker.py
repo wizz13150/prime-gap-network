@@ -21,7 +21,7 @@ from horizon_compute_lease import computation_lease_active
 from horizon_ticket_request import signed_request_parameters
 from horizon_network_audits import NetworkAudits
 from horizon_gold_proof import build as build_gap_proof, assemble as assemble_gold_proof
-from horizon_engine_host import EngineService
+from horizon_engine_host import EngineService, GPU_ARCHITECTURES
 from horizon_status_stream import ticket_frame
 from horizon_audit_progress import WholeAuditPresentation
 from horizon_testnet_admission import AdmissionMonitor
@@ -669,7 +669,7 @@ def main():
     parser.add_argument("--bundle", required=True, type=Path)
     parser.add_argument("--state-root", required=True, type=Path)
     parser.add_argument("--gpu")
-    parser.add_argument("--architecture", type=int, choices=(86, 89, 120))
+    parser.add_argument("--architecture", type=int, choices=GPU_ARCHITECTURES)
     parser.add_argument("--rpc-port", required=True, type=int)
     parser.add_argument("--cookie", required=True, type=Path)
     parser.add_argument("--genesis", required=True)

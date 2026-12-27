@@ -3085,10 +3085,9 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
        for(const auto& row:reported){
         const auto adapter=row.toObject();
         const auto architecture=adapter.value("implementation_architecture").toInt();
-        // The engine ships three CUDA worker images, for RTX 30, 40 and 50 (tools/build_native_cuda.py):
-        // only a GPU that runs one of them can hold the local Light Miner profile.
-        constexpr int shippedWorkerArchitectures[]{86,89,120};
-        if(std::find(std::begin(shippedWorkerArchitectures),std::end(shippedWorkerArchitectures),architecture)==std::end(shippedWorkerArchitectures))continue;
+        const bool turing=architecture==75&&adapter.value("compute_capability")=="7.5"
+                          &&adapter.value("engine_qualified").toBool();
+        if(!turing&&architecture!=86&&architecture!=89&&architecture!=120)continue;
         if(cardWorkers->running(adapter.value("id").toString()))continue;  // a card mining with its own worker is never attached too
         if(!preferred.isEmpty()&&adapter.value("id").toString().compare(preferred,Qt::CaseInsensitive)==0){chosen=adapter;break;}
         const double memory=adapter.value("memory_total_bytes").toString().toDouble();
@@ -3115,14 +3114,18 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
        // Every local GPU this engine can drive gets a working On/Off button, not only the attached one.
        if(environment.value("PGN_HORIZON_LIGHT_PROFILE").isEmpty())for(const auto& row:value.value("devices").toArray()){
         const auto adapter=row.toObject();const auto architecture=adapter.value("implementation_architecture").toInt();
-        if(architecture==86||architecture==89||architecture==120)pgn::ui::registerMiningSourceDevice(canvas,adapter.value("id").toString());
+        const bool turing=architecture==75&&adapter.value("compute_capability")=="7.5"
+                          &&adapter.value("engine_qualified").toBool();
+        if(turing||architecture==86||architecture==89||architecture==120)pgn::ui::registerMiningSourceDevice(canvas,adapter.value("id").toString());
        }
        {
         // Voie B: the architecture and the name of every card, for the worker of a card switched ON (by UUID).
         QJsonObject architectures,names;
         for(const auto& row:value.value("devices").toArray()){
          const auto adapter=row.toObject();
-         architectures.insert(adapter.value("id").toString().toLower(),adapter.value("implementation_architecture").toInt());
+         const auto architecture=adapter.value("implementation_architecture").toInt();
+         if(architecture==75&&(adapter.value("compute_capability")!="7.5"||!adapter.value("engine_qualified").toBool()))continue;
+         architectures.insert(adapter.value("id").toString().toLower(),architecture);
         }
         for(const auto& gpu:sample->devices)names.insert(gpu.deviceId.toLower(),gpu.name);
         canvas->setProperty("pgn_card_architectures",architectures);canvas->setProperty("pgn_card_names",names);
@@ -3210,8 +3213,15 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
         canvas->setProperty("pgn_managed_source_device",QString{});
         *device=FrontierResourceDevice{};
        }
+       const auto reported=value.value("devices").toArray();
+       const bool unqualifiedTuring=std::any_of(reported.cbegin(),reported.cend(),[&profileGpu](const auto& row){
+        const auto adapter=row.toObject();
+        return adapter.value("compute_capability")=="7.5"&&!adapter.value("engine_qualified").toBool()
+            &&(profileGpu.isEmpty()||adapter.value("id").toString().compare(profileGpu,Qt::CaseInsensitive)==0);
+       });
+       const auto reason=profileGpu.isEmpty()?QString("No compatible NVIDIA GPU"):QString("Configured GPU not detected");
        pgn::ui::presentMiningStartup(canvas,ticketProgressRail,"gpu_unavailable",
-         profileGpu.isEmpty()?QString("No compatible NVIDIA GPU"):QString("Configured GPU not detected"));
+         unqualifiedTuring?QString("No qualified engine for Turing (RTX 20 / GTX 16)"):reason);
       }
       pgn->present(pgn::ui::miningCardStates(canvas));
      });
