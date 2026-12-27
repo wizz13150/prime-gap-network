@@ -1,5 +1,6 @@
 #include "diagnostics/summary.h"
 #include "diagnostics/summary_reader.h"
+#include "diagnostics/timeline.h"
 
 #include <QDateTime>
 #include <QJsonDocument>
@@ -105,7 +106,7 @@ QString summaryText(const QJsonObject& report, const QJsonArray& history)
     QStringList events;
     for (qsizetype index = history.size(); index-- > 0 && events.size() < 40;) {
         const auto event = history[index].toObject();
-        if (event.value("kind") != "heartbeat") events.prepend(eventLine(event));
+        if (!silentInHistory(event.value("kind").toString())) events.prepend(eventLine(event));
     }
     lines << "" << "LAST EVENTS (UTC, all of them in history.jsonl)";
     if (events.isEmpty()) lines << "  None recorded.";

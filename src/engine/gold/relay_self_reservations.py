@@ -93,6 +93,7 @@ class SelfReservationService:
         self._ledger_lock, self._ledger_reader = threading.Lock(), None
         self._settled = (None, frozenset())
         self._window = (None, None, ())  # head, plan anchor, ranges
+        self.hear_first = None           # waits for the neighbours' reservations at the opening (NeighbourRelay.hear_first)
         self.announce = None             # publishes a new reservation at once (NeighbourRelay.publish_soon)
         self._tops = OrderedDict()       # head -> highest range a Gold closed (Core self_top), None when not stated
         self._admitted = (None, {})      # head, {range outside the list: Core admits a claim on it}
@@ -436,6 +437,8 @@ class SelfReservationService:
         if worker and not workers_active(self.gateway.genesis, int(time())):
             raise InvalidScope("Tickets per card are not active on this chain yet")
         self._served_owner(owner)
+        if self.hear_first is not None:
+            self.hear_first()
         deferred = set()
         door, store, (head, anchor, ranges) = self._door(payload["head_hash"], deferred=deferred)
         now = int(door.clock())
@@ -589,6 +592,8 @@ class SelfReservationService:
 
     def reserve(self, now=None, *, worker=0):
         """This node's own live reservation for one worker (the same piece and hour until E)."""
+        if self.hear_first is not None:
+            self.hear_first()
         deferred = set()
         observed = self.window(deferred=deferred)
         if observed is None:
@@ -905,6 +910,7 @@ def add_self_reservation_kind(relay, gateway):
     gateway.self_reservations = service
     if relay is not None:
         service.announce = getattr(relay, "publish_soon", None)
+        service.hear_first = getattr(relay, "hear_first", None)
         relay.add_kind(ReservationKind(service))
         relay.add_kind(ReservationEndKind(service))
         relay.add_kind(SearchedKind(service))

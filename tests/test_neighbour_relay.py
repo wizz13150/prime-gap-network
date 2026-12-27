@@ -18,6 +18,7 @@ import sys
 import threading
 import time
 import unittest
+import unittest.mock
 
 sys.dont_write_bytecode = True
 SOURCE = Path(__file__).resolve().parent.parent
@@ -471,6 +472,65 @@ class GlobalCapTest(unittest.TestCase):
 def make_grant(*, ordinal=4, mtp=ISSUED, deadline=DEADLINE, head=HEAD, epoch=EPOCH, issuer=ISSUER):
     proof = pack("<Q", deadline) + b"\x01" * 24 + bytes.fromhex(epoch)[::-1] + pack("<Q", ordinal)
     return Grant(head, mtp, ordinal, 1_000 + ordinal, OWNER, issuer, proof.hex(), "ee" * 70)
+
+
+class HearFirstTest(unittest.TestCase):
+    """The first ticket after an opening waits for the neighbours' reservations, and for them only."""
+
+    def relay(self, opened):
+        relay = NeighbourRelay(FakeCore(), None, lambda: None, opened_at=lambda: self.opened)
+        self.opened, self.heard, self.notes = opened, False, []
+        relay.relay.heard = lambda: self.heard
+        relay.relay.control_turn = lambda: self.notes.append(relay.relay.only_notes)
+        relay._threads = [None]
+        return relay
+
+    def waits(self, relay):
+        """Whether a ticket asked now would wait."""
+        with unittest.mock.patch.object(neighbour_relay, "HEAR_SECONDS", 0.0):
+            before = relay._heard
+            relay.hear_first()
+        return before is None or before != self.opened
+
+    def test_it_notes_until_it_opens_then_listens(self):
+        relay = self.relay(None)
+        relay.network_turn(0)
+        self.assertEqual(self.notes, [True])
+        self.opened = 100.0
+        relay.network_turn(0)
+        self.assertEqual(self.notes, [True, False])
+        self.assertTrue(self.waits(relay))
+        waiting = threading.Thread(target=relay.hear_first)
+        waiting.start()
+        waiting.join(0.05)
+        self.assertTrue(waiting.is_alive())
+        self.heard = True
+        relay.network_turn(0)
+        waiting.join(2)
+        self.assertFalse(waiting.is_alive())
+        self.assertFalse(self.waits(relay))
+
+    def test_it_listens_again_after_each_opening_even_one_no_turn_saw_closed(self):
+        relay = self.relay(100.0)
+        self.heard = True
+        relay.network_turn(0)
+        self.assertFalse(self.waits(relay))
+        forgotten = []
+        relay.relay.forget_heard = lambda: forgotten.append(1)
+        self.opened, self.heard = 200.0, False
+        self.assertTrue(self.waits(relay))      # at once, before the relay's next turn
+        relay.network_turn(0)
+        self.assertEqual((forgotten, self.waits(relay)), ([1], True))
+
+    def test_neighbours_that_never_answer_hold_the_ticket_a_few_seconds_only(self):
+        relay = self.relay(100.0)
+        relay.network_turn(0)
+        self.assertTrue(self.waits(relay))
+        relay._opened_turn -= neighbour_relay.HEAR_SECONDS
+        relay.relay.control_turn = lambda: 1 / 0  # not even when every turn fails
+        with self.assertRaises(ZeroDivisionError):
+            relay.network_turn(0)
+        self.assertFalse(self.waits(relay))
 
 
 class Frontier:

@@ -350,7 +350,7 @@ QList<TimelineEntry> timeline(const QJsonArray& history, int limit)
     QList<TimelineEntry> result;
     for (qsizetype i = history.size(); i-- > 0 && result.size() < limit;) {
         const auto event = history[i].toObject();
-        if (event.value("kind") == "heartbeat") continue;
+        if (silentInHistory(event.value("kind").toString())) continue;
         result << timelineEntry(event);
     }
     return result;
@@ -383,7 +383,7 @@ TimelineTracks timelineTracks(const QJsonArray& history, qint64 nowMs, qint64 sp
             previous = slot;
             seen[slot] = true;
         }
-        if (kind == "heartbeat") continue;
+        if (silentInHistory(kind)) continue;
         const auto entry = timelineEntry(event);
         const auto k = trackOf(entry.group);
         if (k < 0) continue;

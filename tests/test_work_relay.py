@@ -314,6 +314,35 @@ class WorkRelayTests(unittest.TestCase):
         sim.run_until(lambda: sim.have_all(range(1, 6), flood), limit=200000)
         self.assert_no_resend(sim)
 
+    def test_a_node_that_opens_notes_then_asks_the_reservations_first(self):
+        """Bench diff152-4h, 27 Dec 2026: a node that opened held its neighbours' reservations unjudged, up to 16 s after
+        it could judge them, and drew its first ticket among tickets already taken."""
+        sim = Sim([1, 2], line(2))
+        relay = sim.relays[2]
+        self.assertFalse(relay.heard())             # nobody has spoken
+        relay.only_notes = True
+        audits = sim.publish(1, 1500, prefix=b"o")
+        taken = [sim.relays[1].publish("reservation", signed(b"r-%03d" % i)) for i in range(100)]
+        for _ in range(200):
+            sim.tick()
+        self.assertEqual((relay._pending, len(relay._store), relay.stats["get_frames"]), ({}, 0, 0))
+        self.assertFalse(relay.heard())             # named, not here
+        relay.only_notes = False
+        sim.run_until(relay.heard, limit=200)
+        self.assertTrue(sim.have_all([2], taken))
+        self.assertFalse(sim.have_all([2], audits))  # the first ticket does not wait for the rest
+        sim.run_until(lambda: sim.have_all([2], audits), limit=20000)
+        relay._pending[b"later"] = ("reservation", b"", 1, 0, 1e9)  # signed on a block this node does not have yet
+        self.assertFalse(relay.heard())
+        relay._pending[b"later"] = ("taken-audit", b"", 1, 0, 1e9)
+        self.assertTrue(relay.heard())
+        del relay._pending[b"later"]
+        relay.forget_heard()
+        self.assertFalse(relay.heard())
+        sim.relays[1].publish("reservation", signed(b"r-new"))
+        sim.run_until(relay.heard, limit=200)
+        self.assert_no_resend(sim)
+
     def test_a_full_queue_never_drops_the_reservation(self):
         """Fable audit of ac5c291e (D4): the reservation put first was the one a full queue dropped."""
         sim = Sim([1, 2], line(2), max_queue=8)

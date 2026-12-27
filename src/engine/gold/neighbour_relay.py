@@ -37,6 +37,7 @@ from work_relay import CONTROL_KINDS, EXCHANGE_LIFETIME, STALE, WorkRelay
 TICKET = "ticket"
 RELAY_SLOTS_PER_PEER = 2   # of the Core's 4 exchanges per neighbour
 RELAY_SLOTS_TOTAL = 16     # own offers in flight to all neighbours together
+HEAR_SECONDS = 5.0         # longest wait for the neighbours' reservations, once, when this node opens
 PUBLISH_EVERY = 2.0        # seconds between sweeps of the local active tickets
 _DRAIN = 64                # replies handled per turn before maintenance
 
@@ -136,8 +137,11 @@ class NeighbourRelay:
     current_active() returns the NativeActiveWork of the accepted head, or None
     when this node has no signed Work frontier (it may raise: counted as None)."""
 
-    def __init__(self, rpc, router, current_active, *, relay_options=None, neighbours=None, sweep_head=None):
+    def __init__(self, rpc, router, current_active, *, relay_options=None, neighbours=None, sweep_head=None,
+                 opened_at=None):
         self.current_active = current_active
+        self.opened_at = opened_at or (lambda: 0.0)  # LightGateway.opened_at
+        self._opened, self._opened_turn, self._heard, self._hearing = None, 0.0, None, threading.Condition()
         self.sweep_head = sweep_head or nullcontext  # around each list of a sweep (LightGateway.sweep_head)
         self.inbox = queue.SimpleQueue()
         self.transport = RoutedTransport(rpc, router, self.inbox.put, neighbours)
@@ -267,6 +271,32 @@ class NeighbourRelay:
             total += count
         return total
 
+    def hear_first(self):
+        """Wait, HEAR_SECONDS at most, for the reservations the neighbours hold when this node has just opened: a ticket
+        drawn before them can be one another miner computes (bench diff152-4h, 27 Dec 2026: 1000 tickets free where the
+        network had 904, and one ticket computed twice)."""
+        if self._threads:
+            with self._hearing:
+                self._hearing.wait_for(lambda: self._heard is not None and self._heard == self.opened_at(), HEAR_SECONDS)
+
+    def _open(self):
+        """Before each network turn: a node that opens only notes what its neighbours hold, and asks once it can judge."""
+        opened = self.opened_at()
+        if opened != self._opened:
+            if self._opened is not None:
+                self.relay.forget_heard()
+            self._opened, self._opened_turn = opened, monotonic()
+        self.relay.only_notes = opened is None
+
+    def _listen(self):
+        """After each network turn: say when the neighbours have been heard since this node opened."""
+        opened = self._opened
+        if opened is not None and self._heard != opened and (
+                monotonic() - self._opened_turn >= HEAR_SECONDS or self.relay.heard()):
+            with self._hearing:
+                self._heard = opened
+                self._hearing.notify_all()
+
     def publish_soon(self):
         """Publish this node's new reservation, lease end or audit take at once, and sweep the rest at the next turn."""
         self._next_publish = self._next_urgent = 0.0
@@ -300,10 +330,14 @@ class NeighbourRelay:
             except queue.Empty:
                 break
         now = monotonic()
-        if now >= self._next_urgent:
-            self._next_urgent = now + PUBLISH_EVERY
-            self.publish_kinds(control=True)
-        self.relay.control_turn()
+        self._open()
+        try:
+            if now >= self._next_urgent:
+                self._next_urgent = now + PUBLISH_EVERY
+                self.publish_kinds(control=True)
+            self.relay.control_turn()
+        finally:  # a turn that fails holds no ticket past HEAR_SECONDS
+            self._listen()
         return handled
 
     def work_turn(self, wait=0.25):

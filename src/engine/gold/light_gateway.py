@@ -4,7 +4,7 @@ from base64 import b64decode, b64encode
 from binascii import Error as Base64Error
 from contextlib import contextmanager
 import re
-from threading import Thread, local
+from threading import Lock, Thread, local
 from time import monotonic, time
 
 from horizon_core_rpc import CoreRpcError
@@ -330,7 +330,25 @@ class LightGateway:
 
     opens_with_neighbours = False  # True on the gateway of a full node of the network
 
+    @property
+    def opened_at(self):
+        """When this gateway last came level with its neighbours; None until then. The relay listens to them from there."""
+        return self.__dict__.get("_opened_at") if self.opens_with_neighbours else 0.0
+
+    _opening_turn = Lock()  # one reading of the neighbours at a time: an opening has one time only
+
     def _caught_up(self, height):
+        if not self.opens_with_neighbours:
+            return True
+        with self._opening_turn:
+            level = self._level(height)
+            if not level:
+                self._opened_at = None
+            elif self.opened_at is None:
+                self._opened_at = monotonic()
+            return level
+
+    def _level(self, height):
         """Whether a node that opens has the blocks its neighbours have. Core cannot tell by itself: it indexes a block
         with its body only, and leaves its initial download at once when its last block is less than a day old. A
         ticket drawn before the first neighbour answers can be one the network finished while this computer was off.
@@ -340,12 +358,10 @@ class LightGateway:
         crashed reopens without its last blocks) or the computer slept: the head is read twice a second, so a minute
         without a reading is a sleep, and only what neighbours say after it counts. A node nobody answers works alone
         after OPENING_SECONDS, but still listens: a computer often opens Horizon before its network."""
-        if not self.opens_with_neighbours:
-            return True
         now, clock = monotonic(), time()
         opened, seen, awake = self.__dict__.get("_open_state", (None, clock, 0))
         if abs(clock - seen) >= ASLEEP_SECONDS:
-            opened, awake, self._opening = None, int(clock), None
+            opened, awake, self._opening, self._opened_at = None, int(clock), None, None
         if opened is not None and height >= opened:
             self._open_state = height, clock, awake
             return True

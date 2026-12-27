@@ -108,6 +108,23 @@ class Opening(unittest.TestCase):
         node.height = 1000
         self.assertTrue(self.ready(gateway))
 
+    def test_each_opening_has_its_own_time(self):
+        node = Node(965, [])
+        gateway = self.gateway(node)
+        self.assertIsNone(gateway.opened_at)
+        self.ready(gateway)
+        self.assertIsNone(gateway.opened_at)
+        self.now, node.neighbours = 1003.0, [965]
+        self.ready(gateway)
+        self.now = 1009.0
+        self.ready(gateway)
+        self.assertEqual(gateway.opened_at, 1003.0)
+        self.date += 3600                        # asleep, then level at the first reading
+        self.now, node.heard = 1012.0, self.date
+        self.assertTrue(self.ready(gateway))
+        self.assertEqual(gateway.opened_at, 1012.0)
+        self.assertEqual(self.gateway(node, neighbours=False).opened_at, 0.0)
+
     def test_a_neighbour_ahead_that_comes_and_goes_holds_nobody(self):
         node = Node(1000, [1200])
         gateway = self.gateway(node)
