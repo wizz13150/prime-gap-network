@@ -41,11 +41,11 @@ dependencies. Wallet management opens automatically when no wallet is configured
 
 ## Individual Ubuntu application and Core targets
 
-Use a C++20 compiler, CMake, Ninja, Qt 6 development packages (Core, Gui, Widgets, Network, Concurrent and Sql), SQLite3, GMP and zlib. Core additionally needs the dependencies documented in its upstream build guide, including the wallet and cryptography dependencies. The qualified Ubuntu build used GCC 13.
+Use a C++20 compiler, CMake, Ninja, Qt 6 development packages (Core, Gui, Widgets, Network, Concurrent, Sql and WebEngineWidgets), SQLite3, GMP and zlib. Core additionally needs the dependencies documented in its upstream build guide, including the wallet and cryptography dependencies. The qualified Ubuntu build used GCC 13.
 
 ```sh
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build --target PGN-Horizon pgn-gap-evidence --parallel 2
+cmake --build build --target PGN-Horizon pgn pgn-gap-evidence --parallel 2
 
 cmake -S wallet/riecoin-core-upstream-v2606 -B build-core -G Ninja \
   -DCMAKE_BUILD_TYPE=Release -DBUILD_GUI=OFF -DBUILD_TESTS=OFF \
@@ -53,6 +53,8 @@ cmake -S wallet/riecoin-core-upstream-v2606 -B build-core -G Ninja \
   -DENABLE_WALLET=ON -DWITH_ZMQ=OFF -DWITH_USDT=OFF
 cmake --build build-core --target riecoind riecoin-cli --parallel 2
 ```
+
+`pgn` is the terminal command. On Linux, `PGN-Horizon` is not linked to the web engine: its web pages live in `libpgn-pages.so`, built with it and loaded only with a window. A computer without a screen therefore runs the same package without Qt WebEngine.
 
 The Core executable is deployed under the product name `pgn-core`; its deployment manifest must authenticate that exact file. Renaming without updating the manifest is invalid. Wallet creation/opening is performed from Wallet management, not by these build commands.
 
@@ -84,5 +86,7 @@ python tools/build_native_cuda.py --output build/native --proof-runtime PATH_TO_
 ```
 
 `--architectures 89` builds the image for RTX 40 cards (compute capability 8.9). It is sm_86 code in a file of its own, `prime-gap-worker-sm89-k64` and its copy `-k32` for 8 GB cards, so the published sm86 image never changes. It has no `.module.json`: installed updaters refuse that new name, and its SHA-256 and metadata are in `ADA_IMAGES` (`src/engine/runtime_host/pgn_native_contract.py`) and `AdaImage` (`src/mining/prime_gap_engine.cpp`).
+
+`--architectures 75` builds the image for RTX 20 and GTX 16 cards (compute capability 7.5), with the compact marker of `qualification/turing/native_source.py`, which fits the 64 KiB of shared memory of a block. `--turing-test-sm86` builds the same source for a newer card, only to compare its answers. No sm75 image is qualified yet: Horizon refuses these cards and says why. The steps before one can be accepted are in `qualification/turing/protocole.md`.
 
 Use `--dry-run` to authenticate inputs and inspect the commands without compiling. SM120 requires a toolkit that explicitly supports it (CUDA 12.8 or later). The tool preserves the source manifest, enables device LTO and cached resident kernels, and writes module metadata without altering the runtime allowlist. CUDA and proof shared libraries still need to be deployed with their component notices.
