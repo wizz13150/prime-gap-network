@@ -200,7 +200,9 @@ int main(int argc, char** argv)
     slow = true;
     check(obey(here, true) == "none" && local == 3, "a start without work is answered later");
     check(obey(here, true).startsWith("no: This card is changing") && local == 3, "it is not started twice");
-    check(obey(here, false) == "done: off" && drained == 2 && local == 4, "a stop ends a start that still waits for its first work");
+    pgn::ui::bindMinerIntent(canvas.get(), [](const QString&) { return pgn::ui::MinerIntent::On; });
+    check(obey(here, false) == "done: Stops after its ticket." && drained == 3 && local == 3, "a miner that starts may hold a ticket: never stopped at once");
+    check(obey(here, false) == "done: Stops after its ticket." && drained == 3 && local == 3, "asked once");
     slow = false;
 
     // The inventory of this computer stops: its last numbers are not told as present ones.

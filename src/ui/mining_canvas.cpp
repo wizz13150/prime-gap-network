@@ -941,12 +941,11 @@ public:
             requestDeviceControl({card->stableId, card->kind, {}, {}, true});
             m_orderAsked = false;
         };
-        if (!start && state.known && state.enabled && !state.draining && state.toggleRequestPending
-            && state.status == FrontierDeviceControlStatus::Pending) {
-            // Asked to start and still waiting for its first work: as with a click, off ends it.
-            answerOrder(card->stableId, false, "Stopped before its first ticket.");
-            toggle(false);
-        } else if (!state.known || state.status == FrontierDeviceControlStatus::Pending) {
+        // A start not seen computing yet may be stopped, through the doors below: its miner may hold a ticket already.
+        const bool starting = state.known && state.enabled && state.toggleRequestPending
+            && state.status == FrontierDeviceControlStatus::Pending;
+        if (!start && starting) answerOrder(card->stableId, false, "Asked to stop meanwhile.");
+        if (!state.known || (state.status == FrontierDeviceControlStatus::Pending && (start || !starting))) {
             done(false, "This card is changing. Try again in a moment.");
         } else if (start && on && state.draining) {
             done(false, "This card is finishing its ticket. Ask again once it has stopped.");
