@@ -77,6 +77,7 @@ HELD_LIMIT = 256          # pieces of one kind announced per sweep at most
 CURRENT = "current"       # head_verdict: the block is this node's ready head
 # Blocks a placed batch is announced for after its block: about a day of blocks, the final receipt's grace.
 PLACED_DEPTH = 144
+WHOLE_KEPT = 2 * HELD_LIMIT  # own placed batches kept built: above what the window and its orphans hold, 48 kB each
 
 _BATCH_FIELDS = frozenset({"genesis", "head_hash", "winner", "root", "members"})
 _PLACED_FIELDS = frozenset({"genesis", "block", "parent", "root", "reports"})
@@ -245,6 +246,7 @@ class _CandidateRelay:
         self.ready = {}
         self.sent = OrderedDict()
         self.detached = set()
+        self.whole = OrderedDict()  # (block, winner, root) -> the piece of an own batch, fixed once in a block
 
     def _drop(self, kind, height):
         _, name, pieces = self.live.pop(height)
@@ -471,7 +473,6 @@ class PlacedBatchKind:
         self._candidate_cursor = 0
         self._prefer_received = False
         self._too_large = OrderedDict()
-        self._whole = OrderedDict()  # (block, winner, root) -> its piece: a batch in a block never changes
 
     @property
     def batches(self):
@@ -609,19 +610,20 @@ class PlacedBatchKind:
             # a large batch even to decide if it fits. Small batches retain their exact wire bytes.
             if count <= MAX_PAYLOAD // 192:
                 key = block, winner, root
-                whole = self._whole.get(key)
+                whole = self._candidates.whole.get(key)
                 if whole is None:
                     rows = self.batches.placement_rows(parent, winner, 0, count, root)
                     try:
                         if not rows:
                             raise ValueError("Incomplete batch, check slices independently")
-                        whole = self.encode(block, parent, root, [r[1:5] for r in rows])
+                        built = self.encode(block, parent, root, [r[1:5] for r in rows])
+                        PlacedBatchKind._item(self, built)  # its reports give this root: judged once, before it is kept
                     except ValueError:
                         pass
                     else:
-                        self._whole[key] = whole if self.name == PLACED else b""
-                        if len(self._whole) > self.depth + 1:
-                            self._whole.popitem(last=False)
+                        self._candidates.whole[key] = whole = built
+                        while len(self._candidates.whole) > WHOLE_KEPT:
+                            self._candidates.whole.popitem(last=False)
                 if whole is not None:
                     if self.name == PLACED:
                         yield whole
