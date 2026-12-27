@@ -428,7 +428,7 @@ int corpus(const QString& action, const QString& place, bool script, const cli::
     if (!told.value.value("done").toBool()) return fail(Refused, told.value.value("reason").toString(Silent));
     const auto left = told.value.value("left");
     // It is on once its program runs, a few seconds later.
-    for (int looks = 0; action == "on" && looks < 10 && told.value.value("state") == "starting"; ++looks) {
+    for (int looks = 0; action == "on" && looks < 10 && told.value.value("state") == "starting" && !told.value.contains("held"); ++looks) {
         QThread::msleep(1000);
         auto now = ask({{"op", "corpus"}}, 60000);
         if (!now.value.value("done").toBool()) break;

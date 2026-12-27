@@ -39,7 +39,7 @@ inline bool followCommandLink(const QString& applicationDirectory, bool create, 
 {
 #ifdef Q_OS_WIN
     const auto program = applicationDirectory + QStringLiteral("/pgn.exe");
-    if (!QFileInfo::exists(program) || (!create && !QFileInfo::exists(path))) return false;
+    if (path == commandLink({}) || !QFileInfo::exists(program) || (!create && !QFileInfo::exists(path))) return false;
     const auto wanted = commandScript(program, path);
     if (QFile file(path); file.open(QIODevice::ReadOnly) && file.readAll() == wanted) return true;
     QSaveFile fresh(path);
@@ -62,6 +62,7 @@ inline bool followCommandLink(const QString& applicationDirectory, bool create, 
 // What Horizon does by itself: an update brings the command to someone who never ran `pgn setup`.
 inline void keepCommandLink(const QString& applicationDirectory)
 {
+    if (qEnvironmentVariableIsSet("PGN_HORIZON_HOME")) return; // a Horizon on trial beside the one of this person
 #ifdef Q_OS_WIN
     followCommandLink(applicationDirectory, true);
 #else

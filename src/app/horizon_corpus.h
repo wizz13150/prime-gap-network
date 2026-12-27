@@ -195,6 +195,7 @@ inline void tellCorpus(QObject* owner,const char* state,std::optional<std::uint6
 // The folder is looked at away from the window, as there: its disk may take long to answer.
 inline void corpusOrder(QObject* owner,const QJsonObject& wish,std::function<void(QJsonObject)> reply){
  const auto action=wish.value("op").toString(),wanted=wish.value("folder").toString();
+ if(!QStringList{"","on","off"}.contains(action)){reply({{"done",false},{"reason","This version of Horizon does not know this command."}});return;}
  const auto now=QSettings(horizonSettingsFile(),QSettings::IniFormat).value(first_run_key::extraCorpusWanted,false).toBool();
  const auto before=extraCorpusDirectory(),folder=action=="on"&&!wanted.isEmpty()?wanted:before;
  struct Seen {QString problem;std::optional<std::uint64_t> free;bool held;}; // held: the folder in use holds something
@@ -214,6 +215,7 @@ inline void corpusOrder(QObject* owner,const QJsonObject& wish,std::function<voi
    const bool on=action.isEmpty()?now:action=="on";
    if(!on)told["state"]="off";
    else if(told.value("state").toString()=="off"||place!=before)told["state"]="starting"; // read within a second
+   if(on&&servicesHeld(owner))told["held"]=true;
    told["done"]=true;
    told["folder"]=QDir::toNativeSeparators(place);
    if(place!=before&&seen.held)told["left"]=QDir::toNativeSeparators(before);

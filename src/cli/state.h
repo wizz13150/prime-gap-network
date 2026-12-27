@@ -188,6 +188,7 @@ inline QString corpusText(const QJsonObject& told, const Style& style)
     auto folder = told.value("folder").toString();
     if (told.contains("free")) folder += QStringLiteral(" · %1 GB free").arg(number(told.value("free").toDouble() / 1e9, 1));
     out += row("Folder", folder);
+    if (told.value("held").toBool()) out += QStringLiteral("It starts once Horizon has kept the update it is checking.\n");
     if (const auto left = told.value("left").toString(); !left.isEmpty()) out += QStringLiteral("What %1 holds stays there: nothing was moved.\n").arg(left);
     return out;
 }
