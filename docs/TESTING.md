@@ -6,7 +6,7 @@ This guide is for the Gold testnet. Its coins, tPGN, have no value.
 
 To mine, you need an NVIDIA card and its driver:
 
-- Windows, 64-bit, or Ubuntu 24.04, 64-bit: RTX 30, RTX 40 or RTX 50 series.
+- Windows, 64-bit, Ubuntu 24.04, 64-bit, or Debian 13, 64-bit (without a window only): RTX 30, RTX 40 or RTX 50 series.
 - RTX 40 support is not yet confirmed by a tester: tell us if it works for you.
 
 Without such a card, you can still run a Full Node.

@@ -48,8 +48,11 @@ Get the latest version from the [releases page](https://github.com/wizz13150/pri
 | --- | --- |
 | Windows, 64-bit | `PGN-Horizon-<version>-Windows-x64.zip` |
 | Ubuntu 24.04, 64-bit | `PGN-Horizon-<version>-Ubuntu24.04-x64.tar.gz` |
+| Debian 13, 64-bit, without a window | the Ubuntu file |
 
 `PGN-Horizon-<version>-SHA256SUMS.txt` holds the checksums. The files named `components` are for the built-in updater: do not download them by hand.
+
+Horizon also runs without a window, on a server for example: the `pgn` command starts it, follows it and closes it from a terminal. See [Horizon from a terminal](https://github.com/wizz13150/prime-gap-network/wiki/Command-Line).
 
 The wiki guides you through the [installation and the first start](https://github.com/wizz13150/prime-gap-network/wiki/Getting-Started). The [tester guide](docs/TESTING.md) adds what to check and how to report a problem.
 
