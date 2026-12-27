@@ -1,3 +1,4 @@
+#include "cli/service.h"
 #include "cli/setup.h"
 #include "cli/state.h"
 
@@ -64,7 +65,9 @@ int main() try {
     auto before = *light; before.publishName = true;
     const auto kept = answered({"", "", "", ""}, before, true);
     require(kept && kept->role == HorizonRole::LightMiner && kept->name == "Ada" && kept->publishName && !kept->autoMine && kept->mineAtEveryOpening, "on a computer already used, Enter keeps everything");
-    std::cout << "PASS cli state: setup, cards, linked computers, amounts, hidden amounts, colours, choice of a card\n";
+    const auto unit = serviceUnit(QStringLiteral("/home/ada/PGN \"100%\"/pgn"));
+    require(unit.contains(QStringLiteral("ExecStart=\"/home/ada/PGN \\\"100%%\\\"/pgn\" open --no-window\n")) && unit.contains("ExecStop=") && !unit.contains("%1"), "the service quotes its program");
+    std::cout << "PASS cli state: service, setup, cards, linked computers, amounts, hidden amounts, colours, choice of a card\n";
     return 0;
 } catch (const std::exception& error) {
     std::cerr << "FAIL " << error.what() << '\n';

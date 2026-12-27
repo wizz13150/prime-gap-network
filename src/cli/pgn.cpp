@@ -2,6 +2,7 @@
 // the answer; it mines nothing, opens no wallet and listens to nothing.
 #include "app/horizon_ui_lease.h"
 #include "app/horizon_user_paths.h"
+#include "cli/service.h"
 #include "cli/setup.h"
 #include "cli/state.h"
 #include "diagnostics/timeline.h"
@@ -38,6 +39,7 @@ R"(pgn: PGN Horizon from a terminal
   pgn setup             the first questions: Full Node or Light Miner, name, mining
   pgn open              open Horizon (--no-window: on a computer without a screen)
   pgn quit              close Horizon properly
+  pgn service install   Ubuntu: open Horizon without a window with this session (service remove: no longer)
   pgn version
 
 A card is its number in `pgn cards`, or a part of its name.
@@ -229,6 +231,39 @@ int open(bool window)
         }
     return fail(Refused, QStringLiteral("Horizon is not ready after 3 minutes. See: pgn log"));
 }
+int service(const QString& action)
+{
+#ifdef Q_OS_WIN
+    return fail(Usage, QStringLiteral("pgn service is for Ubuntu."));
+#else
+    if (action != "install" && action != "remove") return fail(Usage, QStringLiteral("Use: pgn service install, or pgn service remove"));
+    const auto file = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + QStringLiteral("/systemd/user/") + cli::serviceName();
+    const auto systemd = [](const QStringList& words) {
+        QProcess process;
+        process.setProcessChannelMode(QProcess::ForwardedErrorChannel);
+        process.start(QStringLiteral("systemctl"), QStringList{QStringLiteral("--user")} + words);
+        return process.waitForFinished(20000) && process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0;
+    };
+    if (action == "remove") {
+        if (!QFileInfo::exists(file)) return print(stdout, QStringLiteral("Horizon does not open with this session.\n")), Done;
+        // Only the opening is forgotten: a Horizon that runs goes on.
+        if (!systemd({QStringLiteral("disable"), cli::serviceName()}) || !QFile::remove(file) || !systemd({QStringLiteral("daemon-reload")}))
+            return fail(Refused, QStringLiteral("The service could not be removed."));
+        print(stdout, QStringLiteral("Horizon no longer opens with this session.\n"));
+        return Done;
+    }
+    if (!QFileInfo::exists(app::horizonRoleFile(dataRoot()))) return fail(Refused, QStringLiteral("Answer the first questions once: pgn setup"));
+    const auto unit = cli::serviceUnit(QCoreApplication::applicationFilePath()).toUtf8();
+    QSaveFile output(file);
+    if (!QDir().mkpath(QFileInfo(file).absolutePath()) || !output.open(QIODevice::WriteOnly) || output.write(unit) != unit.size() || !output.commit())
+        return fail(Refused, QStringLiteral("The service could not be written: ") + output.errorString());
+    if (!systemd({QStringLiteral("daemon-reload")}) || !systemd({QStringLiteral("enable"), cli::serviceName()}))
+        return fail(Refused, QStringLiteral("systemd refused the service."));
+    print(stdout, QStringLiteral("Horizon will open with this session, without a window.\n"
+                                 "To open it when the computer starts, before anyone signs in, run once: loginctl enable-linger\n"));
+    return Done;
+#endif
+}
 int quit()
 {
     const auto reply = ask({{"op", "quit"}}, 5000);
@@ -270,7 +305,7 @@ int main(int argc, char** argv)
     const auto verb = words.isEmpty() ? QString{} : words.takeFirst();
     if (help || verb.isEmpty() || verb == "help") return print(stdout, QString::fromUtf8(Help)), Done;
     const auto extra = words.value(0);
-    if (extra.startsWith('-') || words.size() > 1 || (!extra.isEmpty() && verb != "start" && verb != "stop"))
+    if (extra.startsWith('-') || words.size() > 1 || (!extra.isEmpty() && verb != "start" && verb != "stop" && verb != "service"))
         return fail(Usage, QStringLiteral("Not understood: %1. See: pgn help").arg(extra.startsWith('-') || words.size() < 2 ? extra : words.at(1)));
     if (verb == "status") return status(watch, script, style);
     if (verb == "cards") return cards(script, style);
@@ -279,6 +314,7 @@ int main(int argc, char** argv)
     if (verb == "setup") return setup();
     if (verb == "open") return open(!hidden);
     if (verb == "quit") return quit();
+    if (verb == "service") return service(extra);
     if (verb == "version" || verb == "--version") {
         const auto seen = look(false);
         if (seen.code) return fail(Exit(seen.code), seen.reason);
