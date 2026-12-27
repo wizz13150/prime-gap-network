@@ -297,9 +297,9 @@ inline constexpr int64_t HourlyTenthsFrom551f12d3{1797624000};
 // The steady target (gold_steady_target.h) from 24 Dec 2026 14:00 UTC (15:00 in Paris), median time of the parent
 // (Alex, 24 Dec 2026: six Golds an hour, Robert's count). Core alone holds it: a node tells its targets to its miners.
 inline constexpr int64_t SteadyTargetFrom551f12d3{1798120800};
-// Each ticket counted over the time it was computed in, from 28 Dec 2026 19:00 UTC (20:00 in Paris), median time of the
+// Each ticket counted over the time it was computed in, from 28 Dec 2026 14:00 UTC (15:00 in Paris), median time of the
 // parent (Alex, 27 Dec 2026: in Beta 152). Core alone holds it: a node tells its targets to its miners.
-inline constexpr int64_t SettledTargetFrom551f12d3{1798484400};
+inline constexpr int64_t SettledTargetFrom551f12d3{1798466400};
 // Every miner audits every miner (Alex, 20 Dec 2026), from this claim height on 551f12d3. 0: not delivered yet, the
 // chain keeps its rules bit for bit. The delivery sets the height here, ahead of the tip.
 inline constexpr int32_t FreeAuditorsFrom551f12d3{668};
