@@ -16,6 +16,7 @@
 #include "diagnostics/redaction.h"
 #include "diagnostics/report.h"
 #include "ui/diagnostic_capture_view.h"
+#include "ui/screenless.h"
 #include "ui/wallet_core_view.h"
 #include "update/component_update_service.h"
 
@@ -234,7 +235,7 @@ private:
         observer_->observe(sample, now);
         recorder_->transition("application", {{"closing", sources_.window->property("pgn_closing").toBool()},
             {"closing_for_update", sources_.window->property("pgn_update_shutdown").toBool()},
-            {"minimized", sources_.window->isMinimized()}});
+            {"window", !ui::screenless()}, {"minimized", sources_.window->isMinimized()}});
         const auto elapsed = diagnostics::readClocks().awakeMs;
         if (elapsed - workSaid_ >= workMs) {
             recorder_->record("interface_work", {{"seconds", (elapsed - workSaid_) / 1000}, {"page", openPage()},

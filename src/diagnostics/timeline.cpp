@@ -221,6 +221,7 @@ Said say(const QString& kind, const QJsonObject& d)
     if (kind == "application") {
         if (d.value("closing_for_update").toBool()) return {G::System, Tone::Normal, QStringLiteral("Horizon closes for an update")};
         if (d.value("closing").toBool()) return {G::System, Tone::Normal, QStringLiteral("Horizon is closing")};
+        if (!d.value("window").toBool(true)) return {G::System, Tone::Normal, QStringLiteral("Horizon runs without a window")};
         return {G::System, Tone::Normal, d.value("minimized").toBool() ? QStringLiteral("Window minimized") : QStringLiteral("Window shown")};
     }
     if (kind == "application_message") {
