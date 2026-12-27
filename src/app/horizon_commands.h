@@ -1,0 +1,59 @@
+#pragma once
+
+#include "diagnostics/flight_recorder.h"
+
+#include <QByteArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLocalSocket>
+#include <QObject>
+#include <QPointer>
+#include <QString>
+#include <functional>
+#include <utility>
+
+namespace pgn::app {
+
+// What the `pgn` command (src/cli) may ask of the Horizon that runs for this user: one line of JSON, one line back.
+// It reads what Home reads and gives the orders of the clicks, nothing more. The socket belongs to this user alone.
+class HorizonCommands final : public QObject {
+public:
+    using QObject::QObject;
+    using Answer = std::function<void(QJsonObject)>;
+
+    std::function<void(bool fresh, Answer)> status;
+    std::function<void(const QString& card, bool start, std::function<void(bool, const QString&)>)> order;
+    std::function<void()> quit;
+
+    static bool understands(const QByteArray& line) { return line.startsWith('{'); }
+
+    void answer(QLocalSocket* socket, const QByteArray& line)
+    {
+        const auto reply = [socket = QPointer(socket)](const QJsonObject& value) {
+            if (!socket) return;
+            socket->write(QJsonDocument(value).toJson(QJsonDocument::Compact) + '\n');
+            socket->disconnectFromServer(); // once everything is written
+        };
+        const auto refuse = [&reply](const QString& reason) { reply({{"done", false}, {"reason", reason}}); };
+        const auto question = QJsonDocument::fromJson(line).object();
+        const auto op = question.value("op").toString();
+        if (op == "status") {
+            if (!status) return refuse(QStringLiteral("Horizon is still opening. Try again in a moment."));
+            status(question.value("fresh").toBool(true), reply);
+        } else if (op == "start" || op == "stop") {
+            const auto card = question.value("card").toString();
+            if (!order) return refuse(QStringLiteral("Horizon is still opening. Try again in a moment."));
+            order(card, op == "start", [reply, card, op](bool done, const QString& reason) {
+                diagnostics::recordEvent("command_line", {{"action", op}, {"device", card}, {"done", done}, {"reason", reason}});
+                reply({{"done", done}, {"reason", reason}});
+            });
+        } else if (op == "quit") {
+            if (!quit) return refuse(QStringLiteral("Horizon is still opening. Try again in a moment."));
+            diagnostics::recordEvent("command_line", {{"action", op}, {"done", true}});
+            reply({{"done", true}});
+            quit();
+        } else refuse(QStringLiteral("This version of Horizon does not know this command."));
+    }
+};
+
+}

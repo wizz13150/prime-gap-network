@@ -237,6 +237,12 @@ Said say(const QString& kind, const QJsonObject& d)
         return d.value("done").toBool() ? Said{G::Engine, Tone::Normal, order + QStringLiteral(": done")}
                                         : Said{G::Engine, Tone::Watch, with(order + QStringLiteral(": not done"), reason)};
     }
+    if (kind == "command_line") {
+        const auto action = text(d, "action");
+        const auto order = action == "quit" ? QStringLiteral("The command line asked Horizon to close")
+            : QStringLiteral("The command line asked %1 to %2").arg(card(text(d, "device")), action == "start" ? QStringLiteral("start") : QStringLiteral("stop after its ticket"));
+        return d.value("done").toBool() ? Said{G::Engine, Tone::Normal, order} : Said{G::Engine, Tone::Watch, with(order + QStringLiteral(": not done"), text(d, "reason"))};
+    }
     if (kind == "remote_devices_problem")
         return {G::System, Tone::Watch, with(QStringLiteral("Your other computers could not be read"), text(d, "reason"))};
     if (kind == "mining_card_stopped") return {G::Engine, Tone::Normal, QStringLiteral("Mining stopped on ") + card(text(d, "device"))};

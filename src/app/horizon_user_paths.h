@@ -1,6 +1,7 @@
 #pragma once
 #include "app/horizon_home.h"
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFileInfo>
 #include <QRegularExpression>
@@ -21,6 +22,10 @@ inline QString resolvedMutableDataRoot(const QString& codeRoot,const QString& ge
  if(base.isEmpty()||!QFileInfo(base).isAbsolute())return {};
  const auto scope=QRegularExpression("^[0-9a-f]{64}$").match(genesis).hasMatch()?genesis:QString(testnet?"unconfigured":"unconfigured-main");
  return QDir(base).filePath("data/"+scope);
+}
+// The local door of the Horizon that runs on this data, for a second launch and for the `pgn` command.
+inline QString horizonScopeName(const QString& dataRoot,const QString& genesis){
+ return "pgn-horizon-scope-"+QString::fromLatin1(QCryptographicHash::hash((dataRoot+"/"+genesis).toUtf8(),QCryptographicHash::Sha256).toHex());
 }
 inline bool bindMutableDataRoot(const QString& codeRoot,const QString& genesis,bool explicitLegacyRoot,
                                  bool testnet=true,const QString& previousRoot={}){

@@ -1,0 +1,254 @@
+// `pgn`: Horizon from a terminal. It asks the Horizon that runs for this user (src/app/horizon_commands.h) and prints
+// the answer; it mines nothing, opens no wallet and listens to nothing.
+#include "app/horizon_user_paths.h"
+#include "cli/state.h"
+#include "diagnostics/timeline.h"
+
+#include <QCoreApplication>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QJsonDocument>
+#include <QLocalSocket>
+#include <QProcess>
+#include <QThread>
+#include <cstdio>
+#ifdef Q_OS_WIN
+#include <io.h>
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
+
+namespace {
+using namespace pgn;
+
+enum Exit { Done = 0, Refused = 1, Usage = 2, NotRunning = 3 };
+
+constexpr auto Help =
+R"(pgn: PGN Horizon from a terminal
+
+  pgn status            node, tickets, wallet and cards (--watch: follow it live)
+  pgn cards             the graphics cards and what they do
+  pgn start [card]      start mining, on every card or on one
+  pgn stop [card]       stop after the current ticket: nothing is lost
+  pgn log               the latest events (-n 50: the last 50)
+  pgn open              open Horizon (--no-window: on a computer without a screen)
+  pgn quit              close Horizon properly
+  pgn version
+
+A card is its number in `pgn cards`, or a part of its name.
+--json gives the answer of status, cards and log to a script.
+Exit codes: 0 done, 1 refused, 2 unknown command, 3 Horizon is not running.
+)";
+
+bool terminal(FILE* file)
+{
+#ifdef Q_OS_WIN
+    return _isatty(_fileno(file));
+#else
+    return isatty(fileno(file));
+#endif
+}
+void print(FILE* file, const QString& text)
+{
+    const auto bytes = text.toUtf8();
+    std::fwrite(bytes.constData(), 1, size_t(bytes.size()), file);
+    std::fflush(file);
+}
+int fail(Exit code, const QString& reason)
+{
+    print(stderr, reason + '\n');
+    return code;
+}
+QString dataRoot() { return app::resolvedMutableDataRoot(QCoreApplication::applicationDirPath(), QStringLiteral(PGN_GOLD_TESTNET_GENESIS), false); }
+
+struct Reply {
+    bool running{};
+    QJsonObject value;
+};
+Reply ask(const QJsonObject& question, int patience)
+{
+    QLocalSocket socket;
+    socket.connectToServer(app::horizonScopeName(dataRoot(), QStringLiteral(PGN_GOLD_TESTNET_GENESIS)));
+    if (!socket.waitForConnected(1500)) return {};
+    socket.write(QJsonDocument(question).toJson(QJsonDocument::Compact) + '\n');
+    QByteArray answer;
+    QElapsedTimer age;
+    age.start();
+    while (!answer.contains('\n') && age.elapsed() < patience) {
+        if (!socket.waitForReadyRead(int(patience - age.elapsed())) && socket.state() != QLocalSocket::ConnectedState) break;
+        answer += socket.readAll();
+    }
+    return {true, QJsonDocument::fromJson(answer).object()};
+}
+const auto Closed = QStringLiteral("Horizon is not running. Open it with: pgn open");
+// Horizon is there and said nothing: it is opening, or older than this command.
+const auto Silent = QStringLiteral("Horizon did not answer: it is still opening, or older than this command.");
+
+struct Look {
+    int code{Done};
+    QString reason;
+    QJsonObject state;
+};
+Look look(bool fresh)
+{
+    const auto reply = ask({{"op", "status"}, {"fresh", fresh}}, 15000);
+    if (!reply.running) return {NotRunning, Closed, {}};
+    if (reply.value.contains("reason")) return {Refused, reply.value.value("reason").toString(), {}};
+    if (reply.value.isEmpty()) return {Refused, Silent, {}};
+    return {Done, {}, cli::state(reply.value)};
+}
+QString json(const QJsonValue& value)
+{
+    const auto document = value.isArray() ? QJsonDocument(value.toArray()) : QJsonDocument(value.toObject());
+    return QString::fromUtf8(document.toJson(QJsonDocument::Compact)) + '\n';
+}
+
+int status(bool watch, bool script, const cli::Style& style)
+{
+    // Everything is read again once in a while; in between, what Horizon already knows.
+    for (int turn = 0;; ++turn) {
+        const auto seen = look(turn % 15 == 0);
+        if (seen.code && (!watch || turn == 0)) return fail(Exit(seen.code), seen.reason);
+        const auto text = seen.code ? seen.reason + '\n' : script ? json(seen.state) : cli::statusText(seen.state, style);
+        if (watch && !script && terminal(stdout)) print(stdout, QStringLiteral("\x1b[H\x1b[2J") + text + '\n' + style.quiet(QStringLiteral("Ctrl+C to leave. Mining goes on.")) + '\n');
+        else if (!seen.code) print(stdout, text);
+        if (!watch) return Done;
+        QThread::msleep(2000);
+    }
+}
+int cards(bool script, const cli::Style& style)
+{
+    const auto seen = look(false);
+    if (seen.code) return fail(Exit(seen.code), seen.reason);
+    print(stdout, script ? json(seen.state.value("cards")) : cli::cardLines(seen.state, style).join('\n') + '\n');
+    return Done;
+}
+int order(bool start, const QString& wanted)
+{
+    const auto seen = look(false);
+    if (seen.code) return fail(Exit(seen.code), seen.reason);
+    const auto choice = cli::choose(seen.state.value("cards").toArray(), wanted);
+    if (!choice.error.isEmpty()) return fail(Usage, choice.error);
+    int code = Done;
+    for (const auto& item : choice.cards) {
+        const auto card = item.toObject();
+        const auto reply = ask({{"op", start ? "start" : "stop"}, {"card", card.value("id")}}, 60000);
+        const bool done = reply.value.value("done").toBool();
+        const auto said = !reply.running ? Closed : reply.value.isEmpty() ? QStringLiteral("No answer yet. See: pgn cards") : reply.value.value("reason").toString();
+        print(done ? stdout : stderr, card.value("name").toString() + QStringLiteral(": ") + (said.isEmpty() ? QStringLiteral("Mining.") : said) + '\n');
+        if (!done) code = Refused;
+    }
+    return code;
+}
+int log(int count, bool script, const cli::Style& style)
+{
+    const QDir folder(dataRoot() + QStringLiteral("/diagnostics/flight"));
+    QJsonArray events;
+    const auto files = folder.entryInfoList({QStringLiteral("flight-*.jsonl")}, QDir::Files, QDir::Name);
+    for (const auto& info : files.last(std::min<qsizetype>(files.size(), 3))) {
+        QFile file(info.absoluteFilePath());
+        if (!file.open(QIODevice::ReadOnly)) continue;
+        while (!file.atEnd())
+            if (const auto event = QJsonDocument::fromJson(file.readLine()).object(); !event.isEmpty()) events.append(event);
+    }
+    if (events.isEmpty()) return fail(Refused, QStringLiteral("Horizon has written no event on this computer yet."));
+    const auto lines = diagnostics::timeline(events, count);
+    for (auto line = lines.crbegin(); line != lines.crend(); ++line) {
+        const auto when = QDateTime::fromMSecsSinceEpoch(line->atMs);
+        const bool calm = line->tone == diagnostics::TimelineTone::Normal;
+        if (script) print(stdout, json(QJsonObject{{"time", when.toUTC().toString(Qt::ISODateWithMs)}, {"kind", line->kind}, {"text", line->sentence}, {"ok", calm}}));
+        else print(stdout, style.quiet(when.toString(QStringLiteral("d MMM HH:mm:ss"))) + QStringLiteral("  ") + (calm ? line->sentence : style.bad(line->sentence)) + '\n');
+    }
+    return Done;
+}
+int open(bool window)
+{
+    if (ask({{"op", "status"}, {"fresh", false}}, 1500).running) {
+        print(stdout, QStringLiteral("Horizon is already running.\n"));
+        return Done;
+    }
+#ifdef Q_OS_WIN
+    const auto program = QCoreApplication::applicationDirPath() + QStringLiteral("/PGN-Horizon.exe");
+    if (!window) return fail(Usage, QStringLiteral("--no-window is for Ubuntu."));
+#else
+    const auto program = QCoreApplication::applicationDirPath() + QStringLiteral("/PGN-Horizon");
+#endif
+    if (!QFileInfo(program).isExecutable()) return fail(Refused, QStringLiteral("PGN-Horizon is not beside this command."));
+    QProcess horizon;
+    horizon.setProgram(program);
+    auto environment = QProcessEnvironment::systemEnvironment();
+    if (!window) {
+        environment.insert(QStringLiteral("QT_QPA_PLATFORM"), QStringLiteral("offscreen"));
+        environment.insert(QStringLiteral("PGN_HORIZON_NO_FIRST_RUN"), QStringLiteral("1"));
+        horizon.setArguments({QStringLiteral("--start-hidden")});
+    }
+    horizon.setProcessEnvironment(environment);
+    horizon.setStandardOutputFile(QProcess::nullDevice());
+    horizon.setStandardErrorFile(QProcess::nullDevice());
+    if (!horizon.startDetached()) return fail(Refused, QStringLiteral("Horizon could not be started: ") + horizon.errorString());
+    print(stdout, QStringLiteral("Horizon is opening...\n"));
+    for (QElapsedTimer age = [] { QElapsedTimer one; one.start(); return one; }(); age.elapsed() < 180000; QThread::msleep(1000))
+        if (const auto seen = look(false); seen.code == Done) {
+            print(stdout, QStringLiteral("Horizon is ready.\n"));
+            return Done;
+        }
+    return fail(Refused, QStringLiteral("Horizon is not ready after 3 minutes. See: pgn log"));
+}
+int quit()
+{
+    const auto reply = ask({{"op", "quit"}}, 5000);
+    if (!reply.running) return fail(NotRunning, QStringLiteral("Horizon is not running."));
+    if (!reply.value.value("done").toBool()) return fail(Refused, reply.value.value("reason").toString(Silent));
+    print(stdout, QStringLiteral("Horizon is closing: the cards, then the node...\n"));
+    for (QElapsedTimer age = [] { QElapsedTimer one; one.start(); return one; }(); age.elapsed() < 180000; QThread::msleep(500))
+        if (!ask({{"op", "status"}, {"fresh", false}}, 500).running) {
+            print(stdout, QStringLiteral("Horizon is closed.\n"));
+            return Done;
+        }
+    return fail(Refused, QStringLiteral("Horizon is still closing after 3 minutes."));
+}
+}
+
+int main(int argc, char** argv)
+{
+    QCoreApplication application(argc, argv);
+    QCoreApplication::setOrganizationName("PGN");
+    QCoreApplication::setApplicationName("PGN Horizon");
+    bool colours = terminal(stdout) && qEnvironmentVariableIsEmpty("NO_COLOR") && qgetenv("TERM") != "dumb";
+#ifdef Q_OS_WIN
+    SetConsoleOutputCP(CP_UTF8);
+    DWORD mode{};
+    const auto screen = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (colours) colours = GetConsoleMode(screen, &mode) && SetConsoleMode(screen, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+#endif
+    auto words = QCoreApplication::arguments().mid(1);
+    const auto take = [&words](const QString& option) { return words.removeAll(option) > 0; };
+    const bool help = take("--help") | take("-h"), script = take("--json"), watch = take("--watch"), hidden = take("--no-window");
+    const cli::Style style{colours && !script};
+    int count = 30;
+    if (const auto at = words.indexOf("-n"); at >= 0) {
+        bool ok = at + 1 < words.size();
+        if (ok) count = words.at(at + 1).toInt(&ok);
+        if (!ok || count < 1 || count > 5000) return fail(Usage, QStringLiteral("-n wants a number of lines, for example: pgn log -n 50"));
+        words.remove(at, 2);
+    }
+    const auto verb = words.isEmpty() ? QString{} : words.takeFirst();
+    if (help || verb.isEmpty() || verb == "help") return print(stdout, QString::fromUtf8(Help)), Done;
+    const auto extra = words.value(0);
+    if (extra.startsWith('-') || words.size() > 1 || (!extra.isEmpty() && verb != "start" && verb != "stop"))
+        return fail(Usage, QStringLiteral("Not understood: %1. See: pgn help").arg(extra.startsWith('-') || words.size() < 2 ? extra : words.at(1)));
+    if (verb == "status") return status(watch, script, style);
+    if (verb == "cards") return cards(script, style);
+    if (verb == "start" || verb == "stop") return order(verb == "start", extra);
+    if (verb == "log") return log(count, script, style);
+    if (verb == "open") return open(!hidden);
+    if (verb == "quit") return quit();
+    if (verb == "version" || verb == "--version") {
+        const auto seen = look(false);
+        if (seen.code) return fail(Exit(seen.code), seen.reason);
+        print(stdout, seen.state.value("version").toString() + '\n');
+        return Done;
+    }
+    return fail(Usage, QStringLiteral("Unknown command: %1. See: pgn help").arg(verb));
+}

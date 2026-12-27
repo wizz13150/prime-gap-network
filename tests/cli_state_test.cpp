@@ -1,0 +1,56 @@
+#include "cli/state.h"
+
+#include <QJsonDocument>
+#include <iostream>
+#include <stdexcept>
+
+using namespace pgn::cli;
+
+static void require(bool condition, const char* what) { if (!condition) throw std::runtime_error(what); }
+static QJsonObject parsed(const char* text)
+{
+    const auto value = QJsonDocument::fromJson(text).object();
+    require(!value.isEmpty(), "the example is readable");
+    return value;
+}
+
+int main() try {
+    const auto page = parsed(R"({"now":1798236720,"unit":"tPGN","version":"Beta 153","height":1141,"difficulty":27.5,
+      "node":{"full":true,"peers":8,"light":3,"chain":"Gold testnet","sync":"Up to date"},
+      "wallet":{"hidden":false,"balance":1148260,"immature":-5},
+      "chain":{"spans":[{"ranges":286,"mine":121,"earned":70200,"blocks":18}]},
+      "here":[{"id":"GPU-abcdef12","name":"RTX 3090","mining":true,"stopping":false},{"id":"GPU-ffff0000","name":"RTX 3060","mining":false,"stopping":false}],
+      "mining":{"cards":[{"id":"gpu-ABCDEF12","device":"RTX 3090","running":true,"ticket":"5253","stage":"Searching","progress":0.68,"eta":100,"best":1176,"merit":25.341},
+                         {"id":"GPU-far","device":"Office · RTX 2060","running":false,"late":true,"ticket":""}]}})");
+    const auto now = state(page);
+    const auto cards = now.value("cards").toArray();
+    require(cards.size() == 2 && cards[0].toObject().value("ticket") == "5253" && cards[0].toObject().value("seconds_left") == 100, "a card keeps its ticket whatever the case of its identifier");
+    require(!cards[1].toObject().contains("ticket") && cards[1].toObject().value("number") == 2, "a card at rest has no ticket");
+    require(now.value("linked_computers").toArray().size() == 1 && !now.value("linked_computers").toArray()[0].toObject().value("answers").toBool(), "a card of another computer is told apart");
+    require(now.value("wallet").toObject().value("balance") == "11482.60" && now.value("wallet").toObject().value("maturing") == "-0.05", "amounts are exact");
+    require(now.value("last_24_hours").toObject().value("golds") == 18 && now.value("last_24_hours").toObject().value("earned") == "702.00", "the last 24 hours");
+
+    const auto text = statusText(now, {});
+    for (const auto* wanted : {"PGN Horizon · Beta 153 · Gold testnet · Full Node", "Block 1141 · Up to date · 8 peers · serves 3 Light Miners · difficulty 27.50", "18 Golds · 286 tickets · 121 of mine",
+                               "11482.60 tPGN", "1  RTX 3090           Mining · Ticket 5253 · Searching 68 % · 2 min left · best gap 1,176, merit 25.34", "2  RTX 3060           Off", "No answer from its computer"})
+        require(text.contains(QString::fromUtf8(wanted)), wanted);
+    require(!text.contains('\x1b') && statusText(now, {true}).contains("\x1b[36mMining\x1b[0m"), "colours only when asked");
+
+    // Hidden amounts stay hidden, for a script as well.
+    auto quiet = page;
+    quiet["wallet"] = QJsonObject{{"hidden", true}};
+    const auto told = QString::fromUtf8(QJsonDocument(state(quiet)).toJson());
+    require(!told.contains("11482") && !told.contains("702.00") && !told.contains("wallet"), "hidden amounts stay hidden");
+    require(statusText(state({}), {}).contains("Not ready yet"), "a Horizon that knows nothing yet says so");
+
+    require(choose(cards, {}).cards.size() == 2, "without a name, every card");
+    require(choose(cards, "2").cards[0].toObject().value("name") == "RTX 3060", "by number");
+    require(choose(cards, "3090").cards.size() == 1 && choose(cards, "gpu-abc").cards.size() == 1, "by name or identifier");
+    require(choose(cards, "rtx").cards.isEmpty() && choose(cards, "rtx").error.contains("Several"), "never a guess between two cards");
+    require(!choose(cards, "4090").error.isEmpty() && !choose({}, {}).error.isEmpty(), "an unknown card is refused");
+    std::cout << "PASS cli state: cards, linked computers, amounts, hidden amounts, colours, choice of a card\n";
+    return 0;
+} catch (const std::exception& error) {
+    std::cerr << "FAIL " << error.what() << '\n';
+    return 1;
+}

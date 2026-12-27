@@ -28,7 +28,11 @@ public:
     explicit HomeFeed(QObject* owner = nullptr) : QObject(owner)
     {
         publish_.setSingleShot(true);
-        connect(&publish_, &QTimer::timeout, this, [this] { published_.start(); if (present) present(); });
+        connect(&publish_, &QTimer::timeout, this, [this] {
+            published_.start();
+            if (present) present();
+            if (waiting_.isEmpty()) for (const auto& consume : std::exchange(asked_, {})) consume(packet(QDateTime::currentDateTimeUtc()));
+        });
         connect(&ledgerRead_, &QFutureWatcher<QJsonObject>::finished, this, [this] { ledgerDone(ledgerRead_.result()); });
         answer_.setSingleShot(true);
         answer_.setInterval(5000);
@@ -58,7 +62,7 @@ public:
         const bool opened = home && !homeVisible_, seen = opened || (summary && !summaryVisible_);
         homeVisible_ = home;
         summaryVisible_ = summary;
-        if (!home && !summary) return publish_.stop();
+        if (!home && !summary) { if (asked_.isEmpty()) publish_.stop(); return; }
         if (seen) readLedger();
         if (opened && readWallet) readWallet();
         publish_.start(0);
@@ -81,9 +85,17 @@ public:
         if (readWallet) readWallet();
     }
 
+    // The page as it is now, for someone who does not see it. `fresh`: after everything has been read again.
+    void tell(bool fresh, std::function<void(QJsonObject)> consume)
+    {
+        asked_.append(std::move(consume));
+        if (fresh || !ledgerAnswered_) { if (waiting_.isEmpty()) refresh(); }
+        else publish_.start(0);
+    }
+
     void readLedger()
     {
-        if (!shown() && !warming) return;
+        if (!shown() && !warming && asked_.isEmpty()) return;
         if (ledgerRead_.isRunning()) { ledgerAgain_ = true; return; }
         auto question = ask ? ask() : ui::HomeLedger::Ask{};
         question.now = QDateTime::currentSecsSinceEpoch();
@@ -447,6 +459,7 @@ private:
     const std::shared_ptr<ui::HomeLedger> ledger_ = std::make_shared<ui::HomeLedger>();
     QFutureWatcher<QJsonObject> ledgerRead_;
     QSet<QString> waiting_;
+    QList<std::function<void(QJsonObject)>> asked_;
     QTimer publish_, answer_;
     QElapsedTimer published_;
     QHash<QObject*, QHash<QByteArray, std::function<void()>>> watchers_;

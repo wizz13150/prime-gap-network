@@ -159,6 +159,7 @@
 #include "ui/range_calendar.h"
 #include "ui/horizon_tray.h"
 #include "app/home_feed.h"
+#include "app/horizon_commands.h"
 #include "ui/home_summary.h"
 #include "ui/home_view.h"
 #include "ui/local_page.h"
@@ -636,7 +637,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  // The instance identity follows the user's data/network, not the replaceable
  // executable directory. Old shortcuts must never open a second wallet owner.
  QLocalServer scopeLifecycle;scopeLifecycle.setSocketOptions(QLocalServer::UserAccessOption);
- const auto scopeName="pgn-horizon-scope-"+QString::fromLatin1(QCryptographicHash::hash((pgn::app::mutableDataRoot(root)+"/"+installedGenesis).toUtf8(),QCryptographicHash::Sha256).toHex());
+ const auto scopeName=pgn::app::horizonScopeName(pgn::app::mutableDataRoot(root),installedGenesis);
  QPointer<QWidget> scopeWindow;
  pgn::app::HorizonUiLease scopeLease(pgn::app::mutableDataRoot(root)+"/.horizon-ui-"+installedGenesis+".lock");
  if(!scopeLease.error().isEmpty()){std::cerr<<scopeLease.error().toStdString()<<"\n";return 8;}
@@ -649,10 +650,11 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  QLocalServer::removeServer(scopeName); // Safe only after exclusive ownership.
  #endif
  if(!scopeLifecycle.listen(scopeName)){std::cerr<<"Application activation listener is unavailable\n";return 8;}
+ pgn::app::HorizonCommands commands;
  QObject::connect(&scopeLifecycle,&QLocalServer::newConnection,&app,[&]{
   while(scopeLifecycle.hasPendingConnections()){
-   auto* socket=scopeLifecycle.nextPendingConnection();socket->setReadBufferSize(16);QTimer::singleShot(2000,socket,&QLocalSocket::disconnectFromServer);
-   const auto activate=[socket,&scopeWindow]{if(!socket->canReadLine())return;const auto line=socket->readLine(16);if(line=="activate\n"&&scopeWindow){scopeWindow->showNormal();scopeWindow->raise();scopeWindow->activateWindow();}socket->disconnectFromServer();};
+   auto* socket=scopeLifecycle.nextPendingConnection();socket->setReadBufferSize(1024);auto* patience=new QTimer(socket);patience->setSingleShot(true);patience->callOnTimeout(socket,&QLocalSocket::disconnectFromServer);patience->start(2000);
+   const auto activate=[socket,patience,&commands,&scopeWindow]{if(!socket->canReadLine())return;const auto line=socket->readLine(1024);if(pgn::app::HorizonCommands::understands(line)){patience->start(60000);commands.answer(socket,line);return;}if(line=="activate\n"&&scopeWindow){scopeWindow->showNormal();scopeWindow->raise();scopeWindow->activateWindow();}socket->disconnectFromServer();};
    QObject::connect(socket,&QLocalSocket::readyRead,&app,activate);QObject::connect(socket,&QLocalSocket::disconnected,socket,&QObject::deleteLater);if(socket->canReadLine())QTimer::singleShot(0,socket,activate);
   }
  });
@@ -2363,6 +2365,19 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   if(homeFeed->homeVisible())home->present(homeFeed->packet(now));
   if(traySummary&&horizonTray->card()->dashboardVisible())traySummary->present(homeFeed->summary(now));
  };
+ commands.status=[homeFeed,canvas,releaseVersion](bool fresh,pgn::app::HorizonCommands::Answer reply){
+  homeFeed->tell(fresh,[canvas,releaseVersion,reply=std::move(reply)](QJsonObject state){
+   QJsonArray here;
+   for(const auto& item:pgn::ui::miningCardsOfThisComputer(canvas)){auto card=item.toObject();card.remove("view");here.append(card);}
+   state.insert("version",releaseVersion);state.insert("here",here);
+   reply(state);
+  });
+ };
+ commands.order=[&window,canvas](const QString& card,bool start,std::function<void(bool,const QString&)> done){
+  if(window.property("pgn_closing").toBool()||window.property("pgn_update_shutdown").toBool())return done(false,QStringLiteral("Horizon is closing."));
+  pgn::ui::obeyMiningOrder(canvas,card,start,QStringLiteral("the command line"),std::move(done));
+ };
+ commands.quit=[&closeOwned]{QTimer::singleShot(50,qApp,[&closeOwned]{if(closeOwned)closeOwned();});};
  auto* primaryGroup=new QButtonGroup(&window);primaryGroup->setExclusive(true);primaryGroup->addButton(pgn,0);primaryGroup->addButton(walletButton,1);primaryGroup->addButton(socialButton,2);primaryGroup->addButton(homeButton,homeIndex);
  QObject::connect(primaryGroup,&QButtonGroup::idClicked,major,[major,toolsButton](int id){major->setCurrentIndex(id);toolsButton->show();});
  QObject::connect(major,&QStackedWidget::currentChanged,primaryGroup,[primaryGroup](int id){if(auto* button=primaryGroup->button(id))button->setChecked(true);});
