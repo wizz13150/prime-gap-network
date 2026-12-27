@@ -2,6 +2,7 @@
 // A genesis that is not listed keeps the genesis issuer rules, exactly as before.
 #pragma once
 
+#include <consensus/consensus.h>
 #include <uint256.h>
 
 #include <array>
@@ -176,6 +177,11 @@ struct GoldChainRules {
     //    rosettes judged with the target of its start (ticket_start_target.h), until each is paid. The header keeps the
     //    target of its block. A Core update sets it: every node must run that Core before the time.
     int64_t ticket_target_from{0};
+    // How many blocks a mined coin waits before it can be spent (Alex, 25 Dec 2026: 36 instead of 100).
+    // 0: COINBASE_MATURITY, always. > 0: from this median time past of the parent on, ShortCoinbaseMaturity, whatever the
+    //    block that mined it. A Core update sets it: every node must run that Core before the time, an older one refuses
+    //    the block that spends such a coin.
+    int64_t short_maturity_from{0};
 
     constexpr bool SelfReservation() const
     {
@@ -254,6 +260,13 @@ constexpr bool TicketTargetActive(const GoldChainRules& rules, int64_t parent_me
     return rules.ticket_target_from > 0 && parent_median_time >= rules.ticket_target_from;
 }
 
+// The blocks a mined coin waits before a block on top of `parent_median_time` may spend it.
+inline constexpr int ShortCoinbaseMaturity{36};
+constexpr int CoinbaseMaturity(const GoldChainRules& rules, int64_t parent_median_time)
+{
+    return rules.short_maturity_from > 0 && parent_median_time >= rules.short_maturity_from ? ShortCoinbaseMaturity : COINBASE_MATURITY;
+}
+
 // True when the hourly target of a block on top of `parent_median_time` is rounded to the nearest tenth.
 constexpr bool HourlyTenthsActive(const GoldChainRules& rules, int64_t parent_median_time)
 {
@@ -316,6 +329,10 @@ inline constexpr int64_t FourCardsFrom551f12d3{1798110000};
 // The target of the start of a ticket judges all its gaps. 0: not delivered yet, the chain keeps its rules bit for bit.
 // The delivery sets the time here only: a node tells it to its miners (getpgngoldticketplan).
 inline constexpr int64_t TicketTargetFrom551f12d3{1798110000};
+// 36 confirmations instead of 100 before a mined coin is spent. 0: not delivered yet, the chain keeps its rules bit for
+// bit. The delivery sets the time here and in src/engine/gold/gold_chain_rules.py (SHORT_MATURITY_FROM), for the
+// wallets without a node; the others read it from theirs (getbalances, reward_confirmations).
+inline constexpr int64_t ShortMaturityFrom551f12d3{0};
 constexpr int64_t ReservedSeconds(std::string_view genesis, int64_t start)
 {
     return TwoHoursFrom551f12d3 > 0 && start >= TwoHoursFrom551f12d3 &&
@@ -360,6 +377,7 @@ inline constexpr GoldChainRules ColourGoldRules{[] {
     rules.ticket_closed_from = TicketClosedFrom551f12d3;
     rules.four_cards_from = FourCardsFrom551f12d3;
     rules.ticket_target_from = TicketTargetFrom551f12d3;
+    rules.short_maturity_from = ShortMaturityFrom551f12d3;
     return rules;
 }()};
 

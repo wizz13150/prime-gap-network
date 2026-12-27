@@ -33,6 +33,7 @@
 #include <outputtype.h>
 #include <policy/feerate.h>
 #include <policy/truc_policy.h>
+#include <pgn/gold_chain_rules.h>
 #include <pgn/wallet_domain.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
@@ -663,6 +664,9 @@ void CWallet::SetLastBlockProcessedInMem(int block_height, uint256 block_hash)
 
     m_last_block_processed = block_hash;
     m_last_block_processed_height = block_height;
+    int64_t median_time{0};
+    if (HaveChain() && !block_hash.IsNull()) chain().findBlock(block_hash, FoundBlock().mtpTime(median_time));
+    m_coinbase_maturity = pgn::core::CoinbaseMaturity(pgn::core::GoldChainRulesFor(Params().GetConsensus().hashGenesisBlock), median_time);
 }
 
 void CWallet::SetLastBlockProcessed(int block_height, uint256 block_hash)
@@ -3306,6 +3310,12 @@ int CWallet::GetTxDepthInMainChain(const CWalletTx& wtx) const
     }
 }
 
+int64_t CWallet::GetShortRewardsSince() const
+{
+    AssertLockHeld(cs_wallet);
+    return m_coinbase_maturity == COINBASE_MATURITY ? 0 : pgn::core::GoldChainRulesFor(Params().GetConsensus().hashGenesisBlock).short_maturity_from;
+}
+
 int CWallet::GetTxBlocksToMaturity(const CWalletTx& wtx) const
 {
     AssertLockHeld(cs_wallet);
@@ -3315,7 +3325,7 @@ int CWallet::GetTxBlocksToMaturity(const CWalletTx& wtx) const
     }
     int chain_depth = GetTxDepthInMainChain(wtx);
     assert(chain_depth >= 0); // coinbase tx should not be conflicted
-    return std::max(0, (COINBASE_MATURITY+1) - chain_depth);
+    return std::max(0, (m_coinbase_maturity+1) - chain_depth);
 }
 
 bool CWallet::IsTxImmatureCoinBase(const CWalletTx& wtx) const

@@ -40,7 +40,7 @@ inline std::pair<QDate, QDate> walletPeriod(HistoryPeriod period, const QDate& t
     }
 }
 // The State of an entry is drawn: six small blocks while a payment waits for its confirmations, a check when it has them,
-// a ring for the 101 of a reward. The words stay the text of the cell, for the search, the copies and the screen readers.
+// a ring for those of a reward. The words stay the text of the cell, for the search, the copies and the screen readers.
 class WalletDayDelegate final : public WalletMoneyDelegate {
 public:
     static constexpr int StateColumn = 4, Settles = 6, NextMs = 160, FillMs = 900;
@@ -146,7 +146,7 @@ private:
     static int depth(const QJsonObject& entry)
     {
         const auto kind = walletEntryKind(entry);
-        return walletEntryVoid(entry) || kind == WalletEntryKind::Other ? 0 : kind == WalletEntryKind::Reward ? WalletRewardConfirmations : Settles;
+        return walletEntryVoid(entry) || kind == WalletEntryKind::Other ? 0 : kind == WalletEntryKind::Reward ? walletRewardConfirmations() : Settles;
     }
     QRegion moving() const
     {

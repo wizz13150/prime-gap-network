@@ -45,6 +45,7 @@
 #include <pgn/native_db_recheck.h>
 #include <pgn/native_admission_parent.h>
 #include <pgn/chain_work_policy.h>
+#include <pgn/gold_chain_rules.h>
 #include <pgn/native_retarget_policy.h>
 #include <pgn/fact_disconnect.h>
 #include <pgn/issuance_replay.h>
@@ -312,6 +313,13 @@ static bool IsCurrentForFeeEstimation(Chainstate& active_chainstate) EXCLUSIVE_L
     return true;
 }
 
+// How long a mined coin waits before the block after `parent` may spend it.
+static int CoinbaseMaturityOn(const CBlockIndex* parent, const Consensus::Params& consensus)
+{
+    return parent ? pgn::core::CoinbaseMaturity(pgn::core::GoldChainRulesFor(consensus.hashGenesisBlock), parent->GetMedianTimePast())
+                  : COINBASE_MATURITY;
+}
+
 void Chainstate::MaybeUpdateMempoolForReorg(
     DisconnectedBlockTransactions& disconnectpool,
     bool fAddToMempool)
@@ -359,6 +367,7 @@ void Chainstate::MaybeUpdateMempoolForReorg(
     // If true, the tx would be invalid in the next block; remove this entry and all of its descendants.
     // Note that TRUC rules are not applied here, so reorgs may cause violations of TRUC inheritance or
     // topology restrictions.
+    const int coinbase_maturity{CoinbaseMaturityOn(m_chain.Tip(), m_chainman.GetConsensus())};
     const auto filter_final_and_mature = [&](CTxMemPool::txiter it)
         EXCLUSIVE_LOCKS_REQUIRED(m_mempool->cs, ::cs_main) {
         AssertLockHeld(m_mempool->cs);
@@ -393,7 +402,7 @@ void Chainstate::MaybeUpdateMempoolForReorg(
                 const Coin& coin{CoinsTip().AccessCoin(txin.prevout)};
                 assert(!coin.IsSpent());
                 const auto mempool_spend_height{m_chain.Tip()->nHeight + 1};
-                if (coin.IsCoinBase() && mempool_spend_height - coin.nHeight < COINBASE_MATURITY) {
+                if (coin.IsCoinBase() && mempool_spend_height - coin.nHeight < coinbase_maturity) {
                     return true;
                 }
             }
@@ -907,7 +916,8 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
 
     // The mempool holds txs for the next block, so pass height+1 to CheckTxInputs
     const bool enforceMinFee(args.m_chainparams.GetChainType() != ChainType::REGTEST); // A few Functional Tests need to be adjusted
-    if (!Consensus::CheckTxInputs(tx, state, m_view, m_active_chainstate.m_chain.Height() + 1, ws.m_base_fees, args.m_chainparams.GetConsensus().amount_rules, enforceMinFee)) {
+    if (!Consensus::CheckTxInputs(tx, state, m_view, m_active_chainstate.m_chain.Height() + 1, ws.m_base_fees, args.m_chainparams.GetConsensus().amount_rules, enforceMinFee,
+            CoinbaseMaturityOn(m_active_chainstate.m_chain.Tip(), args.m_chainparams.GetConsensus()))) {
         return false; // state filled in by CheckTxInputs
     }
 
@@ -2583,6 +2593,7 @@ bool Chainstate::ConnectBlockImpl(const CBlock& block, BlockValidationState& sta
     int nInputs = 0;
     int64_t nSigOpsCost = 0;
     blockundo.vtxundo.reserve(block.vtx.size() - 1);
+    const int coinbase_maturity{CoinbaseMaturityOn(pindex->pprev, params.GetConsensus())};
     for (unsigned int i = 0; i < block.vtx.size(); i++)
     {
         if (!state.IsValid()) break;
@@ -2597,7 +2608,7 @@ bool Chainstate::ConnectBlockImpl(const CBlock& block, BlockValidationState& sta
             // Latest Block with Transactions Fees lower than the absolute minimum: 1564856.
             // Note that its Timestamp was before TestNet and RegTest Genesis, allowing a simpler check.
             const bool enforceMinFee(pindex->nTime > 1629298530 && m_chainman.GetParams().GetChainType() != ChainType::REGTEST); // A few Functional Tests need to be adjusted.
-            if (!Consensus::CheckTxInputs(tx, tx_state, view, pindex->nHeight, txfee, params.GetConsensus().amount_rules, enforceMinFee)) {
+            if (!Consensus::CheckTxInputs(tx, tx_state, view, pindex->nHeight, txfee, params.GetConsensus().amount_rules, enforceMinFee, coinbase_maturity)) {
                 if (tx_state.IsError()) {
                     state.Error(tx_state.GetRejectReason());
                 } else {
@@ -3674,7 +3685,8 @@ bool Chainstate::ActivateBestChainStep(BlockValidationState& state, CBlockIndex&
     }
     if (m_mempool) {
         const bool enforceMinFee(m_chainman.GetParams().GetChainType() != ChainType::REGTEST); // A few Functional Tests need to be adjusted
-        m_mempool->check(this->CoinsTip(), this->m_chain.Height() + 1, enforceMinFee);
+        m_mempool->check(this->CoinsTip(), this->m_chain.Height() + 1, enforceMinFee,
+            CoinbaseMaturityOn(this->m_chain.Tip(), m_chainman.GetConsensus()));
     }
 
     CheckForkWarningConditions();

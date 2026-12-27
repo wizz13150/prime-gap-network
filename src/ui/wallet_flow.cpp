@@ -43,7 +43,7 @@ bool WalletFlowModel::waitingPayment() const { return std::ranges::any_of(paymen
 qint64 WalletFlowModel::ripening() const { qint64 sum = 0; for (const auto& one : rewards_) sum += one.amount; return sum; }
 std::optional<qint64> WalletFlowModel::readyAt(const Reward& reward, qint64 nowSeconds) const
 {
-    return nowSeconds + qint64(std::max(0, RewardDepth - reward.confirmations) * blockSeconds_);
+    return nowSeconds + qint64(std::max(0, rewardDepth() - reward.confirmations) * blockSeconds_);
 }
 std::optional<qint64> WalletFlowModel::nextReady(qint64 nowSeconds) const
 {
@@ -127,7 +127,7 @@ void WalletFlowModel::read(const Reading& reading, qint64 now)
 
     QList<Reward> rewards;
     for (auto one : blocks) {
-        const double place = double(one.confirmations) / RewardDepth;
+        const double place = double(one.confirmations) / rewardDepth();
         const auto before = std::ranges::find_if(rewards_, [&](const Reward& old) { return old.txid == one.txid; });
         one.to = place;
         if (before != rewards_.end()) {
@@ -324,7 +324,7 @@ void WalletFlowView::drawRewards(QPainter& p, qint64 now, double seconds, bool l
     bed.setColorAt(1, faded(Living, .34));
     p.setPen(QPen(QBrush(bed), 2, Qt::SolidLine, Qt::RoundCap));
     p.drawLine(QPointF(x0, y), QPointF(x1, y));
-    const double whole = WalletFlowModel::RewardDepth * model_.blockSeconds();
+    const double whole = WalletFlowModel::rewardDepth() * model_.blockSeconds();
     const int parts = x1 - x0 < 420 ? 2 : 4;
     for (int i = 0; i < parts; ++i) {
         const double u = double(i) / parts, x = std::lerp(x0, x1, u), hours = whole * (1 - u) / 3600;
@@ -336,7 +336,7 @@ void WalletFlowView::drawRewards(QPainter& p, qint64 now, double seconds, bool l
     }
     double largest = 1;
     for (const auto& one : model_.rewards()) largest = std::max(largest, double(one.amount));
-    // The rewards have the ring of their 101 blocks where there is the room for it; the next one to ripen always has it.
+    // The rewards have the ring of their blocks where there is the room for it; the next one to ripen always has it.
     QSet<QString> ringed, counted;
     QList<const WalletFlowModel::Reward*> way;
     for (const auto& one : model_.rewards()) way.append(&one);
@@ -375,7 +375,7 @@ void WalletFlowView::drawRewards(QPainter& p, qint64 now, double seconds, bool l
             const double turn = u * 2 * std::numbers::pi, moved = double(now - one.movedAt) / WalletFlowModel::MoveMs;
             if (counted.contains(one.txid)) {
                 p.setPen(Quiet);
-                p.drawText(QRectF(std::min(at.x() - 40, x1 - 80), y - 36, 80, 16), Qt::AlignCenter, QString("%1 of %2").arg(one.confirmations).arg(WalletFlowModel::RewardDepth));
+                p.drawText(QRectF(std::min(at.x() - 40, x1 - 80), y - 36, 80, 16), Qt::AlignCenter, QString("%1 of %2").arg(one.confirmations).arg(WalletFlowModel::rewardDepth()));
             }
             if (live && one.from != one.to && moved < 1) motion::drawGlow(p, at + QPointF(std::sin(turn), -std::cos(turn)) * (radius + 4), 9, Living, std::sin(std::numbers::pi * moved));
         }

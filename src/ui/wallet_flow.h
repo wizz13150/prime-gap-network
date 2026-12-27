@@ -1,4 +1,5 @@
 #pragma once
+#include "ui/wallet_reward_wait.h"
 #include <QHash>
 #include <QImage>
 #include <QJsonArray>
@@ -17,7 +18,8 @@ namespace pgn::ui {
 // The facts, without a window. Times are milliseconds given by the caller.
 class WalletFlowModel {
 public:
-    static constexpr int RewardDepth = 101, PaymentDepth = 6; // confirmations before a coin is spendable, or settled
+    static int rewardDepth() { return walletRewardConfirmations(); } // confirmations before a mined coin is spendable
+    static constexpr int PaymentDepth = 6;                           // before a payment is settled
     static constexpr int MostPayments = 3;
     static constexpr double DefaultBlockSeconds = 600;
     // One block of rewards: the coins of a same block ripen together.
@@ -49,7 +51,7 @@ public:
         bool isNew{};
         double place(qint64 now) const;
     };
-    struct Ripe { Reward reward; qint64 at{}; }; // a reward that has just reached its 101st confirmation
+    struct Ripe { Reward reward; qint64 at{}; }; // a reward that has just reached its last confirmation
     struct Arrival { qint64 amount{}, at{}; };
     struct Reading {
         QList<QJsonObject> entries; // as in the History, newest first

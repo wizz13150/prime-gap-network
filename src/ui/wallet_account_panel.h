@@ -154,7 +154,7 @@ private:
     WalletRoll* rolls_[3]{};
     std::optional<qint64> drawn_[3]; // the sums on screen; none before the first reading
     WalletBalanceCause* cause_{};
-    QLabel *balanceHint_{}, *pendingCaption_{}, *confirmedOnly_{}, *latestEmpty_{};
+    QLabel *balanceHint_{}, *pendingCaption_{}, *immatureCaption_{}, *confirmedOnly_{}, *latestEmpty_{};
     QPushButton *hide_{}, *earned_{};
     WalletEarningsPage* earnings_{};
     void presentScripts();

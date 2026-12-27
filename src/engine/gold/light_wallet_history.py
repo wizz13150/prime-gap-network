@@ -2,7 +2,9 @@
 
 from contextlib import closing
 import sqlite3
+import time
 
+from gold_chain_rules import SHORT_MATURITY_FROM, reward_confirmations
 from light_work_client import WorkConnectionError
 from report_commitment import decimal, hash_text
 
@@ -69,16 +71,19 @@ def confirmed_wallet_summary(path, client, script, payment=None, confirm_txid=No
         result = {"scanned_through": end, "chain_height": height}
         if end != height:
             return result
+        needed = reward_confirmations(client.genesis, time.time())
+        mature = height + 1 - needed
         available, immature = db.execute("""SELECT
             COALESCE(sum(CASE WHEN coinbase=0 OR r.height<=? THEN amount END),0),
             COALESCE(sum(CASE WHEN coinbase=1 AND r.height>? THEN amount END),0)
             FROM wallet_events r WHERE r.genesis=? AND r.script=? AND r.kind='receive'
             AND NOT EXISTS (SELECT 1 FROM wallet_events s WHERE s.genesis=r.genesis AND s.script=r.script
                AND s.kind='spend' AND s.outpoint=r.outpoint AND s.vout=r.vout)""",
-            (height - 100, height - 100, *scope)).fetchone()
+            (mature, mature, *scope)).fetchone()
         recent = db.execute("""SELECT kind,txid,amount,height,block_time,coinbase FROM wallet_events
                               WHERE genesis=? AND script=? ORDER BY height DESC, txid LIMIT 10""", scope)
-        result.update(available_atomic=str(available), immature_atomic=str(immature),
+        result.update(available_atomic=str(available), immature_atomic=str(immature), reward_confirmations=needed,
+                      reward_confirmations_since=SHORT_MATURITY_FROM[client.genesis] if needed < 101 else 0,
                       entries=[dict(kind=kind, txid=txid, amount_atomic=str(amount), time=stamp,
                                     confirmations=height-h+1, coinbase=bool(coinbase))
                                for kind, txid, amount, h, stamp, coinbase in recent])
@@ -96,7 +101,7 @@ def confirmed_wallet_summary(path, client, script, payment=None, confirm_txid=No
                       AND NOT EXISTS(SELECT 1 FROM wallet_events s WHERE s.genesis=r.genesis
                         AND s.script=r.script AND s.kind='spend' AND s.outpoint=r.outpoint AND s.vout=r.vout)
                     ORDER BY r.amount DESC,r.height,r.outpoint,r.vout LIMIT ?""",
-                                         (*scope, height - 100, MAX_PAYMENT_INPUTS))
+                                         (*scope, mature, MAX_PAYMENT_INPUTS))
             coins, total = [], 0
             for txid, index, value in available_coins:
                 coins.append({"txid": txid, "index": index, "amount_atomic": str(value)})

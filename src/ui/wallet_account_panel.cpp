@@ -37,6 +37,12 @@ QLabel* emptyState(const char* name)
     return label;
 }
 // A node that answers too late is said in plain words; its own refusals keep their reason.
+QString immatureTip()
+{
+    const int needed = walletRewardConfirmations();
+    const auto last = needed % 10 == 1 && needed != 11 ? QStringLiteral("%1st") : QStringLiteral("%1th");
+    return QStringLiteral("Mining rewards the network has not released yet: a reward can be spent from its %1 confirmation.").arg(last.arg(needed));
+}
 QString saidPlainly(const QString& error) { return error.contains("Core RPC read failed") ? NodePresence::plain(error) : error; }
 // Horizon's own addresses serve its features; they are never proposed to be paid on.
 // The names that CoreRuntime (chat, public name) and the engine (horizon_local_runtime.py, horizon_network_worker.py)
@@ -243,12 +249,12 @@ QWidget* WalletAccountPanel::balancesPage(NetworkMetricsHub* metrics)
         auto* name = new QLabel(i == 1 ? "Pending" : "Immature");
         name->setStyleSheet(WalletCaptionStyle());
         name->setToolTip(i == 1 ? "Received, but not yet confirmed by a block."
-                                : "Mining rewards the network has not released yet: a reward can be spent from its 101st confirmation.");
+                                : immatureTip());
         balances_[i] = new QLabel("— " + unit_);
         balances_[i]->setObjectName(i == 1 ? "pgn-wallet-balance-pending" : "pgn-wallet-balance-immature");
         balances_[i]->setStyleSheet(WalletFigureStyle());
         balances_[i]->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        if (i == 1) pendingCaption_ = name;
+        (i == 1 ? pendingCaption_ : immatureCaption_) = name;
         balances_[i]->setContentsMargins(0, 0, 12, 0);
         row->addWidget(name);
         row->addWidget(balances_[i]);
@@ -1546,7 +1552,7 @@ void WalletAccountPanel::presentEntry()
     const auto confirmations = entry.value("confirmations").toInteger();
     entryFacts_->present(entryState_, walletEntryState(entry) == "Replaced" ? QString("Replaced by a payment with a higher fee")
         : entry.value("category") == "immature"
-        ? "It can be spent " + walletClockWords(QDateTime::currentSecsSinceEpoch() + qint64((WalletRewardConfirmations - confirmations) * flow_->model().blockSeconds()))
+        ? "It can be spent " + walletClockWords(QDateTime::currentSecsSinceEpoch() + qint64((walletRewardConfirmations() - confirmations) * flow_->model().blockSeconds()))
         : confirmations > 0 ? (confirmations == 1 ? QString("1 confirmation") : QString("%1 confirmations").arg(confirmations)) : walletEntryState(entry));
     const auto when = walletHistoryTime(entry);
     entryFacts_->present(entryDate_, when ? walletWhen(when) : QString{});
@@ -1734,6 +1740,8 @@ void WalletAccountPanel::hideAmounts(bool hidden)
 void WalletAccountPanel::presentBalances(const QJsonObject& mine)
 {
     sums_ = mine;
+    readWalletRewardConfirmations(mine);
+    immatureCaption_->setToolTip(immatureTip());
     drawBalances();
     cause_->setBalance(pgn::wallet::exactAtomicField(mine, "trusted"));
     bool complete = true;

@@ -3,6 +3,7 @@
 #include "ui/home_ledger.h"
 #include "ui/home_state.h"
 #include "ui/merit_palette.h"
+#include "ui/wallet_reward_wait.h"
 #include "social/social_news.h"
 #include "wallet/exact_rpc_money.h"
 
@@ -99,6 +100,8 @@ public:
         if (ledgerRead_.isRunning()) { ledgerAgain_ = true; return; }
         auto question = ask ? ask() : ui::HomeLedger::Ask{};
         question.now = QDateTime::currentSecsSinceEpoch();
+        question.wait = ui::walletRewardConfirmations() - 1;
+        question.waitSince = ui::walletRewardConfirmationsSince();
         if (question.file.isEmpty()) return ledgerDone({});
         ledgerRead_.setFuture(QtConcurrent::run([ledger = ledger_, question] { return ledger->read(question); }));
     }
@@ -364,6 +367,7 @@ public:
         if (!hidden_ && balance_) {
             wallet["balance"] = ui::HomeLedger::cents(*balance_);
             if (immature_) wallet["immature"] = ui::HomeLedger::cents(*immature_);
+            wallet["wait"] = ui::walletRewardConfirmations() - 1;
             auto moves = chain_.value("matured").toArray();
             for (const auto& item : std::as_const(transfers_)) {
                 const auto row = item.toObject();

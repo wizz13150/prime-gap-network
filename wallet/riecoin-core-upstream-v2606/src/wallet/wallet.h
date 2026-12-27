@@ -408,6 +408,8 @@ private:
      * has scanned sequentially all blocks up to this one.
      */
     uint256 m_last_block_processed GUARDED_BY(cs_wallet);
+    // The blocks a mined coin waits on top of that block (pgn/gold_chain_rules.h, CoinbaseMaturity).
+    int m_coinbase_maturity GUARDED_BY(cs_wallet){COINBASE_MATURITY};
 
     /** Height of last block processed is used by wallet to know depth of transactions
      * without relying on Chain interface beyond asynchronous updates. For safety, we
@@ -553,6 +555,9 @@ public:
      *  0 : is not a coinbase transaction, or is a mature coinbase transaction
      * >0 : is a coinbase transaction which matures in this many blocks
      */
+    //! The confirmations a mined coin needs, and since which median time when that is less than COINBASE_MATURITY + 1.
+    int GetRewardConfirmations() const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet) { AssertLockHeld(cs_wallet); return m_coinbase_maturity + 1; }
+    int64_t GetShortRewardsSince() const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     int GetTxBlocksToMaturity(const CWalletTx& wtx) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     bool IsTxImmatureCoinBase(const CWalletTx& wtx) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
 

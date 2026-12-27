@@ -16,10 +16,12 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 SOURCE = Path(os.environ.get("PGN_GOLD_SOURCE") or Path(__file__).resolve().parents[1] / "src/engine/gold")
 sys.path[:0] = [str(SOURCE), str(SOURCE.parents[1] / "protocol"), str(SOURCE.parent / "runtime_host")]
 
+import gold_chain_rules  # noqa: E402
 from light_wallet_history import confirmed_wallet_summary  # noqa: E402
 from light_work_client import WorkConnectionError  # noqa: E402
 
@@ -178,6 +180,18 @@ class History(unittest.TestCase):
         chain = Chain(200, [receive(1, 100, coinbase=True), receive(2, 101, coinbase=True)])
         summary = self.read_all(chain)
         self.assertEqual((summary["available_atomic"], summary["immature_atomic"]), ("1000", "1000"))
+        self.assertEqual((summary["reward_confirmations"], summary["reward_confirmations_since"]), (101, 0))
+
+    def test_the_shorter_wait_starts_after_its_date(self):
+        chain = Chain(200, [receive(1, 164, coinbase=True), receive(2, 165, coinbase=True)])
+        begins = 1_900_000_000
+        with mock.patch.dict(gold_chain_rules.SHORT_MATURITY_FROM, {GENESIS: begins}):
+            for now, needed, sums in ((begins + 7199, 101, ("0", "2000")), (begins + 7200, 37, ("1000", "1000"))):
+                with mock.patch("light_wallet_history.time.time", return_value=now):
+                    summary = self.read_all(chain)
+                self.assertEqual(summary["reward_confirmations"], needed)
+                self.assertEqual(summary["reward_confirmations_since"], begins if needed == 37 else 0)
+                self.assertEqual((summary["available_atomic"], summary["immature_atomic"]), sums)
 
     def test_coin_selection(self):
         chain = Chain(30, [receive(number, number, str(number * 100)) for number in range(1, 11)])

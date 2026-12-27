@@ -467,6 +467,7 @@ private:
    miningAddress_=error.isEmpty()&&!rows.isEmpty()?rows.first().toObject().value("address").toString():QString{};
   }else if(method=="getbalances"){
    const auto balance=error.isEmpty()?value.toObject().value("mine").toObject():QJsonObject{};
+   readWalletRewardConfirmations(balance);
    miningAvailable_=pgn::wallet::exactAtomicField(balance,"trusted");
    miningImmature_=pgn::wallet::exactAtomicField(balance,"immature");
    miningPending_=pgn::wallet::exactAtomicField(balance,"untrusted_pending");

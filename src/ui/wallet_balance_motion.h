@@ -87,7 +87,7 @@ public:
             // Older than the longest wait: it counts already, whether it was listed before or not.
             const auto confirmations = row.value("confirmations").toInteger();
             const auto fee = walletFeeOnce(row, charged);
-            if (confirmations > 2 * WalletRewardConfirmations || walletEntryVoid(row)) continue;
+            if (confirmations > 2 * walletRewardConfirmations() || walletEntryVoid(row)) continue;
             const auto category = row.value("category").toString();
             const bool counts = category == "send" || category == "generate" || (category == "receive" && (confirmations > 0 || sent.contains(row.value("txid").toString())));
             const auto value = counts ? wallet::exactAtomicField(row, "amount").value_or(0) + fee : 0;

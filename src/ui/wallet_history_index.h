@@ -90,9 +90,9 @@ inline std::shared_ptr<const WalletHistoryRead> readWalletHistory(const std::sha
     for (const auto& entry : read.entries) {
         const auto confirmations = entry.value("confirmations").toInteger();
         const auto category = entry.value("category").toString(), txid = entry.value("txid").toString(), address = entry.value("address").toString();
-        if (confirmations <= 2 * WalletRewardConfirmations) read.recent.push_back(entry);
+        if (confirmations <= 2 * walletRewardConfirmations()) read.recent.push_back(entry);
         // Of a payment that was replaced, only the version that lives is on its way.
-        if (confirmations <= WalletRewardConfirmations && !walletEntryReplaced(entry)) read.flow.push_back(entry);
+        if (confirmations <= walletRewardConfirmations() && !walletEntryReplaced(entry)) read.flow.push_back(entry);
         else if (confirmations <= 1000 && !walletEntryReplaced(entry) && (!pace || confirmations > pace->value("confirmations").toInteger())) pace = &entry;
         if (category == "send") {
             const bool lives = !walletEntryVoid(entry);

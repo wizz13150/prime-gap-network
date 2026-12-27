@@ -116,6 +116,30 @@ try {
     justAfter.now = midnight + 60;
     check(reader.read(justAfter).value("spans").toArray().at(0).toObject().value("ranges") == 6, "midnight empties nothing");
     check(reader.read(question) == chain, "the older blocks are counted once");
+    {   // A reward joins the balance at the last block of its wait; the shorter wait counts from its date on, for all of them.
+        const auto wide = folder.filePath("wait.sqlite");
+        ledger(wide, midnight, 3);
+        sqlite3* base{};
+        sqlite3_open(wide.toUtf8().constData(), &base);
+        run(base, "DELETE FROM award"); run(base, "DELETE FROM block"); run(base, "DELETE FROM summary"); run(base, "DELETE FROM report");
+        for (int height = 1; height <= 150; ++height) {
+            const auto h = QString::number(height);
+            run(base, "INSERT INTO block(height,hash,time,target,gold,explained,problem) VALUES(" + h + ",'" + h + "'," + QString::number(now - (150 - height) * 600) + ",1835008,1,1,'')");
+        }
+        run(base, "INSERT INTO award(height,position,block,time,kind,grp,coin,owner,request,ticket_number,gap,lower,merit,claimed_at,pot,shares) SELECT height,0,hash,time,0,0," + coins(1) + ",'" + QString(me) + "','','1',1300,'101',28,0,0,0 FROM block");
+        sqlite3_close(base);
+        const auto moves = [&](int wait, qint64 since) {
+            QHash<qint64, qint64> at; // the height of a block, and what joins the balance there
+            for (const auto& one : reader.read({wide, {me}, {me}, {}, now, wait, since}).value("matured").toArray())
+                at[150 - (now - one.toArray().at(0).toInteger()) / 600] = one.toArray().at(1).toInteger();
+            return at;
+        };
+        const auto usual = moves(100, 0), shorter = moves(36, now - 25 * 600), old = moves(36, now - 300 * 86400);
+        check(usual.size() == 50 && usual.value(101) == 100 && usual.value(150) == 100, "a hundred blocks before the balance");
+        // The median time of block 130 is the time of block 125: the rewards of blocks 30 to 94 arrive there together.
+        check(shorter.value(129) == 100 && shorter.value(130) == 6500 && shorter.value(131) == 100 && shorter.size() == 50, "the shorter wait frees what has waited enough");
+        check(old.value(150) == 100 && old.value(37) == 100 && old.size() == 114, "a shorter wait since long ago");
+    }
     check(HomeLedger::blockHash(file, 2) == QString(64, '2') && HomeLedger::blockHash(file, 9).isEmpty(), "the block of a height");
     const auto person = reader.identity(question);
     check(person.value("ranges") == 4 && person.value("golds") == 2 && person.value("rosettes") == 0 && person.value("blocks").toArray().size() == 2 && person.value("blocks").toArray().contains(1) && person.value("blocks").toArray().contains(3), "what one person found, all days");

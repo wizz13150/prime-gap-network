@@ -6,7 +6,9 @@ import re
 import sqlite3
 import subprocess
 import sys
+import time
 
+from gold_chain_rules import reward_confirmations
 from light_work_client import LightWorkClient, WorkConnectionError
 from light_wallet_history import MAX_PAYMENT_INPUTS, confirmed_wallet_summary
 from pgn_session import SessionControllerBusy, SessionControllerLock, atomic_bytes
@@ -121,7 +123,7 @@ class Wallet:
                 or type(selected.get("coinbase")) is not bool):
             raise WalletError("The Full Node returned an unexpected output.")
         if atomic_amount(selected.get("amount_atomic")) <= 0 or selected["confirmations"] < (
-                101 if selected["coinbase"] else 1):
+                reward_confirmations(self.genesis, time.time()) if selected["coinbase"] else 1):
             raise WalletError("The selected output is not mature and confirmed.")
         return {**selected, "head_hash": response["head_hash"]}
 

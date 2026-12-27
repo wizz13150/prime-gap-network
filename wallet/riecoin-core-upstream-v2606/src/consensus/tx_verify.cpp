@@ -164,14 +164,14 @@ int64_t GetTransactionSigOpCost(const CTransaction& tx, const CCoinsViewCache& i
     return nSigOps;
 }
 
-bool Consensus::CheckTxInputs(const CTransaction& tx, TxValidationState& state, const CCoinsViewCache& inputs, int nSpendHeight, CAmount& txfee, bool enforceMinFee)
+bool Consensus::CheckTxInputs(const CTransaction& tx, TxValidationState& state, const CCoinsViewCache& inputs, int nSpendHeight, CAmount& txfee, bool enforceMinFee, int coinbase_maturity)
 {
-    return CheckTxInputs(tx, state, inputs, nSpendHeight, txfee, AmountRules::ApprovedPgn(), enforceMinFee);
+    return CheckTxInputs(tx, state, inputs, nSpendHeight, txfee, AmountRules::ApprovedPgn(), enforceMinFee, coinbase_maturity);
 }
 
 bool Consensus::CheckTxInputs(const CTransaction& tx, TxValidationState& state,
     const CCoinsViewCache& inputs, int nSpendHeight, CAmount& txfee,
-    const std::optional<AmountRules>& amount_rules, bool enforceMinFee)
+    const std::optional<AmountRules>& amount_rules, bool enforceMinFee, int coinbase_maturity)
 {
     if (!amount_rules)
         return state.Error("pgn-consensus-amount-domain-unconfigured");
@@ -196,7 +196,7 @@ bool Consensus::CheckTxInputs(const CTransaction& tx, TxValidationState& state,
             return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-txns-disabled-script");
 
         // If prev is coinbase, check that it's matured
-        if (coin.IsCoinBase() && nSpendHeight - coin.nHeight < COINBASE_MATURITY) {
+        if (coin.IsCoinBase() && nSpendHeight - coin.nHeight < coinbase_maturity) {
             return state.Invalid(TxValidationResult::TX_PREMATURE_SPEND, "bad-txns-premature-spend-of-coinbase",
                 strprintf("tried to spend coinbase at depth %d", nSpendHeight - coin.nHeight));
         }

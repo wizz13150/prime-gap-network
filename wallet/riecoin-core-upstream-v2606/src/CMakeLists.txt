@@ -521,6 +521,13 @@ if(BUILD_TESTS)
   add_test(NAME gold-steady-target COMMAND pgn-gold-steady-target-test)
 endif()
 
+# How long a mined coin waits.
+add_executable(pgn-coinbase-maturity-test EXCLUDE_FROM_ALL pgn/coinbase_maturity_test.cpp)
+target_link_libraries(pgn-coinbase-maturity-test PRIVATE core_interface riecoin_node univalue)
+if(BUILD_TESTS)
+  add_test(NAME coinbase-maturity COMMAND pgn-coinbase-maturity-test)
+endif()
+
 # The live Gold target: needs Boost.Multiprecision only.
 add_executable(pgn-fixed-modular-test EXCLUDE_FROM_ALL pgn/fixed_modular_test.cpp)
 target_link_libraries(pgn-fixed-modular-test PRIVATE core_interface)

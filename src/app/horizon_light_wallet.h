@@ -177,7 +177,9 @@ private:
         if (method == "getbalances") {
             const QJsonObject exact{{"trusted", summary.value("available_atomic")},
                                     {"immature", summary.value("immature_atomic")}};
-            return QJsonObject{{"mine", QJsonObject{{"_pgn_atomic", exact}}}};
+            const auto needed = summary.value("reward_confirmations");
+            return QJsonObject{{"mine", QJsonObject{{"_pgn_atomic", exact}, {"reward_confirmations", needed},
+                {"reward_confirmations_since", summary.value("reward_confirmations_since")}}}};
         }
         if (method == "listreceivedbyaddress") {
             return address.isEmpty() ? QJsonValue(QJsonArray{}) :
@@ -189,7 +191,7 @@ private:
             const bool sent = entry.value("kind") == "spend";
             const auto confirmations = entry.value("confirmations");
             const auto category = sent ? QString("send") : !entry.value("coinbase").toBool() ? QString("receive") :
-                confirmations.toInteger() >= 101 ? QString("generate") : QString("immature");
+                confirmations.toInteger() >= summary.value("reward_confirmations").toInt(101) ? QString("generate") : QString("immature");
             const auto amount = entry.value("amount_atomic").toString();
             entries.append(QJsonObject{{"category", category}, {"txid", entry.value("txid")},
                 {"address", sent ? QString{} : address}, {"time", entry.value("time")},

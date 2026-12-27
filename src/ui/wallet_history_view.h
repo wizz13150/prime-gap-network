@@ -1,5 +1,6 @@
 #pragma once
 #include "ui/date_text.h"
+#include "ui/wallet_reward_wait.h"
 #include "ui/wallet_widgets.h"
 #include "wallet/exact_rpc_money.h"
 #include <QColor>
@@ -19,8 +20,6 @@ namespace pgn::ui {
 // PGN Core exposes the three-argument label/count/skip API. In particular,
 // Bitcoin's optional fourth include-watch-only argument is not supported.
 inline QJsonArray walletHistoryParameters(int skip=0,int count=100){return {"*",std::max(1,count),std::max(0,skip)};}
-// A coinbase output is spendable from its 101st confirmation (Core: COINBASE_MATURITY 100).
-inline constexpr int WalletRewardConfirmations=101;
 enum class WalletEntryKind {Other=0,Received,Sent,Reward};
 // Data of the first cell of a row: when, identity, kind, text searched, and the entry itself.
 enum WalletHistoryRole {HistoryWhen=Qt::UserRole,HistoryIdentity,HistoryKind,HistorySearch,HistoryEntry};
@@ -59,7 +58,7 @@ inline QString walletEntryState(const QJsonObject& row){
  if(confirmations<0)return QStringLiteral("Conflicted");
  if(row.value("category")=="orphan")return QStringLiteral("Orphaned");
  if(confirmations==0)return QStringLiteral("Unconfirmed");
- if(row.value("category")=="immature")return QStringLiteral("Matures: %1 of %2").arg(confirmations).arg(WalletRewardConfirmations);
+ if(row.value("category")=="immature")return QStringLiteral("Matures: %1 of %2").arg(confirmations).arg(walletRewardConfirmations());
  return QStringLiteral("Confirmed · %1").arg(confirmations);
 }
 // Received in the accent, still to come in amber or quiet, sent plain: never red, which is for errors.
@@ -160,7 +159,7 @@ inline bool presentWalletHistory(QTableWidget* table,const QJsonArray& input,con
 // Nothing: an older entry may still change, and must be read.
 struct WalletHistoryJoin {std::vector<QJsonObject> entries;QSet<QString> known;};
 inline QString walletHistoryIdentity(const QJsonObject& row){return walletHistoryOutput(row)+":"+row.value("category").toString();}
-inline bool walletHistoryDeep(const QJsonObject& row){return (walletEntryVoid(row)&&!walletEntryReplaced(row))||row.value("confirmations").toInteger()>WalletRewardConfirmations;}
+inline bool walletHistoryDeep(const QJsonObject& row){return (walletEntryVoid(row)&&!walletEntryReplaced(row))||row.value("confirmations").toInteger()>walletRewardConfirmations();}
 inline std::optional<WalletHistoryJoin> joinWalletHistory(const std::vector<QJsonObject>& fresh,const std::vector<QJsonObject>& former){
  QHash<QString,const QJsonObject*> read;qint64 tip=0;bool same=false;
  for(const auto& row:fresh){read.insert(walletHistoryIdentity(row),&row);if(const auto deep=row.value("confirmations").toInteger();deep>0&&row.value("blockheight").isDouble())tip=std::max(tip,row.value("blockheight").toInteger()+deep-1);}

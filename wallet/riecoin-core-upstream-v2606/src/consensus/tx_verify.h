@@ -7,6 +7,7 @@
 #define BITCOIN_CONSENSUS_TX_VERIFY_H
 
 #include <consensus/amount.h>
+#include <consensus/consensus.h>
 #include <script/verify_flags.h>
 
 #include <cstdint>
@@ -26,10 +27,10 @@ namespace Consensus {
  * @param[out] txfee Set to the transaction fee if successful.
  * Preconditions: tx.IsCoinBase() is false.
  */
-[[nodiscard]] bool CheckTxInputs(const CTransaction& tx, TxValidationState& state, const CCoinsViewCache& inputs, int nSpendHeight, CAmount& txfee, bool enforceMinFee = true);
+[[nodiscard]] bool CheckTxInputs(const CTransaction& tx, TxValidationState& state, const CCoinsViewCache& inputs, int nSpendHeight, CAmount& txfee, bool enforceMinFee = true, int coinbase_maturity = COINBASE_MATURITY);
 [[nodiscard]] bool CheckTxInputs(const CTransaction& tx, TxValidationState& state,
     const CCoinsViewCache& inputs, int nSpendHeight, CAmount& txfee,
-    const std::optional<AmountRules>& amount_rules, bool enforceMinFee = true);
+    const std::optional<AmountRules>& amount_rules, bool enforceMinFee, int coinbase_maturity);
 } // namespace Consensus
 
 /** Auxiliary functions for transaction validation (ideally should not be exposed) */

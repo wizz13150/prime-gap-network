@@ -288,6 +288,18 @@ def reserved_seconds_until(genesis, end):
     return TWO_HOURS if change and end >= change + ONE_HOUR else ONE_HOUR
 
 
+# The confirmations a mined coin needs before it is spent: 101, and 37 from this median time of the chain on (36 blocks
+# above it instead of 100, Alex, 25 Dec 2026). 0: not delivered yet. Core ShortMaturityFrom551f12d3: the same time.
+SHORT_MATURITY_FROM = {"551f12d3bf09cd5a48522b80be1846b2df42713422ef93602ceaf86aaa7437bd": 0}
+
+
+def reward_confirmations(genesis, now):
+    """What a wallet without a node counts on. The median time runs about an hour behind the clock: an hour more, and
+    the network never refuses a coin shown as available."""
+    change = SHORT_MATURITY_FROM.get(genesis, 0)
+    return 37 if change and now >= change + 2 * 3600 else 101
+
+
 def rules_for(genesis):
     for listed, rules in RULE_TABLE:
         if genesis == listed:
