@@ -56,10 +56,11 @@ int main(int argc, char** argv)
 
     QStringList asked;
     int local = 0;
+    bool slow = false; // the program has not answered yet
     pgn::ui::bindMiningResourceControls(canvas.get(), [&](const QString& id, const QString& request, bool on, int) {
         ++local;
         check(id == here, "a local click commands a local card");
-        pgn::ui::resolveDeviceControl(canvas.get(), id, request, true, on ? "on" : "off");
+        if (!slow || !on) pgn::ui::resolveDeviceControl(canvas.get(), id, request, true, on ? "on" : "off");
     });
     int drained = 0;
     pgn::ui::bindMiningDrain(canvas.get(), [&](const QString&) { return ++drained > 0; });
@@ -194,6 +195,13 @@ int main(int argc, char** argv)
     check(obey(here, true) == "done: Already waiting to start." && local == 1, "a start asked meanwhile changes nothing");
     check(obey(here, false) == "done: off" && drained == 2 && local == 2, "a stop ends the wait before the next start");
     pgn::ui::bindMinerIntent(canvas.get(), {});
+    measure(false);
+    app.processEvents();
+    slow = true;
+    check(obey(here, true) == "none" && local == 3, "a start without work is answered later");
+    check(obey(here, true).startsWith("no: This card is changing") && local == 3, "it is not started twice");
+    check(obey(here, false) == "done: off" && drained == 2 && local == 4, "a stop ends a start that still waits for its first work");
+    slow = false;
 
     // The inventory of this computer stops: its last numbers are not told as present ones.
     const auto told = [&] { return pgn::ui::miningCardsOfThisComputer(canvas.get())[0].toObject()["view"].toObject(); };
