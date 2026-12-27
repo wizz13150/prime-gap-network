@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 project(PGN VERSION 0.1.0 LANGUAGES CXX)
+add_subdirectory(src/engine/prime_gap_opencl EXCLUDE_FROM_ALL)
 enable_testing()
 include(cmake/TestFixtures.cmake)
 add_library(pgn-mining-model src/mining/raw_metrics.cpp)
