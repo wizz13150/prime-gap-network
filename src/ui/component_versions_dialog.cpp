@@ -1064,7 +1064,7 @@ void ComponentVersionsDialog::refreshLocal(){
   if(!weak||weak->closing_)return;
   weak->localBusy_=false;
   const auto value=watcher->result();watcher->deleteLater();
-  if(componentProfileIdentity(weak->context_)!=profile){weak->invalidatePreparedUpdate();return;}
+  if(componentProfileIdentity(weak->context_)!=profile){weak->installStep_=InstallStep::None;weak->invalidatePreparedUpdate();return;}
   weak->inventoryProfileIdentity_=profile;weak->presentLocal(value);weak->refresh_->setEnabled(true);
   if(weak->context_.fetchOnOpen)weak->refreshPublished();
   weak->followInstallAll();

@@ -29,7 +29,7 @@ cd PGN-Horizon
 ./launch-horizon.sh
 ```
 
-Start Horizon from your normal account, not with `sudo`. In Light Miner mode, Horizon keeps its signing key in the Secret Service of your desktop (for example GNOME Keyring).
+Start Horizon from your normal account, not with `sudo`. In Light Miner mode, Horizon keeps its signing key in the Secret Service of your desktop (for example GNOME Keyring). Opened with `pgn open --no-window` on a computer without an open keyring, it keeps the key in a file that only your account can read.
 
 ## 3. First start
 

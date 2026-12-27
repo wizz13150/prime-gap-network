@@ -105,7 +105,9 @@ inline bool CreateWorkVault(const std::filesystem::path& path, const CKey& key,
     if (in_file) {
         std::array<unsigned char, 32> secret{};
         std::memcpy(secret.data(), key.begin(), secret.size());
-        text = std::string{KeyInFile} + HexStr(secret);
+        auto digits = HexStr(secret);
+        text = std::string{KeyInFile} + digits;
+        memory_cleanse(digits.data(), digits.size());
         memory_cleanse(secret.data(), secret.size());
     }
     const auto staged = path.parent_path() / (".horizon-work-key-" + reference);
