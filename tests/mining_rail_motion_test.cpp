@@ -15,7 +15,7 @@ using namespace pgn::ui;
 using namespace gallery::fixtures;
 
 // The field is worked out column by column: the image is the one a painter gives for the same edges.
-void field()
+void field(double ratio)
 {
     GapField field;
     for (int i = 0; i <= GapField::Segments; ++i) {
@@ -26,7 +26,11 @@ void field()
     field.top.back() = field.bottom.back(); field.top.front() = field.bottom.front();
     field.mist = {{{0, QColor(5, 25, 29, 25)}, {.48, QColor(7, 53, 58, 140)}, {.85, QColor(9, 47, 51, 115)}, {1, QColor(5, 25, 29, 25)}}};
     field.wide = QColor(105, 239, 197, 12); field.thin = QColor(105, 239, 197, 90);
-    const auto blank = [] { QImage image(1410, 88, QImage::Format_ARGB32_Premultiplied); image.fill(Qt::transparent); return image; };
+    const auto blank = [&] {
+        QImage image(qCeil(1410 * ratio), qCeil(88 * ratio), QImage::Format_ARGB32_Premultiplied);
+        image.setDevicePixelRatio(ratio); image.fill(Qt::transparent);
+        return image;
+    };
     QImage columns = blank(), painted = blank();
     field.draw(columns);
     {
@@ -42,14 +46,17 @@ void field()
         painter.setBrush(mist); painter.setPen(QPen(field.thin, field.thinWidth)); painter.drawPath(path);
     }
     int worst = 0, apart = 0;
-    for (int y = 0; y < 88; ++y)
-        for (int x = 0; x < 1410; ++x) {
-            const QRgb a = columns.pixel(x, y), b = painted.pixel(x, y);
-            const int here = std::max({std::abs(qRed(a) - qRed(b)), std::abs(qGreen(a) - qGreen(b)), std::abs(qBlue(a) - qBlue(b))});
+    // As they are kept, opacity included.
+    for (int y = 0; y < columns.height(); ++y) {
+        const auto* a = columns.constScanLine(y); const auto* b = painted.constScanLine(y);
+        for (int i = 0; i < columns.width() * 4; i += 4) {
+            int here = 0;
+            for (int part = 0; part < 4; ++part) here = std::max(here, std::abs(int(a[i + part]) - int(b[i + part])));
             worst = std::max(worst, here); apart += here > 6;
         }
-    std::cout << "the field: at most " << worst << " levels from the painter's, " << apart << " pixels above 6" << std::endl;
-    check(worst <= 24 && apart <= 300, "the field is no longer the one a painter draws");
+    }
+    std::cout << "the field at " << ratio << ": at most " << worst << " levels from the painter's, " << apart << " pixels above 6" << std::endl;
+    check(worst <= 24 && apart <= 120, "the field is no longer the one a painter draws");
 }
 
 int main(int argc, char** argv)
@@ -60,7 +67,7 @@ int main(int argc, char** argv)
     QTemporaryDir home;
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, home.path());
-    field();
+    for (const double ratio : {1., 1.25, 1.5, 2.}) field(ratio);
     QWidget page;
     page.setStyleSheet("QWidget{background:#02131a;color:#e7fff7} QTableWidget{alternate-background-color:#04191f}");
     auto* box = new QVBoxLayout(&page);
