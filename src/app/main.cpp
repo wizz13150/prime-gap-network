@@ -576,6 +576,8 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  // it starts ends with it, even if it crashes (horizon_child_job.h).
  if(const auto jobError=pgn::app::bindChildrenToHorizon();!jobError.isEmpty())std::cerr<<jobError.toStdString()<<"\n";
  if(!updateHealthcheck)pgn::app::followCommandLink(applicationDirectory,false);
+ // Nobody can answer the question of a keyring here (linux_light_key_vault.h).
+ if(pgn::ui::screenless())qputenv("PGN_HORIZON_KEY_WITHOUT_KEYRING","1");
  // First launch of Beta 70 copies the data that earlier
  // versions left elsewhere into the Horizon home, verifies it and switches.
  // Never during the updater's health check: it expects the previous paths.

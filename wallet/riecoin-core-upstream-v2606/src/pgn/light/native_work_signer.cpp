@@ -388,6 +388,10 @@ int main(int argc, char** argv)
     ECC_Context ecc;
     if (argc == 2 && std::string_view{argv[1]} == "--verify-work") return VerifyWork();
     if (argc == 2 && std::string_view{argv[1]} == "--verify-social") return VerifySocial();
+#ifdef PGN_LINUX_WORK_VAULT
+    // Whether this session has a keyring that asks nothing: 0 yes, 3 no.
+    if (argc == 2 && std::string_view{argv[1]} == "--keyring") return pgn::light::KeyringOpen() ? 0 : 3;
+#endif
     if (argc != 3) return 2;
     const std::string_view command{argv[1]};
     const pgn::core::NativeAddressPolicy testnet{"tpgn", pgn::core::NativeWitnessChecksum::Bip173And350,

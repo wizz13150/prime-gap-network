@@ -248,6 +248,14 @@ int setup()
     const auto applied = app::applyFirstRun(*answers, settings, role, QStringLiteral("completed"), hooks, used ? &current : nullptr);
     for (const auto& warning : applied.warnings) print(stderr, warning + '\n');
     if (app::followCommandLink(QCoreApplication::applicationDirPath(), true)) print(stdout, QStringLiteral("\nThe command is now %1").arg(app::commandLink()));
+#ifndef Q_OS_WIN
+    // The program that will make the key says whether a keyring can hold it.
+    const QDir state(data + QStringLiteral("/light-worker"));
+    if (!QFileInfo::exists(state.filePath(QStringLiteral("work-key.secret-ref")))
+        && QProcess::execute(QCoreApplication::applicationDirPath() + QStringLiteral("/EngineRuntime/light/pgn-light-key-provider"), {QStringLiteral("--keyring")}) == 3)
+        print(stdout, QStringLiteral("\nNo open keyring here: without a window, Horizon keeps the key of your Mining wallet in a file\n"
+                                     "that only this account can read. Keep this account to yourself.\n%1\n").arg(state.filePath(QStringLiteral("work-key.secret-ref"))));
+#endif
     print(stdout, QStringLiteral("\nSaved. Open Horizon with: pgn open\n"));
     return applied.roleSaved ? Done : Refused;
 }
