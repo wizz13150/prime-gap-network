@@ -87,9 +87,9 @@ private:
   contents->modified=file.lastModified();
   contents->size=file.size();
   if(!file.isFile()||contents->size>RecoveryStateBytes||(contents->modified==modified&&contents->size==size))return contents;
-  QFile source(path);
-  if(!source.open(QIODevice::ReadOnly))return contents;
-  const auto json=QJsonDocument::fromJson(source.read(RecoveryStateBytes+1));
+  QByteArray bytes;
+  if(QFile source(path);source.open(QIODevice::ReadOnly))bytes=source.read(RecoveryStateBytes+1); // closed at once: the service replaces it
+  const auto json=QJsonDocument::fromJson(bytes);
   if(!json.isObject())return contents;
   contents->state=readRecoveryState(json.object(),&contents->reservations);
   if(const auto& tickets=contents->state.tickets){
