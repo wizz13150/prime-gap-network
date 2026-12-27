@@ -94,10 +94,9 @@ inline bool writeRecoveryDevices(const QString& stateFile,const QJsonArray& inve
   }
   devices.append(QJsonObject{{"id",id},{"name",adapter.value("name")},{"architecture",arch},{"idle",idle}});
  }
- QSaveFile out(directory.filePath("state-devices.json"));
- const auto data=QJsonDocument(QJsonObject{{"expires",QDateTime::currentMSecsSinceEpoch()/1000.0+2.5},
-                                           {"devices",devices}}).toJson(QJsonDocument::Compact);
- return out.open(QIODevice::WriteOnly)&&out.write(data)==data.size()&&out.commit();
+ return replaceFile(directory.filePath("state-devices.json"),
+                    QJsonDocument(QJsonObject{{"expires",QDateTime::currentMSecsSinceEpoch()/1000.0+2.5},
+                                              {"devices",devices}}).toJson(QJsonDocument::Compact));
 }
 
 inline bool publishRecoveryDevices(QObject* owner,QWidget* canvas){
@@ -192,8 +191,6 @@ inline void tellCorpus(QObject* owner,const char* state,std::optional<std::uint6
  owner->setProperty("pgn_extra_corpus_summary",QJsonObject{{"state",state},{"lists",count(lists)},{"audited",count(audited)}});
 }
 
-inline constexpr qint64 RecoveryStateBytes=64*1024*1024; // some 90,000 tickets, as in extra_corpus_runtime.py
-
 inline void startLocalCorpus(QObject* owner,wallet::CoreRuntime* core,QWidget* lens,QWidget* canvas,const QString& installation,
                             const QString& genesis,const QStringList& localRoots){
  if(!core)return;
@@ -208,13 +205,12 @@ inline void startLocalCorpus(QObject* owner,wallet::CoreRuntime* core,QWidget* l
   ui::RecoverySetupView* setup{};
   QPointer<ui::RecoveryView> view;
   QString stateFile;
-  QDateTime modified;
-  qint64 size{-1};
   qint64 retryAfter{};
   ui::RecoveryState snapshot;
   std::optional<std::uint64_t> lists,audited; // of the snapshot: what a linked computer is told
   RecoveryReservations reservations;
   CorpusFolder* folder{};
+  RecoveryStateFile* state{};
  };
  const auto local=std::make_shared<LocalRecovery>();
  const auto issue=[owner,local](const QString& action,QJsonObject scope=QJsonObject{},const QString& device=QString{}){
@@ -264,6 +260,15 @@ inline void startLocalCorpus(QObject* owner,wallet::CoreRuntime* core,QWidget* l
   ui::setNumberLensCorpus(lens,local->pages);
  }
  local->folder=new CorpusFolder(worker,[again=std::weak_ptr(refresh)]{if(const auto act=again.lock())(*act)();});
+ local->state=new RecoveryStateFile(worker,[known=std::weak_ptr(local)](RecoveryStateFile::Contents& contents){
+  const auto local=known.lock();
+  if(!local||!local->view||contents.path!=local->stateFile)return;
+  local->snapshot=std::move(contents.state);
+  local->reservations=std::move(contents.reservations);
+  local->lists=contents.lists;
+  local->audited=contents.audited;
+  local->view->present(local->snapshot);
+ });
  auto* clock=new QTimer(worker);
  clock->setInterval(1000);
  clock->setTimerType(Qt::CoarseTimer);
@@ -299,8 +304,7 @@ inline void startLocalCorpus(QObject* owner,wallet::CoreRuntime* core,QWidget* l
    if(!local->stateFile.isEmpty())writeRecoveryDevices(local->stateFile,{},{},{});
    if(worker->state()!=QProcess::NotRunning)worker->kill();
    local->stateFile=state;
-   local->modified={};
-   local->size=-1;
+   local->state->look({});
    local->snapshot={};
    local->lists.reset();
    local->audited.reset();
@@ -314,24 +318,7 @@ inline void startLocalCorpus(QObject* owner,wallet::CoreRuntime* core,QWidget* l
   owner->setProperty("pgn_extra_corpus",facts&&!usable?"Folder unavailable":worker->state()==QProcess::Running?"On":"Starting");
   if(lens)ui::setNumberLensCorpusState(lens,facts&&!usable?"No folder":worker->state()==QProcess::Running?"On":"Starting");
   if(canvas)publishRecoveryDevices(owner,canvas);
-  const QFileInfo snapshotFile(state);
-  if(local->view&&snapshotFile.isFile()&&snapshotFile.size()<=RecoveryStateBytes
-     &&(snapshotFile.lastModified()!=local->modified||snapshotFile.size()!=local->size)){
-   QFile file(state);
-   if(file.open(QIODevice::ReadOnly)){
-    const auto json=QJsonDocument::fromJson(file.read(RecoveryStateBytes+1));
-    if(json.isObject()){
-     local->snapshot=readRecoveryState(json.object(),&local->reservations);
-     local->view->present(local->snapshot);
-     if(const auto& tickets=local->snapshot.tickets){
-      local->audited=tickets->size();
-      local->lists=std::ranges::count_if(*tickets,[](const auto& ticket){return ticket.local.value_or(false);});
-     }
-     local->modified=snapshotFile.lastModified();
-     local->size=snapshotFile.size();
-    }
-   }
-  }
+  if(local->view)local->state->look(state);
   tellCorpus(owner,facts&&!usable?"no_folder":worker->state()==QProcess::Running?"on":"starting",local->lists,local->audited);
   const auto connection=core?core->localCorpusConnection():QJsonObject{};
   if(connection.value("genesis").toString()!=genesis){
