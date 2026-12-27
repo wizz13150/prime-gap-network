@@ -553,7 +553,9 @@ int main(int argc, char** argv)
                 return print(stdout, release + '\n'), Done;
         const auto seen = look(false);
         if (seen.code) return fail(Exit(seen.code), seen.reason);
-        print(stdout, seen.state.value("version").toString() + '\n');
+        const auto release = seen.state.value("version").toString();
+        if (release.isEmpty()) return fail(Refused, QStringLiteral("This copy of Horizon does not say its version."));
+        print(stdout, release + '\n');
         return Done;
     }
     return fail(Usage, QStringLiteral("Unknown command: %1. See: pgn help").arg(verb));
