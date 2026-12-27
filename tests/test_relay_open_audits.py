@@ -246,6 +246,7 @@ class RelayOpenAuditsTest(unittest.TestCase):
                 gateway = server.gateway = HeightGateway(core, AUDITOR)
                 gateway.ticket_assignments = mock.Mock()
                 gateway.relay_active_work = lambda: None
+                gateway.opened_at = 0.0
                 stack.enter_context(mock.patch.object(audit_payments, "AuditPayments"))
                 for cls in (gs.ReplyRouter, gs.NeighbourRelay, OpenAuditService):
                     for name in ("start", "stop"):

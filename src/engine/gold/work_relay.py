@@ -905,7 +905,8 @@ class WorkRelay:
         with self._lock:
             if not self._peers or not all(state.spoke for state in self._peers.values()):
                 return False
-            if any(kind in CONTROL_KINDS for _, _, kind, _ in self._bodies):
+            if (any(kind in CONTROL_KINDS for _, _, kind, _ in self._bodies)
+                    or any(entry[0] == "reservation" for entry in self._pending.values())):  # signed on a block to come
                 return False
             here = {h for _, h, _, _ in self._bodies}  # a report that waits for its judgement tells nothing about tickets
             named = {h for state in self._peers.values() for h in _live(state.urgent_get, state.wanted)}

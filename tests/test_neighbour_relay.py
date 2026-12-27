@@ -527,7 +527,9 @@ class HearFirstTest(unittest.TestCase):
         relay.network_turn(0)
         self.assertTrue(self.waits(relay))
         relay._opened_turn -= neighbour_relay.HEAR_SECONDS
-        relay.network_turn(0)
+        relay.relay.control_turn = lambda: 1 / 0  # not even when every turn fails
+        with self.assertRaises(ZeroDivisionError):
+            relay.network_turn(0)
         self.assertFalse(self.waits(relay))
 
 

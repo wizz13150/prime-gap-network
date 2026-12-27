@@ -63,6 +63,7 @@ public:
   std::optional<std::uint64_t> lists,audited; // what a linked computer is told
  };
  RecoveryStateFile(QObject* parent,std::function<void(Contents&)> read):QObject(parent){
+  m_reading.setObjectName("pgn-local-corpus-state"); // what the diagnostics name when the window waits
   connect(&m_reading,&QFutureWatcherBase::finished,this,[this,read=std::move(read)]{
    m_asked=false;
    const auto contents=m_reading.result();
@@ -110,6 +111,7 @@ private:
 class CorpusFolder final : public QObject {
 public:
  CorpusFolder(QObject* parent,std::function<void()> read):QObject(parent){
+  m_reading.setObjectName("pgn-local-corpus-folder");
   connect(&m_reading,&QFutureWatcherBase::finished,this,[this,read=std::move(read)]{
    m_asked=false;
    m_facts=m_reading.result();

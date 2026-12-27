@@ -330,12 +330,14 @@ class NeighbourRelay:
             except queue.Empty:
                 break
         now = monotonic()
-        if now >= self._next_urgent:
-            self._next_urgent = now + PUBLISH_EVERY
-            self.publish_kinds(control=True)
         self._open()
-        self.relay.control_turn()
-        self._listen()
+        try:
+            if now >= self._next_urgent:
+                self._next_urgent = now + PUBLISH_EVERY
+                self.publish_kinds(control=True)
+            self.relay.control_turn()
+        finally:  # a turn that fails holds no ticket past HEAR_SECONDS
+            self._listen()
         return handled
 
     def work_turn(self, wait=0.25):

@@ -332,6 +332,11 @@ class WorkRelayTests(unittest.TestCase):
         self.assertTrue(sim.have_all([2], taken))
         self.assertFalse(sim.have_all([2], audits))  # the first ticket does not wait for the rest
         sim.run_until(lambda: sim.have_all([2], audits), limit=20000)
+        relay._pending[b"later"] = ("reservation", b"", 1, 0, 1e9)  # signed on a block this node does not have yet
+        self.assertFalse(relay.heard())
+        relay._pending[b"later"] = ("taken-audit", b"", 1, 0, 1e9)
+        self.assertTrue(relay.heard())
+        del relay._pending[b"later"]
         relay.forget_heard()
         self.assertFalse(relay.heard())
         sim.relays[1].publish("reservation", signed(b"r-new"))

@@ -4,7 +4,7 @@ from base64 import b64decode, b64encode
 from binascii import Error as Base64Error
 from contextlib import contextmanager
 import re
-from threading import Thread, local
+from threading import Lock, Thread, local
 from time import monotonic, time
 
 from horizon_core_rpc import CoreRpcError
@@ -335,15 +335,18 @@ class LightGateway:
         """When this gateway last came level with its neighbours; None until then. The relay listens to them from there."""
         return self.__dict__.get("_opened_at") if self.opens_with_neighbours else 0.0
 
+    _opening_turn = Lock()  # one reading of the neighbours at a time: an opening has one time only
+
     def _caught_up(self, height):
         if not self.opens_with_neighbours:
             return True
-        level = self._level(height)
-        if not level:
-            self._opened_at = None
-        elif self.opened_at is None:
-            self._opened_at = monotonic()
-        return level
+        with self._opening_turn:
+            level = self._level(height)
+            if not level:
+                self._opened_at = None
+            elif self.opened_at is None:
+                self._opened_at = monotonic()
+            return level
 
     def _level(self, height):
         """Whether a node that opens has the blocks its neighbours have. Core cannot tell by itself: it indexes a block
