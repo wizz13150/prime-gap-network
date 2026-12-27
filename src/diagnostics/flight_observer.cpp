@@ -149,7 +149,8 @@ void FlightObserver::observeGpus(const QJsonObject& hardware, qint64 nowMs)
             const auto limit = device.value("throttle_class").toString();
             const bool free = limit == "NONE" || limit == "POWER/CURRENT";
             if (!free) limitedAt_[id] = nowMs;
-            if (!free || !limitedAt_.contains(id) || nowMs - limitedAt_.value(id) >= limitOverMs)
+            const auto limitedAt = limitedAt_.value(id);
+            if (!free || !limitedAt || nowMs < limitedAt || nowMs - limitedAt >= limitOverMs)
                 recorder_.transition("throttle:" + id, {{"device", name}, {"limit", free ? QStringLiteral("NONE") : limit}}, "gpu_limit");
         }
         if (!device.value("utilization_percent").isDouble()) continue;
