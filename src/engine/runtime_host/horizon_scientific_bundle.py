@@ -101,11 +101,12 @@ def load(bundle,architecture,*,required=False):
     return ScientificBundle(worker,table,producer,architecture,resources['memory_mib'],resources['timeout_seconds'])
 
 
-def qualified_bundle_workers(bundle,architecture):
+def qualified_bundle_workers(bundle,architecture,*,max_profile_k=None):
     specification=load(bundle,architecture)
     if specification is not None:return [(64,specification.worker)]
     from horizon_engine_capabilities import qualified_workers
-    return qualified_workers(bundle,architecture)
+    if max_profile_k is None:return qualified_workers(bundle,architecture)
+    return qualified_workers(bundle,architecture,max_profile_k=max_profile_k)
 
 
 def _processor():

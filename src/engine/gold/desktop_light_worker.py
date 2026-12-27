@@ -27,6 +27,7 @@ from light_audit_handoff import LightAuditHandoff
 from light_work_client import (LightWorkClient, WorkConnectionError, WorkHeadChanged, WorkNotAssigned,
                                WorkServiceUnavailable, work_service_reason)
 from light_wallet_worker import Wallet, run_wallet
+from pgn_native_contract import TURING_ARCHITECTURE
 from pgn_session import SessionControllerBusy, SessionControllerLock, atomic_bytes
 from ticket_intent import early_ticket_challenge
 
@@ -267,8 +268,11 @@ def main():
             gpu = os.environ.get("PGN_HORIZON_LIGHT_LOCAL_GPU", "")
             architecture = int(os.environ.get("PGN_HORIZON_LIGHT_LOCAL_ARCH", "0"))
         if (not isinstance(gpu, str) or not re.fullmatch(r"GPU-[0-9a-fA-F-]{36}", gpu)
-                or type(architecture) is not int or architecture not in (86, 89, 120)):
+                or type(architecture) is not int or architecture not in (TURING_ARCHITECTURE, 86, 89, 120)):
             raise ValueError("A locally selected native GPU is required")
+        if architecture == TURING_ARCHITECTURE:
+            from horizon_hardware_probe import turing_profile_for_gpu
+            turing_profile_for_gpu(args.bundle, gpu)
         if not os.environ.get("PGN_HORIZON_LIGHT_ORIGIN"):
             status("Light Miner needs attention · The Gold gateway is not configured")
             return 1

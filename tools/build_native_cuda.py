@@ -70,11 +70,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--proof-runtime", required=True, type=Path)
-    parser.add_argument("--architectures", nargs="+", type=int, choices=(75, 86, 89, 120), default=[86, 120])
+    targets = parser.add_mutually_exclusive_group()
+    targets.add_argument("--architectures", nargs="+", type=int, choices=(75, 86, 89, 120))
+    targets.add_argument("--turing-test-sm86", action="store_true",
+                         help="build the compact marker as an isolated RTX 30 test image")
     parser.add_argument("--nvcc", default="nvcc")
     parser.add_argument("--host-compiler")
     parser.add_argument("--dry-run", action="store_true")
     arguments = parser.parse_args()
+    architectures = [86] if arguments.turing_test_sm86 else arguments.architectures or [86, 120]
     source = Path(__file__).resolve().parents[1] / "src/engine/prime_gap_native"
     authenticate_native_source(source)
 
@@ -96,7 +100,7 @@ def main():
         supported = subprocess.run(
             [compiler, "--list-gpu-code"], check=True, capture_output=True, text=True, timeout=30
         ).stdout.split()
-        for architecture in arguments.architectures:
+        for architecture in architectures:
             if "sm_" + str(CODE.get(architecture, architecture)) not in supported:
                 raise ValueError("Requested architecture is unsupported by this nvcc")
 
@@ -119,21 +123,25 @@ def main():
         flags += ["-ccbin", arguments.host_compiler]
 
     completed = []
-    for architecture in dict.fromkeys(arguments.architectures):
+    for architecture in dict.fromkeys(architectures):
         suffix = ".exe" if os.name == "nt" else ""
-        image = output / ("prime-gap-worker-sm" + str(architecture) + "-k64" + suffix)
+        variant = "-turing-test" if arguments.turing_test_sm86 else ""
+        image = output / f"prime-gap-worker-sm{architecture}{variant}-k64{suffix}"
         code = CODE.get(architecture, architecture)
-        if architecture == 75:
+        compact_marker = architecture == 75 or arguments.turing_test_sm86
+        if compact_marker:
             # nvcc rejects -dlto with explicit -gencode at compile time.
             target_flags = [flag for flag in flags if flag != "-dlto"]
-            target_flags.append("-gencode=arch=compute_75,code=sm_75")
+            target_flags.append(f"-gencode=arch=compute_{code},code=sm_{code}")
         else:
             target_flags = [*flags, "-arch=sm_" + str(code)]
         command = [compiler, *target_flags,
                    "-DPGN_RELEASE_BUILD_ARCH=" + str(code), "search_worker.cu", "-o", str(image)]
         result = {"architecture": architecture}
-        staging = (tempfile.TemporaryDirectory(prefix="sm75-source-", dir=output)
-                   if architecture == 75 else nullcontext())
+        if arguments.turing_test_sm86:
+            result["test_only"] = True
+        staging = (tempfile.TemporaryDirectory(prefix="compact-marker-source-", dir=output)
+                   if compact_marker else nullcontext())
         with staging as temporary:
             build_source = source
             if temporary is not None:
@@ -147,7 +155,7 @@ def main():
         image_digest = digest(image)
         result["image_sha256"] = image_digest
         completed.append(result)
-        if architecture in (75, 89):
+        if compact_marker or architecture == 89:
             # Dedicated images have built-in metadata. Lower K profiles use the
             # same bytes; the invoked filename selects K.
             continue

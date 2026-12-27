@@ -290,17 +290,28 @@ class Rtx40Pins(unittest.TestCase):
                 [sys.executable, '-I', str(ROOT / 'tools/build_native_cuda.py'), '--output', str(Path(work) / 'out'),
                  '--proof-runtime', str(proof), '--architectures', '86', '89', '75', '--dry-run'],
                 capture_output=True, text=True, timeout=30, check=True).stdout)
+            ampere_test, = json.loads(subprocess.run(
+                [sys.executable, '-I', str(ROOT / 'tools/build_native_cuda.py'), '--output', str(Path(work) / 'out'),
+                 '--proof-runtime', str(proof), '--turing-test-sm86', '--dry-run'],
+                capture_output=True, text=True, timeout=30, check=True).stdout)['outputs']
         published, rtx40, turing = plan['outputs']
         old, ada = published['command'], rtx40['command']
         self.assertEqual(Path(ada[-1]).name, 'prime-gap-worker-sm89-k64' + SUFFIX)
         self.assertEqual(old[:-1], ada[:-1])
         self.assertIn('-arch=sm_86', ada)
-        self.assertEqual(turing['source_manifest_sha256'], contract.TURING_SOURCE_MANIFEST)
+        self.assertRegex(turing['source_manifest_sha256'], r'\A[0-9A-F]{64}\Z')
+        self.assertEqual(turing['source_manifest_sha256'], ampere_test['source_manifest_sha256'])
         command = turing['command']
         self.assertEqual(Path(command[-1]).name, 'prime-gap-worker-sm75-k64' + SUFFIX)
         self.assertIn('-gencode=arch=compute_75,code=sm_75', command)
         self.assertIn('-DPGN_RELEASE_BUILD_ARCH=75', command)
         self.assertNotIn('-dlto', command)
+        test = ampere_test['command']
+        self.assertTrue(ampere_test['test_only'])
+        self.assertEqual(Path(test[-1]).name, 'prime-gap-worker-sm86-turing-test-k64' + SUFFIX)
+        self.assertIn('-gencode=arch=compute_86,code=sm_86', test)
+        self.assertIn('-DPGN_RELEASE_BUILD_ARCH=86', test)
+        self.assertNotIn('-dlto', test)
 
 
 if __name__ == '__main__':

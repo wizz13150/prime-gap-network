@@ -27,17 +27,22 @@ def receipt(role):
 
 
 class QualificationVerdict(unittest.TestCase):
-    def verdict(self, candidate):
+    def verdict(self, candidate, *options):
         reference = receipt("reference")
         texts = {"old.json": json.dumps(reference), "new.json": json.dumps(candidate)}
         with patch.object(check, "CASES", CASES), patch.object(Path, "read_text", autospec=True,
                 side_effect=lambda path, **kwargs: texts[path.name]), patch.object(
                 check.subprocess, "run", side_effect=AssertionError("offline comparison started a process")), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            return check.main(["compare", "old.json", "new.json"])
+            return check.main(["compare", "old.json", "new.json", *options])
 
     def test_exact_results_pass(self):
         self.assertEqual(self.verdict(receipt("candidate")), 0)
+
+    def test_test_sm86_comparison_has_a_distinct_role(self):
+        test = receipt("test-sm86")
+        self.assertEqual(self.verdict(test, "--candidate-role", "test-sm86"), 0)
+        self.assertEqual(self.verdict(test), 1)
 
     def test_missing_and_moved_gaps_fail(self):
         for gaps in ([[101, 105, 4]], [[101, 105, 4], [115, 129, 14]]):

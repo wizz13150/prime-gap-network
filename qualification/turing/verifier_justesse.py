@@ -1,4 +1,4 @@
-"""Capture published sm86 or candidate sm75 results, then compare them offline."""
+"""Compare the published sm86 results with the compact marker on sm75 or sm86."""
 
 import argparse
 import json
@@ -19,8 +19,8 @@ PUBLISHED = {
     "windows": ACTUELLE,
     "linux": "E0BC348BE993D53BDFED414A65125C8449492CB2A02C817483B24097D62DC55C",
 }
-ARCHITECTURES = {"reference": (8, 6), "candidate": (7, 5)}
-PROFILES = {"reference": (64,), "candidate": (8, 16, 32, 64)}
+ARCHITECTURES = {"reference": (8, 6), "candidate": (7, 5), "test-sm86": (8, 6)}
+PROFILES = {"reference": (64,), "candidate": (8, 16, 32, 64), "test-sm86": (8, 16, 32, 64)}
 UUID = re.compile(r"GPU-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", re.I)
 CASES = [("64-trillion" if name == "k32" else name, start, length, gap)
          for name, _, start, length, gap in ESSAIS]
@@ -30,7 +30,8 @@ def capture(role, worker, card, output):
     platform = "windows" if os.name == "nt" else "linux"
     suffix = ".exe" if platform == "windows" else ""
     major, minor = ARCHITECTURES[role]
-    name = re.fullmatch(rf"prime-gap-worker-sm{major}{minor}-k(\d+){re.escape(suffix)}", worker.name)
+    variant = "-turing-test" if role == "test-sm86" else ""
+    name = re.fullmatch(rf"prime-gap-worker-sm{major}{minor}{variant}-k(\d+){re.escape(suffix)}", worker.name)
     if not name or int(name[1]) not in PROFILES[role]:
         raise ValueError(f"Unexpected {role} image name: {worker.name}")
     if not UUID.fullmatch(card):
@@ -39,7 +40,7 @@ def capture(role, worker, card, output):
     digest = empreinte(worker)
     if role == "reference" and digest != PUBLISHED[platform]:
         raise ValueError("The reference is not the published sm86 image")
-    if role == "candidate" and digest in PUBLISHED.values():
+    if role != "reference" and digest in PUBLISHED.values():
         raise ValueError("The candidate is a renamed sm86 image")
     if platform == "windows":
         busy = bool(mineurs_en_marche())
@@ -97,7 +98,7 @@ def read_receipt(path, role):
     digest = data["image_sha256"]
     if (not re.fullmatch(r"[0-9A-F]{64}", digest)
             or (role == "reference" and digest != PUBLISHED[data["platform"]])
-            or (role == "candidate" and digest in PUBLISHED.values())):
+            or (role != "reference" and digest in PUBLISHED.values())):
         raise ValueError(f"Invalid image fingerprint: {path}")
     if [row["case"] for row in data["results"]] != [list(case) for case in CASES]:
         raise ValueError(f"Incomplete or unexpected ranges: {path}")
@@ -111,15 +112,16 @@ def read_receipt(path, role):
     return data
 
 
-def compare(reference, candidate):
+def compare(reference, candidate, candidate_role="candidate"):
     reference = read_receipt(reference, "reference")
-    candidate = read_receipt(candidate, "candidate")
+    candidate = read_receipt(candidate, candidate_role)
     different = [before["case"][0] for before, after in zip(reference["results"], candidate["results"])
                  if before["gaps"] != after["gaps"]]
     if different:
         raise ValueError("Different gap results: " + ", ".join(different))
+    major, minor = ARCHITECTURES[candidate_role]
     print(f"Exact match in {len(CASES)} ranges for K{candidate['profile']} "
-          f"{candidate['platform']} sm75 {candidate['image_sha256']}")
+          f"{candidate['platform']} sm{major}{minor} {candidate_role} {candidate['image_sha256']}")
 
 
 def main(argv=None):
@@ -133,12 +135,13 @@ def main(argv=None):
     verify = commands.add_parser("compare", help="Compare receipts without using a GPU")
     verify.add_argument("reference", type=Path)
     verify.add_argument("candidate", type=Path)
+    verify.add_argument("--candidate-role", choices=("candidate", "test-sm86"), default="candidate")
     args = parser.parse_args(argv)
     try:
         if args.action == "capture":
             capture(args.role, args.worker.absolute(), args.gpu, args.output.absolute())
         else:
-            compare(args.reference, args.candidate)
+            compare(args.reference, args.candidate, args.candidate_role)
     except (OSError, ValueError, RuntimeError, TypeError, KeyError, subprocess.SubprocessError, KeyboardInterrupt) as error:
         print(f"QUALIFICATION FAILED: {error or type(error).__name__}", file=sys.stderr)
         return 1

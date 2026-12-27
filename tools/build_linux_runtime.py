@@ -72,9 +72,11 @@ def native_inputs(work):
             with target.open('rb')as image:mode=0o755 if image.read(4)==b'\x7fELF' else 0o644
             target.chmod(mode)
     sys.path[:0]=[str(ROOT/'src/engine/runtime_host'),str(ROOT/'src/engine/cpu_auditor/shared_service')]
-    from horizon_engine_capabilities import qualified_workers
+    from horizon_engine_capabilities import qualified_workers,turing_release_image,TURING_ARCHITECTURE
     from native_transport import verify,HASHES
-    for architecture in (86,120):qualified_workers(destination/'EngineRuntime',architecture)
+    bundle=destination/'EngineRuntime'
+    for architecture in (86,120):qualified_workers(bundle,architecture)
+    if turing_release_image('linux'):qualified_workers(bundle,TURING_ARCHITECTURE)
     native=destination/'EngineRuntime/cpu/_internal/native'
     verify(native/'horizon-cpu-inventory',HASHES['posix'][1])
     return destination

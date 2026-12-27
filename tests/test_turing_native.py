@@ -23,23 +23,25 @@ class TuringAdmissionTests(unittest.TestCase):
         overlay_path = native.ROOT / "qualification/turing/native_source.py"
         with tempfile.TemporaryDirectory(prefix="sol33-admission-") as directory:
             folder = Path(directory)
-            for name in ("search_worker.cu", "segmented_sieve.cuh"):
+            for name in ("search_worker.cu", "segmented_sieve.cuh", "search_pipeline.cuh"):
                 shutil.copyfile(compatibility.CUDA / name, folder / name)
-            runpy.run_path(str(overlay_path))["apply_turing_source"](folder)
+            overlay = runpy.run_path(str(overlay_path))
+            overlay["apply_turing_source"](folder)
 
             code = compatibility.fixture_code()
             original = device_logic(compatibility.CUDA / "search_worker.cu")
             staged = device_logic(folder / "search_worker.cu")
             self.assertEqual(code.count(original), 1)
             fixture = folder / "turing_admission.cpp"
-            fixture.write_text("#define PGN_TEST_TURING\n" + code.replace(original, staged), encoding="utf-8")
+            fixture.write_text("#define PGN_TEST_TURING\n" + overlay["GEOMETRY"] + code.replace(original, staged),
+                               encoding="utf-8")
 
             devices = compatibility.inventory()
             turing = dict(devices["turing"], implementation_architecture=75, shared=65536)
             ampere = devices["ampere"]
             qualified = dict(turing, engine_qualified=True)
             native_cases = dict(devices, turing=turing, unmapped=dict(turing, mapped=False),
-                                few_threads=dict(turing, threads=511))
+                                few_threads=dict(turing, threads=511), low_shared=dict(turing, shared=65535))
             light = {
                 "mixed_unqualified": {"devices": [turing, ampere]},
                 "qualified": {"devices": [qualified]},
@@ -55,7 +57,7 @@ class TuringAdmissionTests(unittest.TestCase):
             self.assertEqual(
                 {name for name, report in zip(result["order"], reports, strict=True)
                  if report["devices"][0]["supported_cc"]},
-                {"turing", "unmapped", "few_threads"},
+                {"turing", "unmapped", "few_threads", "low_shared"},
             )
             for capability in (b"7.0", b"6.1", b"8.6"):
                 self.assertIn(b"requires CUDA compute capability 7.5; found " + capability, outcome.stderr)

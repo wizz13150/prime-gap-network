@@ -136,7 +136,7 @@ public:
     QString start(const QString& device, int architecture)
     {
         if (!gpuId(device)) return QStringLiteral("Not a local GPU");
-        if (architecture != 86 && architecture != 89 && architecture != 120) return QStringLiteral("GPU not supported");
+        if (architecture != 75 && architecture != 86 && architecture != 89 && architecture != 120) return QStringLiteral("GPU not supported");
         if (!environment) return QStringLiteral("No miner environment");
         // Never two miners on one card: the attached card is worker 0's (Fable audit of voie B, finding 6).
         if (attachedDevice && key(attachedDevice()) == key(device)) return QStringLiteral("Already mining on this card");
