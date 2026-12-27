@@ -438,7 +438,7 @@ inline void runStartupCache(const QString& scratch)
     auto* more=control<QPushButton>(view,"pgn-social-more-3");
     expect(table->rowCount()==1 && stack->currentIndex()==0 && table->item(0,0)->text().startsWith("Saved Miner · ") &&
         calls.isEmpty() && !more->isEnabled(), "Startup cache did not render before Wallet/Core");
-    expect(status->text().contains("Saved ranking") && status->text().contains(seed.observedUtc.toUTC().toString("yyyy-MM-dd")),
+    expect(status->text().contains("Saved ranking") && status->text().contains(seed.observedUtc.toLocalTime().toString("yyyy-MM-dd")),
         "Saved row lacked the original provenance display");
     auto* selector=control<QComboBox>(view,"pgn-social-miner-window");
     selector->setCurrentIndex(1);
