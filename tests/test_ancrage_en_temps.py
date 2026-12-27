@@ -192,14 +192,15 @@ class EngineReadsTheBranch(unittest.TestCase):
     def test_the_relay_judges_as_core_and_holds_nothing_when_core_is_silent(self):
         times = chain(600)
         node = relay.OpenAuditService.__new__(relay.OpenAuditService)
-        node.gateway, node.rpc = SimpleNamespace(genesis="00" * 32), Core(times)
+        node.gateway, node.rpc, node._headers = SimpleNamespace(genesis="00" * 32), Core(times), {}
         claim = FROM + 40
         with patch.object(relay, "rules_for", lambda genesis: TIMED):
             self.assertIs(node._prior_anchor_allowed(f"{claim:064x}", claim, f"{claim - 13:064x}"), True)
             self.assertIs(node._prior_anchor_allowed(f"{claim:064x}", claim, f"{claim - 14:064x}"), False)
             self.assertFalse(node._prior_anchor_allowed(f"{claim:064x}", claim - 1, f"{claim - 3:064x}"))
+            self.assertEqual(node.rpc.asked, ["getblockheader"] * 5)  # the claim, its parent, three anchors: once each
             node.rpc = Core(times, silent=True)
-            self.assertFalse(node._prior_anchor_allowed(f"{claim:064x}", claim, f"{claim - 1:064x}"))
+            self.assertFalse(node._prior_anchor_allowed(f"{claim:064x}", claim, f"{claim - 2:064x}"))
             node.rpc = Core(times)
             self.assertIs(node._prior_anchor_allowed(f"{FROM - 1:064x}", FROM - 1, f"{FROM - 7:064x}"), True)
             self.assertIs(node._prior_anchor_allowed(f"{FROM - 1:064x}", FROM - 1, f"{FROM - 8:064x}"), False)

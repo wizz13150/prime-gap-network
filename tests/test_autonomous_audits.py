@@ -261,6 +261,7 @@ class AutonomousAuditTests(unittest.TestCase):
             self.assertEqual(service._drop_settled(), set())
             self.assertIn(placed.subject, service.receipt_pieces)
             heights[vectors.beacon(61)] = heights.pop(vectors.beacon(60))  # a reorganisation: its anchor left the branch
+            state["head_hash"] = vectors.beacon(70)
             self.assertIsNone(service.collect())
             self.assertEqual(service._drop_settled(), {placed.subject})
             self.assertNotIn(placed.subject, service.receipt_pieces)
