@@ -8,24 +8,25 @@
    "Diagnostics · The log says what the start of a node waited for, and what the window worked on."
   ],
   "improved": [
-   "Start · The window, the node and the first ticket come sooner. The node reads its chain once, and the card no longer waits while every ticket already computed is opened.",
-   "Start · A node calls the neighbours of its last run as it opens, and hears their reservations before its first ticket.",
-   "Mining (tab 01) · The window works less while a card mines: the cards and the rail are drawn only when they change.",
+   "Start · The window is ready sooner, the node reads its chain on every processor core, and the card no longer waits while every ticket already computed is opened.",
+   "Start · A node calls the neighbours of its last run as it opens. It waits a few seconds to have their blocks and reservations before its first ticket.",
+   "Mining (tab 01) · The window works less while a card mines: the cards and the rail are drawn far less often.",
    "Full node · Its gateway asks Core and the disk far less for the audits and the reports it already holds.",
    "Number Lens (tab 03) · Your gaps and Merit over your ranges read what the chain published of your identity, on every one of your computers."
   ],
   "fixed": [
    "Start · Two miners could compute the same ticket when one of them had just opened.",
    "Full node · A computer that slept asks its neighbours again before it hands out a ticket.",
+   "Number Lens (tab 03) · It says that a reading stopped only when one did.",
    "Extra corpus · Its folder no longer stops the window for a few seconds on a busy disk.",
    "Your computers · A message left from the previous run no longer hides the extra corpus of a linked computer.",
    "Network work (tab 02) · Two of your miners with the same name can be told apart again.",
-   "Home · A long miner name stays inside its box, without scroll bars around the page.",
+   "Home · A long miner name stays inside its box and no longer makes scroll bars appear.",
    "Export · Audits kept by a miner no longer refuse the export of its own results."
   ],
   "impact": {
    "miner": "Your card starts sooner after you open Horizon, and the window leaves more of the processor to mining.",
-   "node": "The node opens faster and works less beside a mining card. The rules of the chain do not change: a steadier difficulty rule is included, switched off.",
+   "node": "The node works less beside a mining card. The rules of the chain do not change.",
    "light_miner": "Beta 146 to 152 work together. Your tickets, audits and payments work as before."
   }
  },
