@@ -1,6 +1,8 @@
 // 16A, 17A and 19A on the real rail and the real tables. Invented packets: nothing mines, nothing is read from a network.
 #include "motion_bench.h"
 #include "gallery/mining_rail_fixture.h"
+#include "ui/render/gap_field.h"
+#include <QPainterPath>
 #include <QPushButton>
 #include <QSettings>
 #include <QStandardPaths>
@@ -12,6 +14,44 @@ using namespace bench;
 using namespace pgn::ui;
 using namespace gallery::fixtures;
 
+// The field is worked out column by column: the image is the one a painter gives for the same edges.
+void field()
+{
+    GapField field;
+    for (int i = 0; i <= GapField::Segments; ++i) {
+        const double u = double(i) / GapField::Segments, half = (6 + 9 * std::exp(-std::pow((u - .5) / .1, 2))) * std::pow(std::sin(u * 3.14159265), .55);
+        field.top[i] = {16 + 1376 * u, 40 - half + std::sin(u * 16)};
+        field.bottom[i] = {16 + 1376 * u, 40 + half + std::sin(u * 16)};
+    }
+    field.top.back() = field.bottom.back(); field.top.front() = field.bottom.front();
+    field.mist = {{{0, QColor(5, 25, 29, 25)}, {.48, QColor(7, 53, 58, 140)}, {.85, QColor(9, 47, 51, 115)}, {1, QColor(5, 25, 29, 25)}}};
+    field.wide = QColor(105, 239, 197, 12); field.thin = QColor(105, 239, 197, 90);
+    const auto blank = [] { QImage image(1410, 88, QImage::Format_ARGB32_Premultiplied); image.fill(Qt::transparent); return image; };
+    QImage columns = blank(), painted = blank();
+    field.draw(columns);
+    {
+        QPainter painter(&painted);
+        painter.setRenderHint(QPainter::Antialiasing);
+        QPainterPath path(field.top.front());
+        for (const auto& at : field.top) path.lineTo(at);
+        for (auto at = field.bottom.crbegin(); at != field.bottom.crend(); ++at) path.lineTo(*at);
+        path.closeSubpath();
+        QLinearGradient mist(16, 0, 1392, 0);
+        for (const auto& stop : field.mist) mist.setColorAt(stop.at, stop.color);
+        painter.setPen(QPen(field.wide, field.wideWidth)); painter.drawPath(path);
+        painter.setBrush(mist); painter.setPen(QPen(field.thin, field.thinWidth)); painter.drawPath(path);
+    }
+    int worst = 0, apart = 0;
+    for (int y = 0; y < 88; ++y)
+        for (int x = 0; x < 1410; ++x) {
+            const QRgb a = columns.pixel(x, y), b = painted.pixel(x, y);
+            const int here = std::max({std::abs(qRed(a) - qRed(b)), std::abs(qGreen(a) - qGreen(b)), std::abs(qBlue(a) - qBlue(b))});
+            worst = std::max(worst, here); apart += here > 6;
+        }
+    std::cout << "the field: at most " << worst << " levels from the painter's, " << apart << " pixels above 6" << std::endl;
+    check(worst <= 24 && apart <= 300, "the field is no longer the one a painter draws");
+}
+
 int main(int argc, char** argv)
 {
     QApplication app(argc, argv);
@@ -20,6 +60,7 @@ int main(int argc, char** argv)
     QTemporaryDir home;
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, home.path());
+    field();
     QWidget page;
     page.setStyleSheet("QWidget{background:#02131a;color:#e7fff7} QTableWidget{alternate-background-color:#04191f}");
     auto* box = new QVBoxLayout(&page);
@@ -116,6 +157,21 @@ int main(int argc, char** argv)
     Paints rest(rail), over(page.findChild<QWidget*>("pgn-card-gap-flow"));
     pass(1000);
     std::cout << "at rest: rail " << rest.count + rest.whole << ", flow " << over.count + over.whole << " paintings in a second" << std::endl;
+    // What flies over the rail asks for its strip alone, which is kept drawn: the same image as the whole rail gives.
+    const auto part = [&](const QRegion& region) {
+        QImage image(rail->size(), QImage::Format_RGB32);
+        image.fill(QColor("#02131a"));
+        rail->render(&image, {}, region);
+        return image.copy(0, 0, rail->width(), 88);
+    };
+    const auto whole = part(rail->rect()), kept = part(QRect(0, 0, rail->width(), 88)), again = part(QRect(0, 0, rail->width(), 88));
+    int apart = 0;
+    for (int y = 0; y < whole.height(); ++y)
+        for (int x = 0; x < whole.width(); ++x) {
+            const QColor a = whole.pixelColor(x, y), b = kept.pixelColor(x, y);
+            apart = std::max({apart, std::abs(a.red() - b.red()), std::abs(a.green() - b.green()), std::abs(a.blue() - b.blue())});
+        }
+    check(apart <= 2 && kept == again, QString("the kept strip is %1 levels away from the rail").arg(apart));
     std::cout << (failed ? "FAILED" : "PASS") << " mining rail motion" << std::endl;
     return failed ? 1 : 0;
 }
