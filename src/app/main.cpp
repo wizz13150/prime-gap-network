@@ -2054,6 +2054,8 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   // Shown on the Windows title bar, left of Minimise; in the top bar wherever that is not possible (Alex, 21 Dec 2026).
    horizonTray=new pgn::ui::HorizonTray(&window,diagnosticSample,&window);
    window.attachTrayButton(horizonTray->hideButton(),topBox);
+   // Tab reaches it with the rest of the top bar, not after the pages that were made before it.
+   if(auto* profile=top->findChild<QWidget*>("pgn-public-profile"))QWidget::setTabOrder(profile,horizonTray->hideButton());
   pgn::ui::setDiagnosticContextProvider(diagnostics,[&startupHistory,&window,inspectWallet,updateState,updateSelection,lightState,goldOnlyTestnet,root]{
    const auto linkHistory=[inspectWallet](const char* property){
     static const QRegularExpression networkError(R"(Core RPC read failed \(([0-9]{1,3})\))");
