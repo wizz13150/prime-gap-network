@@ -27,6 +27,7 @@ public:
     std::function<QJsonObject(bool install)> update;
     std::function<void(const QString& place, Answer)> backup;
     std::function<QJsonObject(const QJsonObject& wish)> link;
+    std::function<void(const QJsonObject& wish, Answer)> corpus;
     std::function<void()> quit;
 
     static constexpr qint64 LineBytes = 16384;     // the longest question
@@ -73,6 +74,14 @@ public:
             if (const auto what = wish.value("op").toString(); !quiet.contains(what))
                 diagnostics::recordEvent("command_line", {{"action", "link"}, {"wish", what}, {"done", told.value("done")}, {"reason", told.value("reason")}});
             reply(told);
+        } else if (op == "corpus") {
+            if (!corpus) return refuse(QStringLiteral("Only a Full Node keeps the extra corpus. This Horizon is a Light Miner, or is still opening."));
+            const auto wish = question.value("wish").toObject();
+            corpus(wish, [reply, what = wish.value("op").toString()](const QJsonObject& told) {
+                if (!what.isEmpty())
+                    diagnostics::recordEvent("command_line", {{"action", "corpus"}, {"wish", what}, {"done", told.value("done")}, {"reason", told.value("reason")}});
+                reply(told);
+            });
         } else if (op == "quit") {
             if (!quit) return refuse(QStringLiteral("Horizon is still opening. Try again in a moment."));
             diagnostics::recordEvent("command_line", {{"action", op}, {"done", true}});

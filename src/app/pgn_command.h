@@ -1,23 +1,49 @@
 #pragma once
 
+#include "app/horizon_home.h"
+
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QSaveFile>
+#include <QStandardPaths>
 #include <QString>
+#include <algorithm>
 #include <cstdio>
 
-// Ubuntu: `pgn` typed anywhere. ~/.local/bin/pgn leads to the command of the version in use; Horizon turns the link
-// to itself when it opens after an update, so the link and the service that uses it never point to a removed version.
+// `pgn` at one place that never moves, while each update lives in its own folder: ~/.local/bin/pgn on Ubuntu,
+// %LOCALAPPDATA%\PGN\pgn.cmd on Windows. It leads to the command of the version in use. Horizon turns it to itself when it
+// opens and when an update is kept, so neither a terminal nor the service meets a removed version.
 namespace pgn::app {
 
+#ifdef Q_OS_WIN
+inline QString commandLink(const QString& home = horizonHome()) { return home + QStringLiteral("/pgn.cmd"); }
+
+// Below its own folder the program is written from there: a user name with accents never enters the file.
+inline QByteArray commandScript(const QString& program, const QString& path)
+{
+    const auto below = QDir(QFileInfo(path).absolutePath()).relativeFilePath(program);
+    const bool inside = !below.startsWith("..") && !QDir::isAbsolutePath(below);
+    auto target = QDir::toNativeSeparators(inside ? below : program);
+    target.replace('%', "%%");
+    const bool plain = std::ranges::all_of(target, [](QChar one) { return one.unicode() < 128; });
+    return (QStringLiteral("@echo off\r\n") + (plain ? QString{} : QStringLiteral("chcp 65001 >nul\r\n")) + '"' + (inside ? QStringLiteral("%~dp0") : QString{})
+            + target + QStringLiteral("\" %*\r\n")).toUtf8();
+}
+#else
 inline QString commandLink(const QString& home = QDir::homePath()) { return home + QStringLiteral("/.local/bin/pgn"); }
+#endif
 
 // True when the link leads to the `pgn` of this folder. Another program of that name is never replaced.
 inline bool followCommandLink(const QString& applicationDirectory, bool create, const QString& path = commandLink())
 {
 #ifdef Q_OS_WIN
-    Q_UNUSED(applicationDirectory) Q_UNUSED(create) Q_UNUSED(path)
-    return false;
+    const auto program = applicationDirectory + QStringLiteral("/pgn.exe");
+    if (!QFileInfo::exists(program) || (!create && !QFileInfo::exists(path))) return false;
+    const auto wanted = commandScript(program, path);
+    if (QFile file(path); file.open(QIODevice::ReadOnly) && file.readAll() == wanted) return true;
+    QSaveFile fresh(path);
+    return fresh.open(QIODevice::WriteOnly) && fresh.write(wanted) == wanted.size() && fresh.commit();
 #else
     const auto program = applicationDirectory + QStringLiteral("/pgn");
     const QFileInfo link(path);
@@ -30,6 +56,17 @@ inline bool followCommandLink(const QString& applicationDirectory, bool create, 
     const auto fresh = path + QStringLiteral(".new");
     QFile::remove(fresh);
     return QFile::link(program, fresh) && std::rename(QFile::encodeName(fresh).constData(), QFile::encodeName(path).constData()) == 0;
+#endif
+}
+
+// What Horizon does by itself: an update brings the command to someone who never ran `pgn setup`.
+inline void keepCommandLink(const QString& applicationDirectory)
+{
+#ifdef Q_OS_WIN
+    followCommandLink(applicationDirectory, true);
+#else
+    // A `pgn` that already answers in a terminal and is not ours keeps its name.
+    followCommandLink(applicationDirectory, QStandardPaths::findExecutable(QStringLiteral("pgn")).isEmpty());
 #endif
 }
 

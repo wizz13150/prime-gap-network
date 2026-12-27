@@ -4,12 +4,15 @@
 #include "cli/setup.h"
 #include "cli/state.h"
 
+#include <QCoreApplication>
 #include <QFile>
 #include <QJsonDocument>
+#include <QProcess>
 #include <QTemporaryDir>
 #include <iostream>
 #include <memory>
 #include <stdexcept>
+#include <string>
 
 namespace app = pgn::app;
 using namespace pgn::cli;
@@ -22,7 +25,12 @@ static QJsonObject parsed(const char* text)
     return value;
 }
 
-int main() try {
+int main(int argc, char** argv) try {
+    if (argc > 1 && std::string(argv[1]) == "--said") { // this very program, standing in for `pgn`
+        for (int i = 2; i < argc; ++i) std::cout << (i > 2 ? "|" : "") << argv[i];
+        return 3;
+    }
+    QCoreApplication application(argc, argv);
     const auto page = parsed(R"({"now":1798236720,"unit":"tPGN","version":"Beta 153","mining_address":"tpgn1qexample","height":1141,"difficulty":27.5,
       "node":{"full":true,"peers":8,"light":3,"chain":"Gold testnet","sync":"Up to date"},
       "wallet":{"hidden":false,"balance":1148260,"immature":-5},
@@ -86,7 +94,7 @@ int main() try {
         const auto put = [&](const QString& path) { QDir().mkpath(QFileInfo(path).absolutePath()); QFile file(path); require(file.open(QIODevice::WriteOnly), "a file for the link"); file.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner); };
         const auto link = app::commandLink(home.path()), old = home.filePath("old"), next = home.filePath("next");
         for (const auto& folder : {old, next}) for (const auto name : {"/pgn", "/PGN-Horizon"}) put(folder + name);
-        require(!app::followCommandLink(old, false, link) && !QFileInfo(link).isSymLink(), "Horizon makes no link by itself");
+        require(!app::followCommandLink(old, false, link) && !QFileInfo(link).isSymLink(), "no link is made unless asked");
         require(app::followCommandLink(old, true, link) && QFileInfo(link).symLinkTarget() == old + "/pgn", "the link is made when asked");
         require(app::followCommandLink(next, false, link) && QFileInfo(link).symLinkTarget() == next + "/pgn", "the link follows an update");
         QDir(next).removeRecursively();
@@ -94,6 +102,24 @@ int main() try {
         QFile::remove(link);
         put(link);
         require(!app::followCommandLink(old, true, link) && !QFileInfo(link).isSymLink(), "another program of that name stays");
+    }
+#else
+    {
+        require(app::commandScript("C:/a/PGN/PGN Horizon/v1/pgn.exe", "C:/a/PGN/pgn.cmd") == "@echo off\r\n\"%~dp0PGN Horizon\\v1\\pgn.exe\" %*\r\n", "an installed version, from the folder of the command");
+        require(app::commandScript("D:/100%/pgn.exe", "C:/a/PGN/pgn.cmd") == "@echo off\r\n\"D:\\100%%\\pgn.exe\" %*\r\n", "a release opened from another disk");
+        QTemporaryDir home;
+        const auto link = app::commandLink(home.path());
+        const auto put = [&](const QString& folder) { QDir().mkpath(folder); require(QFile::copy(QCoreApplication::applicationFilePath(), folder + "/pgn.exe"), "a program for the command"); };
+        const auto old = home.filePath("old"), next = home.filePath(QString::fromUtf8("version é 100%"));
+        put(old);
+        put(next);
+        require(!app::followCommandLink(old, false, link) && app::followCommandLink(old, true, link) && app::followCommandLink(next, false, link), "the command follows an update");
+        QProcess asked;
+        asked.setNativeArguments("/d /c \"\"" + QDir::toNativeSeparators(link) + "\" --said \"a b\" c\"");
+        asked.setProgram("cmd.exe");
+        asked.start();
+        require(asked.waitForFinished(20000) && asked.readAllStandardOutput().trimmed() == "a b|c" && asked.exitCode() == 3, "the command hands over the words and the exit code");
+        require(!app::followCommandLink(home.filePath("none"), true, link), "a folder without the program changes nothing");
     }
 #endif
     {
@@ -134,7 +160,16 @@ int main() try {
         require(computerNamed(mine, "office").value("id") == "2" && computerNamed(mine, "offi").isEmpty() && computerNamed(mine, "home").isEmpty(), "never a guess between two computers");
         require(computersText(mine).contains("Here it may use RTX 3090 (see, start and stop)") && computersText(mine).contains("Remote access is off"), "the list says what each may do");
     }
-    std::cout << "PASS cli state: link, service, setup, cards, linked computers, amounts, hidden amounts, colours, choice of a card\n";
+    {
+        const Style plain;
+        const auto on = corpusText(parsed(R"({"state":"on","lists":1204,"audited":3475,"folder":"/data/lists","free":52400000000})"), plain);
+        require(on == "Extra corpus  On\nLists         1,204 saved here · 3,475 audited tickets\nFolder        /data/lists · 52.4 GB free\n", "the extra corpus: its state, its lists, its room");
+        const auto off = corpusText(parsed(R"({"state":"off","lists":null,"audited":null,"folder":"/data/lists"})"), plain);
+        require(off == "Extra corpus  Off\nFolder        /data/lists\n", "off: no count, and no room that nobody read");
+        require(corpusText(parsed(R"({"state":"no_folder","folder":"/x"})"), plain).startsWith("Extra corpus  Folder unavailable\n"), "a folder that left is said");
+        require(corpusText(parsed(R"({"state":"starting","folder":"/new","left":"/old"})"), plain).endsWith("What /old holds stays there: nothing was moved.\n"), "a new folder says what stays in the old one");
+    }
+    std::cout << "PASS cli state: extra corpus, link, service, setup, cards, linked computers, amounts, hidden amounts, colours, choice of a card\n";
     return 0;
 } catch (const std::exception& error) {
     std::cerr << "FAIL " << error.what() << '\n';

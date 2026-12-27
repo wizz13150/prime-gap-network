@@ -191,6 +191,37 @@ inline void tellCorpus(QObject* owner,const char* state,std::optional<std::uint6
  owner->setProperty("pgn_extra_corpus_summary",QJsonObject{{"state",state},{"lists",count(lists)},{"audited",count(audited)}});
 }
 
+// `pgn corpus`: what the buttons of Recovery change, and nothing else; startLocalCorpus reads the settings every second.
+// The folder is looked at away from the window, as there: its disk may take long to answer.
+inline void corpusOrder(QObject* owner,const QJsonObject& wish,std::function<void(QJsonObject)> reply){
+ const auto action=wish.value("op").toString(),wanted=wish.value("folder").toString();
+ const auto now=QSettings(horizonSettingsFile(),QSettings::IniFormat).value(first_run_key::extraCorpusWanted,false).toBool();
+ const auto before=extraCorpusDirectory(),folder=action=="on"&&!wanted.isEmpty()?wanted:before;
+ struct Seen {QString problem;std::optional<std::uint64_t> free;bool held;}; // held: the folder in use holds something
+ QtConcurrent::run([folder,before]{return Seen{validateExtraCorpusDirectory(folder),freeSpaceFor(folder),QFileInfo::exists(before)&&!QDir(before).isEmpty()};})
+  .then(owner,[owner,action,wanted,now,before,folder,reply=std::move(reply)](const Seen& seen){
+   if(action=="on"&&!seen.problem.isEmpty()){reply({{"done",false},{"reason",seen.problem}});return;}
+   if(action=="on"||action=="off"){
+    QSettings settings(horizonSettingsFile(),QSettings::IniFormat);
+    if(action=="on"&&!wanted.isEmpty())
+     if(const auto error=setExtraCorpusDirectory(settings,wanted);!error.isEmpty()){reply({{"done",false},{"reason",error}});return;}
+    settings.setValue(first_run_key::extraCorpusWanted,action=="on");
+    settings.sync();
+    if(settings.status()!=QSettings::NoError){reply({{"done",false},{"reason","The setting could not be saved."}});return;}
+   }
+   const auto place=extraCorpusDirectory();
+   auto told=owner->property("pgn_extra_corpus_summary").toJsonObject();
+   const bool on=action.isEmpty()?now:action=="on";
+   if(!on)told["state"]="off";
+   else if(told.value("state").toString()=="off"||place!=before)told["state"]="starting"; // read within a second
+   told["done"]=true;
+   told["folder"]=QDir::toNativeSeparators(place);
+   if(place!=before&&seen.held)told["left"]=QDir::toNativeSeparators(before);
+   if(seen.free)told["free"]=qint64(*seen.free);
+   reply(told);
+  });
+}
+
 inline void startLocalCorpus(QObject* owner,wallet::CoreRuntime* core,QWidget* lens,QWidget* canvas,const QString& installation,
                             const QString& genesis,const QStringList& localRoots){
  if(!core)return;

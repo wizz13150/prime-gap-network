@@ -46,12 +46,13 @@ R"(pgn: PGN Horizon from a terminal
   pgn update            is there a new version? (pgn update install: take it)
   pgn link              link this computer with another of yours (also: list, allow, remove, off, on)
   pgn backup [folder]   save a checked copy of the wallet
+  pgn corpus            the extra corpus: every large gap, for research (pgn corpus on [folder], pgn corpus off)
   pgn quit              close Horizon properly
   pgn service install   Ubuntu: open Horizon without a window with this session (service remove: no longer)
   pgn version
 
 A card is its number in `pgn cards`, or a part of its name.
---json gives the answer of status, cards, log and link list to a script.
+--json gives the answer of status, cards, log, corpus and link list to a script.
 Exit codes: 0 done, 1 refused, 2 unknown command, 3 Horizon is not running.
 )";
 
@@ -267,7 +268,7 @@ int setup()
     hooks.forgetMining = [&data] { try { update::clearMiningRequested(data); } catch (const std::exception& error) { print(stderr, QString::fromUtf8(error.what()) + '\n'); } };
     const auto applied = app::applyFirstRun(*answers, settings, role, QStringLiteral("completed"), hooks, used ? &current : nullptr);
     for (const auto& warning : applied.warnings) print(stderr, warning + '\n');
-    if (app::followCommandLink(QCoreApplication::applicationDirPath(), true)) print(stdout, QStringLiteral("\nThe command is now %1").arg(app::commandLink()));
+    if (app::followCommandLink(QCoreApplication::applicationDirPath(), true)) print(stdout, QStringLiteral("\nThe command is now %1").arg(QDir::toNativeSeparators(app::commandLink())));
 #ifndef Q_OS_WIN
     // The program that will make the key says whether a keyring can hold it.
     if (!QFileInfo::exists(miningKey())
@@ -411,6 +412,32 @@ int backup(const QString& place)
 #endif
     return Done;
 }
+int corpus(const QString& action, const QString& place, bool script, const cli::Style& style)
+{
+    if ((!action.isEmpty() && action != "on" && action != "off") || (!place.isEmpty() && action != "on"))
+        return fail(Usage, QStringLiteral("Use: pgn corpus, pgn corpus on, pgn corpus on FOLDER, pgn corpus off"));
+    QJsonObject wish{{"op", action}};
+    if (!place.isEmpty()) {
+        const QFileInfo folder(place);
+        if (!folder.isDir()) return fail(Usage, QStringLiteral("There is no such folder: ") + folder.absoluteFilePath());
+        if (!folder.isWritable()) return fail(Refused, QStringLiteral("Your account cannot write in this folder: ") + folder.absoluteFilePath());
+        wish.insert("folder", folder.absoluteFilePath());
+    }
+    auto told = ask({{"op", "corpus"}, {"wish", wish}}, 60000);
+    if (!told.running) return fail(NotRunning, Closed);
+    if (!told.value.value("done").toBool()) return fail(Refused, told.value.value("reason").toString(Silent));
+    const auto left = told.value.value("left");
+    // It is on once its program runs, a few seconds later.
+    for (int looks = 0; action == "on" && looks < 10 && told.value.value("state") == "starting"; ++looks) {
+        QThread::msleep(1000);
+        auto now = ask({{"op", "corpus"}}, 60000);
+        if (!now.value.value("done").toBool()) break;
+        told = now;
+    }
+    if (!left.isUndefined()) told.value.insert("left", left);
+    told.value.remove("done");
+    return print(stdout, script ? json(told.value) : cli::corpusText(told.value, style)), Done;
+}
 int link(const QString& action, const QString& name, bool script)
 {
     static const QStringList known{"", "list", "allow", "remove", "off", "on"};
@@ -489,7 +516,7 @@ int main(int argc, char** argv)
     const auto verb = words.isEmpty() ? QString{} : words.takeFirst();
     if (help || verb.isEmpty() || verb == "help") return print(stdout, QString::fromUtf8(Help)), Done;
     const auto extra = words.value(0);
-    if (extra.startsWith('-') || words.size() > (verb == "link" ? 2 : 1) || (!extra.isEmpty() && verb != "start" && verb != "stop" && verb != "service" && verb != "update" && verb != "backup" && verb != "link"))
+    if (extra.startsWith('-') || words.size() > (verb == "link" || verb == "corpus" ? 2 : 1) || (!extra.isEmpty() && verb != "start" && verb != "stop" && verb != "service" && verb != "update" && verb != "backup" && verb != "link" && verb != "corpus"))
         return fail(Usage, QStringLiteral("Not understood: %1. See: pgn help").arg(extra.startsWith('-') || words.size() < 2 ? extra : words.last()));
     if (verb == "status") return status(watch, script, style);
     if (verb == "cards") return cards(script, style);
@@ -502,6 +529,7 @@ int main(int argc, char** argv)
     if (verb == "update") return updates(extra);
     if (verb == "backup") return backup(extra);
     if (verb == "link") return link(extra, words.value(1), script);
+    if (verb == "corpus") return corpus(extra, words.value(1), script, style);
     if (verb == "address") {
         auto seen = look(false);
         if (!seen.code && !seen.state.contains("mining_address") && !QFileInfo::exists(miningKey()))
@@ -518,6 +546,11 @@ int main(int argc, char** argv)
         return Done;
     }
     if (verb == "version" || verb == "--version") {
+        // The version of this package, Horizon open or not; a program built by hand asks the one that runs.
+        QFile package(QCoreApplication::applicationDirPath() + QStringLiteral("/components.json"));
+        if (package.open(QIODevice::ReadOnly))
+            if (const auto release = QJsonDocument::fromJson(package.readAll()).object().value("release_version").toString(); !release.isEmpty())
+                return print(stdout, release + '\n'), Done;
         const auto seen = look(false);
         if (seen.code) return fail(Exit(seen.code), seen.reason);
         print(stdout, seen.state.value("version").toString() + '\n');

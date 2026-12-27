@@ -575,7 +575,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  // This is the Horizon that stays. From here on, everything
  // it starts ends with it, even if it crashes (horizon_child_job.h).
  if(const auto jobError=pgn::app::bindChildrenToHorizon();!jobError.isEmpty())std::cerr<<jobError.toStdString()<<"\n";
- if(!updateHealthcheck)pgn::app::followCommandLink(applicationDirectory,false);
+ if(!updateHealthcheck)pgn::app::keepCommandLink(applicationDirectory);
  // Nobody can answer the question of a keyring here (linux_light_key_vault.h).
  if(pgn::ui::screenless())qputenv("PGN_HORIZON_KEY_WITHOUT_KEYRING","1");
  // First launch of Beta 70 copies the data that earlier
@@ -785,7 +785,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  // downloaded brings it). Nothing else changes: mining resumes as after any update.
  if(updateHealthcheck)pgn::app::holdServicesUntilKept(&window,
   [store=updateState+"/installation",applicationDirectory,installedGenesis]{return pgn::app::updateKept(store,installedGenesis,applicationDirectory);},
-  [launch]{if(!launch.installedByUpdater)return;QSettings settings;pgn::app::beginFirstRun(settings,pgn::app::firstRunAfterUpdate(launch));});
+  [launch,applicationDirectory]{pgn::app::keepCommandLink(applicationDirectory);if(!launch.installedByUpdater)return;QSettings settings;pgn::app::beginFirstRun(settings,pgn::app::firstRunAfterUpdate(launch));});
  // The updater decides within five minutes. Held longer, the reason is worth a line in the diagnostics.
  if(updateHealthcheck)QTimer::singleShot(600000,&window,[&window]{
   if(window.property(pgn::app::updateOnTrial).toBool())pgn::diagnostics::recordEvent("update_services_held",{{"minutes",10}});});
@@ -1614,9 +1614,11 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    displayNetwork();
   }
   if(useLocalCore){
-   if(startupRole.role==pgn::app::HorizonRole::FullNode)
+   if(startupRole.role==pgn::app::HorizonRole::FullNode){
+    commands.corpus=[&window](const QJsonObject& wish,pgn::app::HorizonCommands::Answer reply){pgn::app::corpusOrder(&window,wish,std::move(reply));};
     pgn::app::startLocalCorpus(&window,pgn::ui::walletNetworkRuntime(inspectWallet),lensViews,canvas,root,installedGenesis,
       {lightState,pgn::app::horizonEngineDirectory(installedGenesis),pgn::app::mutableDataRoot(root)});
+   }
    if(auto* hub=pgn::ui::walletNetworkMetrics(inspectWallet);hub&&networkPower){hub->readPower=[networkPower](const std::vector<qint64>& times){return networkPower->at(times);};hub->powerRevision=[networkPower]{return networkPower->revision();};}
    if(roleSelector)pgn::ui::bindWalletPeerNetworkPlaces(inspectWallet,[roleSelector]{
     return roleSelector?roleSelector->networkLightPlaces():QString{};

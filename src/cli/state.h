@@ -173,6 +173,25 @@ inline QString statusText(const QJsonObject& state, const Style& style)
     return lines.join('\n') + '\n';
 }
 
+// `pgn corpus`: the words of the window, with where the lists are and the room left there.
+inline QString corpusText(const QJsonObject& told, const Style& style)
+{
+    const auto state = told.value("state").toString();
+    const auto row = [&style](const char* name, const QString& text) { return style.quiet(QString::fromLatin1(name).leftJustified(14)) + text + '\n'; };
+    auto out = row("Extra corpus", state == "on" ? style.good(QStringLiteral("On")) : state == "starting" ? QStringLiteral("Starting")
+        : state == "no_folder" ? style.bad(QStringLiteral("Folder unavailable")) : QStringLiteral("Off"));
+    if (told.contains("lists") && !told.value("lists").isNull() && state != "off") {
+        auto lists = QStringLiteral("%1 saved here").arg(number(double(told.value("lists").toInteger())));
+        if (!told.value("audited").isNull()) lists += QStringLiteral(" · %1 audited tickets").arg(number(double(told.value("audited").toInteger())));
+        out += row("Lists", lists);
+    }
+    auto folder = told.value("folder").toString();
+    if (told.contains("free")) folder += QStringLiteral(" · %1 GB free").arg(number(told.value("free").toDouble() / 1e9, 1));
+    out += row("Folder", folder);
+    if (const auto left = told.value("left").toString(); !left.isEmpty()) out += QStringLiteral("What %1 holds stays there: nothing was moved.\n").arg(left);
+    return out;
+}
+
 // The cards an order is for: all of them, or one by its number, the start of its identifier, or a part of its name.
 struct Choice {
     QJsonArray cards;
