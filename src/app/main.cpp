@@ -162,6 +162,9 @@
 #include "app/horizon_commands.h"
 #include "app/pgn_command.h"
 #include "ui/screenless.h"
+#ifdef _WIN32
+#include "cli/service.h"
+#endif
 #include "ui/home_summary.h"
 #include "ui/home_view.h"
 #include "ui/local_page.h"
@@ -333,20 +336,30 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   return response.startsWith("closing")?0:5;
  }
 #ifdef _WIN32
+ const auto windowsRestart=QStringLiteral("--windows-restart");
+ // An enabled Run entry takes precedence over a previously registered Windows restart.
+ for(int i=1;i<argc;++i){
+  if(std::string_view(argv[i])!="--windows-restart")continue;
+  if(pgn::cli::windowsRunEnabled(pgn::cli::windowsRunSettings(),pgn::cli::windowsStartupApprovedSettings()))return 0;
+  break;
+ }
  SetCurrentProcessExplicitAppUserModelID(L"PGN.Horizon.Desktop");
 #endif
+ pgn::ui::prepareScreenless(argc,argv);
  pgn::ui::AuditAnimationView::registerLocalRenderer();
  pgn::app::HorizonApplication app(argc,argv);
+ const bool noWindow=pgn::ui::screenless();
+ if(noWindow)app.setQuitOnLastWindowClosed(false);
  // Released just before the application object, once all that follows is closed: 20 s later the process ends anyway.
  pgn::app::ExitGuard exitGuard(std::chrono::seconds(20),[&restart](int status){openHorizonAgain(status,restart);});
  app.installEventFilter(new pgn::ui::ClickFocus(&app));
- auto* frames=new HorizonNativeFrameTheme(&app);frames->opening=&pgn::ui::dressQuestion;
+ if(!noWindow){auto* frames=new HorizonNativeFrameTheme(&app);frames->opening=&pgn::ui::dressQuestion;}
  QCoreApplication::setOrganizationName("PGN");QCoreApplication::setApplicationName("PGN Horizon");
  // Settings live in an ini file in the Horizon home, not in the
  // registry or ~/.config. Before the first QSettings below.
  if(const auto settingsError=pgn::app::installHorizonSettings();!settingsError.isEmpty())std::cerr<<settingsError.toStdString()<<"\n";
  QApplication::setWindowIcon(QIcon(":/frontier/app-icon.png"));
- pgn::ui::StartupWindow startupWindow(app.arguments().contains("--start-minimized"));
+ pgn::ui::StartupWindow startupWindow(noWindow||app.arguments().contains("--start-minimized"));
  QElapsedTimer startupElapsed;startupElapsed.start();
  QJsonArray startupHistory;
  const auto markStartup=[&](int stage,const QString& label){
@@ -577,7 +590,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  if(const auto jobError=pgn::app::bindChildrenToHorizon();!jobError.isEmpty())std::cerr<<jobError.toStdString()<<"\n";
  if(!updateHealthcheck)pgn::app::keepCommandLink(applicationDirectory);
  // Nobody can answer the question of a keyring here (linux_light_key_vault.h).
- if(pgn::ui::screenless())qputenv("PGN_HORIZON_KEY_WITHOUT_KEYRING","1");
+ if(noWindow)qputenv("PGN_HORIZON_KEY_WITHOUT_KEYRING","1");
  // First launch of Beta 70 copies the data that earlier
  // versions left elsewhere into the Horizon home, verifies it and switches.
  // Never during the updater's health check: it expects the previous paths.
@@ -649,7 +662,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  if(!scopeLease.owned()){
   QLocalSocket existing;existing.connectToServer(scopeName);
   if(!existing.waitForConnected(1500)){std::cerr<<"The existing Horizon session could not be contacted\n";return 8;}
-  existing.write(startupArguments.contains("--start-minimized")?"running\n":"activate\n");existing.flush();if(existing.bytesToWrite())existing.waitForBytesWritten(1000);return 0;
+  existing.write(noWindow||startupArguments.contains("--start-minimized")?"running\n":"activate\n");existing.flush();if(existing.bytesToWrite())existing.waitForBytesWritten(1000);return 0;
  }
  #ifndef Q_OS_WIN
  QLocalServer::removeServer(scopeName); // Safe only after exclusive ownership.
@@ -659,7 +672,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  QObject::connect(&scopeLifecycle,&QLocalServer::newConnection,&app,[&]{
   while(scopeLifecycle.hasPendingConnections()){
    auto* socket=scopeLifecycle.nextPendingConnection();socket->setReadBufferSize(pgn::app::HorizonCommands::LineBytes);auto* patience=new QTimer(socket);patience->setSingleShot(true);patience->callOnTimeout(socket,&QLocalSocket::disconnectFromServer);patience->start(2000);
-   const auto activate=[socket,patience,&commands,&scopeWindow]{if(!socket->canReadLine())return;const auto line=socket->readLine(pgn::app::HorizonCommands::LineBytes);if(pgn::app::HorizonCommands::understands(line)){QObject::disconnect(socket,&QLocalSocket::readyRead,nullptr,nullptr);patience->start(pgn::app::HorizonCommands::PatienceMs);commands.answer(socket,line);return;}if(line=="activate\n"&&scopeWindow){scopeWindow->showNormal();scopeWindow->raise();scopeWindow->activateWindow();}socket->disconnectFromServer();};
+   const auto activate=[socket,patience,&commands,&scopeWindow,noWindow]{if(!socket->canReadLine())return;const auto line=socket->readLine(pgn::app::HorizonCommands::LineBytes);if(pgn::app::HorizonCommands::understands(line)){QObject::disconnect(socket,&QLocalSocket::readyRead,nullptr,nullptr);patience->start(pgn::app::HorizonCommands::PatienceMs);commands.answer(socket,line);return;}if(line=="activate\n"&&scopeWindow&&!noWindow){scopeWindow->showNormal();scopeWindow->raise();scopeWindow->activateWindow();}socket->disconnectFromServer();};
    QObject::connect(socket,&QLocalSocket::readyRead,&app,activate);QObject::connect(socket,&QLocalSocket::disconnected,socket,&QObject::deleteLater);if(socket->canReadLine())QTimer::singleShot(0,socket,activate);
   }
  });
@@ -785,7 +798,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  // downloaded brings it). Nothing else changes: mining resumes as after any update.
  if(updateHealthcheck)pgn::app::holdServicesUntilKept(&window,
   [store=updateState+"/installation",applicationDirectory,installedGenesis]{return pgn::app::updateKept(store,installedGenesis,applicationDirectory);},
-  [launch,applicationDirectory]{pgn::app::keepCommandLink(applicationDirectory);if(!launch.installedByUpdater)return;QSettings settings;pgn::app::beginFirstRun(settings,pgn::app::firstRunAfterUpdate(launch));});
+  [launch,applicationDirectory]{pgn::app::keepCommandLink(applicationDirectory);if(!launch.installedByUpdater||launch.disabledByEnvironment)return;QSettings settings;pgn::app::beginFirstRun(settings,pgn::app::firstRunAfterUpdate(launch));});
  // The updater decides within five minutes. Held longer, the reason is worth a line in the diagnostics.
  if(updateHealthcheck)QTimer::singleShot(600000,&window,[&window]{
   if(window.property(pgn::app::updateOnTrial).toBool())pgn::diagnostics::recordEvent("update_services_held",{{"minutes",10}});});
@@ -800,19 +813,25 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  // the node is asked at once, beside the rest of the close, and again if it was still starting or too busy.
  const auto nodeStopped=std::make_shared<bool>(false);
  const auto stopNode=std::make_shared<std::function<void()>>();
- *stopNode=[&window,&inspectWallet,useLocalCore,nodeStopped,again=std::weak_ptr(stopNode)]{
+ *stopNode=[&window,&inspectWallet,&closeOwned,useLocalCore,noWindow,nodeStopped,again=std::weak_ptr(stopNode)]{
   if(!useLocalCore||!inspectWallet){*nodeStopped=true;return;}
-  pgn::ui::stopWalletCoreForClose(inspectWallet,[&window,nodeStopped,again](QString error){
-   if(error.isEmpty()){*nodeStopped=true;return;}
+  pgn::ui::stopWalletCoreForClose(inspectWallet,[&window,&closeOwned,noWindow,nodeStopped,again](QString error){
+   if(error.isEmpty()){
+    *nodeStopped=true;
+    if(noWindow)QTimer::singleShot(0,&window,closeOwned);
+    return;
+   }
    QTimer::singleShot(500,&window,[again]{if(const auto stop=again.lock())(*stop)();});
   });
  };
- pgn::app::WindowsSessionEnd sessionEnd([&window]{return quintptr(window.winId());},{[&window,&closeOwned,stopNode]{
+ pgn::app::WindowsSessionEnd sessionEnd([&window]{return quintptr(window.winId());},{[&window,&closeOwned,&restart,noWindow,stopNode]{
   window.setProperty("pgn_session_ending",true);
+  if(noWindow)restart.reset();
   (*stopNode)();
   if(closeOwned)closeOwned();
- },[nodeStopped]{return *nodeStopped;}});
- app.installNativeEventFilter(&sessionEnd);
+ },[nodeStopped]{return *nodeStopped;}},noWindow);
+ if(!sessionEnd.ready()){std::cerr<<"The Windows session shutdown listener could not start.\n";return exitGuard.status(7);}
+ if(!noWindow)app.installNativeEventFilter(&sessionEnd);
  window.setProperty("pgn_update_application_root",pgn::app::cleanApplicationRoot(root));
  window.setProperty("pgn_update_data_root",pgn::app::mutableDataRoot(root));
  window.setProperty("pgn_update_core_runtime_directory",pgn::wallet::coreRuntimeDirectory(root,testnetMode));
@@ -839,7 +858,8 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  );
  struct CoreCloseDrain {qulonglong epoch{};bool pending{},ready{};};
  const auto coreClose=std::make_shared<CoreCloseDrain>();
- new pgn::ui::MiningWorkerCloseGuard(&window,[&window,&inspectWallet,&roleNotice,&restart,closeOwned,coreClose,roleTransition,useLocalCore,goldOnlyTestnet]{
+ new pgn::ui::MiningWorkerCloseGuard(&window,[&window,&inspectWallet,&roleNotice,&restart,closeOwned,coreClose,roleTransition,useLocalCore,goldOnlyTestnet,noWindow,nodeStopped]{
+  if(noWindow&&window.property("pgn_session_ending").toBool())return *nodeStopped;
   const auto epoch=window.property("pgn_worker_close_epoch").toULongLong();
   const bool roleClose=roleTransition->pending(epoch);
   const auto finish=[&]{
@@ -855,6 +875,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    args.removeAll(QStringLiteral("--start-minimized"));
    args.removeAll(QStringLiteral("--update-healthcheck"));
    args.removeAll(QStringLiteral("--resume-mining"));
+   args.removeAll(QStringLiteral("--windows-restart"));
    args.append(QStringLiteral("--resume-mining"));
    restart=HorizonRestart{QCoreApplication::applicationFilePath(),std::move(args),QDir::currentPath()};
    return true;
@@ -2061,8 +2082,10 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   {pgn::app::HorizonDiagnosticsSources sources{&window,canvas,inspectWallet,diagnostics,diagnosticSample,root,lightState,installedGenesis,useLocalCore,lightEnvironment};sources.doctor=doctor;sources.timeline=timelinePage;flightRecorder.attach(std::move(sources));}
   // Beside the clock (Alex, 21 Dec 2026, task 30): the icon keeps a live card and a menu.
   // Shown on the Windows title bar, left of Minimise; in the top bar wherever that is not possible (Alex, 21 Dec 2026).
+  if(!noWindow){
    horizonTray=new pgn::ui::HorizonTray(&window,diagnosticSample,&window);
    window.attachTrayButton(horizonTray->hideButton(),topBox);
+  }
   pgn::ui::setDiagnosticContextProvider(diagnostics,[&startupHistory,&window,inspectWallet,updateState,updateSelection,lightState,goldOnlyTestnet,root]{
    const auto linkHistory=[inspectWallet](const char* property){
     static const QRegularExpression networkError(R"(Core RPC read failed \(([0-9]{1,3})\))");
@@ -2226,7 +2249,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     }
     resetStatus->setText("Reset recorded. Horizon is closing and will start again.");resetStatus->show();
     auto args=QCoreApplication::arguments().mid(1);
-    for(const auto& flag:{"--start-hidden","--start-minimized","--update-healthcheck","--resume-mining"})args.removeAll(QString::fromLatin1(flag));
+    for(const auto& flag:{"--start-hidden","--start-minimized","--update-healthcheck","--resume-mining","--windows-restart"})args.removeAll(QString::fromLatin1(flag));
     restart=HorizonRestart{QCoreApplication::applicationFilePath(),std::move(args),QDir::currentPath()};
     QTimer::singleShot(0,&window,[&window]{window.close();});
    });
@@ -2397,7 +2420,8 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     QStringList identities;for(const auto& miner:own)identities<<miner.id;
     if(!identities.isEmpty())social->setProperty("pgn_own_miners",identities);
     if(!band)return;band->setText(pgn::ui::ownMinersText(own,QDateTime::currentDateTimeUtc()));band->show();});
-  showOwned=[&window,root,testnetMode,major,tabs,pgn,walletButton,socialButton,social,toolsButton,canvas,miningPage,records,community,lens,lensGraph,benchmark,engineConfiguration,networkWork,inspectWallet](const QString& section){
+  showOwned=[&window,root,testnetMode,major,tabs,pgn,walletButton,socialButton,social,toolsButton,canvas,miningPage,records,community,lens,lensGraph,benchmark,engineConfiguration,networkWork,inspectWallet,noWindow](const QString& section){
+   if(noWindow)return QJsonObject{{"error","Horizon is running without a window"}};
   if(section=="MiningCpuAuditValidation"||section=="MiningCpuAttachValidation")return QJsonObject{{"error","Standalone CPU audit execution is retired; CPU qualification uses the normal-ticket cycle"},{"network_accepted",false}};
    const auto resizeMatch=QRegularExpression("^Mining-([0-9]{3,4})x([0-9]{3,4})$").match(section);
   const auto cpuAction=QRegularExpression("^MiningCpu([0-7])(On|Off|Threads([0-9]{1,2}))$").match(section);
@@ -3711,10 +3735,13 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  // foreground application; no input or visibility mutation of other windows.
  const bool startHidden=QCoreApplication::arguments().contains("--start-hidden");
 #ifdef Q_OS_WIN
+ auto restartArguments=startupArguments;
+ restartArguments.removeAll(windowsRestart);
+ restartArguments.append(windowsRestart);
  pgn::diagnostics::recordEvent("open_again_after_windows_restart",
-     {{"asked",pgn::app::openAgainAfterWindowsRestart(QCoreApplication::arguments())}});
+     {{"asked",!noWindow&&pgn::app::openAgainAfterWindowsRestart(restartArguments)}});
 #endif
- if(!startHidden){
+ if(!startHidden&&!noWindow){
  #ifdef PGN_UI_START_MINIMIZED
  if(testnetMode)window.show();else window.showMinimized();
  #else
@@ -3867,11 +3894,11 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  // Only after the assistant of a first start: the same steps, now followed for real (model 47A).
  if(firstRunWindow)new pgn::ui::FirstStartCard(major,useLocalCore,[&window,canvas,inspectWallet,useLocalCore]{return pgn::ui::readFirstStart(&window,canvas,inspectWallet,useLocalCore,QSettings());});
  markStartup(5,"Opening the main window");
- QTimer::singleShot(0,&window,[&startupWindow,&markStartup,&window,&flightRecorder,&startupHistory,auditAnimation,networkWork,home,homeFeed]{
+ QTimer::singleShot(0,&window,[&startupWindow,&markStartup,&window,&flightRecorder,&startupHistory,auditAnimation,networkWork,home,homeFeed,noWindow]{
   markStartup(6,"Interface ready");
   flightRecorder.startup(startupHistory);
   // Home is the first page: the loading screen leaves once it shows its figures.
-  if(pgn::ui::screenless()){startupWindow.finish({});return;}
+  if(noWindow){startupWindow.finish({});return;}
   homeFeed->warming=true;homeFeed->readLedger();
   home->warm([&startupWindow,&window,homeFeed,auditAnimation,networkWork]{
    homeFeed->warming=false;
@@ -3888,7 +3915,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  });
  // After a failed update the updater puts the previous version back and starts it
  // again. Say so once, without blocking, so the user knows why nothing changed.
- QTimer::singleShot(2000,&window,[&window,updateState,installedGenesis]{
+ if(!noWindow)QTimer::singleShot(2000,&window,[&window,updateState,installedGenesis]{
   const auto print=pgn::update::componentUpdateRollbackFingerprint(installedGenesis).toLatin1();
   if(print.isEmpty()||updateState.isEmpty())return;
   QFile shown(updateState+"/rollback-notice");

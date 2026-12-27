@@ -1,8 +1,21 @@
 #pragma once
 
 #include <QGuiApplication>
+#include <string_view>
 
 namespace pgn::ui {
+inline void prepareScreenless(int argc, char** argv)
+{
+    bool requested = qEnvironmentVariableIsSet("PGN_HORIZON_HEADLESS");
+    for (int i = 1; !requested && i < argc; ++i)
+        requested = std::string_view(argv[i]) == "--no-window";
+    if (!requested) return;
+    // The Windows updater resets the Qt platform before starting the new cohort.
+    qputenv("PGN_HORIZON_HEADLESS", "1");
+    qputenv("QT_QPA_PLATFORM", "offscreen");
+    qputenv("PGN_HORIZON_NO_FIRST_RUN", "1");
+}
+
 // `pgn open --no-window`: no page is ever drawn, so none is opened. Their programs and memory are left to the miner.
 inline bool screenless()
 {

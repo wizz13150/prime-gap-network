@@ -8,11 +8,15 @@
 #include <QFile>
 #include <QJsonDocument>
 #include <QProcess>
+#include <QSettings>
 #include <QTemporaryDir>
 #include <iostream>
 #include <memory>
 #include <stdexcept>
 #include <string>
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
 
 namespace app = pgn::app;
 using namespace pgn::cli;
@@ -86,6 +90,20 @@ int main(int argc, char** argv) try {
     auto before = *light; before.publishName = true;
     const auto kept = answered({"", "", "", ""}, before, true);
     require(kept && kept->role == HorizonRole::LightMiner && kept->name == "Ada" && kept->publishName && !kept->autoMine && kept->mineAtEveryOpening, "on a computer already used, Enter keeps everything");
+    {
+        QTemporaryDir home;
+        require(home.isValid(), "a temporary home for startup roles");
+        const auto role = app::horizonRoleFile(home.path());
+        require(headlessSetupError(role).contains("pgn setup"), "an absent role tells the user to run setup");
+        QFile invalid(role);
+        require(invalid.open(QIODevice::WriteOnly) && invalid.write("unknown\n") == 8, "write an invalid role");
+        invalid.close();
+        require(headlessSetupError(role).contains("pgn setup"), "an invalid role tells the user to run setup");
+        for (const auto valid : {HorizonRole::FullNode, HorizonRole::LightMiner}) {
+            require(app::saveHorizonRole(role, valid), "save a supported startup role");
+            require(headlessSetupError(role).isEmpty(), "a supported role can start without questions");
+        }
+    }
     const auto unit = serviceUnit(QStringLiteral("/home/ada/PGN \"100%\"/pgn"));
     require(unit.contains(QStringLiteral("ExecStart=\"/home/ada/PGN \\\"100%%\\\"/pgn\" open --no-window\n")) && unit.contains("ExecStop=") && !unit.contains("%1"), "the service quotes its program");
 #ifndef Q_OS_WIN
@@ -108,18 +126,107 @@ int main(int argc, char** argv) try {
         require(app::commandScript("C:/a/PGN/PGN Horizon/v1/pgn.exe", "C:/a/PGN/pgn.cmd") == "@echo off\r\n\"%~dp0PGN Horizon\\v1\\pgn.exe\" %*\r\n", "an installed version, from the folder of the command");
         require(app::commandScript("D:/100%/pgn.exe", "C:/a/PGN/pgn.cmd") == "@echo off\r\n\"D:\\100%%\\pgn.exe\" %*\r\n", "a release opened from another disk");
         QTemporaryDir home;
+        require(home.isValid(), "a temporary home for command links");
         const auto link = app::commandLink(home.path());
         const auto put = [&](const QString& folder) { QDir().mkpath(folder); require(QFile::copy(QCoreApplication::applicationFilePath(), folder + "/pgn.exe"), "a program for the command"); };
-        const auto old = home.filePath("old"), next = home.filePath(QString::fromUtf8("version é 100%"));
+        const auto old = home.filePath("cohorts/0123456789abcdef0123"), next = home.filePath(QStringLiteral("cohorts/123456789abcdef01234"));
         put(old);
         put(next);
         require(!app::followCommandLink(old, false, link) && app::followCommandLink(old, true, link) && app::followCommandLink(next, false, link), "the command follows an update");
+        {
+            QFile updated(link);
+            require(updated.open(QIODevice::ReadOnly) && updated.readAll().contains("cohorts\\123456789abcdef01234\\pgn.exe"), "the stable command now points to the new cohort");
+        }
         QProcess asked;
+        asked.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* launch) { launch->flags |= CREATE_NO_WINDOW; });
         asked.setNativeArguments("/d /c \"\"" + QDir::toNativeSeparators(link) + "\" --said \"a b\" c\"");
         asked.setProgram("cmd.exe");
         asked.start();
         require(asked.waitForFinished(20000) && asked.readAllStandardOutput().trimmed() == "a b|c" && asked.exitCode() == 3, "the command hands over the words and the exit code");
         require(!app::followCommandLink(home.filePath("none"), true, link), "a folder without the program changes nothing");
+    }
+    {
+        QTemporaryDir home;
+        require(home.isValid(), "a temporary home for the Windows Run settings");
+        QSettings run(home.filePath("Run.ini"), QSettings::IniFormat);
+        QSettings approved(home.filePath("StartupApproved-Run.ini"), QSettings::IniFormat);
+        using Operation = WindowsRunOperation;
+        using Result = WindowsRunResult;
+        const auto name = windowsRunName();
+        const auto old = home.filePath(QStringLiteral("PGN Andr\u00e9 Martin/PGN-Horizon.exe"));
+        const auto next = home.filePath("runtime/cohorts/123456789abcdef01234/PGN-Horizon.exe");
+        for (const auto& program : {old, next})
+            require(QDir().mkpath(QFileInfo(program).absolutePath()) &&
+                    QFile::copy(QCoreApplication::applicationFilePath(), program), "create a stand-in executable");
+        const auto disabled = QByteArray::fromHex("03000000fedcba9876543210");
+        const auto enabled = QByteArray::fromHex("020000000000000000000000");
+        require(name == "PGN Horizon", "the sign-in entry has the visible application name");
+        require(windowsRunCommand(QStringLiteral("C:/Users/Andr\u00e9 Martin/PGN/PGN-Horizon.exe")) ==
+                QStringLiteral("\"C:\\Users\\Andr\u00e9 Martin\\PGN\\PGN-Horizon.exe\" --no-window --start-hidden"),
+                "Run launches the graphical executable directly with quoting and Unicode");
+        require(updateWindowsRun(run, Operation::Refresh, old) == Result::Missing && !run.contains(name),
+                "refresh does not enroll the user in automatic startup");
+        require(!windowsRunEnabled(run, approved) && !windowsRunDisabled(approved), "a missing Run value does not supersede Windows restart");
+        approved.setValue(name, disabled);
+        approved.sync();
+        require(updateWindowsRun(run, Operation::Install, old) == Result::Written &&
+                run.value(name).toString() == windowsRunCommand(old), "install writes the direct Run command");
+        require(updateWindowsRun(run, Operation::Install, old) == Result::Unchanged, "install is idempotent");
+        require(windowsRunDisabled(approved) && !windowsRunEnabled(run, approved),
+                "install respects a disabled Startup Apps entry");
+        require(updateWindowsRun(run, Operation::Refresh, next) == Result::Written &&
+                run.value(name).toString() == windowsRunCommand(next) && approved.value(name).toByteArray() == disabled &&
+                !windowsRunEnabled(run, approved), "refresh moves the command to the kept cohort and preserves disable");
+        approved.remove(name);
+        approved.sync();
+        require(windowsRunEnabled(run, approved), "a new Run entry may start before Windows records approval");
+        approved.setValue(name, enabled);
+        approved.sync();
+        require(windowsRunEnabled(run, approved), "an enabled owned Run entry supersedes Windows restart");
+        require(updateWindowsRun(run, Operation::Refresh, old) == Result::Written &&
+                run.value(name).toString() == windowsRunCommand(old) && approved.value(name).toByteArray() == enabled,
+                "rollback sends Run back to the original cohort without changing approval");
+        require(QFile::remove(old) && !windowsRunEnabled(run, approved), "a missing executable does not supersede Windows restart");
+        approved.setValue(name, disabled);
+        approved.sync();
+        require(updateWindowsRun(run, Operation::Remove, old) == Result::Written && !run.contains(name) &&
+                approved.value(name).toByteArray() == disabled, "remove forgets only the Run value");
+
+        const auto foreign = QStringLiteral("\"") + QDir::toNativeSeparators(next) + QStringLiteral("\" --start-minimized");
+        run.setValue(name, foreign);
+        run.sync();
+        for (const auto operation : {Operation::Install, Operation::Refresh, Operation::Remove})
+            require(updateWindowsRun(run, operation, old) == Result::Foreign && run.value(name).toString() == foreign,
+                    "a same-named entry with a different command is preserved");
+        approved.setValue(name, enabled);
+        approved.sync();
+        require(!windowsRunEnabled(run, approved), "a foreign entry does not suppress Windows restart");
+        approved.setValue(name, QByteArray::fromHex("060000000102030405060708"));
+        approved.sync();
+        require(!windowsRunDisabled(approved), "Windows' alternate enabled code is respected with FILETIME metadata");
+        approved.setValue(name, QByteArray::fromHex("020100000000000000000000"));
+        approved.sync();
+        require(windowsRunDisabled(approved), "approval uses the complete state DWORD");
+        approved.setValue(name, QByteArray::fromHex("02"));
+        approved.sync();
+        require(windowsRunDisabled(approved), "a malformed approval does not override the user's choice");
+    }
+    {
+        QTemporaryDir home;
+        require(home.isValid(), "a temporary home for Run command limits");
+        QSettings run(home.filePath("Run.ini"), QSettings::IniFormat);
+        const auto leaf = QStringLiteral("/PGN-Horizon.exe");
+        const auto quotedSize = windowsRunCommand(QStringLiteral("C:/x") + leaf).size();
+        const auto folder = QStringLiteral("C:/") + QString(1 + 260 - quotedSize, u'x');
+        const auto atLimit = folder + leaf;
+        require(windowsRunCommand(atLimit).size() == 260 &&
+                updateWindowsRun(run, WindowsRunOperation::Install, atLimit) == WindowsRunResult::Written,
+                "a valid 260-character Run command is accepted");
+        require(updateWindowsRun(run, WindowsRunOperation::Install, folder + "x" + leaf) == WindowsRunResult::TooLong &&
+                run.value(windowsRunName()).toString() == windowsRunCommand(atLimit),
+                "a 261-character command is refused with its own code");
+        require(updateWindowsRun(run, WindowsRunOperation::Install, "relative/PGN-Horizon.exe") ==
+                WindowsRunResult::InvalidCommand, "a relative Horizon path is refused");
     }
 #endif
     {

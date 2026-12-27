@@ -19,6 +19,8 @@
 #include <QThread>
 #include <cstdio>
 #ifdef Q_OS_WIN
+#include <cwchar>
+#include <fcntl.h>
 #include <io.h>
 #include <windows.h>
 #else
@@ -48,7 +50,8 @@ R"(pgn: PGN Horizon from a terminal
   pgn backup [folder]   save a checked copy of the wallet
   pgn corpus            the extra corpus: every large gap, for research (pgn corpus on [folder], pgn corpus off)
   pgn quit              close Horizon properly
-  pgn service install   Ubuntu: open Horizon without a window with this session (service remove: no longer)
+  pgn service install   open Horizon without a window at sign-in (Windows or systemd user session)
+  pgn service remove    stop opening Horizon at sign-in
   pgn version
 
 A card is its number in `pgn cards`, or a part of its name.
@@ -242,6 +245,17 @@ bool keyInFile() { return QFileInfo(miningKey()).size() > 64; }
 cli::Talk conversation()
 {
     return {[](const QString& text) { print(stdout, text); }, []() -> std::optional<QString> {
+#ifdef Q_OS_WIN
+        if (_isatty(_fileno(stdin))) {
+            if (_setmode(_fileno(stdin), _O_U16TEXT) == -1) return {};
+            QString line;
+            for (std::wint_t c; (c = std::fgetwc(stdin)) != WEOF;) {
+                if (c == L'\n') return line;
+                if (line.size() < 1000) line += QChar(char16_t(c));
+            }
+            return {};
+        }
+#endif
         QByteArray line;
         for (int c; (c = std::fgetc(stdin)) != EOF;) { if (c == '\n') return QString::fromUtf8(line); if (line.size() < 1000) line += char(c); }
         return {};
@@ -268,7 +282,8 @@ int setup()
     hooks.forgetMining = [&data] { try { update::clearMiningRequested(data); } catch (const std::exception& error) { print(stderr, QString::fromUtf8(error.what()) + '\n'); } };
     const auto applied = app::applyFirstRun(*answers, settings, role, QStringLiteral("completed"), hooks, used ? &current : nullptr);
     for (const auto& warning : applied.warnings) print(stderr, warning + '\n');
-    if (app::followCommandLink(QCoreApplication::applicationDirPath(), true)) print(stdout, QStringLiteral("\nThe command is now %1").arg(QDir::toNativeSeparators(app::commandLink())));
+    if (!applied.roleSaved) return fail(Refused, QStringLiteral("The startup mode could not be saved."));
+    if (app::followCommandLink(QCoreApplication::applicationDirPath(), true)) print(stdout, QStringLiteral("\nThe command is now %1\n").arg(QDir::toNativeSeparators(app::commandLink())));
 #ifndef Q_OS_WIN
     // The program that will make the key says whether a keyring can hold it.
     if (!QFileInfo::exists(miningKey())
@@ -276,8 +291,8 @@ int setup()
         print(stdout, QStringLiteral("\nNo open keyring here: without a window, Horizon keeps the key of your Mining wallet in a file\n"
                                      "that only this account can read. Keep this account to yourself.\n%1\n").arg(miningKey()));
 #endif
-    print(stdout, QStringLiteral("\nSaved. Open Horizon with: pgn open\n"));
-    return applied.roleSaved ? Done : Refused;
+    print(stdout, QStringLiteral("\nSaved. To open without a window: pgn open --no-window\n"));
+    return Done;
 }
 int open(bool window)
 {
@@ -287,7 +302,6 @@ int open(bool window)
     }
 #ifdef Q_OS_WIN
     const auto program = QCoreApplication::applicationDirPath() + QStringLiteral("/PGN-Horizon.exe");
-    if (!window) return fail(Usage, QStringLiteral("--no-window is for Ubuntu."));
 #else
     const auto program = QCoreApplication::applicationDirPath() + QStringLiteral("/PGN-Horizon");
 #endif
@@ -296,10 +310,19 @@ int open(bool window)
     horizon.setProgram(program);
     auto environment = QProcessEnvironment::systemEnvironment();
     if (!window) {
-        if (!QFileInfo::exists(app::horizonRoleFile(dataRoot()))) return fail(Refused, QStringLiteral("Answer the first questions once: pgn setup"));
+        if (const auto error = cli::headlessSetupError(app::horizonRoleFile(dataRoot())); !error.isEmpty()) return fail(Refused, error);
         environment.insert(QStringLiteral("QT_QPA_PLATFORM"), QStringLiteral("offscreen"));
         environment.insert(QStringLiteral("PGN_HORIZON_NO_FIRST_RUN"), QStringLiteral("1"));
+#ifdef Q_OS_WIN
+        horizon.setArguments({QStringLiteral("--no-window"), QStringLiteral("--start-hidden")});
+        horizon.setStandardInputFile(QProcess::nullDevice());
+        horizon.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* args) {
+            args->flags &= ~CREATE_NEW_CONSOLE;
+            args->flags |= DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
+        });
+#else
         horizon.setArguments({QStringLiteral("--start-hidden")});
+#endif
     }
     horizon.setProcessEnvironment(environment);
     horizon.setStandardOutputFile(QProcess::nullDevice());
@@ -313,12 +336,33 @@ int open(bool window)
         }
     return fail(Refused, QStringLiteral("Horizon is not ready after 3 minutes. See: pgn log"));
 }
+#ifdef Q_OS_WIN
+int windowsService(bool install)
+{
+    const auto program = QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("PGN-Horizon.exe"));
+    if (install) {
+        if (const auto error = cli::headlessSetupError(app::horizonRoleFile(dataRoot())); !error.isEmpty()) return fail(Refused, error);
+        if (!QFileInfo(program).isExecutable()) return fail(Refused, QStringLiteral("PGN-Horizon is not beside this command."));
+    }
+    using Operation = cli::WindowsRunOperation;
+    using Result = cli::WindowsRunResult;
+    const auto result = cli::updateWindowsRun(cli::windowsRunSettings(), install ? Operation::Install : Operation::Remove, program);
+    if (result == Result::Foreign) return fail(Refused, QStringLiteral("The Windows sign-in entry named PGN Horizon belongs to another command."));
+    if (result == Result::TooLong) return fail(Refused, QStringLiteral("The Windows sign-in command exceeds the 260-character Run limit. Install Horizon in a shorter path."));
+    if (result == Result::InvalidCommand) return fail(Refused, QStringLiteral("The Windows sign-in command has an invalid PGN-Horizon.exe path."));
+    if (result == Result::RegistryError) return fail(Refused, QStringLiteral("The Windows sign-in entry could not be changed for this account."));
+    if (!install) return print(stdout, QStringLiteral("Horizon no longer opens at sign-in.\n")), Done;
+    if (cli::windowsRunDisabled(cli::windowsStartupApprovedSettings()))
+        return print(stdout, QStringLiteral("Saved, but it is turned off in Task Manager, Startup apps. Turn it on there.\n")), Done;
+    return print(stdout, QStringLiteral("Horizon will open without a window each time you sign in. To turn it off: pgn service remove\n")), Done;
+}
+#endif
 int service(const QString& action)
 {
-#ifdef Q_OS_WIN
-    return fail(Usage, QStringLiteral("pgn service is for Ubuntu."));
-#else
     if (action != "install" && action != "remove") return fail(Usage, QStringLiteral("Use: pgn service install, or pgn service remove"));
+#ifdef Q_OS_WIN
+    return windowsService(action == "install");
+#else
     const auto file = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + QStringLiteral("/systemd/user/") + cli::serviceName();
     const auto systemd = [](const QStringList& words) {
         QProcess process;
@@ -334,7 +378,7 @@ int service(const QString& action)
         print(stdout, QStringLiteral("Horizon no longer opens with this session.\n"));
         return Done;
     }
-    if (!QFileInfo::exists(app::horizonRoleFile(dataRoot()))) return fail(Refused, QStringLiteral("Answer the first questions once: pgn setup"));
+    if (const auto error = cli::headlessSetupError(app::horizonRoleFile(dataRoot())); !error.isEmpty()) return fail(Refused, error);
     if (!app::followCommandLink(QCoreApplication::applicationDirPath(), true))
         return fail(Refused, QStringLiteral("%1 is another program: the service needs that name.").arg(app::commandLink()));
     const auto unit = cli::serviceUnit(app::commandLink()).toUtf8();
@@ -515,6 +559,7 @@ int main(int argc, char** argv)
     }
     const auto verb = words.isEmpty() ? QString{} : words.takeFirst();
     if (help || verb.isEmpty() || verb == "help") return print(stdout, QString::fromUtf8(Help)), Done;
+    if (hidden && verb != "open") return fail(Usage, QStringLiteral("Use --no-window with: pgn open --no-window"));
     const auto extra = words.value(0);
     if (extra.startsWith('-') || words.size() > (verb == "link" || verb == "corpus" ? 2 : 1) || (!extra.isEmpty() && verb != "start" && verb != "stop" && verb != "service" && verb != "update" && verb != "backup" && verb != "link" && verb != "corpus"))
         return fail(Usage, QStringLiteral("Not understood: %1. See: pgn help").arg(extra.startsWith('-') || words.size() < 2 ? extra : words.last()));

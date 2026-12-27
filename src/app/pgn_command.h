@@ -10,10 +10,13 @@
 #include <QString>
 #include <algorithm>
 #include <cstdio>
+#ifdef Q_OS_WIN
+#include "cli/service.h"
+#endif
 
 // `pgn` at one place that never moves, while each update lives in its own folder: ~/.local/bin/pgn on Ubuntu,
 // %LOCALAPPDATA%\PGN\pgn.cmd on Windows. It leads to the command of the version in use. Horizon turns it to itself when it
-// opens and when an update is kept, so neither a terminal nor the service meets a removed version.
+// opens and when an update is kept, so a terminal can find the current version.
 namespace pgn::app {
 
 #ifdef Q_OS_WIN
@@ -65,6 +68,12 @@ inline void keepCommandLink(const QString& applicationDirectory)
     if (qEnvironmentVariableIsSet("PGN_HORIZON_HOME")) return; // a Horizon on trial beside the one of this person
 #ifdef Q_OS_WIN
     followCommandLink(applicationDirectory, true);
+    const auto program = QDir(applicationDirectory).filePath(QStringLiteral("PGN-Horizon.exe"));
+    const auto refreshed = cli::updateWindowsRun(cli::windowsRunSettings(), cli::WindowsRunOperation::Refresh, program);
+    if (refreshed == cli::WindowsRunResult::TooLong)
+        std::fputs("The Windows sign-in command exceeds the 260-character Run limit.\n", stderr);
+    if (refreshed == cli::WindowsRunResult::RegistryError)
+        std::fputs("The Windows sign-in command could not be updated.\n", stderr);
 #else
     // A `pgn` that already answers in a terminal and is not ours keeps its name.
     followCommandLink(applicationDirectory, QStandardPaths::findExecutable(QStringLiteral("pgn")).isEmpty());

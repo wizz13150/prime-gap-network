@@ -10,6 +10,14 @@
 // the assistant's own code (horizon_first_run.h).
 namespace pgn::cli {
 
+inline QString headlessSetupError(const QString& roleFile)
+{
+    if (!QFileInfo(roleFile).exists()) return QStringLiteral("Answer the first questions once: pgn setup");
+    if (!app::readStartupRole(true, true, roleFile).warning.isEmpty())
+        return QStringLiteral("The saved startup mode cannot be read. Set it again with: pgn setup");
+    return {};
+}
+
 struct Talk {
     std::function<void(const QString&)> say;
     std::function<std::optional<QString>()> hear; // one line; nothing: the person left
