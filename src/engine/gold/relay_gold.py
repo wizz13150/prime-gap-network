@@ -471,6 +471,7 @@ class PlacedBatchKind:
         self._candidate_cursor = 0
         self._prefer_received = False
         self._too_large = OrderedDict()
+        self._whole = OrderedDict()  # (block, winner, root) -> its piece: a batch in a block never changes
 
     @property
     def batches(self):
@@ -607,14 +608,21 @@ class PlacedBatchKind:
             # At least 3 * 64 hex digits per report, before owner and framing. Avoid loading
             # a large batch even to decide if it fits. Small batches retain their exact wire bytes.
             if count <= MAX_PAYLOAD // 192:
-                rows = self.batches.placement_rows(parent, winner, 0, count, root)
-                try:
-                    if not rows:
-                        raise ValueError("Incomplete batch, check slices independently")
-                    whole = self.encode(block, parent, root, [r[1:5] for r in rows])
-                except ValueError:
-                    pass
-                else:
+                key = block, winner, root
+                whole = self._whole.get(key)
+                if whole is None:
+                    rows = self.batches.placement_rows(parent, winner, 0, count, root)
+                    try:
+                        if not rows:
+                            raise ValueError("Incomplete batch, check slices independently")
+                        whole = self.encode(block, parent, root, [r[1:5] for r in rows])
+                    except ValueError:
+                        pass
+                    else:
+                        self._whole[key] = whole if self.name == PLACED else b""
+                        if len(self._whole) > self.depth + 1:
+                            self._whole.popitem(last=False)
+                if whole is not None:
                     if self.name == PLACED:
                         yield whole
                     continue

@@ -201,6 +201,7 @@ class EngineReadsTheBranch(unittest.TestCase):
             self.assertEqual(node.rpc.asked, ["getblockheader"] * 5)  # the claim, its parent, three anchors: once each
             node.rpc = Core(times, silent=True)
             self.assertFalse(node._prior_anchor_allowed(f"{claim:064x}", claim, f"{claim - 2:064x}"))
+            self.assertIs(node._prior_anchor_allowed(f"{claim:064x}", claim, f"{claim - 13:064x}"), True)  # read before
             node.rpc = Core(times)
             self.assertIs(node._prior_anchor_allowed(f"{FROM - 1:064x}", FROM - 1, f"{FROM - 7:064x}"), True)
             self.assertIs(node._prior_anchor_allowed(f"{FROM - 1:064x}", FROM - 1, f"{FROM - 8:064x}"), False)
