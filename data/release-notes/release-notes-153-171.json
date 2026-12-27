@@ -1,5 +1,31 @@
 [
  {
+  "version": "153",
+  "title": "PGN Horizon Beta 153 · Gold Testnet",
+  "date": "2026-12-29",
+  "added": [
+   "Terminal · The new pgn command shows Horizon live in a terminal: cards, the gaps of the current ticket, the last 24 hours, the wallet. Its menu starts and stops a card, saves the wallet, links your computers and updates Horizon.",
+   "Without a window · Horizon can mine or run a full node on a computer without a screen: pgn setup asks the first questions, pgn open --no-window opens it, pgn service install opens it with the computer.",
+   "Debian 13 · The Linux package also runs there, without a window."
+  ],
+  "improved": [
+   "Mining (tab 01) · A card asked to stop while it still waits for its first work stops at once. A ticket already started is always finished.",
+   "Diagnostics · Each cause of a waiting report has its own words: a paid report, a report that waits for its audit and a refused rosette are told apart.",
+   "Diagnostics · The log says whether Horizon runs with its window or without."
+  ],
+  "fixed": [
+   "Rosettes · A proof that the node refuses waits an hour alone and no longer holds back the proofs of your other tickets.",
+   "Rosettes · A proof the node did not take is no longer noted as delivered.",
+   "Your computers · An order to stop a card that was just starting is no longer refused.",
+   "Windows · When the session ends, Horizon answers once its miners have saved their work, not only its node."
+  ],
+  "impact": {
+   "miner": "Nothing to do. Your tickets, audits and payments work as before.",
+   "node": "Nothing to do. The rules of the chain do not change.",
+   "light_miner": "Nothing to do. A Light Miner can also run without a window now."
+  }
+ },
+ {
   "version": "152",
   "title": "PGN Horizon Beta 152 · Gold Testnet",
   "date": "2026-12-28",
