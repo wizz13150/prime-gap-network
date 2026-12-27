@@ -452,8 +452,8 @@ int main(int argc,char** argv){
         require(geometry()["upper_axis"].toString().contains("difficulty")&&geometry()["lower_axis"].toString().contains("power")
                 &&band("merit_band").top()>band("rate_band").bottom()&&band("merit_band").top()-band("rate_band").bottom()<=12.
                 &&band("merit_band").left()==band("rate_band").left()&&band("merit_band").width()==band("rate_band").width()
-                &&band("rate_band").height()>2.*band("merit_band").height(),
-                "Mockup v5 (Alex, 13 Dec 2026): the rate on top, the difficulty in its own tier right under it, one time axis");
+                &&band("rate_band").height()>=band("merit_band").height()&&band("merit_band").height()>.75*band("rate_band").height(),
+                "Mockup v5 (Alex, 13 Dec 2026): the rate on top, the difficulty in its own tier right under it, almost as high (Robert, 27 Dec 2026), one time axis");
         require(geometry()["axis_font_px"].toInt()>=12,"Chart text must be at least 12 px");
         for(auto* label:full->findChildren<QLabel*>()){label->ensurePolished();require(QFontInfo(label->font()).pixelSize()>=12,"Chart caption must be at least 12 px");}
         for(auto* button:full->findChildren<QPushButton*>()){button->ensurePolished();require(QFontInfo(button->font()).pixelSize()>=12,"Chart buttons must be at least 12 px");}
