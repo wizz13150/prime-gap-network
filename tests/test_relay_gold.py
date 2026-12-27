@@ -628,6 +628,17 @@ class PlacedBatchTravelTest(Line):
         self.assertIsNone(kind.verify(piece))
         self.b.gateway.ready = True
 
+    def test_a_batch_in_a_block_is_built_once(self):
+        batches = self.a.gateway.gold_settlement.batches
+        for name, kept in (("placed-batch", 1), ("placed-chunk", 0)):
+            kind = self.a.kind(name)
+            first = kind.pieces()
+            self.assertEqual(len(first), kept)
+            with mock.patch.object(batches, "placement_rows", side_effect=AssertionError("read again")):
+                self.assertEqual(kind.pieces(), first)
+            with mock.patch.object(batches, "own_placements", return_value=[]):  # its block left the branch
+                self.assertEqual(kind.pieces(), [])
+
     def test_a_received_piece_is_kept_once_and_announced_on(self):
         piece = self.a.kind("placed-batch").pieces()[0]
         kind = self.b.kind("placed-batch")

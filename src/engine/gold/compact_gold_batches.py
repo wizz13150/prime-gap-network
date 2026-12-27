@@ -373,7 +373,7 @@ class CompactGoldBatches:
     def placement_rows(self, parent, winner, first, end, root=None):
         """Only this interval, using its existing paths. A missing report invalidates that slice."""
         try:
-            with closing(sqlite3.connect(self.database, timeout=.2)) as db:
+            with reading(self.database, timeout=.2) as db:
                 rows = db.execute("""SELECT m.position,r.request_id,r.actor_script,r.count_root,
                                             r.scientific_root,m.path,r.parent
                     FROM compact_gold_batch_members m JOIN compact_gold_reports r
