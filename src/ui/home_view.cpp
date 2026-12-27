@@ -11,10 +11,10 @@
 #include <utility>
 #ifdef Q_OS_WIN
 #include "ui/audit3d/audit_native_surface.h"
-#elif defined(PGN_LINUX_NUMBER_LENS)
-#include "ui/audit3d/audit_linux_surface.h"
+#elif defined(Q_OS_LINUX)
+#include "ui/web/pages.h"
 #endif
-#if defined(Q_OS_WIN) || defined(PGN_LINUX_NUMBER_LENS)
+#if defined(Q_OS_WIN) || defined(Q_OS_LINUX)
 #define PGN_HOME_PAGE 1
 #endif
 
@@ -22,8 +22,14 @@ namespace pgn::ui {
 
 #ifdef PGN_HOME_PAGE
 struct HomeView::Page {
-    explicit Page(QWidget* parent) : surface(new audit3d::Surface(parent)) {}
-    audit3d::Surface* const surface; // owned by the view
+#ifdef Q_OS_WIN
+    explicit Page(QWidget* parent) : surface(new audit3d::Surface(parent)), widget(surface) {}
+    audit3d::Surface* const surface;
+#else
+    explicit Page(QWidget* parent) : surface(web::createAuditSurface(parent)), widget(surface ? surface->widget() : nullptr) {}
+    web::AuditSurface* const surface;
+#endif
+    QWidget* const widget; // owned by the view
 };
 #else
 struct HomeView::Page {};
@@ -41,31 +47,33 @@ HomeView::HomeView(Actions actions, QWidget* parent) : QWidget(parent), actions_
     message_->setStyleSheet(QStringLiteral("color:#9fbec4;font-size:15px;background:transparent;"));
 #ifdef PGN_HOME_PAGE
     page_ = std::make_unique<Page>(this);
-    page_->surface->setObjectName("pgn-home-page");
-    page_->surface->onReady = [this] {
-        loaded_ = true;
-        sent_ = {};
-        quiet_ = true;
-        if (!reading_.isEmpty()) present(std::exchange(reading_, {}));
-    };
-    page_->surface->onError = [this](const QString& error) {
-        setProperty("pgn_home_error", error);
-        // The page still shows its last reading after a passing fault; without one, say it in plain words.
-        if (!loaded_) {
-            message_->setText(QStringLiteral("Home cannot be shown on this computer.\nMining, Wallet and Social work as usual."));
-            message_->setVisible(true);
-            page_->surface->hide();
-        }
-        settled();
-    };
-    page_->surface->onAtlas = [this](const QJsonObject& command) {
-        const auto action = command.value("action").toString();
-        if (action == "open") {
-            if (actions_.open) actions_.open(command.value("target").toString(), command.value("id").toString());
-        } else if (action == "refresh" && actions_.refresh) {
-            actions_.refresh();
-        }
-    };
+    if (page_->surface) {
+        page_->widget->setObjectName("pgn-home-page");
+        page_->surface->onReady = [this] {
+            loaded_ = true;
+            sent_ = {};
+            quiet_ = true;
+            if (!reading_.isEmpty()) present(std::exchange(reading_, {}));
+        };
+        page_->surface->onError = [this](const QString& error) {
+            setProperty("pgn_home_error", error);
+            // The page still shows its last reading after a passing fault; without one, say it in plain words.
+            if (!loaded_) {
+                message_->setText(QStringLiteral("Home cannot be shown on this computer.\nMining, Wallet and Social work as usual."));
+                message_->setVisible(true);
+                page_->widget->hide();
+            }
+            settled();
+        };
+        page_->surface->onAtlas = [this](const QJsonObject& command) {
+            const auto action = command.value("action").toString();
+            if (action == "open") {
+                if (actions_.open) actions_.open(command.value("target").toString(), command.value("id").toString());
+            } else if (action == "refresh" && actions_.refresh) {
+                actions_.refresh();
+            }
+        };
+    }
 #endif
     message_->hide();
 }
@@ -73,9 +81,11 @@ HomeView::HomeView(Actions actions, QWidget* parent) : QWidget(parent), actions_
 HomeView::~HomeView()
 {
 #ifdef PGN_HOME_PAGE
-    page_->surface->onReady = {};
-    page_->surface->onError = {};
-    page_->surface->onAtlas = {};
+    if (page_->surface) {
+        page_->surface->onReady = {};
+        page_->surface->onError = {};
+        page_->surface->onAtlas = {};
+    }
 #endif
 }
 
@@ -83,21 +93,23 @@ void HomeView::start()
 {
     if (std::exchange(started_, true)) return;
 #ifdef PGN_HOME_PAGE
-    const QDir root(QCoreApplication::applicationDirPath());
-    page_->surface->start(root.filePath("assets/audit-animation.rcc"),
-        QDir(QStandardPaths::writableLocation(QStandardPaths::CacheLocation)).filePath("audit3d-v1"),
-        root.filePath("WebView2Loader.dll"), QStringLiteral("home.html"));
-#else
+    if (page_->surface) {
+        const QDir root(QCoreApplication::applicationDirPath());
+        page_->surface->start(root.filePath("assets/audit-animation.rcc"),
+            QDir(QStandardPaths::writableLocation(QStandardPaths::CacheLocation)).filePath("audit3d-v1"),
+            root.filePath("WebView2Loader.dll"), QStringLiteral("home.html"));
+        return;
+    }
+#endif
     message_->setText(QStringLiteral("Home needs the web component of this system."));
     message_->show();
     settled();
-#endif
 }
 
 void HomeView::settled()
 {
 #ifdef PGN_HOME_PAGE
-    page_->surface->setPrewarming(false);
+    if (page_->surface) page_->surface->setPrewarming(false);
 #endif
     if (auto ready = std::exchange(ready_, {})) ready();
 }
@@ -106,7 +118,7 @@ void HomeView::warm(std::function<void()> ready)
 {
     ready_ = std::move(ready);
 #ifdef PGN_HOME_PAGE
-    page_->surface->setPrewarming(true);
+    if (page_->surface) page_->surface->setPrewarming(true);
 #endif
     start();
     if (loaded_) return settled();
@@ -148,7 +160,7 @@ void HomeView::resizeEvent(QResizeEvent* event)
 {
     QWidget::resizeEvent(event);
 #ifdef PGN_HOME_PAGE
-    page_->surface->setGeometry(rect());
+    if (page_->widget) page_->widget->setGeometry(rect());
 #endif
     message_->setGeometry(rect().adjusted(40, 0, -40, 0));
 }
