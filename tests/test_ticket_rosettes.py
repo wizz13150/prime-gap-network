@@ -76,7 +76,9 @@ class TicketsWithoutGold(EarlyRosettes):
         for _ in range(3):
             self.idle(miner)
             self.core.mine()
-        self.assertEqual((len(self.sent), self.proofs()), (1, []), "offered once, refused by the chain, then dropped")
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(self.proofs(), [])
+        self.assertTrue(self.path.with_suffix(".json.settled").is_file())
 
     def proofs(self):
         return sorted(p.name for p in self.path.parent.glob("*.rosettes*") if "kept" not in p.name)
@@ -117,6 +119,7 @@ class FromTheHeight(TicketsWithoutGold):
         self.assertLess(self.core.height + 1, START)
         self.assertIsNone(self.next_gold(), "no Gold carries them before the height")
         sent = len(self.sent)
+        builds = self.builds.call_count
         for _ in range(3):
             self.idle(miner)
         self.assertEqual(len(self.sent), sent, "and is not offered again and again")
@@ -124,6 +127,8 @@ class FromTheHeight(TicketsWithoutGold):
         for _ in range(3):
             self.idle(miner)
         self.assertTrue(self.next_gold(), "the first Gold that may carry them does")
+        self.assertEqual(self.sent[-1], self.sent[0], "activation rebuilds the same proof")
+        self.assertEqual(self.builds.call_count, 2 * builds)
         self.assertTrue(self.chain.counted)
         paid = set(self.chain.counted)
         self.assertEqual(self.proofs(), [])

@@ -8,6 +8,8 @@
 #include <QJsonDocument>
 #include <QRegularExpression>
 
+#include <limits>
+
 namespace pgn::diagnostics {
 namespace {
 
@@ -31,10 +33,15 @@ qint64 ageMinutes(const QFileInfo& file, qint64 nowMs)
     return qMax<qint64>(0, nowMs - created.toMSecsSinceEpoch()) / 60000;
 }
 
-QFileInfoList newest(const QDir& folder, const QStringList& names, QDir::Filters filters = QDir::Files)
+QFileInfoList listedFiles(const QDir& folder, const QStringList& names, QDir::Filters filters)
 {
     if (QFileInfo(folder.path()).isSymLink() || QFileInfo(folder.path()).isJunction()) return {};
-    return folder.entryInfoList(names, filters | QDir::NoDotAndDotDot, QDir::Time).mid(0, entryLimit);
+    return folder.entryInfoList(names, filters | QDir::NoDotAndDotDot, QDir::Time);
+}
+
+QFileInfoList newest(const QDir& folder, const QStringList& names, QDir::Filters filters = QDir::Files)
+{
+    return listedFiles(folder, names, filters).mid(0, entryLimit);
 }
 
 int given(const QJsonValue& answers)
@@ -44,7 +51,7 @@ int given(const QJsonValue& answers)
     return count;
 }
 
-// The report's own file says how far it got; it disappears once it is settled.
+// The unpaid report's file says how far it got.
 void stage(const QJsonObject& report, const QFileInfo& file, QJsonObject& row)
 {
     const auto beside = [&](const char* suffix) {
@@ -73,28 +80,59 @@ void stage(const QJsonObject& report, const QFileInfo& file, QJsonObject& row)
     }
 }
 
-QJsonArray pendingReports(const QDir& state, qint64 nowMs, MinerIdentity& identity)
+void readReports(const QDir& state, qint64 nowMs, MinerInventory& inventory)
 {
     static const QRegularExpression hash("\\A[0-9a-f]{64}\\z");
-    QJsonArray rows;
-    for (const auto& file : newest(QDir(state.filePath("compact-audits")), {"*.json"})) {
+    QJsonArray pending, paid;
+    qint64 waiting = 0, retained = 0, unreadable = 0, oldest = 0;
+    qsizetype listed = 0;
+    // Measure the whole queue on request, and keep detail and node lookups bounded.
+    for (const auto& file : listedFiles(QDir(state.filePath("compact-audits")), {"*.json"}, QDir::Files)) {
+        const bool probe = listed++ < entryLimit;
         const auto request = file.completeBaseName();
-        const auto report = readObject(file, 16384);
-        if (!hash.match(request).hasMatch() || report.isEmpty()) {
-            rows.append(QJsonObject{{"stage", "unreadable file"}, {"age_min", ageMinutes(file, nowMs)}});
+        const auto report = hash.match(request).hasMatch() ? readObject(file, 16384) : QJsonObject{};
+        const auto range = report.value("range");
+        bool rangeValid = true;
+        const auto index = range.isString() ? range.toString().toLongLong(&rangeValid) : range.toInteger(-1);
+        if (!rangeValid || index < 0 || index == std::numeric_limits<qint64>::max()) {
+            ++unreadable;
+            if (pending.size() < entryLimit)
+                pending.append(QJsonObject{{"stage", "unreadable file"}, {"age_min", ageMinutes(file, nowMs)}});
             continue;
         }
-        identity.requests.append(request);
-        if (identity.script.isEmpty()) identity.script = report.value("owner").toString();
+        if (probe) {
+            auto& identity = inventory.identity;
+            identity.requests.append(request);
+            if (identity.script.isEmpty()) identity.script = report.value("owner").toString();
+        }
+        const auto payment = report.value("retained_payment").toObject();
+        const auto paymentBlock = payment.value("settlement_block");
+        const bool settled = payment.value("first_seen_height").toInteger() > 0 &&
+            (paymentBlock.isNull() || hash.match(paymentBlock.toString()).hasMatch() ||
+             (paymentBlock.isUndefined() && hash.match(payment.value("block").toString()).hasMatch()));
+        const auto pendingSince = report.value("pending_since_ms").toInteger();
+        const auto age = qMax(ageMinutes(file, nowMs),
+                              pendingSince > 0 && pendingSince < nowMs ? (nowMs - pendingSince) / 60000 : qint64{0});
+        auto& rows = settled ? paid : pending;
+        if (settled) {
+            ++retained;
+        } else {
+            ++waiting;
+            oldest = qMax(oldest, age);
+        }
+        if (rows.size() >= entryLimit) continue;
         // A node shows ticket numbers from one.
-        const auto range = report.value("range");
-        const auto number = (range.isString() ? range.toString().toLongLong() : range.toInteger(-1)) + 1;
-        QJsonObject row{{"ticket", QString::number(number)}, {"age_min", ageMinutes(file, nowMs)}, {"round", report.value("round")},
+        QJsonObject row{{"ticket", QString::number(index + 1)}, {"age_min", age}, {"round", report.value("round")},
                         {"last_change_min", qMax<qint64>(0, nowMs - file.lastModified().toMSecsSinceEpoch()) / 60000}};
-        stage(report, file, row);
+        if (settled) row.insert("stage", "paid and kept in case the chain reorganizes");
+        else stage(report, file, row);
         rows.append(row);
     }
-    return rows;
+    auto& description = inventory.description;
+    description.insert("pending_reports", pending);
+    description.insert("retained_paid_reports", paid);
+    description.insert("report_counts", QJsonObject{{"waiting", waiting}, {"paid", retained}, {"unreadable", unreadable},
+                                                     {"oldest_waiting_min", oldest}});
 }
 
 QJsonObject lastFailure(const QDir& state, qint64 nowMs)
@@ -205,7 +243,7 @@ MinerInventory minerInventory(const QString& stateDirectory, qint64 nowMs)
     }
     QJsonObject& description = result.description;
     description.insert("available", true);
-    description.insert("pending_reports", pendingReports(state, nowMs, result.identity));
+    readReports(state, nowMs, result);
 
     QJsonArray deliveries;
     for (const auto& file : newest(QDir(state.filePath("compact-audit-answers")), {"*.json"})) {

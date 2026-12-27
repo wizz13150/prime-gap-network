@@ -8,7 +8,7 @@ from hashlib import sha256
 from heapq import nsmallest
 from itertools import chain
 import json
-from os import scandir
+from os import name as os_name, scandir
 from random import uniform
 import re
 from secrets import token_hex
@@ -59,6 +59,7 @@ def error_detail(error):
 SUPERSEDED_ARCHIVE_DEPTH = 6
 _ARCHIVE_NAME = re.compile(r"[0-9a-f]{64}\.json\.(?:settled(?:-[0-9a-f]{16})?|(?:expired|superseded)-[0-9a-f]{64})")
 _ROSETTE_NAME = re.compile(r"[0-9a-f]{64}\.json\.rosettes(?:-[0-9a-f]{16}|-(?:expired|superseded)-[0-9a-f]{64})?")
+_BLOCK_HASH = re.compile(r"[0-9a-f]{64}")
 _LATE_ARCHIVES = (".expired-", ".superseded-")
 # Issuer-free chains audit a Gold in the open (relay_open_audits): if the block that settled its audit leaves the
 # chain, its miner opens the audit again, from this record and the full calculation of its ticket folder. Both are
@@ -73,7 +74,8 @@ OPEN_ANSWER_SLOTS = 2 * 4096
 # Only local failures spend this budget. A lost connection is not an attempt.
 ROSETTE_ATTEMPTS = 6
 REPORT_ROSETTES_SECONDS = 2.0  # all the proofs that leave with a report, a few hundredths of a second each
-ROSETTES_AGAIN_SECONDS = 3600  # a proof its node refused that many times is offered again after an hour
+ROSETTES_AGAIN_SECONDS = 3600
+ROSETTE_REFUSAL = "Gold accepted · node declined rosette claims at its current head"
 GOLD_FLOOR = 55, 2  # 27.5: Core never goes below (TestnetGoldFloorQ16, native_elapsed_retarget.h)
 # After this many disagreeing looks in a row, a new block no longer cuts the wait short.
 CONFIRMATION_PATIENT_ATTEMPTS = 10
@@ -210,6 +212,10 @@ class AuditLookupRequest:
         self.finished = Event()
 
 
+class RosetteClaimsDeclined(ValueError):
+    """The node declined at least one claim on the observed branch."""
+
+
 class CompactAuditHandoff:
     def __init__(self, cycle, run_jobs, verify, status, observe=None, *, auditors=(), rosette_builder=None,
                  worker_device="", detailed_status=False, autonomous=None):
@@ -245,9 +251,10 @@ class CompactAuditHandoff:
         self._open_resume = None  # last saved waiting cursor, not a settlement or an offer
         self._restart_hint = ""
         self._more_active = False
-        self._settled_seen = OrderedDict()  # issuer-free Golds: request -> head height its settlement was first seen
+        self._settled_seen = OrderedDict()  # request -> (observed report generation, first head height)
         # Fresh settlements and idle recovery share a queue, one key per exact archive.
         self._rosettes_due = OrderedDict()
+        self._rosette_refusals = OrderedDict()
         self._rosettes_early = OrderedDict()  # Golds already queued at their audit, before their settlement
         self._rosettes_unbuilt = set()  # reports whose proofs were not ready in time to leave with them
         self._rosettes_handed = OrderedDict()  # reports whose rosettes were handed over before their audit's block
@@ -255,7 +262,8 @@ class CompactAuditHandoff:
         self._handover_idle = True
         self._handovers = deque()              # (key, path, state, report, transport failures)
         self._rosette_after = ""
-        self._rosette_scan = self._pending_rosettes()
+        self._rosette_retry_after = 0
+        self._rosette_scan = self._pending_rosettes(restart=True)
         self._rosettes_again = monotonic() + ROSETTES_AGAIN_SECONDS
         self._tickets_taken = False  # the chain takes the rosettes of a ticket without a Gold (ticket_rosettes_from)
         self._tickets_scanned, self._catch_up_at = False, 0.0  # _catch_up_tickets; None once nothing is left
@@ -399,8 +407,8 @@ class CompactAuditHandoff:
                 else:
                     observation = self.client.observe_compact_report(head, report, early_anchor=early_anchor)
             except WorkOtherReportIncluded:
-                # Inclusion of a different generation is not settlement. Preserve
-                # our files and query again, including after a reorganisation.
+                # Another generation is included. Keep this report for a reorganization.
+                self._record_payment(path, state, None, cancelled)
                 continue
             except WorkServiceUnavailable:
                 raise
@@ -410,6 +418,9 @@ class CompactAuditHandoff:
                 if isinstance(observation_error, WorkConfirmedOtherReport):
                     # The chain kept another report of this miner for this request: look again at
                     # the next block only (a reorg), then set the copy aside once deep enough.
+                    state = self._record_payment(path, state, None, cancelled)
+                    if state is None:
+                        continue
                     settled_conflicts.add(report.request)
                     self._set_aside(path, state, report, observation_error, message=OTHER_REPORT)
                     continue
@@ -420,6 +431,9 @@ class CompactAuditHandoff:
                         return
                     # The hour of this ticket passed and its next holder finished the same
                     # request. Look again at the next block only, then set the copy aside.
+                    state = self._record_payment(path, state, None, cancelled)
+                    if state is None:
+                        continue
                     settled_conflicts.add(report.request)
                     self._set_aside(path, state, report, elsewhere)
                     continue
@@ -445,10 +459,10 @@ class CompactAuditHandoff:
                 with self._files:
                     self._confirmation_retries.pop(report.request, None)
             if observation.get("confirmed_report") is None and "settlement" not in (observation.get("inclusion") or {}):
-                with self._files:
-                    self._settled_seen.pop(report.request, None)  # not settled on this branch: a later one counts anew
-            if pledge is not None:
-                if observation.get("confirmed_report") is None:
+                state = self._record_payment(path, state, None, cancelled, reopening=True)
+                if state is None:
+                    continue
+                if pledge is not None:
                     opening = state["early_opening"]
                     if (gateway is not None and "early_receipt" in observation and observation["early_receipt"] != {
                             "anchor": opening["anchor"], "report": opening["report"]}
@@ -496,10 +510,14 @@ class CompactAuditHandoff:
                             inclusion = observation.get("inclusion")
             if cancelled is not None and cancelled():
                 return
-            settled = observation.get("confirmed_report") is not None or (
-                inclusion is not None and "settlement" in inclusion)
-            if settled and self._settled_too_recently(report, state, observation, inclusion):
-                continue  # kept: its audit can still be opened again if the settling block leaves the chain
+            observed_inclusion = observation.get("inclusion")
+            settled = observation.get("confirmed_report") is not None or "settlement" in (observed_inclusion or {})
+            if settled:
+                payment, keep = self._settlement_retention(state, observation, observed_inclusion)
+                if keep:
+                    if payment is not None:
+                        self._record_payment(path, state, payment, cancelled)
+                    continue  # its audit can reopen if the paying block leaves the chain
             if inclusion is None and not settled:
                 if rebind and (state["staged_parent"] != head or observation.get("staged_here") is False):
                     # Suppress only this duplicate rebind. Keep the report, its opening and all recovery paths.
@@ -568,18 +586,30 @@ class CompactAuditHandoff:
                 if rules_for(self.client.genesis).open_audits:
                     # The settlement poll can win the race with open_audit_round.
                     # Neither path waits for the proof builder or the gateway.
-                    self._set_settled_aside(path, state, report)
+                    self._set_settled_aside(path, state, report, cancelled=cancelled)
                     continue
                 detailed = self.cycle.outbox.root / "tickets" / hash_text(state["ticket"]) / "network-report.json"
                 if self.rosette_builder is not None:
-                    try:
-                        self._offer_rosettes(path, state, report, head, detailed)
-                    except (ArithmeticError, KeyError, OSError, RuntimeError, TypeError, ValueError, SubprocessError):
-                        self.status("Gold accepted · rosette publication will retry")
+                    key = self._rosette_key(path, report)
+                    deferred = self._rosette_refusal_waiting(key)
+                    if not deferred:
+                        try:
+                            self._offer_rosettes(path, state, report, head, detailed)
+                        except RosetteClaimsDeclined:
+                            self._defer_rosette_refusal(key)
+                            deferred = True
+                        except (ArithmeticError, KeyError, OSError, RuntimeError, TypeError, ValueError, SubprocessError):
+                            self.status("Gold accepted · rosette publication will retry")
+                            deferred = True
+                    if deferred:
+                        if payment is not None:
+                            self._record_payment(path, state, payment, cancelled)
                         continue
                 with self._files:
                     if cancelled is not None and cancelled():
                         return
+                    if self.rosette_builder is not None:
+                        self._rosette_refusals.pop(key, None)
                     detailed.unlink(missing_ok=True)
                     self._retire_files(path, report.request)
                 continue
@@ -764,8 +794,7 @@ class CompactAuditHandoff:
         return self._tickets_taken
 
     def _tickets_without_gold(self):
-        """One pass over the settled tickets without a Gold, from the height the chain takes their rosettes. Before it
-        their proofs were dropped at the refusal: the sealed reports are kept, so the proofs are built again."""
+        """At activation, offer retained proofs and rebuild those discarded by older miners."""
         rules, root = rules_for(self.client.genesis), self.cycle.outbox.root
         if not rules.ticket_rosettes_from:
             return
@@ -805,7 +834,8 @@ class CompactAuditHandoff:
         except (KeyError, OSError, TypeError, ValueError, WorkConnectionError, WorkServiceUnavailable):
             return  # the node is unreachable: tried again
         with self._files:
-            if self._tickets_scanned and all(due[3] for due in self._rosettes_due.values()):
+            if self._tickets_scanned and all(due[3] or self._rosette_refusal_waiting(key)
+                                             for key, due in self._rosettes_due.items()):
                 self._catch_up_at = None
                 return
         self._offer_rosettes_aside(cancelled)
@@ -823,13 +853,7 @@ class CompactAuditHandoff:
             return False
 
     def _stage_rosettes(self, head, script, state, *, handover=False):
-        """Offer one ticket's rosettes. A node that answers "invalid scope" is reachable: retrying the same batch
-        for ever only held back the rosettes of every later Gold (LB, 16 Dec 2026).
-
-        The chain takes the rosettes of a ticket whose Gold won a block and, from ticket_rosettes_from on, those of
-        a ticket audited without a Gold (_tickets_without_gold). It judges each rosette with the Gold target of the
-        block its audit opened on, which can differ from the ticket's. One claim refused refuses its whole batch, so
-        the batch is halved to let the others through."""
+        """Split a refused batch so its other claims can still reach the relay."""
         def accepted(part):
             try:
                 self.client.stage_rosette_claims(head, part)
@@ -842,18 +866,19 @@ class CompactAuditHandoff:
         if accepted(script) or handover or (rules_for(self.client.genesis).open_audits and not self._tickets_taken
                                             and self._won_no_gold(state)):
             return
-        pending, kept = [self._rosette_entries(script)], False
+        pending, declined = [self._rosette_entries(script)], False
         while pending:
             entries = pending.pop()
-            if len(entries) > 1:
-                middle = len(entries) // 2
-                for half in (entries[:middle], entries[middle:]):
-                    if accepted(rosette_batch(half)):
-                        kept = True
-                    else:
-                        pending.append(half)
-        if not kept:
-            raise ValueError("The node refused every rosette of this ticket")
+            if len(entries) == 1:
+                declined = True
+                continue
+            middle = len(entries) // 2
+            for half in (entries[:middle], entries[middle:]):
+                if not accepted(rosette_batch(half)):
+                    pending.append(half)
+        if declined:
+            # HTTP 400 also covers branch-dependent failures. Keep the whole proof.
+            raise RosetteClaimsDeclined(ROSETTE_REFUSAL)
 
     @staticmethod
     def _rosette_entries(script):
@@ -980,14 +1005,22 @@ class CompactAuditHandoff:
             return  # Offered at its audit: the settlement offers this same proof again, without building it.
         prepared.unlink(missing_ok=True)
 
-    def _pending_rosettes(self):
-        """One pass on restart, then one an hour, paged independently of the open audit draw."""
+    def _pending_rosettes(self, *, restart=False):
+        """Page the archive queue independently of the open audit draw."""
         folder = self.cycle.outbox.root / "compact-audits"
         try:
             row = read_state(folder / "rosettes.cursor")
             if row["genesis"] == self.client.genesis and row["owner"] == self.cycle.script:
                 if _ROSETTE_NAME.fullmatch(row["after"]):
                     self._rosette_after = row["after"]
+                    retry_after = row.get("retry_after")
+                    if type(retry_after) is int:
+                        self._rosette_retry_after = retry_after
+                    if restart and self._rosette_retry_after:
+                        remaining = min(self._rosette_retry_after - time(), ROSETTES_AGAIN_SECONDS)
+                        if remaining > 0:
+                            self._rosettes_again = monotonic() + remaining
+                            return
         except FileNotFoundError:
             pass
         except (KeyError, OSError, TypeError, ValueError, RecursionError) as error:
@@ -997,15 +1030,21 @@ class CompactAuditHandoff:
                 for _, name in page:
                     yield folder / name
 
-    def _save_rosette_turn(self, prepared):
+    def _save_rosette_turn(self, prepared, *, refused=False):
         # A failed offer must give the next proof a turn even if the worker
         # restarts between every pair of idle passes. Never trust a cursor as a path.
-        if self._rosette_after == prepared.name or not _ROSETTE_NAME.fullmatch(prepared.name):
+        if not _ROSETTE_NAME.fullmatch(prepared.name) or (self._rosette_after == prepared.name and not refused):
             return  # an active record's proof is not part of this scan
         try:
             row = dict(genesis=self.client.genesis, owner=self.cycle.script, after=prepared.name)
+            retry_after = self._rosette_retry_after
+            if refused:
+                retry_after = int(time()) + ROSETTES_AGAIN_SECONDS + 1
+            if retry_after:
+                row["retry_after"] = retry_after
             atomic_bytes(prepared.parent / "rosettes.cursor", canonical_bytes(row))
             self._rosette_after = prepared.name
+            self._rosette_retry_after = retry_after
         except (OSError, TypeError, ValueError) as error:
             self._attention("Rosette scan continues in memory", error)
 
@@ -1078,6 +1117,8 @@ class CompactAuditHandoff:
                 return
             request, due = next(iter(self._rosettes_due.items()))
             self._rosettes_due.move_to_end(request)
+            if self._rosette_refusal_waiting(request):
+                return
             path, state, report, failures = due
             if self._offered_early(path) and not path.is_file():
                 self._rosettes_due.pop(request, None)  # set aside meanwhile: its settlement queued the same proof
@@ -1086,6 +1127,11 @@ class CompactAuditHandoff:
         try:
             detailed = self.cycle.outbox.root / "tickets" / hash_text(state["ticket"]) / "network-report.json"
             self._offer_rosettes(path, state, report, self.cycle._ready_head(), detailed)
+        except RosetteClaimsDeclined:
+            self._defer_rosette_refusal(request)
+            if self._offered_early(path):
+                return  # The report still has its active proof; the next hourly turn can use it.
+            self._save_rosette_turn(prepared, refused=True)
         except (WorkConnectionError, WorkServiceUnavailable):
             self._save_rosette_turn(prepared)
             self.status("Gold accepted · rosette publication will retry")
@@ -1097,8 +1143,22 @@ class CompactAuditHandoff:
             if due[3] < ROSETTE_ATTEMPTS:
                 return
             # Never given up: the proof file stays, and the next pass over them offers it again (_pending_rosettes).
+        else:
+            with self._files:
+                self._rosette_refusals.pop(request, None)
         with self._files:
             self._rosettes_due.pop(request, None)
+
+    def _rosette_refusal_waiting(self, key):
+        return monotonic() < self._rosette_refusals.get(key, 0)
+
+    def _defer_rosette_refusal(self, key):
+        with self._files:
+            self._rosette_refusals[key] = monotonic() + ROSETTES_AGAIN_SECONDS
+            self._rosette_refusals.move_to_end(key)
+            while len(self._rosette_refusals) > 4096:
+                self._rosette_refusals.popitem(last=False)
+        self.status(ROSETTE_REFUSAL)
 
     @staticmethod
     def _scope(inclusion):
@@ -1809,6 +1869,7 @@ class CompactAuditHandoff:
             path.with_suffix(suffix).unlink(missing_ok=True)
         path.unlink(missing_ok=True)
         self._announced.pop(request, None)
+        self._settled_seen.pop(request, None)
 
     def _archive_candidate(self, head):
         """One cold record per round, including after a restart. No history
@@ -2035,7 +2096,7 @@ class CompactAuditHandoff:
                              if request not in reports or reports[request][2] != item[2])
         return reports
 
-    def _set_settled_aside(self, path, state, report):
+    def _set_settled_aside(self, path, state, report, *, cancelled=None):
         """An issuer-free Gold whose audit a block settled (its node says so at the head): its active record
         changes name (".settled" after ".json") and leaves the active queue. The file is
         never deleted, like an answer set aside; the reports of the ticket folder stay as they are.
@@ -2045,20 +2106,25 @@ class CompactAuditHandoff:
         every open audit round of its miner)."""
         archived = path.with_name(f"{path.name}.settled")
         with self._files:
+            if cancelled is not None and cancelled():
+                return False
             if not path.is_file():
                 return True  # already retired by the other cleanup path
             if read_state(path) != state:
                 return False
-            content = canonical_bytes(state) + b"\n"
+            archived_state = dict(state)
+            archived_state.pop("retained_payment", None)
+            archived_state.pop("pending_since_ms", None)
+            content = canonical_bytes(archived_state) + b"\n"
             try:
                 atomic_bytes(archived, content, replace=False)
             except FileExistsError:
-                if read_state(archived) != state:
+                if read_state(archived) != archived_state:
                     archived = path.with_name(f"{archived.name}-{sha256(content).hexdigest()[:16]}")
                     try:
                         atomic_bytes(archived, content, replace=False)
                     except FileExistsError:
-                        if read_state(archived) != state:
+                        if read_state(archived) != archived_state:
                             raise OSError("Another settled report was already set aside under this name")
             if self.rosette_builder is not None:
                 # Empty until built at idle. A restart can discover the job
@@ -2079,8 +2145,13 @@ class CompactAuditHandoff:
                     pass
                 except OSError as error:
                     self._attention("Rosette offer kept in memory", error)
-                self._rosettes_due.pop(self._rosette_key(path, report), None)
-                self._rosettes_due.setdefault(self._rosette_key(archived, report), [archived, state, report, 0])
+                active_key = self._rosette_key(path, report)
+                archived_key = self._rosette_key(archived, report)
+                self._rosettes_due.pop(active_key, None)
+                retry_at = self._rosette_refusals.pop(active_key, None)
+                if retry_at is not None:
+                    self._rosette_refusals[archived_key] = max(retry_at, self._rosette_refusals.get(archived_key, 0))
+                self._rosettes_due.setdefault(archived_key, [archived, archived_state, report, 0])
             self._retire_files(path, state.get("request"))
         self.status("Gold audit settled in a block")
         return True
@@ -2940,27 +3011,77 @@ class CompactAuditHandoff:
                 self._confirmation_retries.popitem(last=False)
         self.status("Gold audit confirmation differs. Retained report waiting for retry.")
 
-    def _settled_too_recently(self, report, state, observation, inclusion):
-        """True while an issuer-free Gold's settlement is less than OPEN_SETTLED_KEEP_DEPTH blocks deep. Its record
-        and the full calculation of its ticket are what its miner needs to open the audit again if the settling
-        block leaves the chain (bench 19, 10 Dec 2026: an audit settled on a branch that lost a reorganisation; its
-        miner had already deleted both, and the Gold stayed unaudited on the branch that won). The depth counts
-        from the settling block when the node gives it, otherwise from the first head that showed it settled."""
-        if state.get("early_proof") is None or not rules_for(self.client.genesis).open_audits:
-            return False
+    def _settlement_retention(self, state, observation, inclusion):
+        """Only an explicit settlement block can carry observed depth across a restart."""
+        guard = state.get("early_proof") is not None and rules_for(self.client.genesis).open_audits
         height = observation.get("head_height")
-        if type(height) is not int:
-            return True
+        if type(height) is not int or not 0 < height < (1 << 31):
+            return None, guard
         settlement = inclusion.get("settlement") if inclusion is not None else None
-        if type(settlement) is dict and type(settlement.get("height")) is int:
-            first = settlement["height"]
-        else:
+        block = settlement.get("block") if type(settlement) is dict else None
+        if type(block) is not str or not _BLOCK_HASH.fullmatch(block):
+            block = None
+        saved = state.get("retained_payment")
+        stamped = saved.get("first_seen_height") if type(saved) is dict else None
+        valid_stamp = type(stamped) is int and 0 < stamped < (1 << 31) and "settlement_block" in saved
+        first = stamped if valid_stamp and saved["settlement_block"] == block else height
+        since = first
+        request = state["request"]
+        if block is not None:
+            paid_at = settlement.get("height")
+            if type(paid_at) is int and 0 < paid_at <= height:
+                since = paid_at
+            if request in self._settled_seen:
+                with self._files:
+                    self._settled_seen.pop(request, None)
+        elif guard:
+            observed = observation.get("confirmed_report")
+            observed = observed if type(observed) is dict else {}
+            generation = (state.get("report_root"), state["early_proof"].get("blind"),
+                          observed.get("block"), observed.get("height"))
             with self._files:
-                first = self._settled_seen.setdefault(report.request, height)
-                self._settled_seen.move_to_end(report.request)
+                previous = self._settled_seen.pop(request, None)
+                since = previous[1] if previous is not None and previous[0] == generation else height
+                self._settled_seen[request] = (generation, since)
                 while len(self._settled_seen) > 4096:
                     self._settled_seen.popitem(last=False)
-        return height - first < OPEN_SETTLED_KEEP_DEPTH
+        payment = dict(settlement_block=block, first_seen_height=first)
+        # A change in the detail of a confirmation alone needs no new status write.
+        if valid_stamp and (block is None or saved["settlement_block"] is None):
+            payment = saved
+        return payment, guard and height - since < OPEN_SETTLED_KEEP_DEPTH
+
+    def _record_payment(self, path, state, payment, cancelled, *, reopening=False):
+        if payment is None and state.get("request") in self._settled_seen:
+            with self._files:
+                self._settled_seen.pop(state["request"], None)
+        previous = state.get("retained_payment")
+        if previous == payment and (payment is not None or "retained_payment" not in state):
+            return state
+        with self._files:
+            if (cancelled is not None and cancelled()) or not path.is_file() or read_state(path) != state:
+                return None
+            updated = dict(state)
+            if payment is None:
+                updated.pop("retained_payment")
+            else:
+                if "pending_since_ms" not in updated:
+                    info = path.stat()
+                    created = getattr(info, "st_birthtime_ns", info.st_ctime_ns if os_name == "nt" else info.st_mtime_ns)
+                    updated["pending_since_ms"] = min(created, info.st_mtime_ns) // 1_000_000
+                updated["retained_payment"] = payment
+            content = canonical_bytes(updated) + b"\n"
+            if len(content) > 16384:  # Keep the original readable by compact_report_files.read_state.
+                return state
+            try:
+                atomic_bytes(path, content)
+            except OSError:
+                return state  # A status write must not prevent reopening an audit.
+        if reopening and type(previous) is dict:
+            self.status("Gold payment left the active chain · report waiting again")
+        elif payment is not None:
+            self.status("Gold report paid in a block · kept in case the chain reorganizes")
+        return updated
 
     def _set_aside(self, path, state, report, elsewhere, *, message=SETTLED_ELSEWHERE):
         """Stop working on a report whose request the chain settled for another miner.
@@ -2984,10 +3105,13 @@ class CompactAuditHandoff:
         with self._files:
             if not path.is_file() or read_state(path) != state:
                 return
+            archived_state = dict(state)
+            archived_state.pop("retained_payment", None)
+            archived_state.pop("pending_since_ms", None)
             try:
-                atomic_bytes(archived, canonical_bytes(state) + b"\n", replace=False)
+                atomic_bytes(archived, canonical_bytes(archived_state) + b"\n", replace=False)
             except FileExistsError:
-                if read_state(archived) != state:
+                if read_state(archived) != archived_state:
                     return  # Keep the active copy rather than lose either record.
             try:
                 path.unlink()

@@ -1,10 +1,12 @@
-"""A refusal by the node is final, not an outage: it must not hold the other rosettes back (LB, 16 Dec 2026).
+"""A refusal by the node must not hold the other rosettes back (LB, 16 Dec 2026).
 
 The chain takes only the rosettes of a ticket whose Gold won a block, and judges them with the Gold target of the
 block after that Gold. The miner offers the rosettes of every settled ticket, filtered with the ticket's own target.
 Real miner step, real node queue. The chain's verdict and the transport are fixtures.
 """
 import unittest
+from dataclasses import replace
+from unittest.mock import patch
 
 from incident_gold_reorg import data, worker
 from incident_gold_rosettes import RosetteFlow, r
@@ -43,40 +45,161 @@ class Refusals(RosetteFlow):
         self.archive.write_bytes(worker.canonical_bytes(
             dict(state, gold_membership_root="a1" * 32, rosette_root="a2" * 32)) + b"\n")
 
-    def passes(self, count):
+    def advance_payment_depth(self):
+        self.mine_until(self.core.height + worker.OPEN_SETTLED_KEEP_DEPTH)
+        self.queue.gateway.tip = self.core.head
+
+    def observe_payment(self, *, deep=False):
+        self.won_a_block()
+        self.archive.replace(self.path)
+        self.core.mine(audited=7)
+        paid = dict(block=self.core.head, height=self.core.height)
+        if deep:
+            self.advance_payment_depth()
+        else:
+            self.queue.gateway.tip = self.core.head
+        self.client.observe_compact_report = lambda head, *args, **kwargs: dict(
+            head_hash=head, head_height=self.core.height, inclusion=dict(settlement=paid))
         miner = self.new_worker()
+        self.assertEqual(list(miner._inspect(self.core.head, rebind=False)), [])
+        self.assertEqual(self.archive.is_file(), deep)
+        self.assertEqual(self.path.is_file(), not deep)
+        return miner
+
+    def passes(self, count, miner=None):
+        if miner is None:
+            miner = self.new_worker()
         for _ in range(count):
             one_pass(miner)
         return miner
 
-    def test_a_ticket_without_a_gold_is_offered_once(self):
+    def test_a_ticket_without_a_gold_is_offered_once_before_activation(self):
         # 16 Dec 2026, block 608: 133 tickets have their rosettes in the chain, each one won a block. The others,
         # two tickets out of three, were offered again and again before those of the next Gold.
-        self.rpc.refused.add(self.claim.gap)
-        miner = self.passes(10)
-        self.assertEqual(self.sent, [self.raw])
+        refused, eligible_later = self.claims(1, 2)
+        self.rpc.refused.add(refused.gap)
+        whole = r.script_of(refused, eligible_later)
+        future = replace(worker.rules_for(self.client.genesis), ticket_rosettes_from=self.core.height + 2)
+        self.client.status = lambda: dict(ready=True, head_hash=self.core.head, head_height=self.core.height)
+        with patch.object(worker, "rules_for", return_value=future):
+            miner = self.passes(10)
+        self.assertEqual(self.sent, [whole])
         self.assertFalse(miner._rosettes_due)
         self.assertFalse(self.prepared.exists())
         self.assertTrue(self.archive.is_file(), "the settled report itself is never touched")
 
     def test_one_claim_outside_the_target_never_takes_the_others(self):
         # Blocks 522 and 523: target 27.5 for the tickets, 28 for the chain one block later. Nothing was carried.
-        self.won_a_block()
         kept, below, also = self.claims(1, 2, 3)
         self.rpc.refused.add(below.gap)
-        self.passes(3)
-        self.assertEqual(self.block(), r.script_of(kept, also))
+        before = self.prepared.read_bytes()
+        messages, now = [], [1_798_000_000.0]
+        with patch.object(worker, "monotonic", lambda: now[0]), patch.object(worker, "time", lambda: now[0]):
+            miner = self.observe_payment(deep=True)
+            miner.status = messages.append
+            self.passes(3, miner)
+            self.assertEqual(self.block(), r.script_of(kept, also))
+            self.assertEqual(self.prepared.read_bytes(), before)
+            self.assertEqual(self.sent.count(before.decode("ascii")), 1)
+            self.assertIn("Gold accepted · node declined rosette claims at its current head", messages)
+
+            # Two refusals at deep heads still do not identify their cause.
+            self.advance_payment_depth()
+            now[0] += worker.ROSETTES_AGAIN_SECONDS + 1
+            self.passes(3, miner)
+            self.assertEqual(self.prepared.read_bytes(), before)
+            self.assertEqual(self.sent.count(before.decode("ascii")), 2)
+
+            self.rpc.refused.clear()
+            now[0] += worker.ROSETTES_AGAIN_SECONDS + 1
+            self.passes(3, miner)
+        self.assertEqual(self.block(), r.script_of(kept, below, also))
         self.assertFalse(self.prepared.exists())
 
-    def test_a_gold_refused_whole_is_tried_a_bounded_number_of_times(self):
-        self.won_a_block()
-        for claim in self.claims(1, 2):
+    def test_wholly_declined_proofs_retry_hourly_even_after_deep_payment(self):
+        claims = self.claims(1, 2)
+        for claim in claims:
             self.rpc.refused.add(claim.gap)
         whole = self.prepared.read_text("ascii")
-        miner = self.passes(worker.ROSETTE_ATTEMPTS + 4)
-        self.assertEqual(self.sent.count(whole), worker.ROSETTE_ATTEMPTS)
-        self.assertFalse(miner._rosettes_due)
-        self.assertIsNone(self.block())
+        now = [1_798_000_000.0]
+        with patch.object(worker, "monotonic", lambda: now[0]), patch.object(worker, "time", lambda: now[0]):
+            miner = self.passes(5, self.observe_payment(deep=True))
+            self.assertEqual(self.sent.count(whole), 1)
+            now[0] += worker.ROSETTES_AGAIN_SECONDS - 1
+            self.passes(3, miner)
+            self.assertEqual(self.sent.count(whole), 1)
+            self.advance_payment_depth()
+            now[0] += 2
+            self.passes(3, miner)
+            self.assertEqual(self.sent.count(whole), 2)
+            self.assertEqual(self.prepared.read_text("ascii"), whole)
+            self.assertIsNone(self.block())
+            self.rpc.refused.clear()
+            now[0] += worker.ROSETTES_AGAIN_SECONDS + 1
+            self.passes(3, miner)
+            self.assertEqual(self.sent.count(whole), 3)
+        self.assertEqual(self.block(), r.script_of(*claims))
+        self.assertFalse(self.prepared.exists())
+
+    def test_active_refusal_keeps_its_hourly_turn_after_archive(self):
+        claim, = self.claims(1)
+        self.rpc.refused.add(claim.gap)
+        now = [1_798_000_000.0]
+        with patch.object(worker, "monotonic", lambda: now[0]), patch.object(worker, "time", lambda: now[0]):
+            miner = self.observe_payment()
+            self.prepared.replace(miner._rosette_path(self.path))
+            miner._early_rosettes(*next(miner._active()))
+            self.passes(3, miner)
+            self.assertEqual(self.sent, [r.script_of(claim)])
+            self.assertTrue(self.path.is_file())
+
+            self.advance_payment_depth()
+            self.assertEqual(list(miner._inspect(self.core.head, rebind=False)), [])
+            self.assertTrue(self.archive.is_file())
+            self.passes(3, miner)
+            self.assertEqual(self.sent, [r.script_of(claim)])
+            self.assertTrue(self.prepared.is_file())
+
+            self.rpc.refused.clear()
+            now[0] += worker.ROSETTES_AGAIN_SECONDS
+            self.passes(3, miner)
+        self.assertEqual(self.sent, [r.script_of(claim)] * 2)
+        self.assertFalse(self.prepared.exists())
+
+    def test_restart_waits_but_an_open_scan_still_offers_the_next_proof(self):
+        self.won_a_block()
+        claim, = self.claims(1)
+        refused_script = r.script_of(claim)
+        self.rpc.refused.add(claim.gap)
+        other = r.Claim(250)
+        self.rpc.claims[other.entry] = other
+        other_path = worker.compact_report_path(self.root, other.request)
+        state = dict(worker.read_state(self.archive), request=other.request)
+        other_path.with_suffix(".json.settled").write_bytes(worker.canonical_bytes(state))
+        other_script = r.script_of(other)
+        other_path.with_suffix(".json.rosettes").write_bytes(other_script.encode("ascii"))
+
+        now = [1_798_000_000.0]
+        with patch.object(worker, "monotonic", lambda: now[0]), patch.object(worker, "time", lambda: now[0]):
+            miner = self.passes(1)
+            self.assertEqual(self.sent, [refused_script])
+            cursor = worker.read_state(self.path.parent / "rosettes.cursor")
+            retry_after = cursor["retry_after"]
+            self.assertIn(retry_after - now[0], (worker.ROSETTES_AGAIN_SECONDS, worker.ROSETTES_AGAIN_SECONDS + 1))
+            self.passes(3)
+            self.assertEqual(self.sent, [refused_script], "a restart does not repeat the refused proof")
+            self.passes(2, miner)
+            self.assertEqual(self.sent, [refused_script, other_script], "the ongoing pass still reaches the next proof")
+            self.assertEqual(self.prepared.read_bytes(), refused_script.encode("ascii"))
+
+            self.rpc.refused.clear()
+            now[0] = retry_after - 1
+            self.passes(3)
+            self.assertEqual(self.sent, [refused_script, other_script])
+            now[0] = retry_after
+            self.passes(3)
+            self.assertEqual(self.sent, [refused_script, other_script, refused_script])
+        self.assertFalse(self.prepared.exists())
 
     def test_an_outage_between_two_halves_loses_nothing(self):
         self.won_a_block()
@@ -99,9 +222,15 @@ class Refusals(RosetteFlow):
 
     def test_an_outage_is_still_not_an_attempt(self):
         self.down = True
-        self.passes(worker.ROSETTE_ATTEMPTS + 2)
+        messages = []
+        miner = self.new_worker()
+        miner.status = messages.append
+        self.passes(worker.ROSETTE_ATTEMPTS + 2, miner)
+        self.assertEqual(self.sent, [self.raw] * (worker.ROSETTE_ATTEMPTS + 2))
+        self.assertEqual(self.prepared.read_bytes(), self.raw.encode("ascii"))
+        self.assertIn("Gold accepted · rosette publication will retry", messages)
         self.down = False
-        self.passes(1)
+        self.passes(1, miner)
         self.assertEqual(self.block(), self.raw)
 
 

@@ -73,7 +73,11 @@ class Recovery(unittest.TestCase):
             # every other report through on this round as well.
             self.assertEqual(sent, [[relay.report_wire(self.report)]])
             self.assertNotIn(f.REQUEST, miner._open_marks)
-            self.assertEqual((self.path.read_bytes(), self.detail.read_bytes()), before)
+            kept = json.loads(self.path.read_bytes())
+            self.assertEqual(kept.pop("retained_payment"), dict(settlement_block=None, first_seen_height=112))
+            self.assertGreater(kept.pop("pending_since_ms"), 0)
+            self.assertEqual(kept, state)
+            self.assertEqual(self.detail.read_bytes(), before[1])
             miner.open_audit_round("ef" * 32)
             self.assertEqual(sent[-1][0]["request"], f.REQUEST)
             self.path.write_bytes(canonical_bytes(dict(state, count_root="ab"*32)))
@@ -85,15 +89,63 @@ class Recovery(unittest.TestCase):
             miner.open_audit_round(f.HEAD)
             self.assertEqual(sent[-1][0]["request"], f.REQUEST)
 
+    def test_hashless_canonical_payment_reaches_retirement_after_a_fresh_window(self):
+        state = self.saved()
+        head_height = 112
+        self.client.observe_compact_report = lambda head, *a, **k: dict(
+            head_hash=head, head_height=head_height, confirmed_report=dict(height=108))
+        miner = self.miner()
+        self.assertEqual(list(miner._inspect(f.HEAD, rebind=False)), [])
+        kept = self.path.read_bytes()
+
+        head_height += worker.OPEN_SETTLED_KEEP_DEPTH - 1
+        self.assertEqual(list(miner._inspect("e1" * 32, rebind=False)), [])
+        self.assertEqual(self.path.read_bytes(), kept)
+        head_height += 1
+        miner = self.miner()
+        self.assertEqual(list(miner._inspect("e2" * 32, rebind=False)), [])
+        self.assertEqual(self.path.read_bytes(), kept)
+
+        head_height += worker.OPEN_SETTLED_KEEP_DEPTH - 1
+        self.assertEqual(list(miner._inspect("e3" * 32, rebind=False)), [])
+        self.assertTrue(self.path.is_file())
+        head_height += 1
+        self.assertEqual(list(miner._inspect("e4" * 32, rebind=False)), [])
+        self.assertFalse(self.path.exists())
+        self.assertEqual(json.loads(self.path.with_suffix(".json.settled").read_bytes()), state)
+
+    def test_explicit_new_payment_resets_older_unidentified_depth(self):
+        self.saved()
+        first_seen = 112
+        confirmed = dict(block="d0" * 32, height=108)
+        observation = dict(head_height=first_seen, confirmed_report=confirmed)
+        self.client.observe_compact_report = lambda head, *a, **k: dict(observation, head_hash=head)
+        miner = self.miner()
+        write = self.enterContext(mock.patch.object(worker, "atomic_bytes", wraps=worker.atomic_bytes))
+        self.assertEqual(list(miner._inspect(f.HEAD, rebind=False)), [])
+
+        paid_at = first_seen + 2
+        observation = dict(head_height=paid_at, inclusion=dict(settlement=dict(block="d1" * 32, height=paid_at)))
+        self.assertEqual(list(miner._inspect("e1" * 32, rebind=False)), [])
+
+        # A relay that only sees the carrier cannot reapply the earlier depth to this payment.
+        observation = dict(head_height=first_seen + worker.OPEN_SETTLED_KEEP_DEPTH, confirmed_report=confirmed)
+        self.assertEqual(list(miner._inspect("e2" * 32, rebind=False)), [])
+        self.assertTrue(self.path.is_file())
+        write.assert_called_once()
+        self.assertEqual(write.call_args.args[0], self.path)
+
     def test_retained_inclusion_is_not_a_current_receipt(self):
         self.saved()
         miner = self.miner()
-        self.client.observe_compact_report = lambda *a, **k: dict(head_hash=f.HEAD, head_height=112)
+        self.client.observe_compact_report = lambda *a, **k: dict(
+            head_hash=f.HEAD, head_height=108 + worker.OPEN_SETTLED_KEEP_DEPTH)
         old = dict(head=f.HEAD, inclusion=dict(block=f.HEAD, seed=dict(block=f.BEACON),
-                                               settlement=dict(height=108)))
+                                               settlement=dict(block="d1" * 32, height=108)))
         with mock.patch.object(miner, "_retained_inclusion", return_value=old) as cached:
             list(miner._inspect(f.HEAD, rebind=True))
-            cached.assert_called_once()
+            cached.assert_called()
+        self.assertTrue(self.path.is_file(), "A stale local settlement cannot retire the report")
         with mock.patch.object(miner, "_open_audit_exchange", return_value={}) as ask:
             miner.open_audit_round(f.HEAD)
             self.assertEqual(ask.call_args.args[2]["reports"][0]["request"], f.REQUEST)
@@ -152,10 +204,24 @@ class Recovery(unittest.TestCase):
     def test_science_and_proof_survive_cleanup_and_restart(self):
         state = self.saved()
         before = self.detail.read_bytes()
+        settled_at = 2
+        head_height = settled_at + worker.OPEN_SETTLED_KEEP_DEPTH - 1
+        block = "d1" * 32
         miner = self.miner()
-        self.client.observe_compact_report = lambda *a, **k: dict(
-            inclusion=dict(settlement=dict(height=2)), head_height=2 + worker.OPEN_SETTLED_KEEP_DEPTH)
+        self.client.observe_compact_report = lambda head, *a, **k: dict(
+            head_hash=head, head_height=head_height,
+            inclusion=dict(settlement=dict(block=block, height=settled_at)))
         self.assertEqual(list(miner._inspect(f.HEAD, rebind=False)), [])
+        kept = self.path.read_bytes()
+        self.assertEqual(json.loads(kept)["retained_payment"],
+                         dict(settlement_block=block, first_seen_height=head_height))
+
+        miner = self.miner()
+        head_height -= 1
+        self.assertEqual(list(miner._inspect("d2" * 32, rebind=False)), [])
+        self.assertEqual(self.path.read_bytes(), kept)
+        head_height = settled_at + worker.OPEN_SETTLED_KEEP_DEPTH
+        self.assertEqual(list(miner._inspect("d3" * 32, rebind=False)), [])
         self.assertFalse(self.path.exists())
         self.assertTrue(self.detail.is_file(), "Number Lens lost its sealed report")
         self.assertEqual(self.detail.read_bytes(), before)
