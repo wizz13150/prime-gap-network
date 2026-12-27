@@ -68,6 +68,7 @@ inline QJsonObject state(const QJsonObject& page)
 
     QJsonObject out{{"version", page.value("version")}, {"network", home.value("chain")}, {"time", page.value("now")}, {"node", node},
         {"cards", cards}};
+    if (const auto address = page.value("mining_address").toString(); !address.isEmpty()) out["mining_address"] = address;
     if (!elsewhere.isEmpty()) out["linked_computers"] = elsewhere;
     if (const auto day = page.value("chain").toObject().value("spans").toArray().at(0).toObject(); !day.isEmpty()) {
         QJsonObject last;

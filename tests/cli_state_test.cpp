@@ -23,7 +23,7 @@ static QJsonObject parsed(const char* text)
 }
 
 int main() try {
-    const auto page = parsed(R"({"now":1798236720,"unit":"tPGN","version":"Beta 153","height":1141,"difficulty":27.5,
+    const auto page = parsed(R"({"now":1798236720,"unit":"tPGN","version":"Beta 153","mining_address":"tpgn1qexample","height":1141,"difficulty":27.5,
       "node":{"full":true,"peers":8,"light":3,"chain":"Gold testnet","sync":"Up to date"},
       "wallet":{"hidden":false,"balance":1148260,"immature":-5},
       "chain":{"spans":[{"ranges":286,"mine":121,"earned":70200,"blocks":18}]},
@@ -38,6 +38,7 @@ int main() try {
     require(now.value("wallet").toObject().value("balance") == "11482.60" && now.value("wallet").toObject().value("maturing") == "-0.05", "amounts are exact");
     require(now.value("last_24_hours").toObject().value("golds") == 18 && now.value("last_24_hours").toObject().value("earned") == "702.00", "the last 24 hours");
 
+    require(now.value("mining_address") == "tpgn1qexample" && !state({}).contains("mining_address"), "the address that mining pays to");
     const auto text = statusText(now, {});
     for (const auto* wanted : {"PGN Horizon · Beta 153 · Gold testnet · Full Node", "Block 1141 · Up to date · 8 peers · serves 3 Light Miners · difficulty 27.50", "18 Golds · 286 tickets · 121 of mine",
                                "11482.60 tPGN", "1  RTX 3090           Mining · Ticket 5253 · Searching 68 % · 2 min left · best gap 1,176, merit 25.34", "2  RTX 3060           Off", "No answer from its computer"})

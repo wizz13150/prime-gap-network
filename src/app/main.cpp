@@ -2368,11 +2368,11 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   if(homeFeed->homeVisible())home->present(homeFeed->packet(now));
   if(traySummary&&horizonTray->card()->dashboardVisible())traySummary->present(homeFeed->summary(now));
  };
- commands.status=[homeFeed,canvas,releaseVersion](bool fresh,pgn::app::HorizonCommands::Answer reply){
-  homeFeed->tell(fresh,[canvas,releaseVersion,reply=std::move(reply)](QJsonObject state){
+ commands.status=[homeFeed,canvas,releaseVersion,toolsButton](bool fresh,pgn::app::HorizonCommands::Answer reply){
+  homeFeed->tell(fresh,[canvas,releaseVersion,toolsButton,reply=std::move(reply)](QJsonObject state){
    QJsonArray here;
    for(const auto& item:pgn::ui::miningCardsOfThisComputer(canvas)){auto card=item.toObject();card.remove("view");here.append(card);}
-   state.insert("version",releaseVersion);state.insert("here",here);
+   state.insert("version",releaseVersion);state.insert("here",here);state.insert("mining_address",toolsButton->property("pgn_public_audit_address").toString());
    reply(state);
   });
  };

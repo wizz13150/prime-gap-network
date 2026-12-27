@@ -39,6 +39,7 @@ R"(pgn: PGN Horizon from a terminal
   pgn cards             the graphics cards and what they do
   pgn start [card]      start mining, on every card or on one
   pgn stop [card]       stop after the current ticket: nothing is lost
+  pgn address           the public address that mining pays to
   pgn log               the latest events (-n 50: the last 50)
   pgn setup             the first questions: Full Node or Light Miner, name, mining
   pgn open              open Horizon (--no-window: on a computer without a screen)
@@ -447,6 +448,14 @@ int main(int argc, char** argv)
     if (verb == "update") return updates(extra);
     if (verb == "backup") return backup(extra);
     if (verb == "link") return link(extra, words.value(1), script);
+    if (verb == "address") {
+        const auto seen = look(false);
+        if (seen.code) return fail(Exit(seen.code), seen.reason);
+        const auto address = seen.state.value("mining_address").toString();
+        if (address.isEmpty()) return fail(Refused, QStringLiteral("The mining address is not known yet. Try again in a moment."));
+        print(stdout, address + '\n');
+        return Done;
+    }
     if (verb == "version" || verb == "--version") {
         const auto seen = look(false);
         if (seen.code) return fail(Exit(seen.code), seen.reason);
