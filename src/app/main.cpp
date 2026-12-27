@@ -2054,10 +2054,6 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   // Shown on the Windows title bar, left of Minimise; in the top bar wherever that is not possible (Alex, 21 Dec 2026).
    horizonTray=new pgn::ui::HorizonTray(&window,diagnosticSample,&window);
    window.attachTrayButton(horizonTray->hideButton(),topBox);
-   // The Tab key goes through the whole top bar before the pages, which are made earlier than its right half.
-   auto* last=top->findChild<QWidget*>("pgn-primary-social-tab");
-   for(const char* name:{"pgn-startup-gateway-exchanges","pgn-startup-role-switch","pgn-public-profile","pgn-hide-to-tray"})
-    if(auto* next=top->findChild<QWidget*>(name)){QWidget::setTabOrder(last,next);last=next;}
   pgn::ui::setDiagnosticContextProvider(diagnostics,[&startupHistory,&window,inspectWallet,updateState,updateSelection,lightState,goldOnlyTestnet,root]{
    const auto linkHistory=[inspectWallet](const char* property){
     static const QRegularExpression networkError(R"(Core RPC read failed \(([0-9]{1,3})\))");
@@ -2228,6 +2224,10 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   }
   tabs->addTab(diagnosticsPage,"Diagnostics");
  }
+ // The Tab key goes through the whole top bar before the pages, which are made earlier than its right half.
+ auto* last=top->findChild<QWidget*>("pgn-primary-social-tab");
+ for(const char* name:{"pgn-startup-gateway-exchanges","pgn-startup-role-switch","pgn-public-profile","pgn-hide-to-tray"})
+  if(auto* next=top->findChild<QWidget*>(name)){QWidget::setTabOrder(last,next);last=next;}
  // Build the shared navigation after every page is present. The temporary
  // testnet recorder has its own page and remains idle until explicitly started.
  auto* miningNavigation=testnetMode
