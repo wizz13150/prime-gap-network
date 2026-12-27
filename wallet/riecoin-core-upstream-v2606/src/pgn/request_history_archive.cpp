@@ -1,5 +1,6 @@
 #include <pgn/request_history_archive.h>
 #include <pgn/gold_testnet_scope.h>
+#include <pgn/native_gold_rosette_work_owner.h>
 #include <chain.h>
 #include <coins.h>
 #include <validation.h>
@@ -8,6 +9,7 @@
 #include <cstring>
 #include <crypto/sha256.h>
 #include <algorithm>
+#include <array>
 #include <map>
 #include <set>
 #include <memory>
@@ -161,6 +163,40 @@ RequestArchiveVerdict NativeRequestHistoryArchive::Store(const CCoinsView& view,
     m_db.Write(Key(record.chain,record.block),record,true); // native atomic synchronous single-entry cache write
     return RequestArchiveVerdict::Stored;
 }
+void NativeRequestHistoryArchive::SetBlockSource(const ChainstateManager& source){
+    m_block_source=&source;m_workers=NativeGoldRosetteWorkFor(source.m_options.pgn_candidate_science_budget,source);
+}
+// Empty: not in the archive. An empty coinbase: larger than the budget.
+std::optional<NativeRequestHistoryArchive::Stored> NativeRequestHistoryArchive::ReadStored(const uint256& chain,
+    const uint256& block,int32_t height,RequestHistoryArchiveBudget budget)const{
+    Record record;
+    if(!m_db.ReadStrict(Key(chain,block),record))return {};
+    if(record.chain!=chain||record.block!=block||record.height!=height)throw dbwrapper_error("Request-history cache key/identity mismatch");
+    if(record.coinbase.size()>budget.coinbase_bytes||record.proof.size()>budget.proof_bytes)return Stored{};
+    Stored out{std::move(record.proof),record.coinbase.size(),{}};
+    try{DataStream encoded{std::span<const unsigned char>{record.coinbase}};encoded>>TX_NO_WITNESS(out.coinbase);
+        if(!encoded.empty())throw std::ios_base::failure("Trailing cached coinbase bytes");
+    }catch(const std::ios_base::failure&){throw dbwrapper_error("Malformed cached native coinbase");}
+    return out;
+}
+void NativeRequestHistoryArchive::ReadAhead(const uint256& chain,const CBlockIndex& parent,int32_t height,
+    RequestHistoryArchiveBudget budget)const{
+    m_ahead.clear();
+    if(!m_workers||!m_workers->CanDispatch())return;
+    const auto size=std::min<size_t>(m_workers->Width(),size_t(parent.nHeight-height)+1);
+    std::array<const CBlockIndex*,NativeGoldRosetteWork::WINDOW> blocks{};
+    const auto* index=parent.GetAncestor(height+int32_t(size)-1);
+    for(size_t slot=size;slot--&&index;index=index->pprev)blocks[slot]=index;
+    std::array<std::optional<Stored>,NativeGoldRosetteWork::WINDOW> read;
+    NativeGoldRosetteWork::Scope caller;
+    m_workers->RunWindow(size,[&](std::size_t slot)noexcept{
+        if(!blocks[slot]||!blocks[slot]->phashBlock)return;
+        try{read[slot]=ReadStored(chain,blocks[slot]->GetBlockHash(),blocks[slot]->nHeight,budget);
+        }catch(...){read[slot].reset();} // Load reads it again and says why.
+    });
+    for(size_t slot=0;slot<size;++slot)
+        if(read[slot]&&read[slot]->coinbase)m_ahead.emplace(blocks[slot]->GetBlockHash(),std::move(*read[slot]));
+}
 RequestArchiveRead NativeRequestHistoryArchive::Load(const CCoinsView& view,const CBlockIndex& parent,int32_t height,RequestHistoryArchiveBudget budget)const{
     AssertLockHeld(cs_main);
     if(!BudgetValid(budget))return {RequestArchiveVerdict::BudgetExceeded,{}};
@@ -173,18 +209,17 @@ RequestArchiveRead NativeRequestHistoryArchive::Load(const CCoinsView& view,cons
     const auto known=std::ranges::find_if(m_authenticated,[&](const auto& kept){return kept.block.Block()==wanted;});
     if(known!=m_authenticated.end()&&known->block.Chain()==head->chain&&known->block.Height()==height&&known->bytes<=budget.coinbase_bytes)
         return {RequestArchiveVerdict::Authenticated,known->block};
-    Record record;
-    if(!m_db.ReadStrict(Key(head->chain,ancestor->GetBlockHash()),record))return {RequestArchiveVerdict::Missing,{}};
-    if(record.chain!=head->chain||record.block!=ancestor->GetBlockHash()||record.height!=height)throw dbwrapper_error("Request-history cache key/identity mismatch");
-    if(record.coinbase.size()>budget.coinbase_bytes||record.proof.size()>budget.proof_bytes)return {RequestArchiveVerdict::BudgetExceeded,{}};
-    CTransactionRef coinbase;
-    try{DataStream encoded{std::span<const unsigned char>{record.coinbase}};encoded>>TX_NO_WITNESS(coinbase);
-        if(!encoded.empty())throw std::ios_base::failure("Trailing cached coinbase bytes");
-    }catch(const std::ios_base::failure&){throw dbwrapper_error("Malformed cached native coinbase");}
-    auto verified=VerifyNativeRequestCoinbaseProof(view,parent,height,coinbase,record.proof,budget.proof_bytes);
+    if(height==m_last_read+1&&!m_ahead.contains(wanted))ReadAhead(head->chain,parent,height,budget);
+    m_last_read=height;
+    std::optional<Stored> stored;
+    if(auto ahead=m_ahead.extract(wanted))stored=std::move(ahead.mapped());
+    else stored=ReadStored(head->chain,wanted,height,budget);
+    if(!stored)return {RequestArchiveVerdict::Missing,{}};
+    if(!stored->coinbase||stored->coinbase_bytes>budget.coinbase_bytes||stored->proof.size()>budget.proof_bytes)return {RequestArchiveVerdict::BudgetExceeded,{}};
+    auto verified=VerifyNativeRequestCoinbaseProof(view,parent,height,stored->coinbase,stored->proof,budget.proof_bytes);
     if(!verified.block)return {RequestArchiveVerdict::InvalidProof,{}};
     if(known==m_authenticated.end()){
-        m_authenticated.push_back({*verified.block,record.coinbase.size()});m_authenticated_bytes+=record.coinbase.size();
+        m_authenticated.push_back({*verified.block,stored->coinbase_bytes});m_authenticated_bytes+=stored->coinbase_bytes;
         while(m_authenticated_bytes>AUTHENTICATED_BYTES||m_authenticated.size()>AUTHENTICATED_BLOCKS){
             m_authenticated_bytes-=m_authenticated.front().bytes;m_authenticated.pop_front();
         }

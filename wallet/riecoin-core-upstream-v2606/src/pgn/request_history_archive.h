@@ -4,6 +4,7 @@
 #include <dbwrapper.h>
 
 #include <deque>
+#include <map>
 
 class ChainstateManager;
 
@@ -13,6 +14,7 @@ enum class RequestArchiveVerdict {Stored,AlreadyStored,Authenticated,Missing,Inv
 struct RequestArchiveRead {RequestArchiveVerdict verdict;std::optional<VerifiedNativeRequestBlock> block;};
 struct NativeReplayCheckpointPin {uint256 key;size_t bytes{};std::array<unsigned char,32> digest;};
 enum class ReplayCacheStorage {Persistent, MemoryOnly};
+class NativeGoldRosetteWork;
 class NativeRequestHistoryArchive {
     mutable CDBWrapper m_db;
     const ChainstateManager* m_block_source{};
@@ -22,8 +24,17 @@ class NativeRequestHistoryArchive {
     static constexpr size_t AUTHENTICATED_BYTES{32*1024*1024},AUTHENTICATED_BLOCKS{256};
     mutable std::deque<Authenticated> m_authenticated;
     mutable size_t m_authenticated_bytes{};
+    // A reader that walks the chain asks for one block after the other, and four of them walk all of it when the node
+    // opens. Reading and hashing the next transactions is then shared between the node's proof workers. They decide
+    // nothing: Load makes the same checks on the same bytes, and reads by itself what they could not.
+    struct Stored {std::vector<unsigned char> proof;size_t coinbase_bytes{};CTransactionRef coinbase;};
+    NativeGoldRosetteWork* m_workers{};
+    mutable std::map<uint256,Stored> m_ahead;
+    mutable int32_t m_last_read{-2};
+    std::optional<Stored> ReadStored(const uint256& chain,const uint256& block,int32_t height,RequestHistoryArchiveBudget)const;
+    void ReadAhead(const uint256& chain,const CBlockIndex& parent,int32_t height,RequestHistoryArchiveBudget)const;
 public:
-    void SetBlockSource(const ChainstateManager& source) { m_block_source=&source; }
+    void SetBlockSource(const ChainstateManager&);
     const ChainstateManager* BlockSource() const { return m_block_source; }
     // Auxiliary, process-authenticated replay checkpoints. Exactly one latest
     // value per codec; these are never accepted as chain evidence on restart.
