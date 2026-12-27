@@ -8,7 +8,7 @@
    "Diagnostics · The log says what the start of a node waited for, and what the window worked on."
   ],
   "improved": [
-   "Start · The window is ready sooner, the node reads its chain on every processor core, and the card no longer waits while every ticket already computed is opened.",
+   "Start · The window is ready sooner, the node reads its chain on several processor cores, and the card no longer waits while every ticket already computed is opened.",
    "Start · A node calls the neighbours of its last run as it opens. It waits a few seconds to have their blocks and reservations before its first ticket.",
    "Mining (tab 01) · The window works less while a card mines: the cards and the rail are drawn far less often.",
    "Full node · Its gateway asks Core and the disk far less for the audits and the reports it already holds.",
