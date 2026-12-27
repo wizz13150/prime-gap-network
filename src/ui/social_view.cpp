@@ -418,6 +418,10 @@ SocialView::SocialView(QString path,social::Services services,QWidget* parent)
     account_=text({});account_->setObjectName("pgn-social-account");account_->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);accountBox->addWidget(account_,1);
     contextBox->addWidget(accountBlock,1);
     account_->setFocusPolicy(Qt::StrongFocus);account_->setAccessibleDescription("Public Social identity; Shift+F10 opens identity and name-link actions.");account_->setContextMenuPolicy(Qt::CustomContextMenu);connect(account_,&QLabel::customContextMenuRequested,this,[this](QPoint pos){if(identity_.subject.isEmpty())return;auto* menu=SocialMenu(this);auto* copy=menu->addAction("Copy full identity");connect(copy,&QAction::triggered,this,[this]{QApplication::clipboard()->setText(identity_.subject);});auto* link=menu->addAction("Link / withdraw public mining name...");link->setEnabled(bool(services_.publicNameLink));connect(link,&QAction::triggered,this,[this]{if(services_.publicNameLink)services_.publicNameLink(identity_,{});});connect(menu,&QMenu::aboutToHide,menu,&QObject::deleteLater);menu->popup(account_->mapToGlobal(pos));});
+    // The Tab key reaches the sections and the account before the pages, which are made first.
+    QWidget* last=tabs_->previousInFocusChain();while(last!=tabs_&&!(last->focusPolicy()&Qt::TabFocus))last=last->previousInFocusChain();
+    for(auto* button:nav->findChildren<QPushButton*>()){setTabOrder(last,button);last=button;}
+    setTabOrder(last,account_);
     // The conversation and the members column are drawn again when a profile picture arrives or changes.
         if(members_)SocialFaces::shared().watch(members_->viewport());
     for(const auto& page:pages_){
