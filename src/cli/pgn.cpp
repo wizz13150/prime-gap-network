@@ -189,9 +189,16 @@ int order(bool start, const QString& wanted)
     int code = Done;
     for (const auto& item : choice.cards) {
         const auto card = item.toObject();
-        const auto reply = ask({{"op", start ? "start" : "stop"}, {"card", card.value("id")}}, 60000);
-        const bool done = reply.value.value("done").toBool();
-        const auto said = !reply.running ? Closed : reply.value.isEmpty() ? QStringLiteral("No answer yet. See: pgn cards") : reply.value.value("reason").toString();
+        const auto reply = ask({{"op", start ? "start" : "stop"}, {"card", card.value("id")}}, 15000);
+        bool done = reply.value.value("done").toBool();
+        auto said = !reply.running ? Closed : reply.value.isEmpty() ? QStringLiteral("No answer yet. See: pgn cards") : reply.value.value("reason").toString();
+        // Without work from the network yet, the card is on but answers only with its first ticket.
+        if (reply.running && reply.value.isEmpty() && start)
+            for (const auto& now : look(false).state.value("cards").toArray())
+                if (now.toObject().value("id") == card.value("id") && now.toObject().value("waiting").toBool()) {
+                    done = true;
+                    said = QStringLiteral("On. It mines as soon as the network gives it work.");
+                }
         print(done ? stdout : stderr, card.value("name").toString() + QStringLiteral(": ") + (said.isEmpty() ? QStringLiteral("Mining.") : said) + '\n');
         if (!done) code = Refused;
     }

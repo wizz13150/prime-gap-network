@@ -766,6 +766,7 @@ public:
             if (!device) continue;
             out.append(QJsonObject{{"id", card.stableId}, {"name", device->name},
                 {"mining", card.snapshot.raw.value("pgn_device_enabled").toBool()}, {"stopping", card.snapshot.raw.value("pgn_device_draining").toBool()},
+                {"wanted", m_minerIntent && m_minerIntent(card.stableId) != pgn::ui::MinerIntent::Off},
                 {"view", pgn::ui::remoteCardView(card.snapshot, measured ? *device : FrontierResourceDevice{})}});
         }
         return out;

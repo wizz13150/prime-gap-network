@@ -45,6 +45,12 @@ int main() try {
         require(text.contains(QString::fromUtf8(wanted)), wanted);
     require(!text.contains('\x1b') && statusText(now, {true}).contains("\x1b[36mMining\x1b[0m"), "colours only when asked");
 
+    // On, but no ticket yet: neither mining nor off.
+    auto early = page;
+    auto here = page.value("here").toArray();
+    auto asked = here[1].toObject(); asked["wanted"] = true; here[1] = asked; early["here"] = here;
+    require(statusText(state(early), {}).contains("2  RTX 3060           On, waiting for work") && !cards[1].toObject().value("waiting").toBool(), "a card that waits for work says so");
+
     // Hidden amounts stay hidden, for a script as well.
     auto quiet = page;
     quiet["wallet"] = QJsonObject{{"hidden", true}};
