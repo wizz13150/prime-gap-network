@@ -67,6 +67,7 @@ MAX_MINER_REPORTS = 8        # retained reports the light miner asks about per r
 REANNOUNCE_SECONDS = 60      # the held audit pieces are announced again at least this often
 MAX_DISSENTS = 4096          # differing counts remembered by one node (the oldest forgotten)
 MAX_DRAWS_PER_HEAD = 4096    # draws read from Core and kept for one head
+HEADERS_KEPT = 4096          # block headers kept: a hash fixes its height, parent and time
 # A Gold audited at the head, or its range claimed by another Gold there, is settled only once this many blocks
 # cover what was seen: until then a reorganisation may bring back a branch where the audit is still open, and its
 # opening, answers and receipt are needed again (10 Dec 2026: two Golds stayed unaudited after a short fork).
@@ -320,6 +321,8 @@ class OpenAuditService:
         self._idle_replay = set()  # Disk-only openings restored but not yet handed out.
         self._replay_pending = self._answer_store is not None
         self._replay_wait_head = None
+        self._headers = {}  # block hash -> (height, parent, time)
+        self._branch = None, frozenset()  # a head and the anchors Core placed on its branch
         self._load()
 
     # ------------------------------------------------------------------ helpers
@@ -336,11 +339,33 @@ class OpenAuditService:
             return self.challenger.sign(script, message)
         return self._sign_owner(script, message)
 
+    def _header(self, block):
+        """(height, parent, time) of a block. Its hash fixes them: read from Core once."""
+        held = self._headers.get(block)
+        if held is None:
+            header = self.rpc.call("getblockheader", [block])
+            held = header["height"], header.get("previousblockhash"), header.get("time")
+            if len(self._headers) >= HEADERS_KEPT:
+                self._headers = {}
+            self._headers[block] = held
+        return held
+
     def _header_height(self, block):
         try:
-            return self.rpc.call("getblockheader", [block])["height"]
+            return self._header(block)[0]
         except Exception:
             return None
+
+    def _on_branch(self, block, height):
+        """Whether Core's chain holds this block at this height; a yes is kept while the head stays the same."""
+        head, held = self._head(), self._branch
+        if head is not None and held[0] == head and block in held[1]:
+            return True
+        found = self.rpc.call("getblockhash", [height]) == block
+        if found and head is not None and self._head() == head:
+            held = self._branch
+            self._branch = head, (held[1] if held[0] == head else frozenset()) | {block}
+        return found
 
     def _prior_anchor_allowed(self, claim_block, claim_height, anchor_block):
         """Core PriorAnchorAllowed for a report's block and the block its audit was drawn on; falsy when Core cannot
@@ -349,10 +374,10 @@ class OpenAuditService:
         if not rules.prior_anchor_timed(claim_height):
             return rules.prior_anchor_allowed(claim_height, self._header_height(anchor_block))
         try:
-            claim, anchor = (self.rpc.call("getblockheader", [block]) for block in (claim_block, anchor_block))
-            parent = self.rpc.call("getblockheader", [claim["previousblockhash"]])
-            return claim["height"] == claim_height and rules.prior_anchor_allowed(
-                claim_height, anchor["height"], parent.get("time"), anchor.get("time"))
+            height, parent, _ = self._header(claim_block)
+            anchor_height, _, anchor_time = self._header(anchor_block)
+            return height == claim_height and rules.prior_anchor_allowed(
+                claim_height, anchor_height, self._header(parent)[2], anchor_time)
         except Exception:
             return None
 
@@ -1867,7 +1892,7 @@ class OpenAuditService:
             return True
         height = self._header_height(anchor) if anchor else None
         try:
-            on_branch = type(height) is int and self.rpc.call("getblockhash", [height]) == anchor
+            on_branch = type(height) is int and self._on_branch(anchor, height)
         except Exception:
             return False
         claim_height = self._header_height(draw.get("claim_block"))
