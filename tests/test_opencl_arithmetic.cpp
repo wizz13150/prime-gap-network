@@ -81,7 +81,28 @@ static void checkModulus(Wide n, uint64_t &seed) {
     }
 }
 
+static void checkSieveRoots() {
+    for (const uint32_t p : {53u, 257u, 4093u, 20011u, 65521u, 65537u, 79999u}) {
+        const uint32_t reciprocal = uint32_t((uint64_t(1) << 32u) / p);
+        const uint32_t radix = 0u - p * reciprocal;
+        for (const Wide n : {(Wide(1) << 67u) + 60071u, (Wide(1) << 71u) - (Wide(1) << 40u)}) {
+            uint32_t seed = pgn_cpu::pgn_root(words<pgn_cpu::PgnNumber>(n), p, reciprocal);
+            for (unsigned bank = 0; bank < 16; ++bank) {
+                for (const uint32_t offset : {0u, 420u, 573300u, UINT32_MAX - 419u, UINT32_MAX}) {
+                    const Wide value = n + (Wide(bank) << 32u) + offset;
+                    if (pgn_cpu::pgn_seeded_root(seed, offset, p, reciprocal) != value % p)
+                        throw std::runtime_error("Sieve seed differs from the integer oracle");
+                }
+                seed += radix;
+                if (seed >= p)
+                    seed -= p;
+            }
+        }
+    }
+}
+
 int main() {
+    checkSieveRoots();
     uint64_t seed = 0x7be21fca41035ac9ull;
     for (unsigned exponent = 66; exponent <= 70; ++exponent) {
         const Wide boundary = Wide(1) << exponent;
@@ -98,4 +119,5 @@ int main() {
     for (const Wide distance : {Wide(1), Wide(3), (Wide(1) << 32u) - 1u})
         checkModulus((Wide(1) << 71u) - distance, seed);
     std::cout << "CPU oracle: 703 moduli, 7030 squares, 35150 shifts and 1406 Euler-Jacobi comparisons passed\n";
+    std::cout << "CPU oracle: 1120 sieve seed comparisons passed\n";
 }

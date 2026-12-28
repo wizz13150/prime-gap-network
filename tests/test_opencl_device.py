@@ -39,7 +39,7 @@ def run_worker(command, gpu=False, cache_dir=None):
 
 
 def compare(worker, device, start, length, threshold, audit_sm, expected, cache_dir,
-            check_counts=False, walk_parts=False):
+            check_counts=True, walk_parts=False):
     common = [str(worker), "--range", str(start), str(length), "--gap-min", str(threshold),
               "--emit-min-gap", str(threshold), "--audit-sm", str(audit_sm), "--descriptor-blocks", "8"]
     cpu = run_worker(common + ["--self-test"])
@@ -69,10 +69,15 @@ def compare(worker, device, start, length, threshold, audit_sm, expected, cache_
         raise AssertionError(f"CPU gaps {reference} differ from GPU gaps {actual}")
     if check_counts:
         counts = GPU_COUNTS.search(gpu.stderr)
-        if counts is None or tuple(map(int, counts.groups())) != (cpu_result["base2_tests"], cpu_result["jumps"]):
-            raise AssertionError(f"GPU tail walk counters differ from the CPU: {gpu.stderr.strip()}")
+        if counts is None:
+            raise RuntimeError(f"Missing GPU walk counters: {gpu.stderr.strip()}")
+        cpu_counts = cpu_result["base2_tests"], cpu_result["jumps"]
+        gpu_counts = tuple(map(int, counts.groups()))
+        if gpu_counts != cpu_counts:
+            raise AssertionError(f"GPU tests and jumps {gpu_counts} differ from CPU {cpu_counts}")
     print(f"{start} + {length}: {len(actual)} gaps, {timing[1]} dispatches, "
           f"longest {longest:.3f} ms", flush=True)
+    return len(actual), longest
 
 
 def main():
@@ -83,6 +88,7 @@ def main():
     parser.add_argument("--cache-dir", type=Path, help="Existing directory for the Intel compiler cache")
     parser.add_argument("--known-gap", action="store_true", help="Also exercise an unclipped physical block")
     parser.add_argument("--walk-parts", action="store_true", help="Force the resumable walk on the fixtures")
+    parser.add_argument("--summary", action="store_true", help="Print matched gaps and the longest dispatch")
     args = parser.parse_args()
     worker = args.worker.resolve(strict=True)
     cache_dir = args.cache_dir.resolve(strict=True) if args.cache_dir is not None else None
@@ -91,27 +97,37 @@ def main():
 
     # Near a low-word boundary, the native planner clips the physical tail.
     tiny_start = (9 << 64) - 8191
-    cases = [(tiny_start, 1, 300, None), (tiny_start, 4096, 300, None)]
+    cases = [(tiny_start, 1, 300, None, True), (tiny_start, 4096, 300, None, True)]
     for index in range(10):
         boundary = (9 + index % 7) << 64
         distance = (2 + 3 * (index // 7)) * RANGE_LENGTH + 17 * index + 1
-        cases.append((boundary - distance, RANGE_LENGTH, 300, None))
+        cases.append((boundary - distance, RANGE_LENGTH, 300, None, True))
     if args.known_gap:
-        cases.append((150034613206400186773, 4097, 1220, [KNOWN_GAP]))
+        # The GPU walks through the padded block beyond the CPU's clipped search end.
+        cases.append((150034613206400186773, 4097, 1220, [KNOWN_GAP], False))
 
-    for start, length, threshold, expected in cases:
+    matched_gaps = 0
+    peak_ms = 0.0
+    for start, length, threshold, expected, check_counts in cases:
         try:
-            compare(worker, args.device, start, length, threshold, args.audit_sm, expected, cache_dir,
-                    walk_parts=args.walk_parts)
+            gaps, longest = compare(worker, args.device, start, length, threshold, args.audit_sm,
+                                    expected, cache_dir, check_counts=check_counts,
+                                    walk_parts=args.walk_parts)
         except (AssertionError, OSError, RuntimeError, subprocess.TimeoutExpired) as error:
             parser.exit(1, f"{start} + {length}: {error}\n")
+        if length == RANGE_LENGTH:
+            matched_gaps += gaps
+        peak_ms = max(peak_ms, longest)
     try:
         # 82 SMs on this clipped range leave a large remainder in the last logical job.
-        compare(worker, args.device, (9 << 64) - 2 * RANGE_LENGTH - 1, RANGE_LENGTH, 300, 82,
-                None, cache_dir, check_counts=True, walk_parts=args.walk_parts)
+        _, tail_peak = compare(worker, args.device, (9 << 64) - 2 * RANGE_LENGTH - 1,
+                               RANGE_LENGTH, 300, 82, None, cache_dir, walk_parts=args.walk_parts)
     except (AssertionError, OSError, RuntimeError, subprocess.TimeoutExpired) as error:
         parser.exit(1, f"Resumed tail: {error}\n")
-    print("Ordered gap lists matched on all 10 full-size CPU/OpenCL cases.")
+    print("Ordered gaps and walk counters matched on all 10 full-size CPU/OpenCL cases.")
+    if args.summary:
+        print(f"{matched_gaps} matched gaps on the 10 ranges, "
+              f"longest dispatch across all GPU runs {max(peak_ms, tail_peak):.3f} ms.")
 
 
 if __name__ == "__main__":

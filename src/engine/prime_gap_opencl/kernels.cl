@@ -297,10 +297,34 @@ __constant uchar pgn_step[] = {
     2, 4, 8, 6, 4, 6, 2, 4, 6, 2, 6, 6, 4, 2, 4, 6, 2, 6, 4, 2, 4, 2, 10, 2,
 };
 
-__constant uint pgn_period[] = {2431, 437, 899, 1517, 2021};
-__constant uint pgn_period_inverse[] = {1557, 257, 259, 242, 1535};
-__constant uint pgn_period_reciprocal[] = {1766749, 9828300, 4777494, 2831224, 2125169};
-__constant uint pgn_pattern_offset[] = {0, 7293, 8604, 11301, 15852};
+__constant uint pgn_period[] = {
+    2431, 437, 899, 1517, 2021,
+#if defined(PGN_EXPANDED_SIEVE) || defined(PGN_OPENCL_CPU)
+    3127, 4087, 5183, 6557, 8633, 10403, 11663, 14351, 17947, 20711,
+    23707, 27221, 30967, 34571, 38021, 41989, 50621, 53357, 57599, 64507,
+#endif
+};
+__constant uint pgn_period_inverse[] = {
+    1557, 257, 259, 242, 1535,
+#if defined(PGN_EXPANDED_SIEVE) || defined(PGN_OPENCL_CPU)
+    1020, 1917, 4603, 1046, 5817, 322, 361, 11925, 8418, 5375,
+    7733, 20675, 14525, 8972, 1720, 19095, 2290, 31379, 16594, 2611,
+#endif
+};
+__constant uint pgn_period_reciprocal[] = {
+    1766749, 9828300, 4777494, 2831224, 2125169,
+#if defined(PGN_EXPANDED_SIEVE) || defined(PGN_OPENCL_CPU)
+    1373510, 1050885, 828664, 655020, 497505, 412858, 368255, 299280, 239313, 207376,
+    181168, 157781, 138694, 124236, 112963, 102287, 84845, 80494, 74566, 66581,
+#endif
+};
+__constant uint pgn_pattern_offset[] = {
+    0, 7293, 8604, 11301, 15852,
+#if defined(PGN_EXPANDED_SIEVE) || defined(PGN_OPENCL_CPU)
+    24219, 33600, 45861, 61410, 81081, 106980, 138189, 173178, 216231, 270072,
+    332205, 403326, 484989, 577890, 681603, 795666, 921633, 1073496, 1233567, 1406364,
+#endif
+};
 
 #ifndef PGN_TILE_DIVISOR
 #define PGN_TILE_DIVISOR 1
@@ -308,8 +332,10 @@ __constant uint pgn_pattern_offset[] = {0, 7293, 8604, 11301, 15852};
 enum {
     PGN_TILE_WORDS = 4095 / PGN_TILE_DIVISOR, PGN_TILE_SPAN = 573300 / PGN_TILE_DIVISOR,
     PGN_SEGMENT_SPAN = 860160,
-    PGN_SMALL_LIMIT = 47, PGN_SIEVE_LIMIT = 80000,
-    PGN_PATTERN_WORDS = 21915
+    PGN_SMALL_LIMIT = 47, PGN_SIEVE_LIMIT = 80000, PGN_EXPANDED_SMALL_LIMIT = 257,
+    PGN_PATTERN_COUNT = 5, PGN_EXPANDED_PATTERN_COUNT = 25,
+    PGN_PATTERN_WORDS = 21915, PGN_EXPANDED_PRIMES = 40,
+    PGN_WHEEL_SIZE = 48
 };
 
 static inline uint pgn_slot(uint value) {
@@ -336,9 +362,8 @@ static inline uint pgn_root(PgnNumber origin, uint p, uint reciprocal) {
     return rem >= p ? rem - p : rem;
 }
 
-static inline uint pgn_first_mark(PgnNumber origin, __global const uint *row, uint *phase) {
+static inline uint pgn_first_from_residue(uint rem, __global const uint *row, uint *phase) {
     const uint p = row[0];
-    const uint rem = pgn_root(origin, p, row[1]);
     const uint first = rem ? p - rem : 0u;
     const uint multiplier = (first * row[2]) % 210u;
     const uint adjust = pgn_adjust[multiplier];
@@ -346,10 +371,20 @@ static inline uint pgn_first_mark(PgnNumber origin, __global const uint *row, ui
     return first + adjust * p;
 }
 
+static inline uint pgn_first_mark(PgnNumber origin, __global const uint *row, uint *phase) {
+    return pgn_first_from_residue(pgn_root(origin, row[0], row[1]), row, phase);
+}
+
+static inline uint pgn_seeded_root(uint seed, uint delta, uint p, uint reciprocal) {
+    const uint rem = seed + pgn_mod(delta, p, reciprocal);
+    return rem >= p ? rem - p : rem;
+}
+
 static inline void pgn_pattern_words(__local uint *tile, uint lane, uint lanes,
-                                     PgnNumber origin, uint words, __global const uint *patterns) {
-    uint phase[5];
-    for (uint i = 0u; i < 5u; ++i) {
+                                     PgnNumber origin, uint words, __global const uint *patterns,
+                                     uint count) {
+    uint phase[sizeof(pgn_period) / sizeof(pgn_period[0])];
+    for (uint i = 0u; i < count; ++i) {
         const uint p = pgn_period[i];
         const uint r = pgn_root(origin, p, pgn_period_reciprocal[i]);
         phase[i] = pgn_mod(r * pgn_period_inverse[i] + lane, p, pgn_period_reciprocal[i]);
@@ -357,7 +392,7 @@ static inline void pgn_pattern_words(__local uint *tile, uint lane, uint lanes,
     // Each pattern phase covers three words. Every period exceeds the group size.
     for (uint c = lane; c < words / 3u; c += lanes) {
         uint a = 0u, b = 0u, d = 0u;
-        for (uint i = 0u; i < 5u; ++i) {
+        for (uint i = 0u; i < count; ++i) {
             const uint index = pgn_pattern_offset[i] + phase[i] * 3u;
             a |= patterns[index];
             b |= patterns[index + 1u];
@@ -371,40 +406,65 @@ static inline void pgn_pattern_words(__local uint *tile, uint lane, uint lanes,
     }
 }
 
-static inline void pgn_mark_local(__local uint *tile, PgnNumber origin, uint span,
-                                  __global const uint *row) {
+static inline void pgn_local_bit(__local uint *tile, uint slot) {
+    atomic_or(tile + slot / 32u, 1u << (slot % 32u));
+#ifdef PGN_OPENCL_CPU
+    ++pgn_local_marks;
+#endif
+}
+
+static inline void pgn_mark_local(__local uint *tile, uint span, __global const uint *row,
+                                  uint rem, uint expanded, __global const uint *steps) {
     const uint p = row[0];
     uint phase = 0u;
-    uint value = pgn_first_mark(origin, row, &phase);
+    uint value = pgn_first_from_residue(rem, row, &phase);
+    if (expanded && p < 4096u) {
+        // A wheel step is affine in the quotient of p by 210.
+        const uint whole = (p / 210u) * PGN_WHEEL_SIZE;
+        const uint limit = span / 210u * PGN_WHEEL_SIZE;
+        steps += PGN_WHEEL_SIZE * pgn_rank[p % 210u];
+        for (uint slot = pgn_slot(value); slot < limit;) {
+            pgn_local_bit(tile, slot);
+            const uint step = steps[phase];
+            slot += whole * (step & 15u) + (step >> 4);
+            phase = phase == 47u ? 0u : phase + 1u;
+        }
+        return;
+    }
     while (value < span) {
-        const uint slot = pgn_slot(value);
-        atomic_or(tile + slot / 32u, 1u << (slot % 32u));
-#ifdef PGN_OPENCL_CPU
-        ++pgn_local_marks;
-#endif
+        pgn_local_bit(tile, pgn_slot(value));
         value += p * pgn_step[phase];
         phase = phase == 47u ? 0u : phase + 1u;
     }
 }
 
 static inline void pgn_medium(__local uint *tile, uint lane, uint lanes, PgnNumber origin,
-                              uint span, __global const uint *primes, uint medium_count) {
-    uint first = 0u;
+                              uint span, __global const uint *primes, uint medium_count,
+                              uint expanded, __global const uint *steps,
+                              __global const uint *seeds, uint delta) {
+    uint first = expanded ? PGN_EXPANDED_PRIMES : 0u;
 #ifdef PGN_IRIS_XE
-    // Share the four densest marking loops over 420-aligned slices.
-    first = min(medium_count, 4u);
-    const uint stripe_lanes = lanes / 4u;
-    const uint stripe_span = 420u * ((PGN_TILE_SPAN / 420u + stripe_lanes - 1u) / stripe_lanes);
-    const uint prime = lane / stripe_lanes;
-    const uint offset = (lane % stripe_lanes) * stripe_span;
-    if (prime < first && offset < span) {
-        const PgnNumber stripe = pgn_add(origin, pgn_number(offset, 0u, 0u));
-        pgn_mark_local(tile + offset / 420u * 3u, stripe, min(stripe_span, span - offset),
-                       primes + 3u * prime);
+    if (!expanded) {
+        // Share the four densest marking loops over 420-aligned slices.
+        first = min(medium_count, 4u);
+        const uint stripe_lanes = lanes / 4u;
+        const uint stripe_span = 420u * ((PGN_TILE_SPAN / 420u + stripe_lanes - 1u) / stripe_lanes);
+        const uint prime = lane / stripe_lanes;
+        const uint offset = (lane % stripe_lanes) * stripe_span;
+        if (prime < first && offset < span) {
+            const PgnNumber stripe = pgn_add(origin, pgn_number(offset, 0u, 0u));
+            const __global uint *row = primes + 3u * prime;
+            pgn_mark_local(tile + offset / 420u * 3u, min(stripe_span, span - offset), row,
+                           pgn_root(stripe, row[0], row[1]), expanded, steps);
+        }
     }
 #endif
-    for (uint i = first + lane; i < medium_count; i += lanes)
-        pgn_mark_local(tile, origin, span, primes + 3u * i);
+    for (uint i = first + lane; i < medium_count; i += lanes) {
+        const __global uint *row = primes + 3u * i;
+        const uint rem = expanded ? pgn_seeded_root(seeds[i], delta, row[0], row[1])
+                                  : pgn_root(origin, row[0], row[1]);
+        pgn_mark_local(tile, span, row, rem, expanded, steps);
+    }
 }
 
 static inline void pgn_store(__local const uint *tile, uint lane, uint lanes,
@@ -421,10 +481,28 @@ static inline void pgn_store(__local const uint *tile, uint lane, uint lanes,
 #define PGN_BARRIER() barrier(CLK_LOCAL_MEM_FENCE)
 #endif
 
+#if defined(PGN_EXPANDED_SIEVE) && defined(PGN_IRIS_XE)
+__attribute__((intel_reqd_sub_group_size(8)))
+#endif
 __kernel void pgn_sieve(uint lo, uint mid, uint hi, uint span,
                         __global const uint *primes, uint medium_count,
                         __global const uint *patterns, __global uint *bitmap, ulong word_offset,
-                        __local uint *tile) {
+                        __local uint *tile
+#if defined(PGN_EXPANDED_SIEVE) || defined(PGN_OPENCL_CPU)
+                        , __global const uint *roots, uint prime_count
+#endif
+#ifdef PGN_OPENCL_CPU
+                        , uint expanded
+#endif
+                        ) {
+#ifndef PGN_OPENCL_CPU
+#ifdef PGN_EXPANDED_SIEVE
+    const uint expanded = 1u;
+#else
+    const uint expanded = 0u, prime_count = 0u;
+    const __global uint *roots = 0;
+#endif
+#endif
     const uint lanes = (uint)get_local_size(0);
     const uint group = (uint)get_group_id(0);
     const uint offset = group * PGN_TILE_SPAN;
@@ -432,9 +510,13 @@ __kernel void pgn_sieve(uint lo, uint mid, uint hi, uint span,
     const uint length = left < PGN_TILE_SPAN ? left : PGN_TILE_SPAN;
     const uint words = length / 420u * 3u;
     const PgnNumber origin = pgn_add(pgn_number(lo, mid, hi), pgn_number(offset, 0u, 0u));
-    PGN_PHASE(pgn_pattern_words(tile, lane, lanes, origin, words, patterns));
+    const uint count = expanded ? PGN_EXPANDED_PATTERN_COUNT : PGN_PATTERN_COUNT;
+    PGN_PHASE(pgn_pattern_words(tile, lane, lanes, origin, words, patterns, count));
     PGN_BARRIER();
-    PGN_PHASE(pgn_medium(tile, lane, lanes, origin, length, primes, medium_count));
+    const ulong delta = word_offset / 3u * 420u + offset;
+    const __global uint *seeds = expanded ? roots + (delta >> 32) * prime_count : roots;
+    PGN_PHASE(pgn_medium(tile, lane, lanes, origin, length, primes, medium_count,
+                         expanded, patterns + PGN_PATTERN_WORDS, seeds, (uint)delta));
     PGN_BARRIER();
     PGN_PHASE(pgn_store(tile, lane, lanes, words, bitmap + word_offset + group * PGN_TILE_WORDS));
 }

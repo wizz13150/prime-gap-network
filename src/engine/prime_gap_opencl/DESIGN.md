@@ -167,6 +167,52 @@ python tests/opencl_sol46_amd.py --blocks probe_euler --blocks pgn_sieve --block
 
 The CPU self-test, 21 oracle fixtures per radix and the native CUDA parity fixture passed. The arithmetic oracle covered 703 moduli, 7,030 squares, 35,150 shifts and 1,406 Euler comparisons. At the final Iris Xe default, the ten 1,048,576-integer device fixtures returned all 257 gaps in the same order as the CPU. The known-gap and resumed-tail fixtures passed. `tests/test_opencl_dispatch.py --steady --steady-length 8150000000 --descriptor-blocks 8` selects the two-descriptor reproduction. The release compiler and direct Clang syntax checks stayed in the worktree. The external `verif.sh` was skipped because its absolute `/tmp` output would leave the permitted paths.
 
+## SOL-47 — Iris Xe sieve
+
+The SOL-46 control on 8 billion requested integers sieves 8,053,064,040 physical integers. The exact CPU replay counts 551,344,730 first positions and 1,884,950,037 marks. The Iris Xe probe uses the SOL-46 kernel at SIMD16 and 384 groups. The table scales the difference of the median probe times by the 70,235 production tiles. The isolated bands have different occupancy and contention. Their times are estimates for the production intervals.
+
+| Prime range | First positions | Marks | First-position estimate | Marking estimate |
+|---|---:|---:|---:|---:|
+| 53–255 | 4,705,725 | 592,692,052 | 2.5 ms | 153.2 ms |
+| 256–4,095 | 35,819,850 | 733,349,572 | 10.7 ms | 146.4 ms |
+| 4,096–19,999 | 119,259,030 | 318,233,357 | 38.8 ms | 72.3 ms |
+| 20,000–80,000 | 391,560,125 | 240,675,056 | 121.7 ms | 72.8 ms |
+
+The control estimates 8.8 ms for the patterns and store and scales the complete probe to 599.6 ms. Sixteen extra local fences add 1.08 ms after scaling. This measures the extra barrier instructions with nearly even arrivals. The CPU replay finds 72.86% useful mark slots in 257 sampled tiles and 1,119,632 additional lane slots between the first and last subgroup arrivals in its equal-cost model. Iris Xe driver 32.0.101.7088 exposes command timestamps and no kernel clock extension. Production barrier waiting remains an estimate from lane skew. [OpenCL probe](../../../tests/opencl_sol47_probe.cl) · [CPU replay](../../../tests/opencl_sol47_replay.py) · [Khronos command profiling](https://registry.khronos.org/OpenCL/specs/unified/html/OpenCL_API.html#clGetEventProfilingInfo) · [Khronos kernel clocks](https://registry.khronos.org/OpenCL/specs/unified/html/OpenCL_C.html)
+
+The CUDA reference owns 32 consecutive tiles per CTA. A warp claims two medium primes. Each half-warp produces three hits per lane per wheel cycle and leaves the exact first unmarked position and phase for the next tile. Larger primes use local atomic OR and preserve their next position and phase as well. The OpenCL worker amortizes absolute setup by seeding one array of residues per descriptor and 32-bit offset bank. Each tile independently reduces its low offset and adds the seeded residue. For an offset `D = 2^32 h + d`, the seed is `(origin + 2^32 h) mod p` and the tile remainder is `(seed + d mod p) mod p`. The queue uploads the next descriptor's seeds before its sieve prefix. [CUDA tile ownership](../prime_gap_native/search_pipeline.cuh) · [CUDA marking](../prime_gap_native/segmented_sieve.cuh)
+
+Iris Xe uses 573,300 integers, 64 work-items and SIMD8 for the local sieve when the cutoff is at least 257. Twenty additional pair patterns replace the marks through 257. The host generates each table by marking the wheel positions of the pair's multiples. For primes below 4,096 the mark loop advances directly in bitmap slots. With `p = 210q + r`, each step advances `48q*d + correction(r, phase)`, where `d` is the next multiplier step. The 48-by-48 packed table stores `d` and the remaining slot displacement. The work-group shares a 16 KiB allocation. Larger SLM allocations change both resident groups and throughput. [Intel Xe-LP implementation](https://www.intel.com/content/www/us/en/docs/oneapi/optimization-guide-gpu/2023-2/intel-xe-gpu-architecture.html) · [Intel thread mapping](https://www.intel.com/content/www/us/en/docs/oneapi/optimization-guide-gpu/2025-2/thread-mapping-and-gpu-occupancy.html) · [AMD compute shaders](https://gpuopen.com/learn/rdna-performance-guide/#compute-shaders)
+
+| Discarded setting | Result in the Iris Xe comparison |
+|---|---|
+| Bitmap slot recurrence alone on the 114,660-integer tile | 83.8 ms versus 81.1 ms for one physical block. |
+| Larger tile alone, 573,300 / 64 or 1,146,600 / 128 | 90.9 and 121.3 ms for one physical block. |
+| Isolated bank seeding or eight additional pairs on the original tile | 80.0 and 72.7 ms for one physical block. Together they gave 75.4 ms. |
+| Intermediate tiles or eight additional pairs in the full composition | A 191,100-integer tile with SIMD8 and eight pairs gave 61.0 ms for one block. The 81,900-integer tile with bank seeding and eight pairs gave 81.1 ms. The full composition with twenty pairs gave 52.7 ms. |
+| Sixteen-way medium-prime phase sharing | 69.8 ms for one block. The expanded patterns cover that dense band at lower cost in the final composition. |
+| Exclusive word owners for the first 16 primes | 83.5 ms versus 81.1 ms with atomics and the original patterns. |
+| Buckets for primes above 52,416 | 78.5 ms alone and 84.2 ms with expanded patterns and SIMD8 for one block. The padded producer carries exact positions across eight tiles. Its dispatch and list traffic outweighed the work it saved in the faster composition. |
+| Slot recurrence through 80,000 | 56.2 ms versus 55.1 ms for the same one-block run with the recurrence through 4,093. |
+| Expanded bitmap of 1,146,600 integers, 128 lanes and packed first phase | 422.3 ms sieve time on 8 billion and 1,036.0 ms total. |
+| Packed first phase alone or transposed pattern planes alone at 573,300 | 60.7 and 56.3 ms for one block. |
+| Transposed pattern planes, packed phase and unrolled mark loop | 457.0 ms sieve time on 8 billion. Unrolling alone gave 485.8 ms. |
+| Double-sized sieve window | 472.5 ms sieve time and 1,061.0 ms wall on 8 billion despite 55 fewer sends. |
+| Local cutoffs 20,000 / 32,000 / 52,000 with the expanded sieve | 553.0 / 449.4 / 494.6 ms combined sieve time on 8 billion, compared with 410.1 ms at 80,000 in the same sweep. |
+
+Three interleaved runs per release worker measured **633.350 → 428.128 ms median sieve time** and **1,240.304 → 1,038.459 ms median wall time**. The requested rate increased from **6.450 to 7.704 G integers/s**. The walk stayed near 381 ms. All six runs produced the same 1,220 gap, 20,483,798 tests and 8,786,016 jumps. The longest event in the final runs was 6.945 ms. The final sieve times were 508.126, 425.705 and 428.128 ms. The target of half the reference sieve time would require another 111.5 ms from the final median. Phase sharing and the sparse buckets added little after composition. More local memory, a longer dispatch and moving the large-prime range to global memory did not establish the needed gain. This is a result for the tested constructions on this device.
+
+The final CPU worker passed 21 exact fixtures per radix, the CUDA parity fixture and 1,120 residue comparisons across all 16 banks. The cutoffs 47, 256, 257 and 80,000 produced identical bitmaps, pairs and walk counters on the 4,097-integer CPU fixture. Iris Xe reproduced 257 ordered gaps and all walk counters on ten clipped ranges. Its cutoff switch at 256 and 257 reproduced 23 ordered gaps, 12,526 tests and 4,405 jumps on the same range. The 8.15-billion run with two descriptors matched the control's 1,220 gap, 21,443,641 tests and 9,117,665 jumps. It completed one prefetched prefix. Direct Clang syntax checking covered the C++ worker and both the Iris Xe and AMD OpenCL configurations. The external checker redirects its output outside the permitted worktree paths.
+
+Offline Clang 22.1.8 produced identical instruction bodies for Euler, both sieve kernels and both walk kernels on the six Radeon targets. The local and global sieve counts before and after are 373/125 on RDNA 2, 423/153 on RDNA 3 and 479/162 on RDNA 4. The Radeon runtime requests 16 KiB of dynamic LDS for the local sieve against the shared 64 KiB limit per work-group. The SOL-46 model of the six Radeon cards remains the applicable calculation. Runtime timing on Radeon requires a measurement on each card. [RDNA 2 ISA](https://gpuopen.com/download/rdna2-shader-instruction-set-architecture.pdf#page=17) · [RDNA 3 ISA](https://gpuopen.com/download/rdna3-shader-instruction-set-architecture-feb-2023.pdf#page=28) · [RDNA 4 ISA](https://gpuopen.com/download/rdna4-instruction-set-architecture.pdf#page=30) · [OpenCL local-memory query](https://registry.khronos.org/OpenCL/specs/unified/html/OpenCL_API.html#clGetKernelWorkGroupInfo)
+
+The probe and the lane replay can be run separately.
+
+```sh
+python -B tests/test_opencl_profile.py --iris-xe --sieve-bands --max-groups 384
+python -B tests/opencl_sol47_replay.py
+```
+
 ## Reproduction
 
 Build the standalone target and run the processor tests from the repository root. The Python oracle checks sieve and exact-primality bitmaps, ordered pairs, range and tile edges, and values on both sides of 2^68, 2^69 and 2^70, for each radix.

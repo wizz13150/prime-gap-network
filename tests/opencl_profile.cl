@@ -94,7 +94,7 @@ __kernel void probe_sieve_io(__global uint *out, uint rounds, uint patterned,
     const uint lanes = (uint)get_local_size(0);
     if (patterned) {
         const PgnNumber origin = pgn_number(group * PGN_TILE_SPAN, 0x22222222u, 8u);
-        pgn_pattern_words(tile, lane, lanes, origin, PGN_TILE_WORDS, patterns);
+        pgn_pattern_words(tile, lane, lanes, origin, PGN_TILE_WORDS, patterns, PGN_PATTERN_COUNT);
     } else {
         for (uint w = lane; w < PGN_TILE_WORDS; w += lanes)
             tile[w] = group + w + rounds;

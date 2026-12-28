@@ -96,9 +96,14 @@ struct Range {
     uint64_t length;
 };
 
-constexpr std::array<std::array<uint32_t, 4>, 5> patternPrimes{{
+constexpr std::array<std::array<uint32_t, 4>, pgn_cpu::PGN_EXPANDED_PATTERN_COUNT> patternPrimes{{
     {{11, 13, 17, 0}}, {{19, 23, 0, 0}}, {{29, 31, 0, 0}},
-    {{37, 41, 0, 0}}, {{43, 47, 0, 0}}
+    {{37, 41, 0, 0}}, {{43, 47, 0, 0}},
+    {{53, 59, 0, 0}}, {{61, 67, 0, 0}}, {{71, 73, 0, 0}}, {{79, 83, 0, 0}},
+    {{89, 97, 0, 0}}, {{101, 103, 0, 0}}, {{107, 109, 0, 0}}, {{113, 127, 0, 0}},
+    {{131, 137, 0, 0}}, {{139, 149, 0, 0}}, {{151, 157, 0, 0}}, {{163, 167, 0, 0}},
+    {{173, 179, 0, 0}}, {{181, 191, 0, 0}}, {{193, 197, 0, 0}}, {{199, 211, 0, 0}},
+    {{223, 227, 0, 0}}, {{229, 233, 0, 0}}, {{239, 241, 0, 0}}, {{251, 257, 0, 0}}
 }};
 
 uint32_t ceilDiv(uint32_t n, uint32_t unit) {
@@ -108,8 +113,14 @@ uint32_t ceilDiv(uint32_t n, uint32_t unit) {
 struct Tables {
     std::vector<uint32_t> primes, patterns;
     uint32_t medium = 0;
+    bool expanded;
+    uint32_t patternCount;
 
-    explicit Tables(uint32_t localLimit) {
+    Tables(uint32_t localLimit, bool expandPatterns)
+        : expanded(expandPatterns && localLimit >= pgn_cpu::PGN_EXPANDED_SMALL_LIMIT),
+          patternCount(expanded ? pgn_cpu::PGN_EXPANDED_PATTERN_COUNT : pgn_cpu::PGN_PATTERN_COUNT) {
+        const uint32_t last = patternCount - 1u;
+        patterns.reserve(pgn_cpu::pgn_pattern_offset[last] + 3u * pgn_cpu::pgn_period[last]);
         std::vector<bool> composite(sieveLimit + 1u);
         for (uint32_t p = 2; p <= sieveLimit; ++p) {
             if (composite[p])
@@ -126,31 +137,62 @@ struct Tables {
             primes.insert(primes.end(), {p, uint32_t((uint64_t(1) << 32) / p), inverse});
             medium += p <= localLimit;
         }
-        for (const auto &group : patternPrimes) {
+        for (uint32_t i = 0; i < patternCount; ++i) {
+            if (i == pgn_cpu::PGN_PATTERN_COUNT) {
+                for (const uint32_t residue : pgn_cpu::pgn_wheel) {
+                    for (uint32_t phase = 0; phase < pgn_cpu::PGN_WHEEL_SIZE; ++phase) {
+                        const uint32_t at = residue * pgn_cpu::pgn_wheel[phase] % 210u;
+                        const uint32_t step = pgn_cpu::pgn_step[phase];
+                        const uint32_t correction = pgn_cpu::pgn_slot(at + residue * step)
+                                                  - pgn_cpu::pgn_rank[at];
+                        patterns.push_back(correction * 16u + step);
+                    }
+                }
+            }
+            const auto &group = patternPrimes[i];
             uint32_t period = 1u;
             for (const auto p : group) {
                 if (p)
                     period *= p;
             }
-            for (uint32_t cycle = 0; cycle < period; ++cycle) {
-                std::array<uint32_t, 3> words{};
-                for (uint32_t slot = 0; slot < 96u; ++slot) {
-                    const uint32_t value = cycle * 420u + pgn_cpu::pgn_value(slot);
-                    for (const auto p : group) {
-                        if (p && value % p == 0u) {
-                            words[slot / 32u] |= 1u << (slot % 32u);
-                            break;
-                        }
+            const auto base = patterns.size();
+            if (period != pgn_cpu::pgn_period[i] || base != pgn_cpu::pgn_pattern_offset[i])
+                throw std::runtime_error("Presieve table geometry disagrees with the kernels");
+            patterns.resize(base + 3u * period);
+            for (const uint32_t p : group) {
+                if (!p)
+                    continue;
+                for (uint32_t value = p; value < 420u * period; value += p) {
+                    const uint32_t residue = value % 210u;
+                    const uint32_t rank = pgn_cpu::pgn_rank[residue];
+                    if (pgn_cpu::pgn_wheel[rank] == residue) {
+                        const uint32_t slot = value / 210u * pgn_cpu::PGN_WHEEL_SIZE + rank;
+                        patterns[base + slot / 32u] |= 1u << (slot % 32u);
                     }
                 }
-                patterns.insert(patterns.end(), words.begin(), words.end());
             }
         }
-        if (patterns.size() != pgn_cpu::PGN_PATTERN_WORDS)
-            throw std::runtime_error("Presieve table geometry disagrees with the kernels");
     }
 
     uint32_t primeCount() const { return uint32_t(primes.size() / 3u); }
+
+    void seedRoots(Number origin, uint64_t span, std::vector<uint32_t> &seeds) const {
+        const uint32_t count = primeCount();
+        seeds.resize(((span >> 32) + 1u) * count);
+        for (uint32_t i = 0; i < count; ++i) {
+            const uint32_t p = primes[3u * i];
+            const uint32_t reciprocal = primes[3u * i + 1u];
+            // Each bank moves the origin forward by one low word.
+            const uint32_t radix = 0u - p * reciprocal;
+            uint32_t seed = pgn_cpu::pgn_root(origin, p, reciprocal);
+            for (size_t idx = i; idx < seeds.size(); idx += count) {
+                seeds[idx] = seed;
+                seed += radix;
+                if (seed >= p)
+                    seed -= p;
+            }
+        }
+    }
 };
 
 using Gap = std::array<uint64_t, 2>;
@@ -219,7 +261,7 @@ class CpuScan {
     uint32_t radix;
 
 public:
-    CpuScan(uint32_t sieveLocal, uint32_t wordRadix) : tables(sieveLocal), radix(wordRadix) {}
+    CpuScan(uint32_t sieveLocal, uint32_t wordRadix) : tables(sieveLocal, true), radix(wordRadix) {}
 
     std::vector<Gap> scan(const Batch &b, pgn_cpu::PgnWalk walk, uint64_t rangeLength, Result &out,
                           const Batch *) {
@@ -230,10 +272,14 @@ public:
         local_size = lanes;
         pgn_local_marks = pgn_global_marks = pgn_squares = 0;
         const auto span = uint32_t(b.span());
+        std::vector<uint32_t> roots;
+        if (tables.expanded)
+            tables.seedRoots(b.origin, span, roots);
+        const uint32_t *seeds = tables.expanded ? roots.data() : nullptr;
         for (group_id = 0; group_id * tileSpan < span; ++group_id)
             pgn_sieve(b.origin.word[0], b.origin.word[1], b.origin.word[2], span,
                       tables.primes.data(), tables.medium, tables.patterns.data(),
-                      bitmap.data(), 0u, tile.data());
+                      bitmap.data(), 0u, tile.data(), seeds, tables.primeCount(), tables.expanded);
         for (group_id = 0; group_id * PGN_SEGMENT_SPAN < span; ++group_id)
             pgn_large(b.origin.word[0], b.origin.word[1], b.origin.word[2], span,
                       tables.primes.data(), tables.medium, tables.primeCount(), bitmap.data(), 0u);
@@ -257,7 +303,7 @@ public:
         out.localMarks += pgn_local_marks;
         out.globalMarks += pgn_global_marks;
         out.squares += pgn_squares;
-        out.patternLoads += uint64_t(b.words()) * patternPrimes.size();
+        out.patternLoads += uint64_t(b.words()) * tables.patternCount;
 
         // The independent exact bitmap is a CPU diagnostic only.
         const auto first = b.offset > rangeLength ? uint32_t(0u - b.offset) : uint32_t(b.classOrigin);
@@ -338,7 +384,7 @@ bool isIrisXe(const Device &device) {
 }
 
 std::string kernelOptions(const Device &device, bool irisXe, const GpuOptions &config,
-                          uint32_t sieveDivisor) {
+                          uint32_t sieveDivisor, bool expandedSieve) {
     const bool amd = device.vendor.find("Advanced Micro Devices") != std::string::npos ||
                      device.vendor.find("AMD") != std::string::npos;
     std::string options = amd ? "-cl-std=CL1.2 -DPGN_RADIX=24" : "-cl-std=CL1.2 -DPGN_RADIX=32";
@@ -350,6 +396,8 @@ std::string kernelOptions(const Device &device, bool irisXe, const GpuOptions &c
         options += " -DPGN_TRACE_LANES=1";
     if (sieveDivisor != 1)
         options += " -DPGN_TILE_DIVISOR=" + std::to_string(sieveDivisor);
+    if (expandedSieve)
+        options += " -DPGN_EXPANDED_SIEVE=1";
     if (irisXe || config.partWalk)
         options += " -DPGN_PART_WALK=1";
     return options;
@@ -357,7 +405,7 @@ std::string kernelOptions(const Device &device, bool irisXe, const GpuOptions &c
 
 class GpuScan {
     Tables tables;
-    size_t local;
+    size_t local, sieveWidth;
     bool irisXe, trace, guard, forceParts, traceLanes;
     uint32_t fixedGroups, queueDepth, sieveDivisor;
     uint64_t previousEnd = 0;
@@ -366,6 +414,8 @@ class GpuScan {
     Kernel sieve, large, walk, walkTail;
     std::optional<Kernel> walkPart;
     Buffer primeTable, patternTable, bitmap, rows, stats, tailState;
+    std::optional<Buffer> rootTable;
+    std::vector<uint32_t> rootSeeds;
     struct SievePrefix {
         Event event;
         uint32_t groups, span;
@@ -397,6 +447,7 @@ class GpuScan {
     void dispatchStage(const Kernel &kernel, KernelTiming &stage, const char *name,
                        DispatchBatch &batch, uint32_t units, uint32_t groupSpan, uint32_t budget,
                        uint32_t fixed, double growth, Prepare prepare) {
+        const size_t width = &kernel == &sieve ? sieveWidth : local;
         struct Pending {
             Event event;
             uint32_t groups;
@@ -414,14 +465,14 @@ class GpuScan {
                 const uint32_t groups = fixed ? std::min(fixed, available)
                                               : batch.take(std::min(budget, available));
                 const bool full = prepare(offset, groups, remaining, dispatch++);
-                pending.push_back({queue.enqueue(kernel, groups * local, local), groups, full});
+                pending.push_back({queue.enqueue(kernel, groups * width, width), groups, full});
                 offset += groups * groupSpan;
             }
             if (pending.size() > 1)
                 queue.flush();
             double elapsed = 0.0;
             for (auto &entry : pending) {
-                const double ms = record(entry.event.wait(), entry.groups, local, stage, name);
+                const double ms = record(entry.event.wait(), entry.groups, width, stage, name);
                 if (!fixed)
                     batch.update(entry.groups, ms, entry.full, growth);
                 elapsed += ms;
@@ -469,6 +520,13 @@ class GpuScan {
         kernel.scalar(8, offset / 420u * 3u);
     }
 
+    void seedSieve(const Batch &batch) {
+        if (rootTable) {
+            tables.seedRoots(batch.origin, batch.span(), rootSeeds);
+            upload(*rootTable, rootSeeds.data(), rootSeeds.size() * sizeof(uint32_t));
+        }
+    }
+
     void sieveStage(const Kernel &kernel, const Batch &batch, uint64_t cursor, uint32_t span,
                     uint32_t groupSpan, DispatchBatch &dispatch, KernelTiming &timing, const char *name) {
         dispatchStage(kernel, timing, name, dispatch, span, groupSpan, dispatch.ceiling, 0, 8.0,
@@ -480,12 +538,13 @@ class GpuScan {
     }
 
     void prefetchSieve(const Batch &next) {
+        seedSieve(next);
         const uint32_t groupSpan = tileSpan / sieveDivisor;
         const uint32_t firstChunk = uint32_t(std::min<uint64_t>(next.span(), sieveChunk));
         const uint32_t groups = sieveBatch.take(ceilDiv(firstChunk, groupSpan));
         const uint32_t span = std::min(firstChunk, groups * groupSpan);
         setSieveRange(sieve, next, 0, span);
-        sievePrefix.emplace(SievePrefix{queue.enqueue(sieve, groups * local, local), groups, span});
+        sievePrefix.emplace(SievePrefix{queue.enqueue(sieve, groups * sieveWidth, sieveWidth), groups, span});
         queue.flush();
     }
 
@@ -494,7 +553,7 @@ class GpuScan {
             return 0;
         const auto &prefix = *sievePrefix;
         const auto event = prefix.event.wait();
-        const double ms = record(event, prefix.groups, local, timing.local, "local");
+        const double ms = record(event, prefix.groups, sieveWidth, timing.local, "local");
         sieveBatch.update(prefix.groups, ms, prefix.span == prefix.groups * groupSpan, 8.0);
         for (const auto &read : {prefix.stats, prefix.rows}) {
             const auto start = std::max(event.start, read.start);
@@ -577,14 +636,17 @@ class GpuScan {
 public:
     GpuScan(const Runtime &runtime, const Device &device, size_t words, uint32_t sieveLocal,
             const GpuOptions &config)
-        : tables(sieveLocal), local(device.vendor.find("Intel") != std::string::npos ? 32u : lanes),
+        : tables(sieveLocal, isIrisXe(device)),
+          local(device.vendor.find("Intel") != std::string::npos ? 32u : lanes),
+          sieveWidth(tables.expanded ? 64u : local),
           irisXe(isIrisXe(device)),
           trace(config.trace), guard(config.guard || trace || config.partWalk), forceParts(config.partWalk),
           traceLanes(irisXe && config.traceLanes),
           fixedGroups(config.fixedGroups), queueDepth(config.queueDepth ? config.queueDepth : (irisXe ? 4u : 1u)),
-          sieveDivisor(irisXe ? 5u : 1u),
+          sieveDivisor(irisXe && !tables.expanded ? 5u : 1u),
           queue(runtime, device),
-          program(queue.build(openclKernelSource, kernelOptions(device, irisXe, config, sieveDivisor).c_str())),
+          program(queue.build(openclKernelSource,
+                              kernelOptions(device, irisXe, config, sieveDivisor, tables.expanded).c_str())),
           sieve(program.kernel("pgn_sieve")), large(program.kernel("pgn_large")),
           walk(program.kernel("pgn_walk")), walkTail(program.kernel("pgn_walk_tail")),
           primeTable(queue.buffer(tables.primes.size() * sizeof(uint32_t))),
@@ -595,7 +657,7 @@ public:
           tailState(queue.buffer(sizeof(pgn_cpu::PgnJob))),
           sieveBatch{128u * sieveDivisor, 12}, largeBatch{128u, 12},
           walkBatch{irisXe ? 128u : 8192u, 24} {
-        if (device.local_mem_bytes < 16u * 1024u || device.max_work_group_size < local)
+        if (device.local_mem_bytes < 16u * 1024u || device.max_work_group_size < std::max(local, sieveWidth))
             throw std::runtime_error("OpenCL requires 16 KiB of local memory and a full work group");
         upload(primeTable, tables.primes.data(), tables.primes.size() * sizeof(uint32_t));
         upload(patternTable, tables.patterns.data(), tables.patterns.size() * sizeof(uint32_t));
@@ -604,6 +666,13 @@ public:
         sieve.buffer(6, patternTable);
         sieve.buffer(7, bitmap);
         sieve.local(9, sieveDivisor == 1 ? 16u * 1024u : tileWords / sieveDivisor * sizeof(uint32_t));
+        if (tables.expanded) {
+            const uint64_t span = uint64_t(words / 3u) * 420u;
+            const size_t count = ((span >> 32) + 1u) * tables.primeCount();
+            rootTable.emplace(queue.buffer(count * sizeof(uint32_t)));
+            sieve.buffer(10, *rootTable);
+            sieve.scalar(11, tables.primeCount());
+        }
         large.buffer(4, primeTable);
         large.scalar(5, tables.medium);
         large.scalar(6, tables.primeCount());
@@ -634,6 +703,8 @@ public:
             throw std::runtime_error("Fixed groups require at most 512 class-30 slots per job");
         timing.sieveSpan += b.span();
         const uint32_t groupSpan = tileSpan / sieveDivisor;
+        if (!sievePrefix)
+            seedSieve(b);
         const uint32_t prefix = finishSievePrefix(groupSpan);
         for (uint64_t cursor = 0; cursor < b.span(); cursor += sieveChunk) {
             const uint32_t span = uint32_t(std::min<uint64_t>(sieveChunk, b.span() - cursor));
