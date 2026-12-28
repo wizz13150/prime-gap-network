@@ -59,6 +59,9 @@ int main(int argc, char** argv)
         need(weeks.size() == 3 && weeks[2].from == QDate(2026, 3, 2) && weeks[2].sum.total() == 2 * coin && weeks[1].sum.total() == coin && !weeks[0].sum.total(), "weeks start on Monday, and an empty one stays");
         const auto months = pgn::wallet::earnedBars(all, EarnedStep::Month, 3, day);
         need(months[2].from == QDate(2026, 3, 1) && months[1].from == QDate(2026, 2, 1) && months[1].to == QDate(2026, 2, 28) && months[1].sum.total() == coin && months[0].sum.total() == coin, "months have their own lengths");
+        const auto part = pgn::wallet::earnedBars(all, EarnedStep::Month, QDate(2026, 1, 20), QDate(2026, 3, 2));
+        need(part.size() == 3 && part[0].from == QDate(2026, 1, 20) && part[0].to == QDate(2026, 1, 31) && part[2].to == QDate(2026, 3, 2) && part[0].sum.total() == coin && part[2].sum.total() == coin, "dates of one's own cut the first and the last bar");
+        need(pgn::wallet::earnedBars(all, EarnedStep::Day, day.addDays(-364), day).size() == 365 && pgn::wallet::earnedBars(all, EarnedStep::Day, day, day.addDays(-1)).isEmpty(), "a year is 365 days");
         need(pgn::wallet::earnedSince(all, day.addDays(-6)).total() == 2 * coin && pgn::wallet::earnedSince(all, {}).total() == 4 * coin, "the sums");
 
         FakeCore core;
@@ -109,6 +112,36 @@ int main(int argc, char** argv)
         picture(window, "earnings-months");
         click(window, "pgn-wallet-earned-step-0");
         report("every day");
+        // The dates one wants (Robert, 28 Dec 2026): a year day by day, all of it, or two dates of one's own.
+        auto* period = see<QComboBox>(window, "pgn-wallet-earned-period");
+        need(chart->shown() == 30 && !visible(window, "pgn-wallet-earned-from"), "the latest thirty days first");
+        period->setCurrentIndex(1);
+        settle();
+        need(chart->shown() == 365 && !chart->animating(), "a year day by day, and nothing falls on it");
+        picture(window, "earnings-year");
+        click(window, "pgn-wallet-earned-step-1");
+        need(chart->shown() == 53, "the same year by week");
+        picture(window, "earnings-year-weeks");
+        click(window, "pgn-wallet-earned-step-0");
+        period->setCurrentIndex(3);
+        settle();
+        need(chart->shown() == 45, "since the first reward");
+        period->setCurrentIndex(4);
+        see<QDateEdit>(window, "pgn-wallet-earned-from")->setDate(QDate::currentDate().addDays(-12));
+        see<QDateEdit>(window, "pgn-wallet-earned-to")->setDate(QDate::currentDate().addDays(-3));
+        settle();
+        need(chart->shown() == 10, "two dates of one's own, both included");
+        picture(window, "earnings-dates");
+        see<QDateEdit>(window, "pgn-wallet-earned-from")->setDate(QDate::currentDate().addYears(-3));
+        settle();
+        need(chart->shown() == 366 && text("pgn-wallet-earnings-hint").contains("one year at most"), "a longer time is said to be cut");
+        click(window, "pgn-wallet-earned-step-2");
+        need(chart->shown() == 37 - (QDate::currentDate().addDays(-3).month() != QDate::currentDate().month()) && !text("pgn-wallet-earnings-hint").contains("one year at most"), "by month, all of it");
+        picture(window, "earnings-dates-months");
+        click(window, "pgn-wallet-earned-step-0");
+        period->setCurrentIndex(0);
+        settle();
+        report("the dates one wants");
         // With the keys, then with the mouse, to the entries of that day.
         chart->setFocus(Qt::TabFocusReason);
         press(Qt::Key_Left);

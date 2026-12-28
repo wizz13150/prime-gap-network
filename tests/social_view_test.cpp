@@ -453,9 +453,11 @@ int main(int argc,char** argv){
         for(int row=0;row<grid->rowCount();++row)check(grid->item(row,0)->data(Qt::UserRole+180).toBool()==(grid->item(row,0)->data(Qt::UserRole).toString()=="missing"),"Self-row highlight inferred from name or another identity");
         today->setFocus();key(today,Qt::Key_Space);
         // The read asked by the key is waited for itself, not for a fixed time: a busy computer answers later, never differently.
-        {QElapsedTimer waited;waited.start();while(waited.elapsed()<8000&&calls.last().request.window!=social::Window::Day)app.processEvents(QEventLoop::AllEvents,20);}
-        check(today->isChecked()&&!total->isChecked()&&calls.last().request.window==social::Window::Day,"Keyboard Today button bypassed real UTC query");
-        const auto stale=calls.last();const auto beforeCachedTotal=calls.size();total->click();app.processEvents();check(total->isChecked()&&!today->isChecked()&&calls.size()==beforeCachedTotal,"Warm Total should reset the visible period without another RPC");
+        // Today may be on its way already, read ahead in the background, and another period may be read right after it.
+        const auto asked=[&]{for(auto i=calls.size();i-->0;)if(calls[i].request.section==social::Section::Miners&&calls[i].request.window==social::Window::Day)return i;return qsizetype(-1);};
+        {QElapsedTimer waited;waited.start();while(waited.elapsed()<8000&&asked()<0)app.processEvents(QEventLoop::AllEvents,20);}
+        check(today->isChecked()&&!total->isChecked()&&asked()>=0,"Keyboard Today button bypassed real UTC query");
+        const auto stale=calls[asked()];const auto beforeCachedTotal=calls.size();total->click();app.processEvents();check(total->isChecked()&&!today->isChecked()&&calls.size()==beforeCachedTotal,"Warm Total should reset the visible period without another RPC");
         check(grid->rowCount()==4,"Cached Total rows disappeared while waiting for Core");
         stale.reply(response,{});check(grid->rowCount()==4,"Old period callback replaced the cached Total snapshot");
         auto* search=find<QLineEdit>(ranking,"pgn-social-search-3");search->setText("homonym");app.processEvents();int shown=0;for(int row=0;row<grid->rowCount();++row)shown+=!grid->isRowHidden(row);check(shown==2,"Loaded search collapsed homonyms or stopped filtering");

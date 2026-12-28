@@ -3,6 +3,8 @@
 #include "ui/wallet_balance_motion.h"
 #include "wallet/earnings.h"
 #include <QButtonGroup>
+#include <QComboBox>
+#include <QDateEdit>
 #include <QLabel>
 #include <QWidget>
 #include <array>
@@ -16,6 +18,7 @@ public:
     void present(QList<wallet::EarnedBar> bars); // what has just been earned falls on its bar, once
     std::function<void(QDate from, QDate to)> onSee; // the bar that was clicked
     int chosen() const { return chosen_; }
+    qsizetype shown() const { return bars_.size(); }
     int frames() const { return frames_; }
     bool animating() const { return motion_.moving(); }
     motion::Motion& movement() { return motion_; }
@@ -58,6 +61,7 @@ public:
 
 private:
     void present();
+    QList<wallet::EarnedBar> bars(const QDate& today) const; // of the dates chosen
     const QString unit_;
     QStringList scripts_;
     wallet::Earnings all_;
@@ -70,5 +74,7 @@ private:
     QLabel* hint_{};
     EarningsChart* chart_{};
     QButtonGroup* steps_{};
+    QComboBox* period_{};
+    QDateEdit *from_{}, *to_{};
 };
 }
