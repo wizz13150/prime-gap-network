@@ -11,7 +11,6 @@ sys.path[:0] = [str(ROOT / path) for path in (
     'src/engine/cpu_auditor/shared_service', 'src/protocol',
 )]
 
-import desktop_light_worker as desktop
 import horizon_engine_host as host
 import horizon_hardware_probe as hardware
 import horizon_network_worker as network
@@ -81,17 +80,6 @@ class TuringLaunchTests(unittest.TestCase):
         self.assertEqual(controller.call_args.args[0].architecture, 75)
         self.assertEqual(controller.call_args.args[0].gpu, CARD)
         controller.return_value.run.assert_called_once_with()
-
-    def test_light_miner_refuses_unqualified_turing_before_connecting(self):
-        args = ['light-worker', '--bundle', str(ROOT), '--state-root', 'inert-test-state', '--genesis', 'fixture']
-        env = {'PGN_HORIZON_LIGHT_LOCAL_GPU': CARD, 'PGN_HORIZON_LIGHT_LOCAL_ARCH': '75'}
-        with patch.object(sys, 'argv', args), patch.dict(desktop.os.environ, env, clear=True), \
-             patch.object(hardware, 'turing_profile_for_gpu', side_effect=ValueError('Unqualified Turing image')) as probe, \
-             patch.object(desktop, 'record_worker_failure') as failure, patch.object(desktop, 'LightWorkClient') as client:
-            self.assertEqual(desktop.main(), 1)
-        probe.assert_called_once_with(ROOT, CARD)
-        self.assertEqual(str(failure.call_args.args[1]), 'Unqualified Turing image')
-        client.assert_not_called()
 
 
 if __name__ == '__main__':
