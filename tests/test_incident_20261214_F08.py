@@ -36,5 +36,6 @@ class OlderDeviceAdmission(unittest.TestCase):
         self.assertFalse(sample['allocation_requested'])
         ids = [observe()['devices'][k]['id'] for k in cases]
         self.assertEqual([row['id'] for row in sample['unsupported']],ids)
-        for row in sample['unsupported']:
-            self.assertIn('No qualified optimized image',row['reason'])
+        for name,row in zip(cases,sample['unsupported']):
+            # Turing has an engine of its own; this folder does not hold it.
+            self.assertIn('engine file is missing' if name=='turing' else 'No qualified optimized image',row['reason'])

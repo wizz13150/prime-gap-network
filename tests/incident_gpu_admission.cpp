@@ -14,6 +14,8 @@
 #include <optional>
 #include <string>
 
+#include "app/horizon_mining_card.h"
+
 /* CONTROLS */
 /* RELEASE */
 

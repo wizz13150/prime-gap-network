@@ -60,7 +60,7 @@ def fixture_code():
     # Both control functions use only QObject dynamic properties. No QWidget is instantiated.
     controls = controls[controls.index('namespace pgn::ui'):].replace('QWidget*','QObject*')
     pick = part(app,'if(profileGpu.isEmpty()&&environment.value("PGN_HORIZON_LIGHT_PROFILE").isEmpty()){',
-                '// An RTX 20 or GTX 16 without its engine cannot start')
+                '// Keep a running worker attached while its own allocations affect discovery.')
     register = part(app,'canvas->setProperty("pgn_managed_source_device",device->deviceId);',
                     '// Voie B: the architecture and the name of every card').rsplit('{', 1)[0]
     start = app.index('canvas->setProperty("pgn_source_only_control",true);')

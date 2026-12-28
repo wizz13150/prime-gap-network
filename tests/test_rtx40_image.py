@@ -87,7 +87,7 @@ class Rtx40Image(unittest.TestCase):
     def test_published_images_keep_their_exact_identity(self):
         saved = capabilities.IMAGES.copy()
         saved[PLATFORM, 86] = PUBLISHED[PLATFORM, 86]  # replaced by setUp
-        self.assertEqual({key: value for key, value in saved.items() if key[1] != 89}, PUBLISHED)
+        self.assertEqual({key: value for key, value in saved.items() if key in PUBLISHED}, PUBLISHED)
 
     def test_rtx30_uses_the_published_image_and_rtx40_its_own(self):
         self.assertEqual(self.workers('8.6'), [(k, self.image(86, k)) for k in (64, 32, 16, 8)])
