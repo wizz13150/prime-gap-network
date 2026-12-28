@@ -82,7 +82,7 @@ public:
         return file.size()>0&&file.size()<=MostBytes&&file.open(QIODevice::ReadOnly)?renumbered(QJsonDocument::fromJson(file.readAll()).object()):QJsonObject{};
     }
     // A page kept before 23 Dec 2026: the search of 551f12d3 went back to 1.48e20 and ticket 1 is there now, so its
-    // tickets stand 8,000 numbers higher (RewardStore::MovedTickets). Its band counted from the old first ticket.
+    // tickets stand 8,000 numbers higher. Its band counted from the old first ticket.
     static QJsonObject renumbered(QJsonObject page){
         if(page.value("schema")!="PGN_LAST_TICKET_PAGE_V1")return page;
         page.insert("schema","PGN_LAST_TICKET_PAGE_V2");
