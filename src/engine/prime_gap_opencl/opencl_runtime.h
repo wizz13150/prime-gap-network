@@ -57,6 +57,27 @@ private:
     _cl_device_id* id_ = nullptr;
 };
 
+// One driver names each card once. An identity that two of its cards share (the PCI domain that AMD does not give, one
+// UUID for a whole model) names neither: they lose it, and no work can go to the wrong one.
+template <typename Iterator>
+void drop_shared_identities(Iterator first, Iterator last) {
+    for (const auto field : {&Device::uuid, &Device::pci_bus}) {
+        for (auto one = first; one != last; ++one) {
+            const std::string identity = (*one).*field;
+            bool shared = false;
+            for (auto other = one + 1; !identity.empty() && other != last; ++other) {
+                if ((*other).*field == identity) {
+                    ((*other).*field).clear();
+                    shared = true;
+                }
+            }
+            if (shared) {
+                ((*one).*field).clear();
+            }
+        }
+    }
+}
+
 class Runtime {
 public:
     Runtime();

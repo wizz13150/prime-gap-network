@@ -292,6 +292,7 @@ Runtime::Runtime() : api_(std::make_shared<Api>()) {
         }
         std::vector<ClDevice> ids(device_count);
         check(api.clGetDeviceIDs(platform, device_type_gpu, device_count, ids.data(), nullptr), "clGetDeviceIDs");
+        const auto known = static_cast<std::ptrdiff_t>(devices_.size());
         for (const ClDevice id : ids) {
             Device device{};
             device.platform_ = platform;
@@ -326,6 +327,7 @@ Runtime::Runtime() : api_(std::make_shared<Api>()) {
             }
             devices_.push_back(std::move(device));
         }
+        drop_shared_identities(devices_.begin() + known, devices_.end());
     }
 }
 

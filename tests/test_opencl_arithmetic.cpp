@@ -1,4 +1,5 @@
 #include "opencl_cpu_compat.h"
+#include "../src/engine/prime_gap_opencl/opencl_runtime.h"
 
 #include <array>
 #include <cstdint>
@@ -101,7 +102,25 @@ static void checkSieveRoots() {
     }
 }
 
+void checkIdentities() {
+    const auto card = [](const char* uuid, const char* pci) {
+        pgn_opencl::Device device{};
+        device.uuid = uuid;
+        device.pci_bus = pci;
+        return device;
+    };
+    // Two cards of one address, then three of one UUID and an address each; the last one is alone.
+    std::vector<pgn_opencl::Device> cards{card("", "0000:02:00.0"), card("a", "0000:03:00.0"), card("", "0000:02:00.0"),
+                                          card("a", "0000:04:00.0"), card("a", "0000:05:00.0"), card("b", ""), card("", "")};
+    pgn_opencl::drop_shared_identities(cards.begin(), cards.end());
+    const char* wanted[][2] = {{"", ""}, {"", "0000:03:00.0"}, {"", ""}, {"", "0000:04:00.0"}, {"", "0000:05:00.0"}, {"b", ""}, {"", ""}};
+    for (std::size_t i = 0; i < cards.size(); ++i)
+        if (cards[i].uuid != wanted[i][0] || cards[i].pci_bus != wanted[i][1])
+            throw std::runtime_error("An identity shared by two cards still names one");
+}
+
 int main() {
+    checkIdentities();
     checkSieveRoots();
     uint64_t seed = 0x7be21fca41035ac9ull;
     for (unsigned exponent = 66; exponent <= 70; ++exponent) {
