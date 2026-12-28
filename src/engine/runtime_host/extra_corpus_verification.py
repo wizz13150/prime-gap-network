@@ -14,6 +14,7 @@ from gold_audit_proof import PARTITION_COUNT
 from gold_chain_rules import rules_for
 from horizon_ticket_archive import load, ticket_folder
 from open_gold_audits import reports_in_block
+from pgn_native_contract import opencl_identity_from_file_id
 from pgn_retention_rule import minimum_gap, next_threshold_integer
 from pgn_session import read_session_metadata
 from self_reservations import native_ticket_id
@@ -100,11 +101,11 @@ def _plain_directory(path):
     return path.is_dir() and not path.is_symlink() and not getattr(path.lstat(), "st_file_attributes", 0) & 0x400
 
 
-def _named_children(parent, pattern):
+def _named_children(parent, matches):
     try:
         if _plain_directory(parent):
             for child in parent.iterdir():
-                if re.fullmatch(pattern, child.name) and _plain_directory(child):
+                if matches(child.name) and _plain_directory(child):
                     yield child
     except OSError:
         return
@@ -113,6 +114,9 @@ def _named_children(parent, pattern):
 def local_ticket_roots(state_roots):
     """Discover the configured native workspace layouts once per scan."""
     candidates = {}
+    light_worker = re.compile(r"worker-(?:[1-9]|[1-5][0-9]|6[0-3])").fullmatch
+    binding = re.compile(r"[0-9a-f]{64}").fullmatch
+    cuda_directory = re.compile(r"GPU-[0-9a-fA-F-]{36}").fullmatch
     for path in state_roots:
         root = Path(path)
         try:
@@ -121,12 +125,12 @@ def local_ticket_roots(state_roots):
         except OSError:
             continue
         candidates[root] = None
-        for child in _named_children(root, r"worker-(?:[1-9]|[1-5][0-9]|6[0-3])"):
+        for child in _named_children(root, light_worker):
             candidates[child] = None
-        for child in _named_children(root / "cpu", r"[0-9a-f]{64}"):
+        for child in _named_children(root / "cpu", binding):
             candidates[child] = None
-        for gpu in _named_children(root / "gpu", r"GPU-[0-9a-fA-F-]{36}"):
-            for child in _named_children(gpu, r"[0-9a-f]{64}"):
+        for gpu in _named_children(root / "gpu", lambda name: cuda_directory(name) or opencl_identity_from_file_id(name)):
+            for child in _named_children(gpu, binding):
                 candidates[child] = None
     return tuple(candidates)
 

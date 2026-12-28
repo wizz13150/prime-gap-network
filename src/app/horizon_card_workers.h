@@ -8,6 +8,7 @@
 // number: it is chosen locally, the smallest one this computer has not given to another card, and kept per GPU
 // UUID in <state>/card-workers.json (never by index: indexes change at each reboot, Alex 14 Dec 2026).
 #include "app/horizon_light_worker.h"
+#include "engine/runtime_host/mining_card_identity.h"
 
 #include <QDateTime>
 #include <QDir>
@@ -19,7 +20,6 @@
 #include <QJsonObject>
 #include <QLabel>
 #include <QPushButton>
-#include <QRegularExpression>
 #include <QSaveFile>
 #include <QSignalBlocker>
 
@@ -77,13 +77,6 @@ public:
     std::function<bool()> canReconnect;     // same rule as the attached worker (no restart while closing or updating)
     std::function<void()> onAllStopped;     // the last running card worker ended
 
-    static bool gpuId(const QString& device)
-    {
-        static const QRegularExpression uuid(QStringLiteral(
-            "\\AGPU-[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\\z"));
-        return uuid.match(device).hasMatch();
-    }
-
     bool anyRunning() const
     {
         for (const auto& [id, card] : m_workers)
@@ -135,8 +128,9 @@ public:
     // Start mining on one more card. Returns an empty string, or why it cannot start.
     QString start(const QString& device, int architecture)
     {
-        if (!gpuId(device)) return QStringLiteral("Not a local GPU");
-        if (architecture != 75 && architecture != 86 && architecture != 89 && architecture != 120) return QStringLiteral("GPU not supported");
+        const auto identity = device.toStdString();
+        if (!isMiningCardIdentity(identity)) return QStringLiteral("Not a local GPU");
+        if (!isMiningCardSelection(identity, architecture)) return QStringLiteral("GPU not supported");
         if (!environment) return QStringLiteral("No miner environment");
         // Never two miners on one card: the attached card is worker 0's (Fable audit of voie B, finding 6).
         if (attachedDevice && key(attachedDevice()) == key(device)) return QStringLiteral("Already mining on this card");
@@ -229,16 +223,18 @@ public:
     // attached one again and no card changes number (Fable audit of voie B, finding 6).
     void rememberAttached(const QString& device)
     {
-        if (!gpuId(device)) return;
+        const auto kind = miningCardKind(device.toStdString());
+        if (kind == MiningCardKind::invalid) return;
+        const auto stored = kind == MiningCardKind::cuda ? key(device) : device;
         auto numbers = savedNumbers();
-        if (numbers.value(QStringLiteral("attached")).toString() == key(device)) return;
-        numbers.insert(QStringLiteral("attached"), key(device));
+        if (numbers.value(QStringLiteral("attached")).toString() == stored) return;
+        numbers.insert(QStringLiteral("attached"), stored);
         saveNumbers(numbers);
     }
     QString rememberedAttached() const
     {
         const auto device = savedNumbers().value(QStringLiteral("attached")).toString();
-        return gpuId(device) ? device : QString{};
+        return isMiningCardIdentity(device.toStdString()) ? device : QString{};
     }
 
 private:

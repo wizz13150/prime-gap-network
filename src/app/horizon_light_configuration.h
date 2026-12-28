@@ -1,6 +1,7 @@
 #pragma once
 
 #include "app/horizon_gold_host_config.h"
+#include "engine/runtime_host/mining_card_identity.h"
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
@@ -41,10 +42,9 @@ inline QString lightProfileGpu(const QProcessEnvironment& environment, int* aske
         return {};
     const auto profile = QJsonDocument::fromJson(raw).object();
     const auto gpu = profile.value("gpu").toString();
-    const auto architecture = profile.value("architecture").toInt();
-    static const QRegularExpression uuid(QStringLiteral("\\AGPU-[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\\z"));
+    const auto architecture = profile.value("architecture").toInt(-1);
     if (profile.value("schema") != "PGN_PRIVATE_LIGHT_WORKER_PROFILE_V1" ||
-        (architecture != 75 && architecture != 86 && architecture != 89 && architecture != 120) || !uuid.match(gpu).hasMatch())
+        !isMiningCardSelection(gpu.toStdString(), architecture))
         return {};
     if (asked) *asked = architecture;
     return gpu;

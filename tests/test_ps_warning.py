@@ -1,6 +1,7 @@
 """Exercise the standard host parser and source choice. No device, process, socket or job."""
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
+import json
 import os
 from pathlib import Path
 import sys
@@ -107,19 +108,39 @@ class PSEntryPoints(unittest.TestCase):
         self.assertEqual(self.notices(), 1)
 
     def test_required_absence_remains_a_refusal(self):
-        self.assertEqual(self.invoke(require=True), 1)
-        self.assertIn("requires a complete scientific source bundle", self.out.getvalue())
+        for architecture in (86, 89, 120):
+            with self.subTest(architecture=architecture):
+                self.assertEqual(self.invoke(arch=architecture, require=True), 1)
+                report = json.loads(self.out.getvalue().splitlines()[-1])
+                self.assertIn("requires a complete scientific source bundle", report["message"])
         self.run_loop.assert_not_called()
         self.ordinary(0)
         self.assertEqual(self.notices(), 0)
+
+    def test_ordinary_cards_use_the_standard_engine_even_with_required_scientific_source(self):
+        import horizon_scientific_bundle as bundle
+
+        self.descriptor.parent.mkdir()
+        self.descriptor.write_bytes(b"{}")
+        with patch.object(bundle, "load") as load:
+            for architecture in (0, 75):
+                with self.subTest(architecture=architecture):
+                    self.assertEqual(self.invoke(arch=architecture, require=True), 0)
+                    self.assertEqual(self.invoke(arch=architecture, network=False), 0)
+            load.assert_not_called()
+        self.ordinary(4)
+        self.assertEqual(self.run_loop.call_count, 2)
+        self.assertEqual(self.notices(), 2)
 
     def test_invalid_descriptor_never_uses_fallback(self):
         self.descriptor.parent.mkdir()
         self.descriptor.write_bytes(b"{}")
         self.assertEqual(self.invoke(), 1)
         self.assertIn("Unqualified scientific source descriptor", self.out.getvalue())
-        with self.assertRaisesRegex(ValueError, "Unqualified scientific source descriptor"):
-            self.invoke(network=False)
+        self.assertEqual(self.invoke(network=False), 1)
+        error = json.loads(self.out.getvalue().splitlines()[-1])
+        self.assertEqual(error["phase"], "FAILED")
+        self.assertIn("Unqualified scientific source descriptor", error["message"])
         self.run_loop.assert_not_called()
         self.ordinary(0)
         self.assertEqual(self.notices(), 0)

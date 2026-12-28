@@ -8,6 +8,7 @@ import tempfile
 import time
 
 from extra_corpus_runtime import _background_priority, _read_object, _write_object
+from pgn_native_contract import opencl_file_id, opencl_identity
 
 
 class NativeRecoveryCompute:
@@ -82,7 +83,7 @@ class NativeRecoveryCompute:
         # The engine reserves the card itself, as for a ticket or an audit. Recovery only sees that it is free,
         # and holds a name of its own for the program it starts.
         reserve(device).release()
-        lease = reserve('RECOVERY-' + device)
+        lease = reserve('RECOVERY-' + (opencl_file_id(device) if opencl_identity(device) else device))
         process = None
         try:
             check()
@@ -192,15 +193,18 @@ def child_main(arguments):
     """Run the same finalization step used by the network audit lane."""
     import argparse
     import json
+    from extra_corpus_recovery import RECOVERY_ARCHITECTURES, recovery_device_architecture
     from horizon_scientific_bundle import create_engine
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('bundle', type=Path)
     parser.add_argument('work', type=Path)
     parser.add_argument('device')
-    parser.add_argument('architecture', type=int, choices=(86, 89, 120))
+    parser.add_argument('architecture', type=int, choices=RECOVERY_ARCHITECTURES)
     parser.add_argument('--owner-pid', type=int)
     args = parser.parse_args(arguments)
+    if not recovery_device_architecture(args.device, args.architecture):
+        raise ValueError('Recovery requires a GPU identity matching its architecture')
     if os.name != 'nt':
         _follow_owner(args.owner_pid, args.work / 'engine-owner.json')
 

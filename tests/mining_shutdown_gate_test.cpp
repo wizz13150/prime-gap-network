@@ -7,7 +7,7 @@
 using namespace pgn::mining;
 namespace {
 int checks=0;void require(bool ok,const char* text){++checks;if(!ok)throw std::runtime_error(text);}
-const QString device="GPU-11111111-2222-3333-4444-555555555555",other="GPU-66666666-7777-8888-9999-aaaaaaaaaaaa",run(32,'a'),second(32,'b');
+const QString device="GPU-11111111-2222-3333-4444-555555555555",other="OPENCL-PCI-0000:03:00.0",run(32,'a'),second(32,'b');
 MiningStopTarget target(QString uuid=device,QString id=run){return {uuid,id,"184467440737095517160","184467440737095527160"};}
 SourceStopCheckpointEvidence evidence(MiningStopTarget t=target(),quint64 positions=3000){
     const std::array<quint64,7> words{1000,10,10000,positions,9007199254740993ULL,0,4};QByteArray bytes("PGNCG001",8);
@@ -27,6 +27,7 @@ int main(int argc,char** argv){
         g.reset();auto invalid=target();invalid.end=invalid.start;
         require(g.begin({target(),invalid},true,true).isEmpty()&&g.phase()==MiningShutdownPhase::Held,"all targets validated before any stop request");
         g.reset();require(g.begin({target(),target(device.toLower(),second)},true,true).isEmpty()&&g.phase()==MiningShutdownPhase::Held,"duplicate physical device refused case-insensitively");
+        g.reset();require(g.begin({target("OPENCL-PCI-0000:03:20.0")},true,true).isEmpty()&&g.phase()==MiningShutdownPhase::Held,"invalid PCI device rejected");
         g.reset();auto requests=g.begin({target(),target(other,second)},true,true);
         require(requests.size()==2&&requests[0].id!=requests[1].id&&g.phase()==MiningShutdownPhase::Waiting,"one unique correlated stop request per verified owned target");
         require(g.begin({target()},true,true).isEmpty(),"duplicate window close cannot resend stop requests");

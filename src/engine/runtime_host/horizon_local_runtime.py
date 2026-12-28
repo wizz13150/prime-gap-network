@@ -3,7 +3,7 @@ from pathlib import Path
 import argparse,hashlib,json,os,re,sys
 from horizon_core_rpc import CoreRpc,CoreRpcError
 from horizon_engine_capabilities import qualified_workers,ADA_ARCHITECTURE
-from horizon_scientific_bundle import DESCRIPTOR,qualified_bundle_workers,UnsupportedScientificArchitecture
+from horizon_scientific_bundle import DESCRIPTOR,ORDINARY_ARCHITECTURES,qualified_bundle_workers,UnsupportedScientificArchitecture
 from horizon_hardware_probe import probe,qualified_opencl_device
 from pgn_native_contract import (
  OPENCL_ARCHITECTURE,TURING_ARCHITECTURE,TURING_PROFILES,opencl_file_id,opencl_identity,
@@ -135,7 +135,7 @@ def prepare(bundle,state_root,connection,hardware,*,rpc=None,module_checker=qual
   binding=hashlib.sha256((genesis+'\0'+wallet+'\0'+address+'\0'+identity).encode()).hexdigest()
   folder=state_root/'gpu'/(opencl_file_id(identity) if opencl else identity)/binding
   network=['--network','--bundle',str(bundle),'--state-root',str(folder),'--gpu',identity,'--architecture',str(arch),'--rpc-port',str(port),'--cookie',cookie,'--genesis',genesis,'--wallet',wallet,'--miner',address,'--reward',address,'--pilot-coordination','--wait-for-network-sync','--bootstrap-height',str(checkpoint['height']),'--bootstrap-hash',checkpoint['hash']]
-  if(bundle/DESCRIPTOR).exists():network.append('--require-scientific-source')
+  if arch not in ORDINARY_ARCHITECTURES and (bundle/DESCRIPTOR).exists():network.append('--require-scientific-source')
   profiles.append(dict(schema='PGN_LOCAL_WORKER_STREAM_V1',program=str(program),arguments=['--observe','--state-root',str(folder)],network_arguments=network,gpu_uuid=identity,device_name=device.get('name',identity),compute_capability=device.get('compute_capability'),implementation_architecture=arch,local=True,miner_address=address,reward_address=address,wait_for_network_sync=True))
   if max_profile is not None:profiles[-1]['max_profile_k']=max_profile
  audit_address=profiles[0]['miner_address']if profiles else owned_address(rpc,'Horizon audit')

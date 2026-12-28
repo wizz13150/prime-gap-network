@@ -23,10 +23,11 @@ import time
 
 from horizon_core_rpc import CoreRpc, CoreRpcError, CoreRpcUnavailable
 from remote_device_wire import (ACCEPT, CIRCUIT_BYTES, CIRCUIT_SECONDS, CLOSE, DATA, FRAGMENT, LOCAL, LOCAL_CIRCUIT_BYTES,
-                                LOCAL_CIRCUIT_SECONDS, MAX_APP, MAX_DOCUMENT, OFFER, OPEN, REGISTER, SIZE, DeviceCredential,
+                                LOCAL_CIRCUIT_SECONDS, MAX_APP, MAX_DOCUMENT, OFFER, OPEN, OPENCL_CARD_VERSION, REGISTER,
+                                SIZE, DeviceCredential,
                                 DeviceRelay, PinnedTLS, Pulse, canonical, certificate_fingerprint,
                                 elapsed_seconds, exact_fields, frame, hex_token, invalid_endpoint, parse_canonical, parse_frame)
-from remote_devices import ACTIONS, CONFIRM_SECONDS, MAX_CARDS, STATES, DeviceStore, plain_name, plain_text
+from remote_devices import ACTIONS, CONFIRM_SECONDS, MAX_CARDS, STATES, DeviceStore, plain_name, plain_text, valid_card_token
 
 SERVICE_BIT = 1 << 27
 MAX_PEERS = 8
@@ -141,12 +142,17 @@ class Exchange:
     asks: set = field(default_factory=set)
     receipts: dict = field(default_factory=dict)
 
+    @property
+    def opencl_cards(self):
+        return self.tls.version >= OPENCL_CARD_VERSION
+
     def limits(self):
         return (LOCAL_CIRCUIT_SECONDS, LOCAL_CIRCUIT_BYTES) if self.local else (CIRCUIT_SECONDS, CIRCUIT_BYTES)
 
 
-def card_row(row):
-    if (not exact_fields(row, 'id name mining stopping command revision view') or not hex_token(row['id'], 16)
+def card_row(row, *, opencl=True):
+    if (not exact_fields(row, 'id name mining stopping command revision view')
+            or not valid_card_token(row['id'], opencl=opencl)
             or not hex_token(row['revision'], 8) or type(row['name']) is not str
             or any(type(row[key]) is not bool for key in ('mining', 'stopping', 'command'))
             or not (row['view'] is None or type(row['view']) is dict)):
@@ -309,7 +315,7 @@ class DeviceService:
         cards = {}
         for row in rows:
             card = row.get('id')
-            if not hex_token(card, 16):
+            if not valid_card_token(card):
                 continue
             view = row.get('view')
             state = bool(row.get('mining')), bool(row.get('stopping'))
@@ -989,6 +995,8 @@ class DeviceService:
 
     def _publish(self, exchange, now):
         rights = self.store.rights(exchange.device)
+        if not exchange.opencl_cards:
+            rights = {card: command for card, command in rights.items() if valid_card_token(card, opencl=False)}
         before = exchange.sent_cards
         if before is not None:
             drop = sorted(before.keys() - rights.keys())
@@ -1084,7 +1092,7 @@ class DeviceService:
                 raise ValueError('Unexpected full state')
             cards = {}
             for row in value['cards']:
-                row = card_row(row)
+                row = card_row(row, opencl=exchange.opencl_cards)
                 if row['id'] in cards or len(cards) >= MAX_CARDS:
                     raise ValueError('Invalid card list')
                 cards[row['id']] = row
@@ -1097,14 +1105,16 @@ class DeviceService:
                     or value['base'] != exchange.seen_base):
                 raise ValueError('Unknown card state')
             drop = value['drop']
-            if (type(drop) is not list or not all(hex_token(card, 16) and card in before for card in drop)
+            if (type(drop) is not list or not all(valid_card_token(card, opencl=exchange.opencl_cards) and card in before
+                                                  for card in drop)
                     or len(drop) != len(set(drop))):
                 raise ValueError('Invalid card removal')
             cards = {card: row for card, row in before.items() if card not in drop}
             if kind == 'revoke':
                 revoke = value['revoke']
-                if (type(revoke) is not list or not all(hex_token(card, 16) and card in cards and cards[card]['command']
-                                                        for card in revoke) or len(revoke) != len(set(revoke))
+                if (type(revoke) is not list or not all(valid_card_token(card, opencl=exchange.opencl_cards)
+                                                        and card in cards and cards[card]['command'] for card in revoke)
+                        or len(revoke) != len(set(revoke))
                         or not (drop or revoke)):
                     raise ValueError('Invalid card revocation')
                 for card in revoke:
@@ -1117,11 +1127,11 @@ class DeviceService:
                         or len(cards) + len(add) > MAX_CARDS):
                     raise ValueError('Invalid card changes')
                 for card, row in add.items():
-                    cards[card] = card_row(row)
+                    cards[card] = card_row(row, opencl=exchange.opencl_cards)
                     if cards[card]['id'] != card:
                         raise ValueError('Invalid added card')
                 for card, patch in change.items():
-                    cards[card] = card_row(patched(cards[card], patch, CARD_FIELDS))
+                    cards[card] = card_row(patched(cards[card], patch, CARD_FIELDS), opencl=exchange.opencl_cards)
                     if cards[card]['id'] != card:
                         raise ValueError('Invalid changed card')
                 parse_canonical(canonical(list(cards.values())), MAX_DOCUMENT)
@@ -1200,7 +1210,8 @@ class DeviceService:
     def _send_orders(self, exchange, now):
         awaiting = self.outgoing.get(exchange.device, {})
         orders = [row['order'] for identity, row in awaiting.items() if identity not in exchange.asks
-                  and now - row['since'] < SILENCE_SECONDS][:4]  # later, the view that was clicked is grey
+                  and now - row['since'] < SILENCE_SECONDS
+                  and valid_card_token(row['order']['card'], opencl=exchange.opencl_cards)][:4]  # later, the view that was clicked is grey
         if not orders:
             return
         self._write(exchange, dict(kind='order', lease=exchange.samples_in, orders=orders))
@@ -1210,8 +1221,9 @@ class DeviceService:
             awaiting[identity]['sent'] = True
 
     @staticmethod
-    def _check_order(order):
-        if (not exact_fields(order, 'id card action revision') or not hex_token(order['id'], 16) or not hex_token(order['card'], 16)
+    def _check_order(order, *, opencl=True):
+        if (not exact_fields(order, 'id card action revision') or not hex_token(order['id'], 16)
+                or not valid_card_token(order['card'], opencl=opencl)
                 or order['action'] not in ACTIONS or not hex_token(order['revision'], 8)):
             raise ValueError('Invalid order')
 
@@ -1220,7 +1232,7 @@ class DeviceService:
                 or type(value['orders']) is not list or not 1 <= len(value['orders']) <= 4):
             raise ValueError('Invalid orders')
         for order in value['orders']:
-            self._check_order(order)
+            self._check_order(order, opencl=exchange.opencl_cards)
         fresh = any(lease == value['lease'] and now - since < SILENCE_SECONDS for lease, since in exchange.leases)
         receipts = []
         for order in value['orders']:

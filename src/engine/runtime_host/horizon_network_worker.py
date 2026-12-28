@@ -22,6 +22,8 @@ from horizon_ticket_request import signed_request_parameters
 from horizon_network_audits import NetworkAudits
 from horizon_gold_proof import build as build_gap_proof, assemble as assemble_gold_proof
 from horizon_engine_host import EngineService, GPU_ARCHITECTURES
+from horizon_gpu_qualification import QualificationError
+from pgn_native_contract import OPENCL_ARCHITECTURE, TURING_ARCHITECTURE
 from horizon_status_stream import ticket_frame
 from horizon_audit_progress import WholeAuditPresentation
 from horizon_testnet_admission import AdmissionMonitor
@@ -83,6 +85,10 @@ def legacy_lease(file):
     finally:
         if handle:
             kernel.CloseHandle(handle)
+
+
+class GpuAdmissionRefused(RuntimeError):
+    """The GPU must be admitted on a new explicit start."""
 
 
 class NetworkWorker:
@@ -474,7 +480,13 @@ class NetworkWorker:
         if (type(width) is not str or not 1 <= len(width) <= 20 or not width.isascii()
                 or not width.isdecimal() or width[0] == "0" or int(width) >= 1 << 64):
             raise RuntimeError("The GPU ticket time requires a valid ticket width from Core")
-        qualify().require_deadline(seconds, positions=int(width))
+        try:
+            qualification = qualify()
+        except (InterruptedError, QualificationError):
+            raise
+        except (OSError, ValueError, RuntimeError) as error:
+            raise QualificationError(str(error)) from error
+        qualification.require_deadline(seconds, positions=int(width))
 
     def assign(self, recover_only=False):
         duty=None
@@ -670,8 +682,10 @@ class NetworkWorker:
                 try:
                     if qualify() is not None:
                         self.device_qualification = qualify
-                except Exception:
+                except Exception as error:
                     self.source.close()
+                    if getattr(self.args, "architecture", None) in (OPENCL_ARCHITECTURE, TURING_ARCHITECTURE):
+                        raise GpuAdmissionRefused from error
                     raise
             from horizon_mining_flow import MiningFlow
             self.startup_phase("opening_normal_cycle")
@@ -729,11 +743,18 @@ def main():
         return 1
     except Exception as error:
         from horizon_failure_trace import failure_context,failure_message,startup_failure_phase
+        admission_refused = (args.architecture in (OPENCL_ARCHITECTURE, TURING_ARCHITECTURE)
+                             and isinstance(error, (GpuAdmissionRefused, QualificationError)))
+        if isinstance(error, GpuAdmissionRefused):
+            error = error.__cause__
         context=failure_context(error,bundle=args.bundle,state_root=args.state_root,cookie=args.cookie)
-        phase = startup_failure_phase(error, context['step'], args.cookie)
+        phase = 'Needs attention' if admission_refused else startup_failure_phase(error, context['step'], args.cookie)
         message = failure_message(context)
         if phase == 'Waiting for connection':
             message = ('Core temporarily unavailable; reconnecting. Saved work retained. ' + message)[:600]
-        print(json.dumps(dict(schema="PGN_HORIZON_MINING_VIEW_UNAVAILABLE_V1", phase=phase, message=message,failure=context)), flush=True)
+        frame = dict(schema="PGN_HORIZON_MINING_VIEW_UNAVAILABLE_V1", phase=phase, message=message, failure=context)
+        if admission_refused:
+            frame["error_code"] = "gpu_admission_refused"
+        print(json.dumps(frame), flush=True)
         return 1
     return 0

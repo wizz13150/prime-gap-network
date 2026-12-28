@@ -34,6 +34,10 @@ static int worker()
     };
     const auto failures = qEnvironmentVariableIntValue("PGN_FIXTURE_FAILURES");
     if (previous < failures) {
+        if (mode == "admission") {
+            say("Light Miner needs attention · GPU is busy");
+            return 78;
+        }
         if (mode == "engine") {
             say("Light Miner needs attention · CalledProcessError");
             return 1;
@@ -180,6 +184,19 @@ int main(int argc, char** argv)
         check(run->messages.value(0) == expected, mode + ": message is \"" + run->messages.value(0) + '"');
         check(run->messages.value(2) == expected + " (3)", mode + ": third message is \"" + run->messages.value(2) + '"');
         stop(*run, mode);
+    }
+    {
+        auto run = prepare("admission", 1, 20, 40);
+        run->worker->start();
+        check(wait([&] { return run->finished || run->computing; }), "admission: first launch did not settle");
+        wait([] { return false; }, 300);
+        check(run->finished == 1 && run->launches() == 1 && run->delays.empty() &&
+              run->worker->admissionRefused() && !run->worker->requested() && !run->button.isChecked(),
+              "admission: refusal was retried without a new request");
+        run->finished = 0;
+        check(run->worker->start() && wait([&] { return run->computing == 1; }) && run->launches() == 2 &&
+              !run->worker->admissionRefused(), "admission: manual retry did not start");
+        stop(*run, "admission retry");
     }
     {
         auto run = prepare("engine", 1000, 20, 60);

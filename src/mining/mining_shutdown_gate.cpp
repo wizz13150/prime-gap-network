@@ -1,4 +1,5 @@
 #include "mining/mining_shutdown_gate.h"
+#include "engine/runtime_host/mining_card_identity.h"
 #include "mining/source_decimal.h"
 #include <QRegularExpression>
 #include <QSet>
@@ -12,10 +13,10 @@ void MiningShutdownGate::reset(){entries_.clear();failure_.clear();begun_=false;
 QVector<MiningStopRequest> MiningShutdownGate::begin(const QVector<MiningStopTarget>& targets,bool inventory,bool reconciled){
     if(begun_)return {};begun_=true;
     if(!inventory||!reconciled){failure_="Shutdown requires fresh owned inventory and reconciled transitions";return {};}
-    static const QRegularExpression device("^GPU-[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$"),run("^[0-9a-f]{32}$");
+    static const QRegularExpression run("^[0-9a-f]{32}$");
     QSet<QString> devices;
     for(const auto& target:targets){
-        if(!device.match(target.device).hasMatch()||!run.match(target.run).hasMatch()||
+        if(!isMiningCardIdentity(target.device.toStdString())||!run.match(target.run).hasMatch()||
            target.start.size()>160||target.end.size()>160||!source_decimal::canonical(target.start)||!source_decimal::canonical(target.end)||!source_decimal::less(target.start,target.end)||devices.contains(target.device.toLower())){
             failure_="Shutdown target identity/range/inventory invalid";return {};
         }

@@ -1,8 +1,8 @@
 #pragma once
+#include "engine/runtime_host/mining_card_identity.h"
 #include "ui/mining_canvas.h"
 #include <QPointer>
 #include <QProcess>
-#include <QRegularExpression>
 #include <QStandardPaths>
 #include <QTimer>
 #include <QWidget>
@@ -48,9 +48,8 @@ public:
  static std::optional<Row> parse(const QByteArray& line){
   const auto fields=QString::fromUtf8(line).trimmed().split(',');
   if(fields.size()!=6)return {};
-  static const QRegularExpression identity(QStringLiteral("^GPU-[0-9a-fA-F-]{36}$"));
   Row row;row.id=fields[0].trimmed();
-  if(!identity.match(row.id).hasMatch())return {};
+  if(!isCudaMiningCardIdentity(row.id.toStdString()))return {};
   const auto number=[](const QString& text)->std::optional<double>{
    bool ok=false;const double value=text.trimmed().toDouble(&ok);
    return ok&&std::isfinite(value)&&value>=0?std::optional<double>(value):std::nullopt;

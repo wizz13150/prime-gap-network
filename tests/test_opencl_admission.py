@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, call, patch
@@ -125,7 +126,7 @@ class OpenClAdmissionTests(unittest.TestCase):
              patch.object(hardware, "opencl_profile_for_gpu", return_value=(8, ROOT, "fixture")), \
              patch.object(host, "qualify_worker", return_value=Qualification(100, 1.0)), \
              patch.object(worker, "LightWorkClient") as client, patch.object(worker, "status") as status:
-            self.assertEqual(worker.main(), 1)
+            self.assertEqual(worker.main(), 78)
         client.assert_not_called()
         self.assertIn("3600", status.call_args.args[0])
         self.assertIn("2500000000000", status.call_args.args[0])
@@ -156,6 +157,61 @@ class OpenClAdmissionTests(unittest.TestCase):
                 service.qualify_device()
         check.assert_called_once_with(TURING, ROOT, "fixture")
 
+    def test_turing_resumes_the_saved_profile_before_switching_back(self):
+        service = host.EngineService.__new__(host.EngineService)
+        service.architecture = host.TURING_ARCHITECTURE
+        service.bundle, service.gpu_uuid = ROOT, TURING
+        service.turing_max_profile_k = 64
+        primary, retained = ROOT / "worker-k64", ROOT / "worker-k32"
+        service.qualified_device_binding = (64, primary, "fixture", "AB" * 32)
+        service.workers = Mock(return_value=[(64, primary)])
+        service.manager = Mock()
+        service.environment, service.rates, service.rate_identity = {}, Mock(), None
+        service.publish, service.diagnostic, service.boundary = Mock(), Mock(), Mock()
+        service.pause_requested = Mock(return_value=False)
+        job = service.manager.create.return_value
+        job.pid, job.birth, job.nonce = 123, "fixture", "a" * 32
+        job.stdout = iter(["[pgn-counters] positions=30 gaps=0 tests=42 batches=1"])
+        job.wait.return_value = 0
+        job.poll.return_value = 0
+        job.clock.return_value.elapsed.return_value = 1.0
+        job.clock.return_value.finish.return_value = (1.0, None)
+
+        start = 4 << 64
+        identity = dict(profile_k=32, start=str(start), length="30", base_positions=0,
+                        base_tests=0, gap_min=976, worker_sha256="AB" * 32)
+        store = Mock(sequence=1)
+        store.configuration_hash.return_value = "fixture"
+        store.restore_checkpoint.return_value = (5, 12)
+        store.meta = dict(configuration=dict(ticket_id="fixture", start=str(start), end=str(start + 60),
+                                             threshold_policy={}, emit_min_gap=976),
+                          positions=5, tests=12, session_id="fixture", current_chunk=dict(identity=identity))
+        trace = Mock()
+        trace.attach_mock(service.manager, "manager")
+        trace.attach_mock(store.trusted_worker_path, "bind_saved_image")
+
+        def credit(*args, **kwargs):
+            store.meta.update(positions=30, tests=42, current_chunk=None)
+
+        with TemporaryDirectory(prefix="opencl_turing_resume_", dir=ROOT / "tests") as folder, \
+             patch("pgn_owner_recovery.recover"), patch.object(host, "piece_fields"), \
+             patch.object(host, "atomic_bytes"), patch.object(host, "commit_bound_output"), \
+             patch.object(host, "qualified_workers", return_value=[(32, retained)]) as installed, \
+             patch.object(host, "qualify_worker") as check, \
+             patch.object(host, "close_durable_output", side_effect=credit) as close:
+            store.folder = Path(folder)
+            trace.attach_mock(check, "qualify")
+            trace.attach_mock(close, "commit")
+            self.assertEqual(service._run(store, 60, should_yield=lambda: True)["state"], "YIELDED")
+
+        installed.assert_called_once_with(ROOT, host.TURING_ARCHITECTURE, max_profile_k=32)
+        self.assertEqual(service.manager.create.call_args.args[0][0], str(retained))
+        self.assertEqual(trace.mock_calls[:3], [
+            call.bind_saved_image(retained), call.manager.shutdown(), call.qualify(TURING, retained, "fixture"),
+        ])
+        self.assertEqual([entry[0] for entry in trace.mock_calls][-2:], ["commit", "manager.shutdown"])
+        self.assertEqual(service.workers(), [(64, primary)])
+
     def test_light_preflight_uses_the_chain_reservation_duration(self):
         from gold_chain_rules import TWO_HOURS_FROM
         genesis, changed_at = next(iter(TWO_HOURS_FROM.items()))
@@ -166,7 +222,7 @@ class OpenClAdmissionTests(unittest.TestCase):
                  schema="PGN_PRIVATE_LIGHT_WORKER_PROFILE_V1", gpu=AMD, architecture=0)), \
              patch.object(worker, "engine_admission_refusal", return_value="fixture") as preflight, \
              patch.object(worker, "status"):
-            self.assertEqual(worker.main(), 1)
+            self.assertEqual(worker.main(), 78)
         self.assertEqual(preflight.call_args.kwargs["deadline_seconds"], 7200)
 
     def test_bundled_probe_lists_only_discrete_amd_and_intel(self):
@@ -309,7 +365,7 @@ class OpenClAdmissionTests(unittest.TestCase):
                     (worker, "LightWorkClient"), (worker, "Wallet"), (worker, "LightTicketCycle"),
                     (host, "EngineService"), (Path, "mkdir"),
                 )]
-                self.assertEqual(worker.main(), 1)
+                self.assertEqual(worker.main(), 78)
                 for operation in forbidden:
                     operation.assert_not_called()
                 self.assertEqual(launch.call_args.args[0], [engine, "--check-admission", "--bundle", ROOT,

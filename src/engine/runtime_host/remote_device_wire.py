@@ -39,8 +39,9 @@ MAX_RESERVATIONS = 256
 MAX_PER_PEER = 10
 SIZE = Struct('!I')
 COMPRESSED = 1 << 31
-# Both ends speak the newest one they share: version 3 adds the state of the extra corpus, Beta 150 speaks version 2.
-ALPN = {'pgn-dev/3': 3, 'pgn-dev/2': 2}
+# Version 4 adds OpenCL card tokens, version 3 adds extra corpus state.
+OPENCL_CARD_VERSION = 4
+ALPN = {'pgn-dev/4': OPENCL_CARD_VERSION, 'pgn-dev/3': 3, 'pgn-dev/2': 2}
 JSON_MARKS = re.compile(rb'\\.|["{}\[\],:]')
 
 

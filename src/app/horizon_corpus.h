@@ -2,6 +2,7 @@
 
 #include "app/extra_corpus_folder.h"
 #include "app/horizon_first_run.h"
+#include "app/horizon_mining_card.h"
 #include "app/horizon_recovery_state.h"
 #include "ui/number_lens_view.h"
 #include "ui/recovery_view.h"
@@ -84,15 +85,15 @@ inline bool writeRecoveryDevices(const QString& stateFile,const QJsonArray& inve
  for(const auto& item:inventory){
   const auto adapter=item.toObject();
   const auto id=adapter.value("id").toString();
-  const auto arch=adapter.value("implementation_architecture").toInt();
-  if(id.isEmpty()||(arch!=86&&arch!=89&&arch!=120))continue;
+  const auto arch=miningHardwareArchitecture(adapter);
+  if(!arch)continue;
   bool idle=id.compare(reserved,Qt::CaseInsensitive)!=0;
   for(auto entry=intents.begin();idle&&entry!=intents.end();++entry){
    if(entry.key().compare(id,Qt::CaseInsensitive)!=0)continue;
    const auto state=entry.value().toObject();
    idle=!state.value("wanted").toBool()&&!state.value("running").toBool();
   }
-  devices.append(QJsonObject{{"id",id},{"name",adapter.value("name")},{"architecture",arch},{"idle",idle}});
+  devices.append(QJsonObject{{"id",id},{"name",adapter.value("name")},{"architecture",*arch},{"idle",idle}});
  }
  return replaceFile(directory.filePath("state-devices.json"),
                     QJsonDocument(QJsonObject{{"expires",QDateTime::currentMSecsSinceEpoch()/1000.0+2.5},

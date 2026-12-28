@@ -1,9 +1,9 @@
 """Build one coherent Linux testnet runtime from this source checkout.
 
 Qt UI, Core, host, updater and CPU controller are rebuilt. Qualified native
-GPU/CPU images and their licences are recovered from one SHA256-pinned public
-input archive; its old Core, UI, profiles and network configuration are never
-used. No wallet, chain data or running application is inspected or changed.
+GPU/CPU images and their licences are recovered from a SHA256-pinned public
+input archive. New GPU families can be staged from separately qualified images.
+The archive's old Core, UI and profiles are never used.
 """
 from pathlib import Path,PurePosixPath
 import argparse,hashlib,json,os,platform,re,shutil,subprocess,sys,sysconfig,tarfile,tempfile,urllib.request
@@ -34,7 +34,7 @@ def sha(path):
 def run(*args):subprocess.run(list(map(str,args)),check=True,cwd=ROOT)
 
 
-def native_inputs(work):
+def native_inputs(work,gpu_images=None):
     archive=work/'qualified-native-inputs.tar.gz'
     if not archive.exists():
         pending=archive.with_suffix('.pending')
@@ -74,8 +74,10 @@ def native_inputs(work):
     sys.path[:0]=[str(ROOT/'src/engine/runtime_host'),str(ROOT/'src/engine/cpu_auditor/shared_service')]
     from horizon_engine_capabilities import qualified_workers,turing_release_image,TURING_ARCHITECTURE
     from native_transport import verify,HASHES
+    from gpu_release_images import stage_gpu_release_images
     bundle=destination/'EngineRuntime'
     for architecture in (86,120):qualified_workers(bundle,architecture)
+    stage_gpu_release_images(bundle,'linux',gpu_images)
     if turing_release_image('linux'):qualified_workers(bundle,TURING_ARCHITECTURE)
     native=destination/'EngineRuntime/cpu/_internal/native'
     verify(native/'horizon-cpu-inventory',HASHES['posix'][1])
@@ -194,13 +196,21 @@ exec "$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/PGN-Horizon" "$@"
 def write_inventory(output,versions):
     """Bind the source declaration to the files assembled in this runtime."""
     from build_component_bundle import COMPONENT_PREFIX
+    from gpu_release_images import qualified_gpu_files
+    gpu_hashes=qualified_gpu_files(output/'EngineRuntime','linux')
     rows={name:[]for name in versions}
     for path in sorted(output.rglob('*')):
         if not path.is_file():continue
         relative=path.relative_to(output).as_posix()
         if relative=='components.json':continue
         identity='cpu'if relative.startswith('EngineRuntime/cpu/')else 'gpu'if relative.startswith('EngineRuntime/')else 'core'if relative.startswith('Core/')else 'ui'
-        rows[identity].append(dict(path=relative[len(COMPONENT_PREFIX[identity]):],bytes=path.stat().st_size,sha256=sha(path)))
+        name=relative[len(COMPONENT_PREFIX[identity]):]
+        digest=sha(path)
+        if identity=='gpu' and name in gpu_hashes and digest!=gpu_hashes[name]:
+            raise ValueError('Qualified GPU worker changed during inventory generation')
+        rows[identity].append(dict(path=name,bytes=path.stat().st_size,sha256=digest))
+    if not gpu_hashes.keys()<={row['path'] for row in rows['gpu']}:
+        raise ValueError('Qualified GPU worker disappeared during inventory generation')
     manifest=dict(schema='PGN_COMPONENT_MANIFEST_V1',network='testnet',platform='linux-x86_64',
         release_version=versions['ui'],published=True,components=[dict(id=k,version=v,files=rows[k])for k,v in versions.items()])
     (output/'components.json').write_text(json.dumps(manifest,sort_keys=True,separators=(',',':'))+'\n',encoding='utf-8')
@@ -211,6 +221,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output',type=Path,required=True);parser.add_argument('--work-dir',type=Path,default=ROOT/'build/linux-runtime-work')
     parser.add_argument('--jobs',type=int,default=2);parser.add_argument('--assemble-only',action='store_true')
+    parser.add_argument('--gpu-images',type=Path,help='Directory of already qualified GPU images')
     components=('app','core','host','updater','cpu','light')
     for name in components:parser.add_argument('--'+name+'-build',type=Path)
     args=parser.parse_args()
@@ -219,7 +230,7 @@ def main():
     sys.path[:0]=[str(ROOT/'tools'),str(ROOT/'src/update')]
     work=args.work_dir.resolve();work.mkdir(parents=True,exist_ok=True)
     if shutil.disk_usage(work).free<3*1024**3:raise ValueError('Free at least 3 GiB before building')
-    inputs=native_inputs(work)
+    inputs=native_inputs(work,args.gpu_images)
     if args.assemble_only:
         paths=tuple(getattr(args,name+'_build')for name in components)
         if any(p is None for p in paths):raise ValueError('Assemble-only requires the exact build folders')

@@ -1,4 +1,5 @@
 #include "mining/source_stop_checkpoint_packet.h"
+#include "engine/runtime_host/mining_card_identity.h"
 #include <QJsonDocument>
 #include <QRegularExpression>
 #include <stdexcept>
@@ -12,9 +13,10 @@ SourceStopCheckpointPacket decodeSourceStopCheckpointPacket(const QJsonObject& s
     const QString& expectedRun,const QString& expectedDevice,const QString& expectedLabel,
     const std::optional<PrimeGapEngineJob>& selectedEngine){
  try{
-  static const QRegularExpression run("^[0-9a-f]{32}$"),device("^gpu-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$");
+  static const QRegularExpression run("^[0-9a-f]{32}$");
   require(expectedRun.size()==32&&run.match(expectedRun).hasMatch(),"Expected stop run is unavailable");
-  require(expectedDevice.size()==40&&device.match(expectedDevice.toLower()).hasMatch(),"Expected stop GPU is unavailable");
+  const auto identity=expectedDevice.startsWith("GPU-",Qt::CaseInsensitive)?QString("GPU-")+expectedDevice.mid(4):expectedDevice;
+  require(isMiningCardIdentity(identity.toStdString()),"Expected stop GPU is unavailable");
   require(!expectedLabel.isEmpty()&&expectedLabel.toUtf8().size()<=4096&&!expectedLabel.contains(QChar(0))&&
    !expectedLabel.contains('\r')&&!expectedLabel.contains('\n')&&QString::fromUtf8(expectedLabel.toUtf8())==expectedLabel,"Expected checkpoint label is invalid");
   require(snapshot.value("schema")=="pgn-runtime-snapshot-1"&&snapshot.value("state")=="OFF"&&

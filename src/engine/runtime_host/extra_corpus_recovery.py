@@ -17,17 +17,32 @@ from extra_corpus_verification import (
     LocalGapsUnavailable, centile_fingerprints, find_local_ticket_folders, local_centiles, local_ticket_roots,
     read_reference, verify_centile,
 )
+from pgn_native_contract import OPENCL_ARCHITECTURE, TURING_ARCHITECTURE, opencl_identity
 from pgn_session import atomic_bytes
 from self_reservations import native_ticket_id
 
 
 _RUNNING = ('running', 'resumed')
 _CENTILES = frozenset(range(1, 101))
-_GPU_ID = re.compile(r'GPU-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', re.I)
+_CUDA_ID = re.compile(r'GPU-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', re.I)
+RECOVERY_ARCHITECTURES = (OPENCL_ARCHITECTURE, TURING_ARCHITECTURE, 86, 89, 120)
 _COMMAND_ID = re.compile(r'[A-Za-z0-9-]{1,100}')
 _PEER_PENDING = frozenset(('available', 'requested', 'receiving'))
 
 CLOSE_SECONDS = 10
+
+
+def _device_identity(value):
+    return isinstance(value, str) and (_CUDA_ID.fullmatch(value) is not None or opencl_identity(value))
+
+
+def recovery_device_architecture(device, architecture):
+    return (type(architecture) is int and architecture in RECOVERY_ARCHITECTURES
+            and _device_identity(device) and (architecture == OPENCL_ARCHITECTURE) == opencl_identity(device))
+
+
+def _rate_key(device):
+    return device if opencl_identity(device) else device.lower()
 
 
 def _optional_object(path):
@@ -82,7 +97,7 @@ def _saved_job(path):
     if job is None:
         return None
     device, reports, seconds = job.get('device'), job.get('reports'), job.get('remaining')
-    if (not isinstance(device, str) or not _GPU_ID.fullmatch(device)
+    if (not _device_identity(device)
             or not isinstance(reports, list)
             or any(not isinstance(key, list) or len(key) != 3
                    or any(not isinstance(part, str) for part in key) for key in reports)
@@ -127,8 +142,7 @@ def available_devices(path):
         return []
     valid = {}
     for gpu in devices:
-        if (isinstance(gpu, dict) and isinstance(gpu.get('id'), str) and _GPU_ID.fullmatch(gpu['id'])
-                and type(gpu.get('architecture')) is int and gpu['architecture'] in (86, 89, 120)
+        if (isinstance(gpu, dict) and recovery_device_architecture(gpu.get('id'), gpu.get('architecture'))
                 and isinstance(gpu.get('name'), str) and type(gpu.get('idle')) is bool):
             valid[gpu['id'].lower()] = gpu
     return list(valid.values())
@@ -190,7 +204,7 @@ class RecoveryService:
         self.state.update(peers=None, transfers=[])  # those of the last run have left
         self.job = _saved_job(self.job_path)
         self.rates = {device: millis for device, millis in (_optional_object(self.rate_path) or {}).items()
-                      if _GPU_ID.fullmatch(device) and type(millis) is int and millis > 0}
+                      if _device_identity(device) and type(millis) is int and millis > 0}
         self.inventory = None
         self.rows = {}
         self.reports = {}
@@ -235,11 +249,12 @@ class RecoveryService:
         devices = available_devices(self.device_path)
         device = self.job['device'] if self.job and self.phase != 'complete' else None
         estimate_gpu = device or next((gpu['id'] for gpu in devices if gpu['idle']), None)
-        estimate = self.rates.get(estimate_gpu.lower()) if estimate_gpu else None
+        estimate = self.rates.get(_rate_key(estimate_gpu)) if estimate_gpu else None
         state = dict(self.state, phase=self.phase, work=self.work, workStatus=self.message,
                      device=device, devices=devices, lastCommand=self.last_command,
                      canStart=self.inventory is not None,
-                     measuredHundredthTime=estimate, measuredHundredthTimeByDevice=self.rates)
+                     measuredHundredthTime=estimate,
+                     measuredHundredthTimeByDevice={card.lower(): millis for card, millis in self.rates.items()})
         tickets = state.pop('tickets')
         header = _json_bytes(state)
         if self._ticket_bytes is None:
@@ -420,7 +435,7 @@ class RecoveryService:
                 if not reports:
                     raise ValueError('No recoverable hundredths in this selection')
                 device = command.get('device')
-                if device is not None and (not isinstance(device, str) or not _GPU_ID.fullmatch(device)):
+                if device is not None and not _device_identity(device):
                     raise ValueError('Invalid GPU selection')
                 selected = next((gpu['id'] for gpu in available_devices(self.device_path)
                                  if gpu['idle'] and (device is None or device.lower() == gpu['id'].lower())), None)
@@ -696,7 +711,7 @@ class RecoveryService:
             if self.replication is not None:
                 self.replication.committed(report.identity, index - 1)
             elapsed = max(1, round(1000 * (self.clock() - began)))
-            device = self.job['device'].lower()
+            device = _rate_key(self.job['device'])
             prior = self.rates.get(device, elapsed)
             self.rates[device] = round(0.75 * prior + 0.25 * elapsed)
             _write_object(self.rate_path, self.rates)

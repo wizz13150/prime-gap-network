@@ -13,25 +13,55 @@ from pgn_session import SessionControllerLock, atomic_bytes
 
 
 TICKET_POSITIONS = 250_000_000_000_000
-SUITE_TIMEOUT_SECONDS = 120
+SUITE_TIMEOUT_SECONDS = 240
 SOURCE_SHA256 = "beeb0a7949cfc30af299c359e609e7ac972543c61cd073d0f545df7c3380a500"
-FIXTURE_SHA256 = "c8c4059f52525cd4d3004cc3b4cefa72ff66fdaf2411a0adc8df422a7a2028de"
+FIXTURE_SHA256 = "56b0f1dd1da6d5f83023558e7b1a524f7957939f775fbd6732faa31731546ced"
 GAP_MIN = 976
-# Start, length, and complete (lower, gap) rows for both endpoints in range.
+# The longest range covers 154 full K64 descriptors and a half descriptor.
+# Each reference row has both endpoints within its range.
 FIXTURES = (
-    (148782752793999999990, 32_212_254_720, (
-        (148782752795802642917, 992), (148782752818569235361, 1010),
-    )),
-    (148782787474999999980, 193_273_528_320, (
-        (148782787484785802869, 1132), (148782787636504689179, 1124),
+    (148782895792664862720, 9_953_586_708_480, (
+        (148782896190849894551, 978),
+        (148782896207757355289, 1002),
+        (148782896240049347039, 1002),
+        (148782896823419002693, 1008),
+        (148782896919039747037, 1002),
+        (148782897558748661809, 1018),
+        (148782897617720771491, 1030),
+        (148782897696845757313, 988),
+        (148782897882288442691, 1080),
+        (148782897965539123537, 1054),
+        (148782898110023746951, 1042),
+        (148782898123126643891, 1040),
+        (148782898269301564921, 1012),
+        (148782898446236874433, 1008),
+        (148782898493480871671, 1026),
+        (148782899209792636717, 1006),
+        (148782900544286738083, 994),
+        (148782900965042296801, 1012),
+        (148782901151059524599, 1040),
+        (148782901416548106821, 980),
+        (148782901954444167989, 992),
+        (148782901964905605251, 1002),
+        (148782902023400075993, 980),
+        (148782902637819372037, 1036),
+        (148782902673280706143, 978),
+        (148782903220620931121, 1052),
+        (148782903452851648271, 986),
+        (148782903638268835483, 976),
+        (148782903959843823013, 996),
+        (148782904152651198919, 1020),
+        (148782904265172396029, 1050),
+        (148782904657435889353, 996),
+        (148782904987790897099, 1008),
+        (148782905012870533519, 984),
+        (148782905193387881749, 994),
+        (148782905705101538081, 992),
     )),
     (148782952999999999980, 64_424_509_440, ()),
-    (148782976324999999980, 32_212_254_720, (
-        (148782976329678901921, 1260), (148782976347081170317, 1006),
-    )),
-    (148782779121115313000, 8192, ((148782779121115316491, 976),)),
+    (148782779121115313000, 8_192, ((148782779121115316491, 976),)),
 )
-TIMED_POSITIONS = sum(length for _, length, _ in FIXTURES[:-1])
+TIMED_START, TIMED_LENGTH, _ = max(FIXTURES, key=lambda fixture: fixture[1])
 SCHEMA = "PGN_GPU_QUALIFICATION_V1"
 MAX_OUTPUT = 2 * 1024 * 1024
 MAX_CACHE = 4096
@@ -45,7 +75,7 @@ _GAP = re.compile(
     rb"verified=1(?: .*)?"
 )
 _COUNTERS = re.compile(
-    rb"\[pgn-counters\] time_ns=\d{1,20} positions=(\d{1,20}) gaps=(\d{1,20}) tests=(\d{1,20}) "
+    rb"\[pgn-counters\] time_ns=(\d{1,20}) positions=(\d{1,20}) gaps=(\d{1,20}) tests=(\d{1,20}) "
     rb"batches=(\d{1,20}) processed_gaps=(\d{1,20}) emitted_gaps=(\d{1,20})"
 )
 _SUMMARY = re.compile(rb"\[phase0-gpu\] gaps reported=(\d{1,20}) verification_failures=0 records_new=0")
@@ -84,11 +114,12 @@ def _digest(value):
     return sha256(_encoded(value)).hexdigest()
 
 
-def _check_output(output, start, length, expected):
+def _check_output(output, start, length, expected, profile_k):
     if type(output) is not bytes or len(output) > MAX_OUTPUT:
         raise QualificationError("Native GPU output is invalid or exceeds its byte budget")
     rows = []
-    positions = tests = batches = 0
+    positions = tests = batches = previous_ns = 0
+    first_ns = first_positions = 0
     summary = None
     finished = False
     for line in output.splitlines():
@@ -104,11 +135,15 @@ def _check_output(output, start, length, expected):
             match = _COUNTERS.fullmatch(line)
             if not match or summary is not None:
                 raise QualificationError("Native GPU emitted invalid progress counters")
-            covered, gaps, count, pages, processed, emitted = map(int, match.groups())
+            measured_ns, covered, gaps, count, pages, processed, emitted = map(int, match.groups())
             if not (positions < covered <= length and count >= tests and pages == batches + 1
-                    and gaps == processed == emitted == len(rows)):
+                    and covered == min(length, pages * _descriptor_span(profile_k) - start % 30)
+                    and measured_ns >= previous_ns and gaps == processed == emitted == len(rows)):
                 raise QualificationError("Native GPU progress counters disagree with the reported work")
+            if not batches:
+                first_ns, first_positions = measured_ns, covered
             positions, tests, batches = covered, count, pages
+            previous_ns = measured_ns
         elif line.startswith(_SUMMARY_PREFIX):
             match = _SUMMARY.fullmatch(line)
             if not match or summary is not None:
@@ -124,12 +159,13 @@ def _check_output(output, start, length, expected):
     # CUDA's work-items can publish rows in completion order within a descriptor.
     if tuple(sorted(rows)) != expected:
         raise QualificationError(f"GPU gaps differ from the 3090 reference (expected {len(expected)}, got {len(rows)})")
+    return first_positions, (previous_ns - first_ns) / 1e9
 
 
-def _measure(run, clock):
+def _measure(run, clock, profile_k):
     deadline = clock() + SUITE_TIMEOUT_SECONDS
-    sample_seconds = 0.0
-    for index, (start, length, expected) in enumerate(FIXTURES):
+    sample = None
+    for start, length, expected in FIXTURES:
         before = clock()
         try:
             if before >= deadline:
@@ -141,14 +177,25 @@ def _measure(run, clock):
             elapsed = after - before
             if not 0 < elapsed <= SUITE_TIMEOUT_SECONDS:
                 raise QualificationError("GPU reference range has no valid elapsed time")
-            _check_output(output, start, length, expected)
+            first_positions, seconds = _check_output(output, start, length, expected, profile_k)
+            if length == TIMED_LENGTH:
+                positions = length - first_positions
+                if positions != _timed_positions(profile_k) or not 0 < seconds <= elapsed:
+                    raise QualificationError("GPU timed range lacks valid descriptor timing")
+                sample = Qualification(positions, seconds)
         except (TimeoutError, subprocess.TimeoutExpired) as error:
             raise QualificationError(f"GPU qualification exceeded {SUITE_TIMEOUT_SECONDS} seconds") from error
         except QualificationError as error:
             raise QualificationError(f"GPU qualification at {start}: {error}") from error
-        if index < len(FIXTURES) - 1:
-            sample_seconds += elapsed
-    return Qualification(TIMED_POSITIONS, sample_seconds)
+    return sample
+
+
+def _timed_positions(profile_k):
+    return TIMED_LENGTH - _descriptor_span(profile_k) + TIMED_START % 30
+
+
+def _descriptor_span(profile_k):
+    return profile_k * (30 << 25)
 
 
 def _read_cache(path, identity):
@@ -164,18 +211,15 @@ def _read_cache(path, identity):
         body = cache["body"]
         if cache["sha256"] != _digest(body) or body["schema"] != SCHEMA or body["identity"] != identity:
             raise ValueError
-        if set(body) == {"schema", "identity", "refusal"}:
-            refusal = body["refusal"]
-            if isinstance(refusal, str) and 0 < len(refusal) <= 400 and refusal.isprintable():
-                raise QualificationError(refusal)
         if set(body) == {"schema", "identity", "sample_positions", "sample_seconds"}:
             positions, seconds = body["sample_positions"], body["sample_seconds"]
-            if (type(positions) is int and positions == TIMED_POSITIONS and type(seconds) in (int, float)
+            if (type(positions) is int and positions == _timed_positions(identity["profile_k"])
+                    and type(seconds) in (int, float)
                     and 0 < seconds <= SUITE_TIMEOUT_SECONDS):
                 return Qualification(positions, seconds)
-        raise ValueError
-    except (KeyError, TypeError, ValueError, RecursionError) as error:
-        raise QualificationError("GPU qualification cache is damaged") from error
+    except (KeyError, TypeError, ValueError, RecursionError):
+        pass
+    return None
 
 
 def qualify(directory, gpu_uuid, driver_version, image_sha256, profile_k, run, *, clock=time.monotonic):
@@ -203,10 +247,8 @@ def qualify(directory, gpu_uuid, driver_version, image_sha256, profile_k, run, *
         cached = _read_cache(path, identity)
         if cached is not None:
             return cached
-        body = dict(schema=SCHEMA, identity=identity)
-        refusal = None
         try:
-            result = _measure(run, clock)
+            result = _measure(run, clock, profile_k)
         except InterruptedError:
             # A stopped or displaced owner did not test the card.
             raise
@@ -215,13 +257,10 @@ def qualify(directory, gpu_uuid, driver_version, image_sha256, profile_k, run, *
             message = "".join(char for char in message if char.isprintable()) or type(error).__name__
             if not isinstance(error, QualificationError):
                 message = f"GPU qualification could not run the selected program: {message}"
-            refusal = QualificationError(message[:400])
-            body["refusal"] = str(refusal)
-        else:
-            body.update(sample_positions=result.sample_positions, sample_seconds=result.sample_seconds)
+            raise QualificationError(message[:400]) from error
+        body = dict(schema=SCHEMA, identity=identity, sample_positions=result.sample_positions,
+                    sample_seconds=result.sample_seconds)
         atomic_bytes(path, _encoded(dict(body=body, sha256=_digest(body))) + b"\n")
-        if refusal is not None:
-            raise refusal
         return result
     finally:
         gate.release()

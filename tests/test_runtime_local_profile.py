@@ -120,6 +120,22 @@ class LocalProfileTests(unittest.TestCase):
   self.assertEqual(checker.call_count,1)
   self.assertIn('--require-scientific-source',value['profiles'][0]['network_arguments'])
   self.assertFalse(value['mining_started']);self.assertFalse(value['allocation_requested'])
+ def test_ordinary_cards_keep_local_profiles_when_a_scientific_descriptor_exists(self):
+  (self.root/'network/scientific-source.json').write_text('{}')
+  pci='OPENCL-PCI-0000:03:00.0'
+  turing=dict(id=ID,name='Turing',compute_capability='7.5',memory_total_bytes=str(6<<30),memory_used_bytes='0')
+  opencl=dict(id=pci,name='Radeon',backend='opencl')
+  hardware=dict(self.hardware,devices=[turing,opencl])
+  with patch('horizon_local_runtime.qualified_opencl_device',return_value=(16,self.root/'opencl-worker')), \
+       patch('horizon_engine_capabilities.qualified_workers',return_value=[(32,self.root/'turing-worker')]) as stock:
+   value=prepare(self.root,self.root/'state',self.connection,hardware,rpc=Rpc())
+  stock.assert_called_once_with(self.root,75,max_profile_k=32)
+  self.assertEqual(value['unsupported'],[])
+  self.assertEqual([(p['gpu_uuid'],p['implementation_architecture'],p['max_profile_k']) for p in value['profiles']],
+                   [(ID,75,32),(pci,0,16)])
+  for profile in value['profiles']:
+   self.assertNotIn('--require-scientific-source',profile['network_arguments'])
+  self.assertFalse(value['mining_started']);self.assertFalse(value['allocation_requested'])
  def test_unqualified_scientific_device_has_no_legacy_profile(self):
   from horizon_scientific_bundle import UnsupportedScientificArchitecture
   (self.root/'network/scientific-source.json').write_text('{}');rpc=Rpc()

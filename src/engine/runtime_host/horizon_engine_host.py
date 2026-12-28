@@ -315,6 +315,18 @@ class EngineService:
             return candidates[:1] if getattr(self, "device_qualification", None) is not None else candidates
         return qualified_workers(self.bundle,self.architecture)
 
+    def chunk_worker(self, candidates, profile):
+        worker = next((path for k, path in candidates if k == profile), None)
+        if worker is not None:
+            return worker, False
+        if (self.architecture == TURING_ARCHITECTURE and type(profile) is int
+                and profile <= self.turing_max_profile_k):
+            retained = qualified_workers(self.bundle, self.architecture, max_profile_k=profile)
+            worker = next((path for k, path in retained if k == profile), None)
+            if worker is not None:
+                return worker, True
+        raise ValueError(f"No qualified worker can resume retained profile K{profile}")
+
     def qualify_device(self, deadline_seconds=None):
         architecture = getattr(self, "architecture", None)
         if architecture not in (OPENCL_ARCHITECTURE, TURING_ARCHITECTURE):
@@ -718,9 +730,7 @@ class EngineService:
                     chunk["plan"], chunk["threshold_binding"] = plan, plan["threshold_binding"]
                     store.save()
                 identity = chunk["identity"]
-                worker = next((path for k, path in candidates if k == identity["profile_k"]), None)
-                if worker is None:
-                    raise ValueError(f"No qualified worker can resume retained profile K{identity['profile_k']}")
+                worker, resume_only = self.chunk_worker(candidates, identity["profile_k"])
                 store.trusted_worker_path(worker)
                 piece_fields(pin, int(identity["start"]), int(identity["start"]) + int(identity["length"]))
                 native_positions, native_tests = store.restore_checkpoint(checkpoint)
@@ -732,6 +742,9 @@ class EngineService:
                     store.closed("PAUSED", active, paused)
                     self.publish(store, "PAUSED")
                     return {"state": "PAUSED", "ticket_id": cfg["ticket_id"]}
+                if resume_only:
+                    self.manager.shutdown()
+                    qualify_worker(self.gpu_uuid, worker, self.qualified_device_binding[2])
                 stop.unlink(missing_ok=True)
                 store.before_launch()
                 command = [str(worker), "--engine", "walk", "--start", identity["start"], "--length", identity["length"],
@@ -851,6 +864,8 @@ class EngineService:
                     store.capture_closed_checkpoint(checkpoint, native_positions, native_tests)
                 close_durable_output(store, job, "CHUNK_COMPLETE" if complete else "PAUSED", active, paused,
                                      chunk_complete=complete, instance_closed=instance_closed, work_receipt=receipt)
+                if resume_only:
+                    self.manager.shutdown()
                 # EOF, work receipt and job.close are not durability authority.
                 # Only the returned SessionStore.closed journal commit permits
                 # retirement of this exact delivered terminal prefix.

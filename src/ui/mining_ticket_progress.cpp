@@ -1,4 +1,5 @@
 #include "ui/mining_ticket_progress.h"
+#include "engine/runtime_host/mining_card_identity.h"
 #include "ui/mining_attention_status.h"
 #include "ui/mining_cycle_progress.h"
 #include "ui/audit_status_presentation.h"
@@ -87,9 +88,18 @@ QString auditWord(const CycleSlice& slice,const QString& state,bool atWork){
  return state=="passed"?QStringLiteral("Passed"):state=="failed"?QStringLiteral("Mismatch"):
      state=="committed"||slice.workerReportedCommit?QStringLiteral("Sent"):slice.active&&atWork?QStringLiteral("Computing"):QStringLiteral("Assigned");
 }
+bool cardWorkSource(const QString& source,const QJsonObject& frame){
+ if(isMiningCardIdentity(source.toStdString()))return true;
+ if(!frame.value("pgn_remote_card").toBool())return false;
+ const auto at=source.indexOf('@');
+ if(at<0)return false;
+ const auto identity=source.left(at);
+ static const QRegularExpression computer("\\A[0-9a-f]{64}\\z");
+ return identity.startsWith("OPENCL-PCI-")&&isMiningCardIdentity(identity.toStdString())&&computer.match(source.mid(at+1)).hasMatch();
+}
 QString resourceLabel(const QString& source,const QJsonObject& frame){
  if(source=="GPU")return source;
- if(source.startsWith("GPU-"))return frame.value("pgn_card_name").toString("GPU");
+ if(cardWorkSource(source,frame))return frame.value("pgn_card_name").toString("GPU");
  return QString("CPU %1 #%2").arg(source.section('/',1,1),source.section('/',2,2));
 }
 QString ticketNumber(const QString& value){
@@ -570,7 +580,7 @@ void MiningTicketProgress::present(const QJsonObject& frame){
  const auto device=frame.value("source_device").toString();
  // Voie B (lot 144): another card of this computer, mining with its own worker, is a source of its own (its UUID);
  // the attached card stays "GPU".
- const bool card=frame.value("pgn_card_worker").toBool()&&QRegularExpression("^GPU-[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$").match(device).hasMatch();
+ const bool card=frame.value("pgn_card_worker").toBool()&&cardWorkSource(device,frame);
  const auto source=device.startsWith("CPU/")||card?device:QString("GPU");
  if(source!="GPU"&&!card&&!QRegularExpression("^CPU/[A-Za-z0-9_.-]{1,100}/[0-9]+$").match(source).hasMatch())return;
  // Eight for this computer and eight for the others: the cards shown from elsewhere never push out one of its own.

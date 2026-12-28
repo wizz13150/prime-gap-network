@@ -12,6 +12,7 @@ sys.path[:0] = [str(ROOT / subtree) for subtree in
                ("src/engine/runtime_host", "src/engine/gold", "src/protocol")]
 
 from horizon_network_worker import NetworkWorker
+from horizon_gpu_qualification import QualificationError
 
 
 class NetworkAdmissionTest(unittest.TestCase):
@@ -61,6 +62,14 @@ class NetworkAdmissionTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "chain-height deadline"):
             worker.check_device_request_deadline(dict(deadline_clock="ledger_height"), {})
         worker.device_qualification.assert_not_called()
+
+    def test_driver_change_at_ticket_boundary_is_a_qualification_refusal(self):
+        worker = self.worker()
+        worker.device_qualification = Mock(side_effect=ValueError('GPU driver changed'))
+        request = dict(schema='PGN_TICKET_REQUEST_RPC_V2', request_body_version=2,
+                       deadline_clock='median_chain_time', lease_seconds=3600)
+        with self.assertRaisesRegex(QualificationError, 'GPU driver changed'):
+            worker.check_device_request_deadline(request, dict(ticket_width='250000000000000'))
 
 
 if __name__ == "__main__":

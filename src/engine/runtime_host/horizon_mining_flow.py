@@ -1143,10 +1143,18 @@ class MiningFlow:
                 self.worker.quitting.wait(1)
             self.worker.quitting.wait(.1)
 
+    def stop_after_admission_refusal(self):
+        if getattr(getattr(self, 'prefetch', None), 'qualification_failure', None) is None:
+            return False
+        self.worker.quitting.set()
+        return True
+
     def paused(self):
         self.worker.release_device()
         if self.worker.running.is_set():
             return  # A newer ON superseded this older physical pause.
+        if self.stop_after_admission_refusal():
+            return
         acknowledged = getattr(self.worker, 'pause_acknowledged', None)
         if acknowledged is not None:
             acknowledged.set()
@@ -1192,6 +1200,8 @@ class MiningFlow:
         if not self.outbox.capacity_available():
             detail = getattr(self.worker, 'network_notice', None) or 'Publishing retained completed reports'
             self.worker.message(detail, 'Submitting reports')
+            return
+        if self.stop_after_admission_refusal():
             return
         detail = ("Waiting for required audit submissions" if self.gpu.search_waiting_for_audits else
                   self.prefetch.error or getattr(self.worker, 'network_notice', None) or "Preparing the next signed network ticket")
@@ -1591,6 +1601,9 @@ class MiningFlow:
                         self.gpu.audits.remove(saved)
                         self.gpu.resume_job = saved
             self.gpu.run()
+            refusal = getattr(self.prefetch, 'qualification_failure', None)
+            if refusal is not None:
+                raise refusal
         finally:
             worker.quitting.set()
             worker.running.set()

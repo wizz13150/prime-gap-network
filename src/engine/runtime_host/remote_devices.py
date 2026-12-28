@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 import sqlite3
 
+from pgn_native_contract import opencl_identity_from_file_id
 from remote_device_wire import certificate_fingerprint, hex_token
 
 MAX_LINKS = 8
@@ -39,6 +40,18 @@ def plain_text(value, most):
 
 def plain_name(value):
     return plain_text(value, 32) or 'Computer'
+
+
+def valid_card_token(value, *, opencl=True):
+    """The CUDA UUID token or the file-safe, reversible OpenCL identity."""
+    if hex_token(value, 16):
+        return True
+    if not opencl or type(value) is not str:
+        return False
+    for prefix in ('opencl-pci-', 'opencl-uuid-'):
+        if value.startswith(prefix):
+            return opencl_identity_from_file_id(prefix.upper() + value[len(prefix):]) is not None
+    return False
 
 
 class DeviceStore:
@@ -110,7 +123,7 @@ class DeviceStore:
     def _cards(cards):
         """[(card, may command)]: a card that is not listed is neither seen nor commanded."""
         rows = sorted({(card, bool(command)) for card, command in cards})
-        if len(rows) > MAX_CARDS or not all(hex_token(card, 16) for card, _ in rows) or len({row[0] for row in rows}) != len(rows):
+        if len(rows) > MAX_CARDS or not all(valid_card_token(card) for card, _ in rows) or len({row[0] for row in rows}) != len(rows):
             raise ValueError('Invalid card selection')
         return rows
 

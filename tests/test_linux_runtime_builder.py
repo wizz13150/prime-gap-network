@@ -2,10 +2,14 @@
 from pathlib import Path
 import hashlib
 import importlib.util
+import io
 import json
+import struct
 import sys
+import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'tools'))
@@ -53,6 +57,56 @@ class LinuxRuntimeBuilderTests(unittest.TestCase):
             versions.pop('cpu')
             path.write_text(json.dumps(versions),encoding='utf-8')
             with self.assertRaises(ValueError):builder.load_versions(path)
+
+    def test_native_inputs_stage_both_gpu_families_in_the_ubuntu_inventory(self):
+        from gpu_release_images import OPENCL_IMAGES, TURING_IMAGES, TURING_PROOF_MANIFESTS
+        from stage_component_bundle import gpu_worker_groups
+        with tempfile.TemporaryDirectory() as folder, patch.object(sys, 'path', sys.path.copy()):
+            work = Path(folder)
+            archive = work / 'qualified-native-inputs.tar.gz'
+            data = b'legacy CUDA fixture'
+            library = b'existing proof library'
+            proof = json.dumps(dict(schema='SCOUT_EXACT_PROOF_RUNTIME_V1', libraries=[dict(
+                file='libproof.so', bytes=len(library), sha256=hashlib.sha256(library).hexdigest())])).encode()
+            with tarfile.open(archive, 'w:gz') as package:
+                for name, contents in {'bin/prime-gap-worker-sm86-k64': data,
+                                       'lib/proof/linux/libproof.so': library,
+                                       'lib/proof/linux/manifest.json': proof}.items():
+                    item = tarfile.TarInfo('PGN-Horizon/EngineRuntime/' + name)
+                    item.size = len(contents)
+                    package.addfile(item, io.BytesIO(contents))
+            images = work / 'images'
+            images.mkdir()
+            groups = gpu_worker_groups('linux-x86_64')
+            image = bytearray(128)
+            image[:7] = b'\x7fELF\x02\x01\x01'
+            struct.pack_into('<HHI', image, 16, 3, 62, 1)
+            opencl, turing = image + b'OpenCL', image + b'Turing'
+            for family, contents in {'opencl': opencl, 'turing': turing}.items():
+                (images / Path(groups[family][0]).name).write_bytes(contents)
+            opencl_hash, turing_hash = (hashlib.sha256(contents).hexdigest() for contents in (opencl, turing))
+            proof_hash = hashlib.sha256(proof).hexdigest()
+            sys.path.insert(0, str(ROOT / 'src/engine/cpu_auditor/shared_service'))
+            with (patch.dict(OPENCL_IMAGES, {'linux': {opencl_hash.upper(): 'AB' * 32}}),
+                  patch.dict(TURING_IMAGES, {'linux': turing_hash.upper()}),
+                  patch.dict(TURING_PROOF_MANIFESTS, {'linux': proof_hash.upper()}),
+                  patch.object(builder, 'INPUT_BYTES', archive.stat().st_size),
+                  patch.object(builder, 'INPUT_SHA', builder.sha(archive)),
+                  patch('horizon_engine_capabilities.qualified_workers') as cuda,
+                  patch('native_transport.verify')):
+                runtime = builder.native_inputs(work, images)
+                inventory = builder.write_inventory(runtime, builder.VERSIONS)
+                self.assertEqual([entry.args[1] for entry in cuda.call_args_list], [86, 120, 75])
+                gpu = next(component['files'] for component in inventory['components'] if component['id'] == 'gpu')
+                rows = {file['path']: file['sha256'] for file in gpu}
+                self.assertEqual(rows, {'bin/prime-gap-worker-sm86-k64': hashlib.sha256(data).hexdigest(),
+                                        'lib/proof/linux/libproof.so': hashlib.sha256(library).hexdigest(),
+                                        'lib/proof/linux/manifest.json': proof_hash,
+                                        **dict.fromkeys(groups['opencl'], opencl_hash),
+                                        **dict.fromkeys(groups['turing'], turing_hash)})
+                (runtime / 'EngineRuntime' / groups['opencl'][1]).write_bytes(b'damaged')
+                with self.assertRaises(ValueError):
+                    builder.write_inventory(runtime, builder.VERSIONS)
 
 
 if __name__=='__main__':unittest.main()

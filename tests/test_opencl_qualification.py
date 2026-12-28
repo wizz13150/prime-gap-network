@@ -24,6 +24,8 @@ class ReferenceRunner:
     def __init__(self):
         self.now = 0.0
         self.calls = []
+        self.rate = 170_000_000_000
+        self.profile = 64
 
     def clock(self):
         return self.now
@@ -31,19 +33,25 @@ class ReferenceRunner:
     def __call__(self, start, length, gap, timeout):
         self.calls.append((start, length, gap, timeout))
         expected = next(rows for first, width, rows in gpu.FIXTURES if first == start and width == length)
-        self.now += 20 if length == 8192 else 1
+        self.now += 20 + length / self.rate
         # CUDA's append order need not match canonical result order.
-        return self.output(length, reversed(expected))
+        return self.output(length, reversed(expected), start=start)
 
-    @staticmethod
-    def output(length, rows):
+    def output(self, length, rows, *, start=gpu.TIMED_START):
         lines = ["[native] arbitrary setup lines"]
         for lower, gap in rows:
             lines.append(f"[phase0-gpu] GAP merit=21.5 gap={gap} lower={lower} upper={lower + gap} verified=1")
         count = len(lines) - 1
+        span = self.profile * (30 << 25)
+        first = min(length, span - start % 30)
+        for batch, edge in enumerate(range(first, length + span, span), 1):
+            positions = min(edge, length)
+            time_ns = 100 + (positions - first) * 10**9 // self.rate
+            lines.append(f"[pgn-counters] time_ns={time_ns} positions={positions} gaps={count} tests=100 "
+                         f"batches={batch} processed_gaps={count} emitted_gaps={count}")
+            if positions == length:
+                break
         lines.extend((
-            f"[pgn-counters] time_ns=100 positions={length} gaps={count} tests=100 "
-            f"batches=1 processed_gaps={count} emitted_gaps={count}",
             f"[phase0-gpu] gaps reported={count} verification_failures=0 records_new=0",
             "[phase0-gpu] --- end ---",
         ))
@@ -58,6 +66,7 @@ class QualificationTests(unittest.TestCase):
         self.runner = ReferenceRunner()
 
     def qualify(self, *, card=OPENCL_UUID, driver="demo-1", image="a1" * 32, profile=64, run=None):
+        self.runner.profile = profile
         return gpu.qualify(self.folder, card, driver, image, profile, run or self.runner, clock=self.runner.clock)
 
     def test_reference_order_and_rate_cache_are_shared_across_card_families(self):
@@ -66,8 +75,8 @@ class QualificationTests(unittest.TestCase):
             result = self.qualify(card=card)
             self.assertEqual([(a, b, c) for a, b, c, _ in self.runner.calls],
                              [(start, length, 976) for start, length, _ in gpu.FIXTURES])
-            self.assertEqual(result.sample_positions, 322_122_547_200)
-            self.assertEqual(result.sample_seconds, 4)
+            self.assertEqual(result.sample_positions, gpu.TIMED_LENGTH - 64 * (30 << 25))
+            self.assertAlmostEqual(result.sample_seconds, result.sample_positions / self.runner.rate)
             self.assertEqual(self.qualify(card=card, image="A1" * 32), result)
             self.assertEqual(len(self.runner.calls), len(gpu.FIXTURES))
 
@@ -122,7 +131,7 @@ class QualificationTests(unittest.TestCase):
         for index, changed in enumerate(choices):
             def wrong(start, length, gap_min, timeout):
                 self.runner.now += 1
-                return self.runner.output(length, changed)
+                return self.runner.output(length, changed, start=start)
 
             with self.subTest(changed=changed), self.assertRaisesRegex(gpu.QualificationError, "3090 reference"):
                 self.qualify(driver=f"wrong-{index}", run=wrong)
@@ -131,8 +140,8 @@ class QualificationTests(unittest.TestCase):
 
     def test_progress_receipt_must_be_complete_and_match_counts(self):
         for index, (old, new, diagnostic) in enumerate((
-            (b"processed_gaps=2", b"processed_gaps=1", "progress counters"),
-            (b"positions=32212254720", b"positions=32212254719", "did not complete"),
+            (b"processed_gaps=36", b"processed_gaps=35", "progress counters"),
+            (b"positions=9953586708480", b"positions=9953586708479", "progress counters"),
             (b"tests=100", b"tests=0", "did not complete"),
             (b"[phase0-gpu] --- end ---", b"", "did not complete"),
         )):
@@ -142,7 +151,7 @@ class QualificationTests(unittest.TestCase):
             with self.subTest(old=old), self.assertRaisesRegex(gpu.QualificationError, diagnostic):
                 self.qualify(driver=f"partial-{index}", run=corrupt)
 
-    def test_driver_error_and_timeout_are_retained(self):
+    def test_driver_error_and_timeout_are_retried_on_the_next_request(self):
         calls = []
 
         def broken(*args):
@@ -152,37 +161,47 @@ class QualificationTests(unittest.TestCase):
         for _ in range(2):
             with self.assertRaisesRegex(gpu.QualificationError, "CL_OUT_OF_RESOURCES"):
                 self.qualify(run=broken)
-        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(list(self.folder.glob("*/result.json")), [])
+        self.qualify()
 
         def timed_out(start, length, gap, timeout):
-            self.assertEqual(timeout, 120)
+            self.assertAlmostEqual(timeout, gpu.SUITE_TIMEOUT_SECONDS)
             raise subprocess.TimeoutExpired("fixture", timeout)
 
-        with self.assertRaisesRegex(gpu.QualificationError, "120 seconds"):
+        with self.assertRaisesRegex(gpu.QualificationError, "240 seconds"):
             self.qualify(driver="timed-out", run=timed_out)
+        self.qualify(driver="timed-out")
 
-    def test_interruption_can_retry_and_corrupt_results_never_admit(self):
+    def test_interruption_and_corrupt_results_retry(self):
         def stopped(*args):
             raise InterruptedError("paused")
 
         with self.assertRaises(InterruptedError):
             self.qualify(run=stopped)
-        self.qualify()
+        valid = self.qualify()
         receipt, = self.folder.glob("*/result.json")
-        receipt.write_bytes(receipt.read_bytes().replace(b'"sample_seconds":4.0', b'"sample_seconds":0.0'))
-        with self.assertRaisesRegex(gpu.QualificationError, "cache is damaged"):
-            self.qualify()
-        self.assertEqual(len(self.runner.calls), len(gpu.FIXTURES))
+        receipt.write_bytes(b"corrupt")
+        self.assertEqual(self.qualify(), valid)
+        self.assertEqual(len(self.runner.calls), 2 * len(gpu.FIXTURES))
 
     def test_deadline_uses_ticket_positions_and_exact_elapsed_seconds(self):
         result = self.qualify()
-        self.assertAlmostEqual(result.ticket_seconds(), 3104.408582051595)
+        self.assertAlmostEqual(result.ticket_seconds(), 250_000_000_000_000 / self.runner.rate)
         result.require_deadline(3600)
-        with self.assertRaisesRegex(gpu.QualificationError, r"measured 4\.000 s.*3[01]\d\d\.\d s.*1800\.0 s"):
-            result.require_deadline(1800)
+        with self.assertRaisesRegex(gpu.QualificationError, r"measured 58\.\d+ s.*1470\.6 s.*1400\.0 s"):
+            result.require_deadline(1400)
         with self.assertRaisesRegex(gpu.QualificationError, "deadline in seconds"):
             result.require_deadline(float("nan"))
         result.require_deadline(600, positions=40_000_000_000_000)
+
+    def test_60_billion_positions_per_second_finishes_the_suite(self):
+        self.runner.rate = 60_000_000_000
+        result = self.qualify()
+        self.assertLess(self.runner.now, gpu.SUITE_TIMEOUT_SECONDS)
+        self.assertAlmostEqual(result.sample_seconds, result.sample_positions / self.runner.rate)
+        with self.assertRaises(gpu.QualificationError):
+            result.require_deadline(3600)
 
 
 if __name__ == "__main__":

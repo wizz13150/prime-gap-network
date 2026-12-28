@@ -8,6 +8,7 @@ import os
 import json, re, struct
 from pgn_threshold_policy import pin_range, verify_pin, at_position
 from pgn_artifact_lease import file_digest, program_file
+from pgn_gpu_release_pins import OPENCL_IMAGES, TURING_IMAGES, TURING_PROOF_MANIFESTS
 
 PROTOCOL = "PGN_NATIVE_GAP_RUNTIME_V1"
 MODULE_SCHEMA = "PGN_NATIVE_MODULE_METADATA_V1"
@@ -222,8 +223,6 @@ ADA_PROOF_MANIFESTS = {
 OPENCL_ARCHITECTURE = 0
 OPENCL_PROFILES = (64, 32, 16, 8)
 OPENCL_HIGH_WORD_END = 128
-# Image SHA-256 -> source manifest SHA-256, per platform.
-OPENCL_IMAGES = {"windows": {}, "linux": {}}
 OPENCL_DEVICE_ID = re.compile(
     r"OPENCL-(?:UUID-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
     r"|PCI-[0-9a-f]{4}:[0-9a-f]{2}:[01][0-9a-f]\.[0-7])"
@@ -240,6 +239,18 @@ def opencl_file_id(value):
     return value.replace(":", "-").replace(".", "-")
 
 
+def opencl_identity_from_file_id(value):
+    if not isinstance(value, str):
+        return None
+    identity = value
+    if value.startswith("OPENCL-PCI-"):
+        parts = value.removeprefix("OPENCL-PCI-").split("-", 3)
+        if len(parts) != 4:
+            return None
+        identity = "OPENCL-PCI-" + ":".join(parts[:3]) + "." + parts[3]
+    return identity if opencl_identity(identity) and opencl_file_id(identity) == value else None
+
+
 def opencl_image(worker):
     images = OPENCL_IMAGES["windows" if os.name == "nt" else "linux"]
     if images:
@@ -251,8 +262,6 @@ def opencl_image(worker):
 
 TURING_ARCHITECTURE = 75
 TURING_PROFILES = (64, 32, 16, 8)
-TURING_IMAGES = {"windows": "", "linux": ""}
-TURING_PROOF_MANIFESTS = {"windows": "", "linux": ""}
 TURING_SOURCE_MANIFEST = "62B013720EFA4A024BFAD243B6E8391DC61EF9097DE5DB059F07D96967BF0FD3"
 ADA_SOURCE_MANIFEST = "96C600D3486DED57B400FCD4428E904F6A3743E49F587DC85E93847D9FFDDE13"
 
@@ -297,6 +306,34 @@ def ada_metadata(worker):
     return dedicated_metadata(worker)
 
 
+def verify_exact_proof_runtime(proof_root, expected_sha256, *, resolve_file=Path):
+    manifest = resolve_file(proof_root / "manifest.json")
+    if (
+        not manifest.is_file()
+        or manifest.stat().st_size > 32768
+        or file_digest(manifest, release_artifact=True) != _digest(expected_sha256)
+    ):
+        raise ValueError("Exact proof runtime manifest is missing or changed")
+    proof = json.loads(manifest.read_text(encoding="utf-8"))
+    if (
+        proof.get("schema") != "SCOUT_EXACT_PROOF_RUNTIME_V1"
+        or not isinstance(proof.get("libraries"), list)
+        or not 1 <= len(proof["libraries"]) <= 16
+    ):
+        raise ValueError("Invalid exact proof runtime manifest")
+    for item in proof["libraries"]:
+        name = item.get("file", "")
+        if not name or Path(name).name != name:
+            raise ValueError("Bundled exact proof library is missing or changed")
+        path = resolve_file(proof_root / name)
+        if (
+            not path.is_file()
+            or path.stat().st_size != item["bytes"]
+            or file_digest(path, release_artifact=True) != _digest(item["sha256"])
+        ):
+            raise ValueError("Bundled exact proof library is missing or changed")
+
+
 def module_metadata(worker):
     worker = Path(worker).resolve()
     opencl = re.fullmatch(r"prime-gap-worker-opencl-k(8|16|32|64)(?:\.exe)?", worker.name)
@@ -331,31 +368,7 @@ def module_metadata(worker):
             / "proof"
             / ("windows" if os.name == "nt" else "linux")
         )
-        manifest = proof_root / "manifest.json"
-        if (
-            not manifest.is_file()
-            or manifest.stat().st_size > 32768
-            or file_digest(manifest, release_artifact=True) != _digest(m["exact_proof_manifest_sha256"])
-        ):
-            raise ValueError("Exact proof runtime manifest is missing or changed")
-        proof = json.loads(manifest.read_text(encoding="utf-8"))
-        if (
-            proof.get("schema") != "SCOUT_EXACT_PROOF_RUNTIME_V1"
-            or not isinstance(proof.get("libraries"), list)
-            or not 1 <= len(proof["libraries"]) <= 16
-        ):
-            raise ValueError("Invalid exact proof runtime manifest")
-        for item in proof["libraries"]:
-            name = item.get("file", "")
-            path = proof_root / name
-            if (
-                not name
-                or Path(name).name != name
-                or not path.is_file()
-                or path.stat().st_size != item["bytes"]
-                or file_digest(path, release_artifact=True) != _digest(item["sha256"])
-            ):
-                raise ValueError("Bundled exact proof library is missing or changed")
+        verify_exact_proof_runtime(proof_root, m["exact_proof_manifest_sha256"])
     return m
 
 

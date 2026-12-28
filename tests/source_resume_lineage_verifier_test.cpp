@@ -109,6 +109,13 @@ struct Fixture {
  void manifestPoison(int i,const QJsonObject& m){db.metadata("mining-source-manifest/v1/"+journals[i].run,m);}
 };
 void held(const QJsonObject& p,const QString& reason={}){check(p.value("ready").isBool()&&!p.value("ready").toBool()&&p.value("chain_sha256")==""&&p.value("epochs")==0,"Held never publishes partial proof/hash/count");check(p.value("error").isString()&&!p.value("error").toString().isEmpty()&&p.value("error").toString().size()<=400,"Held has bounded explicit reason");if(!reason.isEmpty())check(p.value("error").toString().contains(reason),"Held first causal boundary identified");}
+void openclIdentityBoundary(){
+ Fixture f;auto snapshot=f.snapshot();auto manifest=snapshot.value("manifest").toObject();
+ manifest.insert("uuid","OPENCL-PCI-0000:03:00.0");snapshot.insert("manifest",manifest);
+ held(f.verify(snapshot),"Actual source manifest identity/range mismatch");
+ manifest.insert("uuid","OPENCL-PCI-0000:03:20.0");snapshot.insert("manifest",manifest);
+ held(f.verify(snapshot),"Lineage device/range invalid");
+}
 void enrollFragmented(Fixture& f){
  auto& j=f.journals[0];QByteArray padding;for(int n=0;n<16;++n)padding+=QByteArray(19999,'x')+'\n';j.bytes.prepend(padding);
  SourceMirror mirror(f.temp.path());SourceSession session(f.history,mirror);
@@ -419,4 +426,4 @@ int main(int argc,char** argv){QCoreApplication app(argc,argv);try{
   const QJsonObject result{{"schema","pgn-lineage-parser-closed-benchmark-1"},{"records",qint64(records)},{"raw_bytes",qint64(f.journals[0].bytes.size())},{"raw_sha256",QString::fromLatin1(rawHash.toHex())},{"verify_ns",elapsed},{"ready",true},{"checks",checks},{"scope","SYNTHETIC_LOGICAL_LINEAGE_NOT_REAL_GUI_GPU_OR_PRIME_COVERAGE"}};
   std::cout<<compact(result).constData()<<'\n';return 0;
  }
- if(!app.arguments().contains("--enrollment-only")){positive();preparedResumeReconciliation();stoppedAndDepth();readerFailures();rawPoisons();metadataPoisons();historicalCompletionScope();cycle();runSourceProfiles();terminalBoundaryV2();terminalGroupSemantics();}fragmentedEnrollment();std::cout<<"Native raw SOURCE resume lineage: "<<checks<<" checks / 0 failures; actual temporary native SQLite and held raw files, bounded reads; TESTONLY producer-shaped data; no remote/GPU/physical freshness/independent coverage or integration claim\n";return 0;}catch(const std::exception& e){std::cerr<<"Native raw SOURCE resume lineage failed after "<<checks<<" checks: "<<e.what()<<'\n';return 1;}}
+ if(!app.arguments().contains("--enrollment-only")){positive();openclIdentityBoundary();preparedResumeReconciliation();stoppedAndDepth();readerFailures();rawPoisons();metadataPoisons();historicalCompletionScope();cycle();runSourceProfiles();terminalBoundaryV2();terminalGroupSemantics();}fragmentedEnrollment();std::cout<<"Native raw SOURCE resume lineage: "<<checks<<" checks / 0 failures; actual temporary native SQLite and held raw files, bounded reads; TESTONLY producer-shaped data; no remote/GPU/physical freshness/independent coverage or integration claim\n";return 0;}catch(const std::exception& e){std::cerr<<"Native raw SOURCE resume lineage failed after "<<checks<<" checks: "<<e.what()<<'\n';return 1;}}

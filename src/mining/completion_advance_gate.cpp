@@ -1,4 +1,5 @@
 #include "mining/completion_advance_gate.h"
+#include "engine/runtime_host/mining_card_identity.h"
 #include "mining/run_source_profile.h"
 #include "mining/source_decimal.h"
 #include "mining/native_scientific_context.h"
@@ -90,8 +91,7 @@ bool completeSourceMatches(const QJsonObject& packet,const QString& run){
     }catch(const std::invalid_argument&){return false;}
 }
 CompletionAdvanceGate::CompletionAdvanceGate(QString device,qint64 delay,int maximum):device_(std::move(device)),delay_(delay),maximum_(maximum){
-    static const QRegularExpression identity("^GPU-[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$");
-    if(!identity.match(device_).hasMatch()||delay<1000||maximum<1||maximum>3)throw std::invalid_argument("Invalid bounded completion gate configuration");
+    if(!isMiningCardIdentity(device_.toStdString())||delay<1000||maximum<1||maximum>3)throw std::invalid_argument("Invalid bounded completion gate configuration");
 }
 void CompletionAdvanceGate::reset(){
     if(generation_==std::numeric_limits<std::uint64_t>::max())throw std::overflow_error("Advance ticket generation exhausted");

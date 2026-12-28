@@ -137,12 +137,8 @@ def probe_opencl(program):
 
 
 def qualified_opencl_device(bundle, device):
-    from pathlib import Path
     from horizon_engine_capabilities import opencl_memory_profile, qualified_workers
-    from horizon_scientific_bundle import DESCRIPTOR, UnsupportedScientificArchitecture
 
-    if bundle is not None and (Path(bundle) / DESCRIPTOR).exists():
-        raise UnsupportedScientificArchitecture("No qualified scientific source for OpenCL cards")
     if bundle is None:
         raise ValueError("No qualified OpenCL engine is available for this card.")
     from horizon_engine_capabilities import opencl_probe_path

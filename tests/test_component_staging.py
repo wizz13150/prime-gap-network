@@ -85,7 +85,7 @@ class ComponentStageTests(unittest.TestCase):
         self.context_path = self.root / 'context.json'
         self.write_context()
         self.cache = stage.init_cache(self.root / 'cache', self.context)
-        self.payloads = {'payload/cpu/controller.exe': pe()}
+        self.payloads = {}
         self.manifest = dict(schema='PGN_COMPONENT_STAGE_BUNDLE_V1', bundle_id='qa.cpu', sequence=2,
                              release_version='1.0.0', network='testnet', genesis_hash='5'*64,
                              platform='windows-x86_64', compatibility_set='qa.cohort', components=[])
@@ -101,10 +101,15 @@ class ComponentStageTests(unittest.TestCase):
         self.context, self.context_hash = stage.read_context(self.context_path)
 
     def add_component(self, component, dependencies=None):
-        primary = f'payload/{component}/controller.exe'
-        self.payloads[primary] = pe()
+        primary = f'payload/{component}/controller'
+        if self.manifest['platform'] == 'windows-x86_64':
+            primary += '.exe'
+            data = pe()
+        else:
+            data = b'\x7fELF\x02\x01' + b'\0' * 12 + b'\x3e\0'
+        self.payloads[primary] = data
         self.manifest['components'].append(dict(id=component, version='1.0.0', abi='qa.abi.1',
-            primary=primary, dependencies=dependencies or [], files=[dict(path=primary, bytes=len(pe()), sha256=stage.sha(pe()))]))
+            primary=primary, dependencies=dependencies or [], files=[dict(path=primary, bytes=len(data), sha256=stage.sha(data))]))
 
     def make_zip(self, extra=None, raw_manifest=None, attributes=None, compression=zipfile.ZIP_STORED):
         with zipfile.ZipFile(self.bundle, 'w', compression=compression) as archive:
@@ -154,6 +159,69 @@ class ComponentStageTests(unittest.TestCase):
         self.assertFalse((folder/'payload/gpu').exists())
         self.assertFalse((folder/'payload/core').exists())
         self.assertEqual(stage.verify_stage(folder, plan['manifest_sha256'], self.context, self.context_hash), plan)
+
+    def test_exact_gpu_worker_groups_stage_and_verify_for_each_platform(self):
+        for platform, extension in [('windows-x86_64', '.exe'), ('linux-x86_64', '')]:
+            with self.subTest(platform=platform):
+                self.context['platform'] = self.manifest['platform'] = platform
+                self.write_context()
+                self.manifest['components'].clear()
+                self.payloads.clear()
+                self.add_component('gpu')
+                groups = {
+                    'opencl': tuple('bin/prime-gap-worker-' + name + extension
+                                    for name in ('opencl', 'opencl-k64', 'opencl-k32', 'opencl-k16', 'opencl-k8')),
+                    'turing': tuple('bin/prime-gap-worker-' + name + extension
+                                    for name in ('sm75-k64', 'sm75-k32', 'sm75-k16', 'sm75-k8')),
+                }
+                self.assertEqual(stage.gpu_worker_groups(platform), groups)
+                for family, names in groups.items():
+                    data = self.payloads[self.manifest['components'][0]['primary']] + family.encode()
+                    for name in names:
+                        payload = 'payload/gpu/EngineRuntime/' + name
+                        self.payloads[payload] = data
+                        self.manifest['components'][0]['files'].append(
+                            dict(path=payload, bytes=len(data), sha256=stage.sha(data)))
+                digest = self.make_zip()
+                folder, plan = stage.stage_bundle(self.bundle, digest, self.context, self.context_hash,
+                                                  self.cache, ('gpu',), verified_catalog=self.manifest)
+                self.assertEqual(stage.verify_stage(folder, plan['manifest_sha256'],
+                                                    self.context, self.context_hash), plan)
+                for name, data in self.payloads.items():
+                    self.assertEqual((folder / name).read_bytes(), data)
+
+    def test_gpu_worker_groups_reject_partial_wrong_or_inconsistent_aliases(self):
+        self.add_component('gpu')
+        files = self.manifest['components'][-1]['files']
+        original = self.payloads.copy()
+        for family, names in stage.gpu_worker_groups('windows-x86_64').items():
+            for case, paths in (
+                ('missing member', names[1:]),
+                ('missing profile', names[:-1]),
+                ('all wrong suffix', tuple(name.removesuffix('.exe') for name in names)),
+                ('extra wrong suffix', (*names, names[0].removesuffix('.exe'))),
+                ('wrong case', ('bin/' + names[0].removeprefix('bin/').upper(), *names[1:])),
+                ('extra profile', (*names, names[-1].removesuffix('-k8.exe') + '-k128.exe')),
+                ('mismatched hash', names),
+                ('mismatched size', names),
+            ):
+                with self.subTest(family=family, case=case):
+                    self.payloads = original.copy()
+                    del files[1:]
+                    data = pe()
+                    for name in paths:
+                        payload = 'payload/gpu/EngineRuntime/' + name
+                        self.payloads[payload] = data
+                        files.append(dict(path=payload, bytes=len(data), sha256=stage.sha(data)))
+                    message = f'Invalid {family} GPU worker names'
+                    if case == 'mismatched hash':
+                        files[-1]['sha256'] = '8' * 64
+                        message = f'{family} GPU worker aliases must share SHA256 and length'
+                    if case == 'mismatched size':
+                        files[-1]['bytes'] += 1
+                        message = f'{family} GPU worker aliases must share SHA256 and length'
+                    self.make_zip()
+                    self.reject_clean(message)
 
     def test_installed_dependency_and_missing_or_conflicting_dependency(self):
         self.manifest['components'][0]['dependencies'] = [dict(id='core', version='2.0', abi='core.rpc.1')]

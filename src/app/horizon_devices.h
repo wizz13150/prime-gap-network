@@ -5,6 +5,7 @@
 #include "app/horizon_corpus.h"
 #include "app/horizon_home.h"
 #include "diagnostics/flight_recorder.h"
+#include "engine/runtime_host/mining_card_identity.h"
 #include "ui/computers_dialog.h"
 #include "ui/date_text.h"
 #include "ui/mining_canvas.h"
@@ -44,7 +45,7 @@ public:
         connect(&worker_, &QProcess::finished, this, [this](int code) { ended(code); });
         ui::bindRemoteMiningControls(canvas_, [this](const QString& computer, const QString& card, const QString& request, bool on) {
             asked_.insert(request, card);
-            if (!say({{"op", "order"}, {"device", computer}, {"card", cardToken(card)}, {"action", on ? "start" : "stop"}, {"id", request}}))
+            if (!say({{"op", "order"}, {"device", computer}, {"card", cardToken(card, computer)}, {"action", on ? "start" : "stop"}, {"id", request}}))
                 answered(request, false, "The computers of this person are not connected right now. Nothing was asked.");
         });
         connect(&clock_, &QTimer::timeout, this, [this] { beat(); });
@@ -124,11 +125,15 @@ public:
 
 private:
     struct Work { QString computer, card, name; QJsonObject frame; qint64 ageMs{}; QElapsedTimer received; bool old{}; };
-    static QString cardToken(QString uuid) { return uuid.remove("GPU-", Qt::CaseInsensitive).remove('-').toLower(); }
-    static QString cardUuid(QString token)
+    static QString cardToken(QString identity, const QString& computer = {})
     {
-        for (const int at : {20, 16, 12, 8}) token.insert(at, '-');
-        return "GPU-" + token;
+        const auto suffix = QStringLiteral("@") + computer;
+        if (!computer.isEmpty() && identity.endsWith(suffix)) identity.chop(suffix.size());
+        return QString::fromStdString(miningCardToken(identity.toStdString()));
+    }
+    static QString cardIdentity(const QString& token)
+    {
+        return QString::fromStdString(miningCardIdentityFromToken(token.toStdString()));
     }
     static QString shortName(QString card) { return card.remove("NVIDIA ").remove("GeForce ").trimmed(); }
     QString offFile() const { return QDir(directory_).filePath("remote-access-off"); }
@@ -201,7 +206,9 @@ private:
                 card.insert("view", view);
             }
             card.remove("wanted"); // for the command line of this computer only
-            card.insert("id", cardToken(id));
+            const auto token = cardToken(id);
+            if (token.isEmpty()) continue;
+            card.insert("id", token);
             card.insert("name", shortName(card.value("name").toString()));
             cards.append(card);
         }
@@ -261,7 +268,11 @@ private:
         bool measured = true;
         for (const auto& value : line.value("cards").toArray()) {
             auto card = value.toObject();
-            card.insert("id", cardUuid(card.value("id").toString()));
+            auto identity = cardIdentity(card.value("id").toString());
+            if (identity.isEmpty()) continue;
+            // A PCI address identifies a slot on one computer.
+            if (identity.startsWith("OPENCL-PCI-")) identity += QStringLiteral("@") + device;
+            card.insert("id", identity);
             measured = measured && card.value("view").isObject();
             ids << card.value("id").toString();
             cards.append(card);
@@ -313,7 +324,7 @@ private:
 
     void obey(const QJsonObject& line)
     {
-        const auto id = line.value("id").toString(), card = cardUuid(line.value("card").toString()), from = line.value("name").toString();
+        const auto id = line.value("id").toString(), card = cardIdentity(line.value("card").toString()), from = line.value("name").toString();
         const bool start = line.value("action") == "start";
         const auto settled = [weak = QPointer<HorizonDevices>(this), id, card, from, start](bool done, const QString& reason) {
             diagnostics::recordEvent("remote_order", {{"device", card}, {"from", from}, {"action", start ? "start" : "stop after the ticket"}, {"done", done}, {"reason", reason}});

@@ -27,6 +27,11 @@ int main(int argc,char** argv){
     QCoreApplication app(argc,argv);
     try{
         const auto valid=packet();require(completeSourceMatches(valid,run),"exact 1e15 completion");
+        const QString pci="OPENCL-PCI-0000:03:00.0";
+        CompletionAdvanceGate opencl(pci);auto openclPacket=valid;
+        require(!opencl.claim(openclPacket,run,0,true,false,false),"completion from a different card cannot advance the OpenCL card");
+        nested(openclPacket,"manifest","uuid",pci);
+        require(opencl.claim(openclPacket,run,0,true,false,false).has_value(),"an OpenCL card advances its own completed ticket");
         require(sourceLineageMatches(valid,"complete")&&!sourceResumeLineageMatches(valid,"complete"),"legacy A73 one-journal ready proof is generic, not a fabricated resume");
         auto bare=valid;bare.remove("resume_lineage");CompletionAdvanceGate formerlyBare(device);
         require(!completeSourceMatches(bare,run)&&!formerlyBare.claim(bare,run,0,true,false,false),"nonresumed complete footer without exact RAW proof cannot complete or claim");

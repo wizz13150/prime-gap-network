@@ -39,6 +39,12 @@ class ScientificBundleTests(unittest.TestCase):
         self.assertEqual(result.memory_mib,768);self.assertEqual(result.timeout,3600)
         self.assertEqual(bundle.qualified_bundle_workers(self.root,86),[(64,self.worker)])
         self.assertEqual(set(p.name for p in self.root.iterdir()),{'bin','network'})
+    def test_opencl_worker_listing_uses_stock_qualification_and_preserves_the_ceiling(self):
+        expected = [(16, self.root / "bin/prime-gap-worker-opencl-k16.exe")]
+        with patch("horizon_engine_capabilities.qualified_workers", return_value=expected) as stock:
+            self.assertEqual(bundle.qualified_bundle_workers(self.root, 0, max_profile_k=16), expected)
+        stock.assert_called_once_with(self.root, 0, max_profile_k=16)
+
     def test_missing_required_descriptor_and_unsupported_architecture_never_fall_back(self):
         with self.assertRaises(bundle.UnsupportedScientificArchitecture):bundle.load(self.root,120)
         (self.root/bundle.DESCRIPTOR).unlink()

@@ -2,6 +2,7 @@
 import json
 import threading
 import time
+from horizon_gpu_qualification import QualificationError
 from pgn_session import atomic_bytes
 from report_commitment import canonical_bytes
 
@@ -18,6 +19,7 @@ class TicketPrefetch:
         self.condition = threading.Condition()
         self.ready = None
         self.error = None
+        self.qualification_failure = None
         self.native_service_status = None
         self.native_service_generation = 0
         self.service_observation_requested = False
@@ -96,7 +98,14 @@ class TicketPrefetch:
                     work = self.recovery() if callable(self.recovery) else None
                     recovered = work is not None
                     if work is None:
-                        try:work = self.allocator.assign()
+                        try:
+                            work = self.allocator.assign()
+                        except QualificationError as error:
+                            with self.condition:
+                                self.qualification_failure = error
+                                self.error = str(error)[:400]
+                                self.condition.notify_all()
+                            return
                         except ValueError as error:
                             if not callable(self.recover_allocator):raise
                             work=self.recover_allocator(error)

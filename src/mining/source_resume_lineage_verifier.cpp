@@ -1,4 +1,5 @@
 #include "mining/source_checkpoint_recovery.h"
+#include "engine/runtime_host/mining_card_identity.h"
 #include "mining/source_resume_lineage_verifier.h"
 #include "mining/native_scientific_context.h"
 #include "mining/run_source_profile.h"
@@ -278,7 +279,8 @@ QJsonObject SourceResumeLineageVerifier::verify(const QJsonObject& snapshot) con
   const bool nativeOrigin=m.value("queued_intent").isNull()&&nativeScientificSearchOrigin(m);
   Identity id{nativeOrigin?QString{}:text(m,"queued_intent"),text(m,"uuid"),coordinate(text(m,"start")),coordinate(text(m,"end")),inspectRunSourceProfile(m).engineJob};
   if(!nativeOrigin)uuid(id.booking);
-  require(match(id.device,"^GPU-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$")&&source_decimal::less(id.start,id.end),"Lineage device/range invalid");
+  const auto cudaUuid=id.device.startsWith("GPU-")?id.device.mid(4):QString{};
+  require(isMiningCardIdentity(id.device.toStdString())&&cudaUuid==cudaUuid.toLower()&&source_decimal::less(id.start,id.end),"Lineage device/range invalid");
   proof.insert("booking_id",nativeOrigin?QJsonValue(QJsonValue::Null):QJsonValue(id.booking));if(nativeOrigin)proof.insert("source_origin","native_search");proof.insert("start",id.start);proof.insert("end",id.end);manifest(m,current,id);auto expected=capture(snapshot,id,current);const auto finalKind=expected.kind;
   Db booking(bookingDatabase_),history(historyDatabase_);require(table(booking,"bookings")&&(nativeOrigin||table(booking,"dispatch_requests"))&&table(booking,"booking_metadata")&&table(history,"cursors")&&table(history,"native_source_batches")&&table(history,"native_source_identities"),"HeldNonEnrolled: native lineage tables/prefix/identity enrollment absent");
   QSet<QString> seen;QString r=current;bool protocolsAdmitted=true;QCryptographicHash hash(QCryptographicHash::Sha256);hash.addData("pgn-source-resume-lineage-1\n");

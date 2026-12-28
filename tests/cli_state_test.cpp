@@ -87,6 +87,14 @@ int main(int argc, char** argv) try {
     require(choose(cards, "3090").cards.size() == 1 && choose(cards, "gpu-abc").cards.size() == 1, "by name or identifier");
     require(choose(cards, "rtx").cards.isEmpty() && choose(cards, "rtx").error.contains("Several"), "never a guess between two cards");
     require(!choose(cards, "4090").error.isEmpty() && !choose({}, {}).error.isEmpty(), "an unknown card is refused");
+    const QString pci = "OPENCL-PCI-0000:03:00.0";
+    const auto mixed = state(QJsonObject{{"here", QJsonArray{cards[0], QJsonObject{{"id", pci}, {"name", "Radeon"}}}}});
+    const auto mixedCards = mixed.value("cards").toArray();
+    const auto selected = choose(mixedCards, pci);
+    require(mixedCards.size() == 2 && selected.cards.size() == 1 && selected.cards[0].toObject().value("id") == pci,
+            "listing and ordering keep the complete OpenCL PCI identifier");
+    const auto opencl = mixedCards[1].toObject();
+    require(!opencl.contains("watts") && !opencl.contains("celsius"), "unavailable OpenCL sensors are absent");
     const auto answered = [](QStringList lines, pgn::app::FirstRunAnswers from, bool used) {
         auto left = std::make_shared<QStringList>(std::move(lines));
         return askSetup({[](const QString&) {}, [left]() -> std::optional<QString> { if (left->isEmpty()) return {}; return left->takeFirst(); }}, from, used);

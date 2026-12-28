@@ -25,6 +25,7 @@
 #include "app/horizon_error_boxes.h"
 #include "app/horizon_light_worker.h"
 #include "app/horizon_card_workers.h"
+#include "app/horizon_mining_card.h"
 #include "app/horizon_diagnostics.h"
 #include "ui/horizon_role_selector.h"
 #include "ui/click_focus.h"
@@ -701,7 +702,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    if(!QFileInfo(host).isFile()){done({});return;}
    pgn::engine::localRuntimeReading(owner,host,{"--hardware"},[done](QJsonObject value,QString){
     pgn::ui::FirstRunHardware hardware;
-    if(const auto sample=pgn::engine::localHardwareSnapshot(value))for(const auto& gpu:sample->devices){
+    if(const auto sample=pgn::app::miningHardwareSnapshot(value))for(const auto& gpu:sample->devices){
      bool counted=false;const auto bytes=gpu.memoryTotalBytes.toULongLong(&counted);
      hardware.graphicsCards.append(counted&&bytes?QStringLiteral("%1 · %2 GB").arg(gpu.name).arg(qRound(double(bytes)/1073741824.0)):gpu.name);
     }
@@ -1528,6 +1529,25 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   catch(const std::exception& error){
    pgn::diagnostics::recordEvent("mining_request_marker_error",{{"by",by},{"error",QString::fromUtf8(error.what())}});
   }
+ };
+ const auto settleRefusedGpu=[canvas,pendingUpdateResume,recordMiningRequested](const QString& id){
+  if(id.isEmpty())return;
+  auto intents=canvas->property("pgn_update_gpu_intents").toJsonObject();
+  bool changed=false;
+  for(auto at=intents.begin();at!=intents.end();++at){
+   auto entry=at.value().toObject();
+   if(at.key().compare(id,Qt::CaseInsensitive)!=0||!entry.value("wanted").toBool())continue;
+   entry.insert("wanted",false);at.value()=entry;changed=true;
+  }
+  for(qsizetype i=pendingUpdateResume->size();i-->0;){
+   const auto saved=pendingUpdateResume->at(i).toObject();
+   if(saved.value("kind")=="gpu"&&saved.value("device").toString().compare(id,Qt::CaseInsensitive)==0){
+    pendingUpdateResume->removeAt(i);changed=true;
+   }
+  }
+  if(!changed)return;
+  canvas->setProperty("pgn_update_gpu_intents",intents);
+  recordMiningRequested("GPU admission refused");
  };
  const auto discoverCpus=[cpuEndpoints,canvas,pgn,cpuFleet,hasConfiguredLocalCpu=!configuredLocalCpus.isEmpty(),cpuControllerProgram,root,installedGenesis,&window]{
   for(const auto& endpoint:*cpuEndpoints)pgn::mining::probeCpuInventory(endpoint,&window,
@@ -2961,9 +2981,10 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     if(ticketProgressRail->selectWorkSource(source))pgn::ui::selectMiningCard(canvas,id);
    });
    cardWorkers->onStarted=[cardView](const QString& id){cardView(id)->start();};
-   cardWorkers->onChanged=[cardWorkers,cardView,refreshCardSelection](const QString& id){
+   cardWorkers->onChanged=[cardWorkers,cardView,refreshCardSelection,settleRefusedGpu](const QString& id){
     auto* worker=cardWorkers->worker(id);auto* view=cardView(id);
     if(!worker)return;
+    if(worker->admissionRefused())settleRefusedGpu(id);
     if(!worker->running()&&!worker->requested()&&view->active())view->stop();
     else if(view->changed)view->changed();
     refreshCardSelection();
@@ -3050,7 +3071,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
       *scanInProgress=false;
       // A late sample belongs to the closing instance. Leave every saved GPU for the next one.
       if(closingForRestart())return;
-      auto sample=pgn::engine::localHardwareSnapshot(value);
+      auto sample=pgn::app::miningHardwareSnapshot(value);
       canvas->setProperty("pgn_recovery_gpu_inventory",sample?value.value("devices").toArray():QJsonArray{});
       if(!sample){
        const auto reason=value.value("reason").toString();
@@ -3085,13 +3106,11 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
        QJsonObject chosen;double chosenMemory=-1;
        for(const auto& row:reported){
         const auto adapter=row.toObject();
-        const auto architecture=adapter.value("implementation_architecture").toInt();
-        const bool turing=architecture==75&&adapter.value("compute_capability")=="7.5"
-                          &&adapter.value("engine_qualified").toBool();
-        if(!turing&&architecture!=86&&architecture!=89&&architecture!=120)continue;
+        if(!pgn::app::miningHardwareArchitecture(adapter))continue;
         if(cardWorkers->running(adapter.value("id").toString()))continue;  // a card mining with its own worker is never attached too
         if(!preferred.isEmpty()&&adapter.value("id").toString().compare(preferred,Qt::CaseInsensitive)==0){chosen=adapter;break;}
-        const double memory=adapter.value("memory_total_bytes").toString().toDouble();
+        const auto bytes=adapter.value("memory_total_bytes");
+        const double memory=bytes.isString()?bytes.toString().toDouble():bytes.toDouble();
         if(memory>chosenMemory){chosen=adapter;chosenMemory=memory;}
        }
        if(!chosen.isEmpty()){
@@ -3100,20 +3119,20 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
         environment.insert("PGN_HORIZON_LIGHT_LOCAL_ARCH",QString::number(chosen.value("implementation_architecture").toInt()));
        }
       }
-      // An RTX 20 or GTX 16 without its engine cannot start, even named by an explicit profile: the probe says why.
-      // One that mines is not judged again: its own work takes the memory the probe counts.
-      QString turingRefusal;
+      // Keep a running worker attached while its own allocations affect discovery.
+      QString engineRefusal;
       if(!lightWorker->running())for(const auto& row:value.value("devices").toArray()){
        const auto adapter=row.toObject();
        const bool named=adapter.value("id").toString().compare(profileGpu,Qt::CaseInsensitive)==0;
        // Some drivers do not tell the capability of a card: the profile that names it does.
        const bool turing=adapter.value("compute_capability")=="7.5"||(named&&profileArchitecture==75);
-       if(!turing||adapter.value("engine_qualified").toBool()||(!profileGpu.isEmpty()&&!named))continue;
-       turingRefusal=adapter.value("engine_refusal_reason").toString("No qualified engine for this graphics card");
+       if((!turing&&adapter.value("backend")!="opencl")||adapter.value("engine_qualified").toBool()
+           ||(!profileGpu.isEmpty()&&!named))continue;
+       engineRefusal=adapter.value("engine_refusal_reason").toString("No qualified engine for this graphics card");
        break;
       }
-      const auto match=std::find_if(sample->devices.cbegin(),sample->devices.cend(),[&profileGpu,&turingRefusal](const auto& gpu){
-       return turingRefusal.isEmpty()&&gpu.deviceId.compare(profileGpu,Qt::CaseInsensitive)==0;
+      const auto match=std::find_if(sample->devices.cbegin(),sample->devices.cend(),[&profileGpu,&engineRefusal](const auto& gpu){
+       return engineRefusal.isEmpty()&&gpu.deviceId.compare(profileGpu,Qt::CaseInsensitive)==0;
       });
       if(match!=sample->devices.cend()){
        if(cardWorkersLive)cardWorkers->rememberAttached(match->deviceId);
@@ -3126,19 +3145,16 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
        pgn::ui::registerMiningSourceDevice(canvas,device->deviceId);
        // Every local GPU this engine can drive gets a working On/Off button, not only the attached one.
        if(environment.value("PGN_HORIZON_LIGHT_PROFILE").isEmpty())for(const auto& row:value.value("devices").toArray()){
-        const auto adapter=row.toObject();const auto architecture=adapter.value("implementation_architecture").toInt();
-        const bool turing=architecture==75&&adapter.value("compute_capability")=="7.5"
-                          &&adapter.value("engine_qualified").toBool();
-        if(turing||architecture==86||architecture==89||architecture==120)pgn::ui::registerMiningSourceDevice(canvas,adapter.value("id").toString());
+        const auto adapter=row.toObject();
+        if(pgn::app::miningHardwareArchitecture(adapter))pgn::ui::registerMiningSourceDevice(canvas,adapter.value("id").toString());
        }
        {
         // Voie B: the architecture and the name of every card, for the worker of a card switched ON (by UUID).
         QJsonObject architectures,names;
         for(const auto& row:value.value("devices").toArray()){
          const auto adapter=row.toObject();
-         const auto architecture=adapter.value("implementation_architecture").toInt();
-         if(architecture==75&&(adapter.value("compute_capability")!="7.5"||!adapter.value("engine_qualified").toBool()))continue;
-         architectures.insert(adapter.value("id").toString().toLower(),architecture);
+         if(const auto architecture=pgn::app::miningHardwareArchitecture(adapter))
+          architectures.insert(adapter.value("id").toString().toLower(),*architecture);
         }
         for(const auto& gpu:sample->devices)names.insert(gpu.deviceId.toLower(),gpu.name);
         canvas->setProperty("pgn_card_architectures",architectures);canvas->setProperty("pgn_card_names",names);
@@ -3148,8 +3164,8 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
          const auto choice=pendingUpdateResume->at(i).toObject();
          const auto wanted=choice.value("device").toString();
          if(choice.value("kind")!="gpu"||wanted.compare(device->deviceId,Qt::CaseInsensitive)==0)continue;
-         const auto architecture=architectures.value(wanted.toLower()).toInt();
-         if(!architecture)continue;
+         const auto architecture=architectures.value(wanted.toLower()).toInt(-1);
+         if(architecture<0)continue;
          const pgn::app::CorpusMiningPriority priority(canvas,wanted,true);
          if(!priority.released())continue;
          const auto refused=cardWorkers->start(wanted,architecture);
@@ -3228,7 +3244,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
        }
        const auto reason=profileGpu.isEmpty()?QString("No compatible NVIDIA GPU"):QString("Configured GPU not detected");
        pgn::ui::presentMiningStartup(canvas,ticketProgressRail,"gpu_unavailable",
-         turingRefusal.isEmpty()?reason:turingRefusal);
+         engineRefusal.isEmpty()?reason:engineRefusal);
       }
       pgn->present(pgn::ui::miningCardStates(canvas));
      });
@@ -3250,14 +3266,14 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
      }
      return;
     }
-    static const QRegularExpression gpuUuid(QStringLiteral("\\AGPU-[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\\z"));
+    const bool miningCard=pgn::isMiningCardIdentity(deviceId.toStdString());
     // Voie B: ON on another card mines there too, with its own worker; OFF on it stops only that worker.
     // The attached card keeps every rule below. Before the chain's activation nothing changes (a card switch).
     if((cardWorkersLive||cardWorkers->contains(deviceId))&&!device->deviceId.isEmpty()
-       &&deviceId.compare(device->deviceId,Qt::CaseInsensitive)!=0&&gpuUuid.match(deviceId).hasMatch()){
+       &&deviceId.compare(device->deviceId,Qt::CaseInsensitive)!=0&&miningCard){
      const pgn::app::CorpusMiningPriority priority(canvas,deviceId,on);
      if(on){
-      const auto architecture=canvas->property("pgn_card_architectures").toJsonObject().value(deviceId.toLower()).toInt();
+      const auto architecture=canvas->property("pgn_card_architectures").toJsonObject().value(deviceId.toLower()).toInt(-1);
       const auto refused=priority.released()?cardWorkers->start(deviceId,architecture):QString("Recovery is releasing this GPU");
       pgn::diagnostics::recordEvent(refused.isEmpty()?"mining_card_started":"mining_card_refused",{{"device",deviceId},{"reason",refused}});
       pgn::ui::resolveDeviceControl(canvas,deviceId,id,refused.isEmpty(),refused.isEmpty()?QString("Mining on this GPU too"):refused);
@@ -3273,7 +3289,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
      recordMiningRequested(on?"card worker on":"card worker off");
      return;
     }
-    if(on&&deviceId.compare(device->deviceId,Qt::CaseInsensitive)!=0&&gpuUuid.match(deviceId).hasMatch()){
+    if(on&&deviceId.compare(device->deviceId,Qt::CaseInsensitive)!=0&&miningCard){
      if(pgn::ui::obeyingRemoteOrder(canvas)){pgn::ui::resolveDeviceControl(canvas,deviceId,id,false,"Another card mines there. Choose the card on that computer.");return;}
      QSaveFile choice(QDir(state).filePath("mining-gpu.txt"));
      if(!choice.open(QIODevice::WriteOnly)||choice.write(deviceId.toLatin1()+"\n")<0||!choice.commit()){
@@ -3307,7 +3323,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
       switchTo->clear();switchFrom->clear();*switchStarted=false;switchRun->invalidate();
      }
      // Best effort: ON never fails on this file (M1 decies).
-     if(gpuUuid.match(deviceId).hasMatch()){
+     if(miningCard){
       QSaveFile choice(QDir(state).filePath("mining-gpu.txt"));
       if(choice.open(QIODevice::WriteOnly)&&choice.write(deviceId.toLatin1()+"\n")>=0)choice.commit();
      }
@@ -3393,8 +3409,9 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    };
    // Horizon closes once the attached worker and every card worker have ended.
    cardWorkers->onAllStopped=[closing,closeOwned,lightWorker]{if(*closing&&!lightWorker->running())closeOwned();};
-   lightWorker->onFinished=[closing,closeOwned,lightMining,lightWorker,cardWorkers,canvas,device,pendingControl,testnetSummary]{
+   lightWorker->onFinished=[closing,closeOwned,lightMining,lightWorker,cardWorkers,canvas,device,pendingControl,testnetSummary,settleRefusedGpu]{
     canvas->setProperty("pgn_worker_reconnect_delay_ms",0);
+    if(lightWorker->admissionRefused())settleRefusedGpu(device->deviceId);
     if(!pendingControl->isEmpty()){
      const auto phase=lightMining->observation().value("phase").toString();
      const auto detail=testnetSummary->text();
@@ -3476,7 +3493,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    recordMiningRequested("device card");
   });
    const auto attachWorker=[&window,closeOwned,gatewayStillUsed,&startOwned,&stopOwned,ownedGpuSelected,
-   canvas,hardwareNotice,cpuFleet,ticketProgressRail,miningResults,records,testnetSummary,testnetProgress,pgn,status,gpuControls,inspectWallet,toolsButton,pendingUpdateResume,recordMiningRequested](const QJsonObject& profile,QPushButton* miningToggle){
+   canvas,hardwareNotice,cpuFleet,ticketProgressRail,miningResults,records,testnetSummary,testnetProgress,pgn,status,gpuControls,inspectWallet,toolsButton,pendingUpdateResume,recordMiningRequested,settleRefusedGpu](const QJsonObject& profile,QPushButton* miningToggle){
    const auto device=profile.value("gpu_uuid").toString();
    if(device.isEmpty()||gpuControls->contains(device.toLower()))return;
    pgn::ui::registerMiningSourceDevice(canvas,device);
@@ -3507,7 +3524,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    auto buffer=std::make_shared<QByteArray>();
     QObject::connect(stream,&QProcess::stateChanged,&window,[canvas,stream,device](QProcess::ProcessState state){canvas->setProperty("pgn_worker_stream_state",int(state));canvas->setProperty("pgn_worker_stream_pid",qint64(stream->processId()));auto intents=canvas->property("pgn_update_gpu_intents").toJsonObject();auto entry=intents.value(device).toObject();entry.insert("running",state==QProcess::Running);intents.insert(device,entry);canvas->setProperty("pgn_update_gpu_intents",intents);});
    QObject::connect(stream,&QProcess::errorOccurred,&window,[canvas,stream,processDiagnostics](QProcess::ProcessError error){if(processDiagnostics->expectedObserverReplacement()&&error==QProcess::Crashed)return;canvas->setProperty("pgn_worker_stream_error",stream->errorString().left(400));});
-    QObject::connect(stream,&QProcess::readyReadStandardOutput,&window,[stream,buffer,profile,cpuFleet,miningResults,records,testnetSummary,testnetProgress,pgn,miningToggle,networkMode,stopRequested,canvas,pendingCard,presentationSequence,ticketProgressRail,gapRates,connectionRecovery,status,toolsButton,processDiagnostics]{
+    QObject::connect(stream,&QProcess::readyReadStandardOutput,&window,[stream,buffer,profile,cpuFleet,miningResults,records,testnetSummary,testnetProgress,pgn,miningToggle,networkMode,stopRequested,canvas,pendingCard,presentationSequence,ticketProgressRail,gapRates,connectionRecovery,status,toolsButton,processDiagnostics,settleRefusedGpu]{
     const auto received=stream->readAllStandardOutput();canvas->setProperty("pgn_worker_stream_bytes",canvas->property("pgn_worker_stream_bytes").toLongLong()+received.size());buffer->append(received);if(buffer->size()>4194304){buffer->clear();testnetSummary->setText("The mining engine sent more status than this window can show; the display was reset");return;}
     while(buffer->contains('\n')){const auto newline=buffer->indexOf('\n');const auto line=buffer->left(newline);buffer->remove(0,newline+1);auto packet=QJsonDocument::fromJson(line).object();if(pgn::ui::presentPublicProfileStatus(toolsButton,packet))continue;
      pgn::ui::presentPublicMiningAccess(toolsButton,packet.value("network_admission").toObject());if(cpuFleet->packet(stream,packet))continue;processDiagnostics->packet(packet);cpuFleet->minerReady(stream);
@@ -3516,6 +3533,10 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
      const bool sourceFresh=packet.value("source_stale").isBool()&&!packet.value("source_stale").toBool();
      const auto observedPhase=packet.value("phase").toString();
      connectionRecovery->phase(observedPhase,sourceFresh&&!observedPhase.isEmpty()&&packet.value("schema")=="PGN_HORIZON_MINING_VIEW_V1");
+     if(observedPhase=="Needs attention"&&packet.value("error_code")=="gpu_admission_refused"){
+      canvas->setProperty("pgn_network_desired_on",false);
+      settleRefusedGpu(profile.value("gpu_uuid").toString());
+     }
      const auto controlPhase=pgn::mining::networkControlPhase(packet.value("phase").toString().toStdString(),connectionRecovery->wanted(),connectionRecovery->needsAttention(),sourceFresh);
      if(controlPhase.suppressPresentation)continue;
      if(controlPhase.acknowledgeOff)connectionRecovery->stopConfirmed();
@@ -3715,7 +3736,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    const auto readHardware=[host,readingHardware,canvas,pgn,benchmark,hardwareNotice,&window]{
     if(*readingHardware||!QFileInfo::exists(host))return;*readingHardware=true;
     pgn::engine::localRuntimeReading(&window,host,{"--hardware"},[readingHardware,canvas,pgn,benchmark,hardwareNotice](QJsonObject value,QString error){
-     *readingHardware=false;const auto sample=pgn::engine::localHardwareSnapshot(value);
+     *readingHardware=false;const auto sample=pgn::app::miningHardwareSnapshot(value);
      if(sample){pgn::ui::presentResources(canvas,*sample);pgn::ui::presentBenchmarkResources(benchmark,*sample);pgn->present(pgn::ui::miningCardStates(canvas));}
      hardwareNotice->setText(sample?"LOCAL · GPU TELEMETRY CONNECTED":"LOCAL · GPU TELEMETRY UNAVAILABLE");hardwareNotice->setToolTip(error.isEmpty()?value.value("reason").toString():error);
     });

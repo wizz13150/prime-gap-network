@@ -29,7 +29,7 @@ def relative_code_path(value):
     return path
 
 
-def build(specification):
+def build(specification, *, gpu_images=None):
     version = specification.get('release_version', '')
     if not isinstance(version, str) or not VERSION.fullmatch(version):
         raise ValueError('Publisher must explicitly declare a bounded release version')
@@ -39,6 +39,9 @@ def build(specification):
     declarations = specification.get('components')
     if not isinstance(declarations, list) or not 1 <= len(declarations) <= 4:
         raise ValueError('One to four declared components required')
+    platform = specification.get('platform', 'windows-x86_64')
+    if platform not in ('windows-x86_64', 'linux-x86_64'):
+        raise ValueError('Explicit platform must be Windows or Linux x86_64')
     result, seen = [], set()
     for declaration in declarations:
         identity = declaration.get('id')
@@ -54,6 +57,13 @@ def build(specification):
         names = declaration.get('files')
         if not isinstance(names, list) or not 1 <= len(names) <= 512:
             raise ValueError('Bounded explicit artifact list required')
+        gpu_hashes = {}
+        if identity == 'gpu':
+            from gpu_release_images import stage_gpu_release_images
+            gpu_hashes = stage_gpu_release_images(root, platform.removesuffix('-x86_64'), gpu_images)
+            names = names + [name for name in gpu_hashes if name not in names]
+            if len(names) > 512:
+                raise ValueError('Component artifact count exceeds its bound')
         rows, names_seen, total = [], set(), 0
         for name in names:
             relative = relative_code_path(name)
@@ -74,20 +84,29 @@ def build(specification):
             after = file.stat()
             if (before.st_size, before.st_mtime_ns, before.st_ino) != (after.st_size, after.st_mtime_ns, after.st_ino):
                 raise RuntimeError('Artifact changed during identity generation')
-            rows.append(dict(path=relative.as_posix(), bytes=after.st_size, sha256=digest.hexdigest()))
+            actual = digest.hexdigest()
+            if name in gpu_hashes and actual != gpu_hashes[name]:
+                raise RuntimeError('Qualified GPU worker changed during identity generation')
+            rows.append(dict(path=relative.as_posix(), bytes=after.st_size, sha256=actual))
         result.append(dict(id=identity, version=component_version, files=rows))
-    return dict(schema='PGN_COMPONENT_MANIFEST_V1', release_version=version,
-                network=network, published=specification['published'], components=result)
+    if gpu_images is not None and 'gpu' not in seen:
+        raise ValueError('GPU images require a GPU component declaration')
+    manifest = dict(schema='PGN_COMPONENT_MANIFEST_V1', release_version=version,
+                    network=network, published=specification['published'], components=result)
+    if 'platform' in specification:
+        manifest['platform'] = platform
+    return manifest
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--specification', required=True, type=Path)
     parser.add_argument('--output', required=True, type=Path)
+    parser.add_argument('--gpu-images', type=Path, help='Stage already qualified GPU images into the GPU component root')
     args = parser.parse_args()
     if args.specification.stat().st_size > 1024 * 1024:
         raise ValueError('Build specification exceeds its byte budget')
-    manifest = build(json.loads(args.specification.read_bytes()))
+    manifest = build(json.loads(args.specification.read_bytes()), gpu_images=args.gpu_images)
     encoded = (json.dumps(manifest, indent=2) + '\n').encode()
     if len(encoded) > 2 * 1024 * 1024:
         raise ValueError('Component manifest exceeds its byte budget')

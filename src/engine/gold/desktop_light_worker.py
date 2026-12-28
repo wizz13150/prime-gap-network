@@ -31,6 +31,8 @@ from pgn_native_contract import OPENCL_ARCHITECTURE, TURING_ARCHITECTURE, opencl
 from pgn_session import SessionControllerBusy, SessionControllerLock, atomic_bytes
 from ticket_intent import early_ticket_challenge
 
+ADMISSION_REFUSED_EXIT = 78
+
 
 def program(path):
     return path.with_suffix(".exe") if os.name == "nt" else path
@@ -314,7 +316,7 @@ def main():
                 deadline_seconds=reserved_seconds(args.genesis, int(time())), preflight=gpu_preflight)
             if refusal:
                 status(f"Light Miner needs attention · {refusal}")
-                return 1
+                return ADMISSION_REFUSED_EXIT
         if not os.environ.get("PGN_HORIZON_LIGHT_ORIGIN"):
             status("Light Miner needs attention · The Gold gateway is not configured")
             return 1

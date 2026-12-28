@@ -112,7 +112,7 @@ class TuringAdmissionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Insufficient free GPU memory"):
                 hardware.turing_profile_for_gpu(self.root, TURING)
 
-    def test_explicit_scientific_bundle_does_not_replace_its_image(self):
+    def test_qualified_turing_keeps_its_ordinary_profiles_with_a_scientific_descriptor(self):
         self.qualification()
         descriptor = self.root / scientific.DESCRIPTOR
         descriptor.parent.mkdir()
@@ -125,8 +125,11 @@ class TuringAdmissionTests(unittest.TestCase):
             "domain_end_exclusive": "1000000000000000000000",
             "preparation": {},
         }), encoding="utf-8")
+        workers = scientific.qualified_bundle_workers(self.root, 75, max_profile_k=16)
+        self.assertEqual([profile for profile, _ in workers], [16, 8])
+        self.assertTrue(all(path.name.startswith("prime-gap-worker-sm75-") for _, path in workers))
         with self.assertRaises(scientific.UnsupportedScientificArchitecture):
-            scientific.qualified_bundle_workers(self.root, 75, max_profile_k=16)
+            scientific.qualified_bundle_workers(self.root, 120)
 
 
 if __name__ == "__main__":

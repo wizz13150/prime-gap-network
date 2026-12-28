@@ -43,12 +43,9 @@ QString primeGapNextThreshold(const QString& position){return QString::fromLatin
 QString primeGapSourceManifest(){return "96C600D3486DED57B400FCD4428E904F6A3743E49F587DC85E93847D9FFDDE13";}
 // RTX 40 image: sm_86 code, same value as ADA_IMAGES["windows"] in pgn_native_contract.py.
 constexpr auto AdaImage="E7741D5189C017D40DEA7E12809A482E906B4C09E78B8D036D038244EA5CD2E5";
-// This pin becomes nonempty after qualification, alongside TURING_IMAGES["windows"].
-constexpr auto TuringImage="";
 std::optional<int> primeGapReleaseArchitecture(const QString& image){
     const auto hash=image.toUpper();
     if(!hash.isEmpty()&&hash==QLatin1String(AdaImage))return 86;
-    if(!hash.isEmpty()&&hash==QLatin1String(TuringImage))return 75;
     if(hash=="F0B9F81B3F8B8316BEADAB8F04E90A85C412D6DABE2793548F05D66D1AF80DD5")return 86;
     if(hash=="23D8396FCBABE2955CF947BE399FFD8B707D8734BCF3BB11F97F1FC356339CED")return 120;
     return {};

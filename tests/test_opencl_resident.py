@@ -120,9 +120,10 @@ def main():
     check_invalid_plan(worker)
     with TemporaryDirectory(prefix="opencl_resident_", dir=TESTS) as temporary:
         directory = Path(temporary)
-        for name in ("success", "forbidden", "malformed"):
-            (directory / name).mkdir()
-        check_success(worker, directory / "success")
+        success = directory / "résident-試験"
+        for folder in (success, directory / "forbidden", directory / "malformed"):
+            folder.mkdir()
+        check_success(worker, success)
         check_refusal(worker, directory / "forbidden",
                       frame(["--resident-nonce", JOB_NONCE], JOB_NONCE), "Unsupported command")
         check_refusal(worker, directory / "malformed", b"PGNJOB1", "Invalid resident frame")

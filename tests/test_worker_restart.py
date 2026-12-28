@@ -1,9 +1,13 @@
 """A Full Node restarting with a sealed report may replay only its own live piece."""
 from base64 import b64encode
+from contextlib import nullcontext
 import json
+import os
 from pathlib import Path
+import sys
 from socket import socket
 from tempfile import TemporaryDirectory
+from threading import Event
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -91,6 +95,103 @@ class Restart(unittest.TestCase):
             self.cycle.stream_planned(CHAIN, 0, None, lambda: False, follow_gold_plan=True, round_limit=1)
         self.node.observe_planned_work.assert_not_called()
         self.assertEqual(self.saved, {p: p.read_bytes() for p in self.saved})
+
+
+class QualificationRestart(unittest.TestCase):
+    def test_refused_admission_stops_before_starting_any_work(self):
+        import desktop_light_worker as desktop
+
+        argv = ['pgn-light-worker', '--state-root', '.', '--bundle', '.', '--genesis', CHAIN]
+        for architecture, gpu in (('0', 'OPENCL-PCI-0000:03:00.0'),
+                                  ('75', 'GPU-00112233-4455-6677-8899-aabbccddeeff')):
+            with self.subTest(architecture=architecture), patch.object(sys, 'argv', argv), \
+                    patch.dict(os.environ, {'PGN_HORIZON_LIGHT_LOCAL_GPU': gpu,
+                                            'PGN_HORIZON_LIGHT_LOCAL_ARCH': architecture}, clear=True), \
+                    patch.object(desktop, 'status') as status, \
+                    patch.object(desktop, 'engine_admission_refusal', side_effect=['GPU is busy', None]) as admission, \
+                    patch.object(desktop, 'record_worker_failure', side_effect=AssertionError('unexpected failure write')):
+                self.assertEqual(desktop.main(), desktop.ADMISSION_REFUSED_EXIT)
+                admission.assert_called_once()
+                status.assert_called_once_with('Light Miner needs attention · GPU is busy')
+                self.assertEqual(desktop.main(), 1)
+                self.assertEqual(admission.call_count, 2)
+                status.assert_called_with('Light Miner needs attention · The Gold gateway is not configured')
+
+
+    def test_controller_distinguishes_gpu_admission_from_core_transport(self):
+        import horizon_network_worker as network
+
+        cases = ((0, True, TimeoutError('GPU admission timed out'), 'Needs attention', True),
+                 (75, True, OSError('GPU is busy'), 'Needs attention', True),
+                 (0, False, ConnectionError('Core temporarily away'), 'Waiting for connection', False),
+                 (86, True, RuntimeError('Worker error'), 'Needs attention', False))
+        for architecture, during_admission, problem, phase, classified in cases:
+            with self.subTest(architecture=architecture, during_admission=during_admission):
+                args = SimpleNamespace(cpu_only=False, gpu='fixture', architecture=architecture, proof_builder='fixture',
+                                       bundle=Path('.'), state_root=Path('.'), cookie=None, wallet='fixture',
+                                       wait_for_network_sync=False)
+                worker = network.NetworkWorker.__new__(network.NetworkWorker)
+                worker.args, worker.rpc = args, Mock()
+                worker.rpc.call.return_value = [args.wallet]
+                worker.source, worker.controls, worker.admission = Mock(), Mock(), None
+                worker.startup_phase = Mock()
+                failing_call = worker.source.qualify_device if during_admission else worker.rpc.verify
+                failing_call.side_effect = problem
+
+                def failure_context(error, **_):
+                    return {'step': worker.startup_phase.call_args.args[0],
+                            'causes': [{'error_type': type(error).__name__, 'summary': str(error)}]}
+
+                with patch('argparse.ArgumentParser.parse_args', return_value=args), \
+                        patch.object(network, 'NetworkWorker', return_value=worker), \
+                        patch.object(network.threading, 'Thread'), \
+                        patch('horizon_failure_trace.failure_context', side_effect=failure_context) as trace, \
+                        patch('builtins.print') as output:
+                    self.assertEqual(network.main(), 1)
+                packet = json.loads(output.call_args.args[0])
+                self.assertEqual(packet['phase'], phase)
+                self.assertEqual(packet.get('error_code'), 'gpu_admission_refused' if classified else None)
+                self.assertIs(trace.call_args.args[0], problem)
+                if during_admission:
+                    worker.source.close.assert_called_once()
+                else:
+                    worker.source.qualify_device.assert_not_called()
+
+
+    def test_prefetch_refusal_stops_new_allocation_after_current_work(self):
+        from horizon_gpu_qualification import QualificationError
+        from horizon_mining_flow import MiningFlow
+        from horizon_ticket_prefetch import TicketPrefetch
+
+        for problem in (QualificationError('ticket cannot finish in time'), ConnectionError('Core temporarily away')):
+            with self.subTest(problem=type(problem).__name__):
+                enabled, stopping = Event(), Event()
+                enabled.set()
+
+                allocator = SimpleNamespace(assign=Mock(side_effect=[problem, None]))
+                prefetch = TicketPrefetch(allocator, enabled, stopping, nullcontext(),
+                                          on_ready=lambda _: stopping.set())
+                with patch.object(stopping, 'wait', return_value=False):
+                    prefetch._run()
+                if isinstance(problem, ConnectionError):
+                    self.assertEqual(allocator.assign.call_count, 2)
+                    self.assertIsNone(prefetch.qualification_failure)
+                    continue
+
+                allocator.assign.assert_called_once()
+                self.assertIs(prefetch.qualification_failure, problem)
+                self.assertFalse(stopping.is_set())
+                flow = MiningFlow.__new__(MiningFlow)
+                flow.prefetch = prefetch
+                flow.worker = SimpleNamespace(quitting=stopping, message=Mock())
+                flow.outbox = SimpleNamespace(capacity_available=lambda: True)
+                flow.audit_lanes = [SimpleNamespace(current_audit={'ranges': [(1, 2)], 'counts': []})]
+                flow.waiting()
+                self.assertFalse(stopping.is_set())
+                self.assertEqual(flow.worker.message.call_args.args[1], 'Completing audits')
+                flow.audit_lanes = []
+                flow.waiting()
+                self.assertTrue(stopping.is_set())
 
 
 class FailureMessages(unittest.TestCase):

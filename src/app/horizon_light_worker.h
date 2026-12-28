@@ -126,6 +126,7 @@ public:
             m_stderr = (m_stderr + m_process.readAllStandardError()).right(4096);
             if (onDiagnostic) onDiagnostic(QStringLiteral("exited"), {{"code", code}, {"crashed", status == QProcess::CrashExit},
                 {"asked_to_stop", m_stopping}, {"stderr", QString::fromUtf8(m_stderr.right(1500))}});
+            m_admissionRefused = status == QProcess::NormalExit && code == admissionRefusedExit;
             const bool clean = status == QProcess::NormalExit && code == 0;
             const auto detail = m_summary->text();
             if (clean) {
@@ -134,8 +135,8 @@ public:
                 return;
             }
             const auto problem = exitProblem(detail, code, status);
-            // A miner asked to stop after its ticket is never restarted, whatever its end.
-            if (m_requested && !m_stopping && !m_draining) restartLater(problem);
+            // Admission requires a new request after a refusal.
+            if (m_requested && !m_stopping && !m_draining && !m_admissionRefused) restartLater(problem);
             else finish(failurePrefix() + problem);
         });
         m_restart.setSingleShot(true);
@@ -161,6 +162,7 @@ public:
     bool reconnecting() const { return m_reconnecting; }
     bool restarting() const { return m_restart.isActive(); }
     bool preparing() const { return m_preparing; }
+    bool admissionRefused() const { return m_admissionRefused; }
 
     void setNextEnvironment(const QProcessEnvironment& environment)
     {
@@ -240,6 +242,7 @@ public:
     std::function<void(const QString&, const QJsonObject&)> onDiagnostic;
 
 private:
+    static constexpr int admissionRefusedExit = 78; // desktop_light_worker.py
     static QString failurePrefix() { return QStringLiteral("Light Miner needs attention · "); }
 
     QString startProblem() const
@@ -363,6 +366,7 @@ private:
     bool launch()
     {
         if (!configured() || !QDir().mkpath(m_state)) return false;
+        m_admissionRefused = false;
         auto environment = m_nextEnvironment;
         if (beforeLaunch) {
             const auto wait = beforeLaunch(environment);
@@ -423,6 +427,7 @@ private:
     bool m_requested{false};
     bool m_reconnecting{false};
     bool m_preparing{false};
+    bool m_admissionRefused{false};
 };
 
 } // namespace pgn::app

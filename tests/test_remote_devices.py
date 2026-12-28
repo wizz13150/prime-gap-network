@@ -16,7 +16,7 @@ for part in ('runtime_host', 'gold'):
 
 import remote_device_service as service
 from remote_device_service import ACCESS_OFF, DeviceService
-from remote_device_wire import (ACCEPT, CIRCUIT_BYTES, CIRCUIT_SECONDS, CLOSE, DATA, FRAGMENT, HEADER, LOCAL,
+from remote_device_wire import (ACCEPT, ALPN, CIRCUIT_BYTES, CIRCUIT_SECONDS, CLOSE, DATA, FRAGMENT, HEADER, LOCAL,
                                 LOCAL_CIRCUIT_BYTES, LOCAL_CIRCUIT_SECONDS, MAX_APP, MAX_DEPTH, MAX_DOCUMENT, MAX_FIELDS,
                                 OFFER, OPEN, REGISTER, SIZE, DeviceRelay, PinnedTLS, Pulse, canonical, frame,
                                 parse_canonical, parse_frame)
@@ -118,6 +118,88 @@ def last(node, kind):
 def streams(node, device):
     return {link: exchange.tls for link, exchange in node.service.exchanges.items()
             if exchange.device == device and exchange.tls is not None and exchange.tls.authenticated}
+
+
+class RemoteOpenCLCardTokens(unittest.TestCase):
+    def test_opencl_tokens_follow_the_existing_card_rights_and_order_journal(self):
+        tokens = (A_CARD, 'opencl-uuid-00000001-0000-0000-0000-000000000001', 'opencl-pci-0000-03-1f-7')
+        computer = 'd1' * 32
+        store = DeviceStore(':memory:', NETWORK)
+        self.addCleanup(store.close)
+        store.db.execute('INSERT INTO links VALUES (?,?,?,?,?,?,0,1)', (computer, b'', b'', 'Peer', '', 1))
+        store.allow(computer, [(token, True) for token in tokens])
+        self.assertEqual(store.rights(computer), dict.fromkeys(tokens, True))
+        worker = DeviceService.__new__(DeviceService)
+        events = []
+        worker.store, worker.emit, worker.off = store, events.append, lambda: False
+        worker.elapsed = worker.wall = lambda: 10
+        worker.revisions, worker.cards, worker.settling = {}, {}, {}
+        worker.cards_frame = 0
+        worker._cards([dict(id=token, name='Test GPU') for token in tokens])
+        self.assertEqual(tuple(worker.cards), tokens)
+        for index, token in enumerate(tokens):
+            service.card_row(dict(worker.cards[token], command=True, revision=worker.revisions[token]))
+            for offset, action in enumerate(('start', 'stop')):
+                order = dict(id=f'{2 * index + offset:032x}', card=token, action=action, revision=worker.revisions[token])
+                self.assertEqual(worker._obey(computer, order)['state'], 'asked')
+                self.assertEqual((events[-1]['card'], events[-1]['action']), (token, action))
+                self.assertEqual(store.order(order['id'])['card'], token)
+        store.allow(computer, [(tokens[-1], False)])
+        self.assertEqual(worker._obey(computer, dict(order, id='e1' * 16))['state'], 'refused')
+        self.assertEqual(len(events), 6)
+        for invalid in ('OPENCL-PCI-0000-03-1f-7', 'opencl-pci-0000:03:1f.7', 'opencl-pci-0000-03-20-0'):
+            with self.assertRaises(ValueError):
+                DeviceService._check_order(dict(order, card=invalid))
+
+
+    def test_existing_peers_keep_cuda_card_updates_and_orders(self):
+        self.assertEqual(list(ALPN.items()), [('pgn-dev/4', 4), ('pgn-dev/3', 3), ('pgn-dev/2', 2)])
+        pci = 'opencl-pci-0000-03-1f-7'
+        tokens = (A_CARD, pci)
+        computer = 'd1' * 32
+        for version in (2, 3, 4):
+            with self.subTest(version=version):
+                rights = dict.fromkeys(tokens, True)
+                sender = DeviceService.__new__(DeviceService)
+                wire = []
+                sender.store = SimpleNamespace(rights=lambda _: rights)
+                sender._write = lambda _, value: wire.append(value)
+                sender.elapsed = lambda: 10
+                sender.revisions, sender.cards, sender.outgoing = {}, {}, {}
+                sender.cards_frame = sender.state_seq = 0
+                sender._cards([dict(id=token, name='Test GPU') for token in tokens])
+                tls = SimpleNamespace(version=version, outgoing=SimpleNamespace(pending=0))
+                outgoing = service.Exchange(10, computer, False, tls=tls)
+                incoming = service.Exchange(10, computer, True, tls=tls)
+                receiver = DeviceService.__new__(DeviceService)
+                receiver._write = lambda *_: None
+                sender._publish(outgoing, 10)
+                full = wire.pop()
+                receiver._snapshot(incoming, full, 10)
+                visible = set(tokens if version == 4 else (A_CARD,))
+                self.assertEqual(set(outgoing.granted), visible)
+                self.assertEqual(set(incoming.seen_cards), visible)
+
+                # Revoking the new card never adds it to a legacy card update.
+                rights[pci] = False
+                sender._publish(outgoing, 12)
+                if version == 4:
+                    revoke = wire.pop()
+                    self.assertEqual(revoke['revoke'], [pci])
+                    receiver._snapshot(incoming, revoke, 12)
+                    self.assertFalse(incoming.seen_cards[pci]['command'])
+                self.assertEqual(wire, [])
+                self.assertTrue(incoming.seen_cards[A_CARD]['command'])
+
+                # A session may rotate after an order has entered the queue.
+                orders = [dict(id=f'{index:032x}', card=card, action='start', revision=sender.revisions[card])
+                          for index, card in enumerate(tokens)]
+                sender.outgoing[computer] = {order['id']: dict(order=order, since=10, sent=False) for order in orders}
+                sender._send_orders(outgoing, 12)
+                self.assertEqual({order['card'] for order in wire.pop()['orders']}, visible)
+                if version < 4:
+                    with self.assertRaises(ValueError):
+                        receiver._receive_orders(incoming, dict(kind='order', lease=1, orders=orders), 12)
 
 
 class RemoteDevices(unittest.TestCase):
@@ -564,7 +646,7 @@ class RemoteDevices(unittest.TestCase):
         self.assertTrue(self.look(world))
         here = world.alex.service
         active = here.exchanges[here.sessions[wizz]]
-        staged = service.Exchange(world.now, wizz, server=False, peer_meta=dict(active.peer_meta))
+        staged = service.Exchange(world.now, wizz, server=False, tls=active.tls, peer_meta=dict(active.peer_meta))
         seq = active.seq + 1
         with patch.object(here, '_write'):
             here._snapshot(staged, dict(kind='full', seq=seq, cards=list(active.seen_cards.values()), age_ms=0), world.now)

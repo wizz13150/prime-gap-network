@@ -7,9 +7,10 @@ import os
 import sys
 
 from horizon_scientific_identity import TABLE_SHA, PRODUCER_SHA
-from pgn_native_contract import OPENCL_ARCHITECTURE, file_sha
+from pgn_native_contract import OPENCL_ARCHITECTURE, TURING_ARCHITECTURE, file_sha
 
 DESCRIPTOR='network/scientific-source.json'
+ORDINARY_ARCHITECTURES = (OPENCL_ARCHITECTURE, TURING_ARCHITECTURE)
 
 
 class UnsupportedScientificArchitecture(ValueError):
@@ -102,8 +103,9 @@ def load(bundle,architecture,*,required=False):
 
 
 def qualified_bundle_workers(bundle,architecture,*,max_profile_k=None):
-    specification=load(bundle,architecture)
-    if specification is not None:return [(64,specification.worker)]
+    if architecture not in ORDINARY_ARCHITECTURES:
+        specification=load(bundle,architecture)
+        if specification is not None:return [(64,specification.worker)]
     from horizon_engine_capabilities import qualified_workers
     if max_profile_k is None:return qualified_workers(bundle,architecture)
     return qualified_workers(bundle,architecture,max_profile_k=max_profile_k)
@@ -125,14 +127,16 @@ def _processor():
 _UNPROTECTED_SAID=set()
 
 
-def _warn_unprotected(bundle):
-    key=str(bundle)
+def _warn_unprotected(bundle, architecture=None):
+    key=(str(bundle), architecture)
     if key in _UNPROTECTED_SAID:return
     import sys
     if sys.stderr is None:
         return
     try:
-        print('PGN engine notice: pseudoprime protection is absent (no '+DESCRIPTOR+' in this engine bundle). '
+        reason = ('no '+DESCRIPTOR+' in this engine bundle' if architecture is None else
+                  f'no dedicated source for architecture {architecture}')
+        print(f'PGN engine notice: pseudoprime protection is absent ({reason}). '
               'Results stay verified; a rare gap could be missed.',file=sys.stderr,flush=True)
     except (OSError, ValueError):
         # A detached diagnostic stream must not turn an optional source into a startup failure.
@@ -142,9 +146,8 @@ def _warn_unprotected(bundle):
 
 def create_engine(bundle,state_root,gpu_uuid,architecture,observer,*,required=False,stopping=None):
     from horizon_engine_host import EngineService
-    if architecture == OPENCL_ARCHITECTURE:
-        if required:
-            raise UnsupportedScientificArchitecture("No qualified scientific source for OpenCL cards")
+    if architecture in ORDINARY_ARCHITECTURES:
+        _warn_unprotected(bundle, architecture)
         return EngineService(bundle,state_root,gpu_uuid,architecture,observer=observer)
     specification=load(bundle,architecture,required=required)
     if specification is None:
