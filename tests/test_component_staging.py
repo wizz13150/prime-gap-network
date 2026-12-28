@@ -149,6 +149,26 @@ class ComponentStageTests(unittest.TestCase):
         self.assertEqual(self.bundle.read_bytes(), original)
         self.reject_clean('already exists')
 
+    def test_stage_rejects_mismatching_edition_before_extraction(self):
+        self.add_component('ui')
+        self.context['edition'] = 'headless'
+        self.write_context()
+        name = stage.UI_DEPLOYMENT_PATH
+        raw = b'{"edition":"cli"}'
+        self.payloads[name] = raw
+        self.manifest['components'][-1]['files'].append(
+            dict(path=name, bytes=len(raw), sha256=stage.sha(raw)))
+        self.make_zip()
+        before = {path.name: path.read_bytes() for path in self.cache.iterdir()}
+        with self.assertRaisesRegex(stage.StageError, 'expected headless, found cli'):
+            self.prepare(('ui',))
+        self.assertEqual({path.name: path.read_bytes() for path in self.cache.iterdir()}, before)
+
+    def test_context_rejects_explicit_window_and_other_invalid_editions(self):
+        for edition in ('window', '', 'other', None, False, [], {}):
+            with self.subTest(edition=edition), self.assertRaisesRegex(stage.StageError, 'Invalid update edition'):
+                stage.context_from_bytes(json.dumps(dict(self.context, edition=edition)).encode())
+
     def test_all_four_components_and_selection_dependency_closure(self):
         self.add_component('core')
         self.add_component('gpu')

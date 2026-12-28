@@ -21,7 +21,7 @@ if not getattr(sys,'frozen',False):
 import stage_component_bundle as stage
 from horizon_update_bootstrap import REPOSITORIES
 from horizon_update_client import AuthenticatedUpdates
-from horizon_component_install import CohortStore, _write, MARKER as INSTALL_MARKER, NEWER_RELEASE
+from horizon_component_install import CohortStore, _write, MARKER as INSTALL_MARKER, NEWER_RELEASE, verify_cohort_edition
 import horizon_update_progress as progress
 
 VERSION='2026.11.22.44'
@@ -204,6 +204,10 @@ def run(request,*,repositories=REPOSITORIES,fetcher=None,lifecycle_factory=None,
             and base==stage._plain_chain(context['protected_roots'][0]),'Running code is outside the owned installation cohorts')
         return maintain_installation(cache,context,context_sha,
             dict(schema='PGN_UPDATE_RETIREMENT_RESULT_V1',process_control_performed=False),running_base=base)
+    if action in ('prepare_install','install'):
+        stage.require(all(type(request[k])is str and Path(request[k]).is_absolute()for k in ('base_cohort','installation_store')),'Absolute code/store paths required')
+        base=stage._plain_chain(request['base_cohort'])
+        verify_cohort_edition(base,context)
     writer_wait=90 if action in ('prepare','prepare_install','install') else 0
     client=AuthenticatedUpdates(Path(request['cache']),repository['root'].encode(),repository['root_sha256'],repository['metadata_url'],repository['targets_url'],context,context_sha,fetcher=fetcher,cache_wait_seconds=writer_wait)
     if action in ('inspect_storage','clean_storage'):
@@ -224,13 +228,10 @@ def run(request,*,repositories=REPOSITORIES,fetcher=None,lifecycle_factory=None,
     if action=='check':return client.refresh(selected)
     if action=='release_notes':return client.release_notes(request['release_version'],request['release_sequence'])
     if action=='prepare':return client.prepare(selected)
-    stage.require(all(type(request[k])is str and Path(request[k]).is_absolute()for k in ('base_cohort','installation_store')),'Absolute code/store paths required')
     store_path=Path(request['installation_store'])
-    store=(CohortStore(store_path,context,context_sha,running_base=Path(request['base_cohort']),
-                       before_preparation=action in ('prepare_install','install') and context['platform']=='windows-x86_64')
-           if os.path.lexists(store_path/'current.json')
-           else CohortStore.initialize(store_path,Path(request['base_cohort']),context,context_sha,
-                                       running_base=Path(request['base_cohort'])))
+    store=(CohortStore(store_path,context,context_sha,running_base=base,
+                       before_preparation=context['platform']=='windows-x86_64')
+           if os.path.lexists(store_path/'current.json') else None)
     verify_running_base=None
     expected=None
     if action=='install':
@@ -241,18 +242,26 @@ def run(request,*,repositories=REPOSITORIES,fetcher=None,lifecycle_factory=None,
     reused_preparation=False
     # Both platforms keep the signed metadata next to the download.
     # Older Linux requests without an explicit candidate still refresh.
-    if action=='install' and (context['platform']=='windows-x86_64' or expected is not None):
+    if store is not None and action=='install' and (context['platform']=='windows-x86_64' or expected is not None):
         progress.report('prepare',completed=0,total=0,force=True)
-        candidate=store.reuse_prepared_install(client,selected,Path(request['base_cohort']),writer_wait=writer_wait)
+        candidate=store.reuse_prepared_install(client,selected,base,writer_wait=writer_wait)
         if candidate is not None and not _same_preparation(candidate,expected):candidate=None
     if candidate is None:
         if expected is not None:
             # The verified download is gone. Never fetch and install a
             # release the user has not seen: check the published one first.
             stage.require(client.refresh(selected)['sequence']==expected['sequence'],NEWER_RELEASE)
-        candidate=store.prepare(client,selected,base_cohort=Path(request['base_cohort']),
-                                verify_running_base=verify_running_base,
-                                retain_download=action=='prepare_install',writer_wait=writer_wait)
+        retain_download=action=='prepare_install'
+        if store is None:
+            # Authenticate and check the UI before creating the first selector.
+            with client.prepared(selected,discard_after=not retain_download) as receipt:
+                store=CohortStore.initialize(store_path,base,context,context_sha,running_base=base)
+                candidate=store._prepare_authenticated_receipt(receipt,base_cohort=base,
+                    verify_running_base=verify_running_base,writer_wait=writer_wait,evidence=client.release_evidence)
+        else:
+            candidate=store.prepare(client,selected,base_cohort=base,
+                                    verify_running_base=verify_running_base,
+                                    retain_download=retain_download,writer_wait=writer_wait)
         stage.require(_same_preparation(candidate,expected),NEWER_RELEASE)
     else:
         reused_preparation=True

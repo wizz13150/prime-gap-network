@@ -13,6 +13,7 @@
 #include <QThread>
 #include <QTimer>
 #include <QProcess>
+#include <QProcessEnvironment>
 #include <QSaveFile>
 #include <QUuid>
 #include <QSysInfo>
@@ -82,6 +83,11 @@ int main(int argc,char** argv){
  }
  const auto testGenesis=QString(64,'5');
  const auto foreignGenesis=testGenesis.left(20)+QString(44,'6');
+ if(app.arguments().contains("--read-update-scope")){
+  app.setApplicationName("fixture-update-scope");
+  std::cout<<pgn::update::updateStateDirectory(testGenesis).toStdString();
+  return 0;
+ }
  app.setOrganizationName("PGN-Update-History-QA");
  if(app.arguments().size()==3&&app.arguments().at(1)=="--read-update-history"){
   app.setApplicationName(app.arguments().at(2));
@@ -124,8 +130,51 @@ int main(int argc,char** argv){
   }
   QTemporaryDir temp;require(temp.isValid(),"Temporary directory unavailable");QDir().mkpath(temp.path()+"/UpdateRuntime");const auto helper=temp.path()+"/UpdateRuntime/"+helperName;require(QFile::copy(app.applicationFilePath(),helper),"Inert helper copy failed");QFile binary(helper);require(binary.open(QIODevice::ReadOnly),"Helper fixture unreadable");QCryptographicHash digest(QCryptographicHash::Sha256);require(digest.addData(&binary),"Fixture hash failed");binary.close();
   QJsonObject deployment{{"schema","PGN_UPDATE_DEPLOYMENT_V1"},{"network","testnet"},{"genesis_hash",QString(64,'5')},{"helper","UpdateRuntime/"+QString(helperName)},{"sha256",QString::fromLatin1(digest.result().toHex())}};
-  QFile descriptor(temp.path()+"/UpdateRuntime/deployment.json");require(descriptor.open(QIODevice::WriteOnly),"Descriptor fixture unavailable");descriptor.write(QJsonDocument(deployment).toJson());descriptor.close();
+  const auto writeDeployment=[&](const QJsonObject& value){
+   QFile descriptor(temp.path()+"/UpdateRuntime/deployment.json");
+   const auto bytes=QJsonDocument(value).toJson(QJsonDocument::Compact);
+   require(descriptor.open(QIODevice::WriteOnly)&&descriptor.write(bytes)==bytes.size(),"Descriptor fixture unavailable");
+  };
+  writeDeployment(deployment);
   auto resolved=pgn::update::componentUpdateDeployment(temp.path(),true);require(resolved.helper==helper,"Wrong helper selected");bool rejected=false;try{pgn::update::componentUpdateDeployment(temp.path(),false);}catch(const std::exception&){rejected=true;}require(rejected,"Wrong network was admitted");
+  {
+   const auto executable=temp.path()+"/"+QFileInfo(app.applicationFilePath()).fileName();
+   require(QFile::copy(app.applicationFilePath(),executable),"Update scope fixture copy failed");
+   const auto home=temp.path()+"/override";
+   const auto readScope=[&] {
+    auto environment=QProcessEnvironment::systemEnvironment();
+    environment.insert("PGN_HORIZON_HOME",home);
+    QProcess process;
+    process.setProcessEnvironment(environment);
+    process.start(executable,{"--read-update-scope"});
+    require(process.waitForFinished(5000)&&process.exitStatus()==QProcess::NormalExit&&process.exitCode()==0,
+            "Update scope fixture failed");
+    return QString::fromUtf8(process.readAllStandardOutput());
+   };
+   const auto prefix=home+"/fixture-update-scope/updates";
+   const auto genesisPath="/"+testGenesis.left(20);
+   require(readScope()==prefix+genesisPath,"Graphical update scope changed");
+   for(const auto& edition:{QStringLiteral("cli"),QStringLiteral("headless"),QStringLiteral("cli-debian13"),QStringLiteral("headless-debian13")}){
+    auto variant=deployment;
+    variant.insert("edition",edition);
+    writeDeployment(variant);
+    const auto variantDeployment=pgn::update::componentUpdateDeployment(temp.path(),true);
+    const auto request=pgn::update::componentUpdateRequest(variantDeployment,{},temp.path(),temp.path()+"/user-data","check",{"ui"});
+    require(request.value("context").toObject().value("edition")==edition,"Request lost the update edition");
+    require(readScope()==prefix+"-"+edition+genesisPath,"Update scope shares another edition's storage");
+   }
+   for(const auto& invalid:{QJsonValue("window"),QJsonValue(""),QJsonValue("other"),QJsonValue(),QJsonValue(7)}){
+    auto variant=deployment;
+    variant.insert("edition",invalid);
+    writeDeployment(variant);
+    rejected=false;
+    try{pgn::update::componentUpdateDeployment(temp.path(),true);}
+    catch(const std::exception& error){rejected=QByteArray(error.what()).contains("Invalid update deployment edition");}
+    require(rejected,"Invalid update edition was admitted");
+    require(readScope().isEmpty(),"Invalid update edition fell back to the graphical store");
+   }
+   writeDeployment(deployment);
+  }
   auto launcher=resolved;
   launcher.context.insert("owned_update_protocol",1);
   const auto detached=pgn::update::startDetachedComponentInstall(launcher,{{"schema","PGN_UPDATE_REQUEST_V1"},
@@ -218,6 +267,7 @@ int main(int argc,char** argv){
   require(pgn::update::componentVersionComparison("1.9","1.10").value_or(0)<0,"Numeric versions compared as text");
   require(!pgn::update::componentVersionComparison("custom","1.2"),"Unknown version became current");
   const auto contextRequest=pgn::update::componentUpdateRequest(resolved,QJsonObject{{"components",QJsonArray{QJsonObject{{"id","ui"},{"state","matched_local_manifest"},{"version","1.0"}},QJsonObject{{"id","cpu"},{"state","unidentified"},{"version","custom"}}}}},temp.path(),temp.path()+"/user-data","check",{"ui"});
+  require(!contextRequest.value("context").toObject().contains("edition"),"Graphical request gained an edition field");
   require(contextRequest.value("context").toObject().value("installed").toArray().isEmpty(),"Read-only catalogue comparison was blocked by a newer local build");
   const auto installContext=pgn::update::componentUpdateRequest(resolved,QJsonObject{{"components",QJsonArray{QJsonObject{{"id","ui"},{"state","matched_local_manifest"},{"version","1.0"}},QJsonObject{{"id","cpu"},{"state","unidentified"},{"version","custom"}}}}},temp.path(),temp.path()+"/user-data","prepare_install",{"ui"});
   require(installContext.value("context").toObject().value("installed").toArray().size()==1&&installContext.value("context").toObject().value("installed").toArray()[0].toObject().value("version")=="1.0","Installation lost its real verified anti-downgrade floor");

@@ -49,6 +49,7 @@ MAX_TARGET = 512 * 1024 * 1024
 SPACE_RESERVE = 16 * 1024 * 1024
 MARKER = b'PGN_AUTHENTICATED_UPDATE_CACHE_V1\n'
 NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,180}\Z')
+COMPONENT_ARCHIVE = re.compile(r'components(?:-linux-x86_64)?(?:-(?:cli|headless)(?:-debian13)?)?-[0-9]+\.zip\Z')
 
 
 def digest(data):
@@ -532,8 +533,13 @@ class AuthenticatedUpdates:
         if name.endswith('.zip'):progress.report('download',completed=target.length,total=target.length,force=True)
         return destination, target
 
+    def _catalog_stem(self):
+        stem = 'components' if self.context['platform'] == 'windows-x86_64' else 'components-linux-x86_64'
+        edition = stage.edition_of(self.context)
+        return f'{stem}-{edition}' if edition else stem
+
     def _catalog_name(self):
-        return 'components.json' if self.context['platform']=='windows-x86_64' else 'components-linux-x86_64.json'
+        return self._catalog_stem() + '.json'
 
     def _parse_catalog(self, raw, selected):
         catalog = stage._json(raw)
@@ -543,7 +549,14 @@ class AuthenticatedUpdates:
                       and NAME.fullmatch(catalog['bundle_target'])
                       and catalog['bundle_target'].endswith('.zip'), 'Invalid authenticated catalogue')
         raw = json.dumps(catalog['manifest'], separators=(',', ':')).encode()
-        manifest, components, _, chosen = stage._manifest(raw, self.context, selected)
+        manifest, components, files, chosen = stage._manifest(raw, self.context, selected)
+        if 'ui' in chosen and stage.ui_deployment_entry(files, self.context) is None:
+            base_descriptor = Path(self.context['protected_roots'][0]) / stage.DEPLOYMENT_DESCRIPTOR
+            stage.require(not base_descriptor.exists(), 'UI update requires its deployment.json')
+        bundle = catalog['bundle_target']
+        if stage.edition_of(self.context) or COMPONENT_ARCHIVE.fullmatch(bundle):
+            stage.require(bundle == f"{self._catalog_stem()}-{manifest['sequence']}.zip",
+                          'Signed component archive name differs from the update edition, platform or sequence')
         return catalog, manifest, components, chosen
 
     def _catalog(self, updater, selected):

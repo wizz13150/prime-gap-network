@@ -22,6 +22,24 @@ MARKER = b'PGN_COMPONENT_INSTALL_STORE_V1\n'
 NEWER_RELEASE = ('A newer update was published after your download. '
                  'Check for updates again. Installed components are unchanged.')
 
+
+def verify_cohort_edition(cohort, context, files=None):
+    descriptor = stage._plain_chain(cohort / stage.DEPLOYMENT_DESCRIPTOR)
+    if not descriptor.exists():
+        # Older graphical packages without an update helper have no descriptor.
+        has_helper = any((cohort / 'UpdateRuntime' / name).exists()
+                         for name in ('horizon-updater', 'horizon-updater.exe'))
+        stage.require(stage.edition_of(context) is None and not has_helper,
+                      'Missing update deployment descriptor for the update edition')
+        return
+    raw = stage._read_plain(descriptor, stage.MAX_DEPLOYMENT_DESCRIPTOR)
+    if files is not None:
+        row = files.get(stage.DEPLOYMENT_DESCRIPTOR.casefold())
+        stage.require(row is not None and row['component'] == 'ui' and row['sha256'] == stage.sha(raw),
+                      'Update deployment descriptor differs from the UI inventory')
+    stage.require_edition(stage._json(raw), context)
+
+
 def cohort_in_use(root, files, *, original=None):
     """Native file users; an unavailable observation defers reclamation."""
     if sys.platform == 'win32':
@@ -289,7 +307,8 @@ class CohortStore:
     def initialize(cls,root,base,context,context_sha256,*,running_base=None):
         root=stage._cache_path(root,context);base=stage._plain_chain(base)
         portable=cls._legacy_portable(root,context,base,running_base)
-        value,_,digest,_=inventory(base,legacy_portable=True) if portable else inventory(base)
+        value,files,digest,_=inventory(base,legacy_portable=True) if portable else inventory(base)
+        verify_cohort_edition(base,context,files)
         stage.require(value['network']==context['network'] and value.get('platform','windows-x86_64')==context['platform'],'Base cohort network or platform differs')
         with locked_cache(root.parent,wait_seconds=5,lock_name='.pgn-install-init.lock'):
             if not os.path.lexists(root/'current.json'):
@@ -340,7 +359,9 @@ class CohortStore:
 
     def source_inventory(self,base):
         portable=self._legacy_portable(self.root,self.context,base,self.running_base)
-        return inventory(base,legacy_portable=True) if portable else inventory(base)
+        verified=inventory(base,legacy_portable=True) if portable else inventory(base)
+        verify_cohort_edition(base,self.context,verified[1])
+        return verified
 
     def _quota(self,additional=0):
         # A store spans years of updates. Retention is based on live references,
@@ -722,6 +743,8 @@ class CohortStore:
     def prepare(self,client,selected,*,base_cohort=None,verify_running_base=None,retain_download=False,writer_wait=0):
         # Never accept a caller-created boolean "authenticated" receipt.
         stage.require(client.context==self.context and client.context_sha256==self.context_sha256,'Authentication client context differs')
+        if base_cohort is not None:
+            verify_cohort_edition(Path(base_cohort),self.context)
         with locked_cache(self.root,wait_seconds=writer_wait):
             # This check preserves the recovery journal and rejects an unresolved
             # transaction before fetching. It only compares selector identities.
@@ -876,6 +899,26 @@ class CohortStore:
             else:
                 old,old_files,base_digest,_=self.source_inventory(base)
             stage.require(old['network']==self.context['network'] and old.get('platform','windows-x86_64')==self.context['platform'],'Running base network or platform differs')
+            key=stage.sha(json.dumps([base_digest,receipt['manifest_sha256'],sorted(chosen)],separators=(',',':')).encode())
+            cohorts=self.root/'cohorts';destination=cohorts/key[:20]
+            if range_payload is not None and 'ui' in chosen:
+                ui_files={row['path']:row for component in manifest['components'] if component['id']=='ui'
+                          for row in component['files']}
+                descriptor=stage.ui_deployment_entry(ui_files,self.context)
+                if descriptor is not None:
+                    member=descriptor['path']
+                    if member in downloaded:
+                        stream=downloaded[member]
+                        raw=stream.read(stage.MAX_DEPLOYMENT_DESCRIPTOR+1)
+                        stream.seek(0)
+                        stage.require_ui_deployment(raw,descriptor,self.context)
+                    elif destination.exists():
+                        raw=stage._read_plain(destination/stage.DEPLOYMENT_DESCRIPTOR,stage.MAX_DEPLOYMENT_DESCRIPTOR)
+                        stage.require_ui_deployment(raw,descriptor,self.context)
+                    else:
+                        row=old_files.get(stage.DEPLOYMENT_DESCRIPTOR.casefold())
+                        stage.require(row is not None and row['sha256']==descriptor['sha256'],
+                                      'Update deployment descriptor was not verified in the running UI')
             actual_versions={c['id']:c['version']for c in old['components']}
             for installed in self.context['installed']:
                 stage.require(actual_versions.get(installed['id'])==installed['version'],'Installed versions changed since the update request')
@@ -905,8 +948,7 @@ class CohortStore:
                     journal.unlink(missing_ok=True)
                     before=dict(before,cohort=str(base),inventory_sha256=base_digest,previous=None)
                     _write(self.root/'current.json',before)
-            key=stage.sha(json.dumps([base_digest,receipt['manifest_sha256'],sorted(chosen)],separators=(',',':')).encode())
-            cohorts=self.root/'cohorts';cohorts.mkdir(exist_ok=True);destination=cohorts/key[:20]
+            cohorts.mkdir(exist_ok=True)
             for abandoned in cohorts.iterdir():
                 if re.fullmatch(r'\.pending-[0-9a-f]{32}',abandoned.name):
                     stage._remove_pending(abandoned,cohorts)
@@ -1016,10 +1058,11 @@ class CohortStore:
                 'The previous version was not installed by the updater, so it cannot be restored here.')
             changed='The previous version changed on disk, so it cannot be restored.'
             try:
-                value,_,digest,_=inventory(path)
+                value,files,digest,_=inventory(path)
             except (OSError,stage.StageError) as error:
                 raise stage.StageError(changed) from error
             stage.require(digest==previous['inventory_sha256'],changed)
+            verify_cohort_edition(path,self.context,files)
             stage.require(value['network']==self.context['network'] and value.get('platform','windows-x86_64')==self.context['platform'],
                 'The previous version belongs to another network or platform.')
             now={c['id']:c['version']for c in snapshot[0]['components']}
@@ -1046,6 +1089,7 @@ class CohortStore:
             path=stage._plain_chain(candidate['cohort']);stage.require(path.parent==self.root/'cohorts','Candidate is outside installation store')
             verified=inventory(path);digest=verified[2]
             stage.require(digest==candidate['inventory_sha256'],'Prepared candidate changed')
+            verify_cohort_edition(path,self.context,verified[1])
             stage.require(candidate['sequence']>=before['sequence'],'Installation sequence would roll back')
             if before_drain is not None:before_drain(path,verified)
             # Retrying the same candidate can repeat every other field,
@@ -1144,9 +1188,11 @@ class CohortStore:
                 before.get('network')==self.context['network'],'Recovery network binding differs')
             previous=stage._plain_chain(before['cohort']);failed=stage._plain_chain(candidate['cohort'])
             stage.require(failed.parent==self.root/'cohorts','Recovery candidate escaped installation store')
+            failed_inventory=inventory(failed)
             stage.require(self.source_inventory(previous)[2]==before['inventory_sha256']
-                          and inventory(failed)[2]==candidate['inventory_sha256'],
+                          and failed_inventory[2]==candidate['inventory_sha256'],
                           'Recovery code fingerprint differs')
+            verify_cohort_edition(failed,self.context,failed_inventory[1])
             current=self.current()
             stage.require(candidate.get('expected_current')==before and all(type(n)is int and 0<=n<2**63
                 for n in (before.get('sequence'),candidate.get('sequence'),current.get('sequence'))),
