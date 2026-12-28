@@ -19,9 +19,14 @@ QString money(qint64 amount) { return shownMoney(wallet::formatAtomicPgn(amount,
 QString barName(const wallet::EarnedBar& bar)
 {
     const QLocale english(QLocale::English);
-    if (bar.from == bar.to) return bar.to == QDate::currentDate() ? QString("Today") : english.toString(bar.from, "dddd d MMMM");
-    return bar.from.day() == 1 && bar.from.month() == bar.to.month() && bar.from.daysTo(bar.to) != 6 ? english.toString(bar.from, "MMMM yyyy") : english.toString(bar.from, "d MMM") + " to " + english.toString(bar.to, "d MMM");
+    const auto today = QDate::currentDate();
+    if (bar.step == wallet::EarnedStep::Month && bar.from.day() == 1 && (bar.to == today || bar.to.day() == bar.to.daysInMonth())) return english.toString(bar.from, "MMMM yyyy");
+    const QString year = bar.from.year() == today.year() ? "" : " yyyy"; // told when it is not this one
+    if (bar.from == bar.to) return bar.to == today ? QString("Today") : english.toString(bar.from, "dddd d MMMM" + year);
+    return english.toString(bar.from, "d MMM" + year) + " to " + english.toString(bar.to, "d MMM" + year);
 }
+constexpr int MostBars = 366; // a year day by day: more would be thinner than two pixels
+enum class Period { Latest, Year, ThisYear, All, Chosen };
 // 1, 2 or 5 times a power of ten: lines one can read.
 double niceStep(double most)
 {
@@ -100,7 +105,7 @@ void EarningsChart::paintEvent(QPaintEvent* event)
         p.setPen(QColor("#7fa3a7"));
         p.drawText(QRectF(4, y(i * step) - 9, place.left() - 12, 18), Qt::AlignRight | Qt::AlignVCenter, shownMoney(QLocale(QLocale::English).toString(i * step, 'g', 6)));
     }
-    const double wide = place.width() / double(bars_.size()), body = std::clamp(wide * .72, 2., 46.);
+    const double wide = place.width() / double(bars_.size()), body = std::clamp(wide * .72, std::min(2., wide), 46.);
     // One sum on a bar, from the bottom; `base`: what is under it already.
     const auto pile = [&](double x, double base, const std::array<qint64, 3>& coins, double lift) {
         for (size_t kind = 0; kind < 3; ++kind) {
@@ -118,7 +123,7 @@ void EarningsChart::paintEvent(QPaintEvent* event)
             base += part;
         }
     };
-    const int every = std::max(1, int(std::ceil(62 / wide)));
+    const int every = std::max(1, int(std::ceil(82 / wide))); // the last date is moved to the left to stay whole
     for (qsizetype i = 0; i < bars_.size(); ++i) {
         const auto& bar = bars_[i];
         if (place.left() + wide * (double(i) + 1) + 40 < event->rect().left() || place.left() + wide * double(i) - 40 > event->rect().right()) continue;
@@ -153,7 +158,8 @@ void EarningsChart::paintEvent(QPaintEvent* event)
             pile(x, 0, bar.sum.coins, 0);
         if ((bars_.size() - 1 - i) % every == 0) {
             p.setPen(QColor("#7fa3a7"));
-            const auto text = bar.from.day() == 1 && bar.from.daysTo(bar.to) != 6 && bar.from != bar.to ? QLocale(QLocale::English).toString(bar.from, "MMM") : QLocale(QLocale::English).toString(bar.from, "d MMM");
+            const bool month = bar.step == wallet::EarnedStep::Month, years = month && bars_.size() > 12;
+            const auto text = QLocale(QLocale::English).toString(bar.from, years ? "MMM yyyy" : month ? "MMM" : "d MMM");
             const double left = std::min(x - 40, double(width()) - 84);
             p.drawText(QRectF(left, place.bottom() + 5, 80, 18), Qt::AlignCenter, text);
         }
@@ -254,6 +260,23 @@ WalletEarningsPage::WalletEarningsPage(const QString& unit, QWidget* parent) : Q
         steps_->addButton(chip, i);
         tools->addWidget(chip);
     }
+    period_ = new QComboBox;
+    period_->setObjectName("pgn-wallet-earned-period");
+    period_->setAccessibleName("Dates shown");
+    period_->setStyleSheet("QComboBox,QComboBox QAbstractItemView{font:13px 'Segoe UI';}"); // as in History
+    period_->addItems({"Latest", "Last 365 days", "This year", "Since the first reward", "Choose dates\u2026"});
+    tools->addSpacing(6);
+    tools->addWidget(period_);
+    for (auto** day : {&from_, &to_}) {
+        *day = new QDateEdit(day == &from_ ? QDate::currentDate().addMonths(-1) : QDate::currentDate());
+        (*day)->setObjectName(day == &from_ ? "pgn-wallet-earned-from" : "pgn-wallet-earned-to");
+        (*day)->setAccessibleName(day == &from_ ? "First day" : "Last day");
+        (*day)->setCalendarPopup(true);
+        (*day)->setStyleSheet("QDateEdit{font:13px 'Segoe UI';}");
+        (*day)->setDisplayFormat("yyyy-MM-dd");
+        (*day)->hide();
+        tools->addWidget(*day);
+    }
     tools->addStretch(1);
     // The shares over the last thirty days, in the colours of the bars.
     for (size_t i = 0; i < 3; ++i) {
@@ -271,7 +294,14 @@ WalletEarningsPage::WalletEarningsPage(const QString& unit, QWidget* parent) : Q
     chart_ = new EarningsChart(unit_);
     box->addWidget(chart_, 1);
     box->addStretch(0); // keeps the rest at the top while the chart is away
-    connect(steps_, &QButtonGroup::idClicked, this, [this](int) { present(); });
+    // Other bars: nothing falls on them, only what is earned while they are on screen.
+    const auto anew = [this] { chart_->present({}); present(); };
+    connect(steps_, &QButtonGroup::idClicked, this, anew);
+    connect(period_, &QComboBox::currentIndexChanged, this, [this, anew](int chosen) {
+        for (auto* day : {from_, to_}) day->setVisible(chosen == int(Period::Chosen));
+        anew();
+    });
+    for (auto* day : {from_, to_}) connect(day, &QDateEdit::dateChanged, this, anew);
     present();
 }
 void WalletEarningsPage::setScripts(const QStringList& scripts)
@@ -308,6 +338,18 @@ void WalletEarningsPage::refresh()
         }, Qt::QueuedConnection);
     });
 }
+QList<wallet::EarnedBar> WalletEarningsPage::bars(const QDate& today) const
+{
+    const auto step = wallet::EarnedStep(std::max(0, steps_->checkedId()));
+    const QDate one = from_->date(), other = to_->date();
+    switch (Period(period_->currentIndex())) {
+    case Period::Year: return wallet::earnedBars(all_, step, today.addDays(-364), today);
+    case Period::ThisYear: return wallet::earnedBars(all_, step, QDate(today.year(), 1, 1), today);
+    case Period::All: return all_.hours.isEmpty() ? QList<wallet::EarnedBar>{} : wallet::earnedBars(all_, step, QDateTime::fromSecsSinceEpoch(all_.hours.first().hour).toLocalTime().date(), today);
+    case Period::Chosen: return wallet::earnedBars(all_, step, std::min(one, other), std::min(std::max(one, other), today));
+    default: return wallet::earnedBars(all_, step, step == wallet::EarnedStep::Day ? 30 : step == wallet::EarnedStep::Week ? 26 : 12, today);
+    }
+}
 void WalletEarningsPage::present()
 {
     const auto today = QDate::currentDate();
@@ -328,16 +370,19 @@ void WalletEarningsPage::present()
         kinds_[i]->setVisible(known_ && sums[2].total());
         kinds_[i]->setText(QString("<span style='color:%1'>\u25a0</span> %2 %3%").arg(Inks[i].name(), Names[i]).arg(std::lround(100. * double(sums[2].coins[i]) / month)));
     }
+    auto shown = known_ && sums[3].total() ? bars(today) : QList<wallet::EarnedBar>{};
+    const bool cut = shown.size() > MostBars;
+    if (cut) shown.remove(0, shown.size() - MostBars);
     const auto behind = known_ ? QDateTime::currentSecsSinceEpoch() - all_.readTo : 0;
     const auto hint = scripts_.isEmpty() ? QString("The wallet has no address yet: nothing can be paid to it.")
         : !known_ ? QString("The Explorer reads the blocks first. What this wallet earned appears here as soon as it has read them; opening the Explorer tab starts it.")
         : !sums[3].total() ? QString("No mining reward yet. Each one appears here with its reason: a Gold, a rosette or the weekly audit pay.")
+        : cut ? QString("Day by day shows one year at most, the latest of these dates. By week and By month show them all.")
         : behind > 3 * 3600 ? "Read up to " + walletWhen(all_.readTo).toLower() + ": the Explorer reads the rest." : QString{};
     if (hint_->text() != hint) hint_->setText(hint);
     hint_->setVisible(!hint.isEmpty());
-    const auto step = wallet::EarnedStep(std::max(0, steps_->checkedId()));
     chart_->setVisible(known_ && sums[3].total());
-    chart_->present(known_ && sums[3].total() ? wallet::earnedBars(all_, step, step == wallet::EarnedStep::Day ? 30 : step == wallet::EarnedStep::Week ? 26 : 12, today) : QList<wallet::EarnedBar>{});
+    chart_->present(std::move(shown));
     if (onSummary) onSummary(known_ && sums[3].total() ? QString("Earned today %1 \u00b7 last 7 days %2").arg(money(sums[0].total()), money(sums[1].total())) : QString{});
 }
 }

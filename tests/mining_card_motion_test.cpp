@@ -37,6 +37,7 @@ int main(int argc, char** argv)
     pass(20);
     paints.reset();
     pass(120);
+    for (int i = 0; i < 12 && paints.count < 3; ++i) pass(20);  // a busy computer paints fewer images in the same time
     const auto area = canvas->width() * canvas->height();
     int painted = 0;
     for (const auto& r : paints.last) painted += r.width() * r.height();

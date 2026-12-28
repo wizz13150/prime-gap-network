@@ -102,6 +102,9 @@ int main(int argc, char **argv)
     REQUIRE(correct(merit, 0, 500, 500) && correct(merit, 1, 0, 500) && correct(merit, 2, 1, 500));
     REQUIRE(correct(gaps, 0, 501, 501) && correct(gaps, 1, 500, 501));
     REQUIRE(correct(gaps, 2, 1, 501) && correct(gaps, 3, 0, 501));
+    // One minimum gap for all: its line already tells the total, which has none of its own.
+    view.presentStatistics(data, {{100, 501}, {200, 1}, {300, 0}}, false, 28., true);
+    REQUIRE(gaps->rowCount() == 3 && gaps->item(0, 0)->text() == "≥ 100" && correct(gaps, 0, 501, 501));
     view.presentStatistics({}, {}, false, 28., true);
     REQUIRE(merit->rowCount() == 1 && gaps->rowCount() == 1);
     REQUIRE(correct(merit, 0, 0, 0) && correct(gaps, 0, 0, 0));

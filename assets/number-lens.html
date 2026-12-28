@@ -428,7 +428,7 @@ button.ctx-refresh[aria-busy="true"]{background:#1b2420;border-color:transparent
 .pane .framed .sheet.rows{display:block;place-items:normal;padding:0;overflow:auto}.pane .framed .sheet.rows th{white-space:normal}.pane .framed .sheet.rows td{height:var(--row)}.pane .framed .sheet.long{overflow:hidden auto;align-items:start}
 .pane .framed .sheet[data-name]{padding-top:32px}.pane .framed .sheet[data-name]::before{content:attr(data-name);position:absolute;left:12px;top:8px;font:600 12.5px "Segoe UI",system-ui,sans-serif;color:#bce3e7}
 .pane .framed .sheet.rows thead th{position:sticky;top:0;z-index:1;background:#0b2c33}
-@media(max-width:1180px){.pane .framed .sheet.rows :is(th,td){padding-inline:6px}.pane .framed .sheet.rows:not(.heat) td:not(:has(code)){white-space:normal}}
+@media(max-width:1300px){.pane .framed .sheet.rows :is(th,td){padding-inline:6px}.pane .framed .sheet.rows:not(.heat) td:not(:has(code)){white-space:normal}}
 .pane .framed .svg-tools.zoom{grid-column:1;grid-row:1/-1;position:sticky;margin:0;z-index:3}
 .shell.enlarged{grid-template-columns:minmax(0,1fr)}.enlarged>#lens-rail,.enlarged #lens-side,.enlarged .scene-side,.enlarged .pane .framed .leaf,.enlarged .pane .framed::before,.enlarged .pane .framed::after{display:none!important}
 .enlarged>#usage-panel{grid-column:1!important}.enlarged .scene,.enlarged .pane .framed{grid-template-columns:minmax(0,1fr);column-gap:0}
@@ -5106,7 +5106,7 @@ show(location.hash.slice(1));
       u.boxes.forEach((box, i) => {
         const pic = box.querySelector(PICTURES), named = open.length > 1; if (named) { if (box.dataset.name !== nameOf(box)) box.dataset.name = nameOf(box); } else delete box.dataset.name;
         style(box, "top", top + "px"); style(box, "marginTop", top + "px"); style(box, "marginLeft", i * (w + 10) + "px"); style(box, "width", w + "px"); style(box, "height", high + "px"); box.classList.toggle("long", !!u.long[i]);
-        if (pic.matches("table")) { const lines = pic.tBodies[0]?.rows.length || 1, head = pic.tHead?.offsetHeight || 0; box.style.setProperty("--row", Math.max(0, Math.min(box.matches(".heat") ? 140 : 64, Math.floor((high - 4 - head - (named ? 24 : 0)) / lines))) + "px"); }
+        if (pic.matches("table")) { const lines = pic.querySelector(".next-lines") ? Infinity : pic.tBodies[0]?.rows.length || 1, head = pic.tHead?.offsetHeight || 0; box.style.setProperty("--row", Math.max(0, Math.min(box.matches(".heat") ? 140 : 64, Math.floor((high - 4 - head - (named ? 24 : 0)) / lines))) + "px"); }
         const inW = w - 18, inH = high - 18 - (named ? 24 : 0), bar = box.previousElementSibling;
         if (bar?.matches(".svg-tools.zoom")) { style(bar, "top", top + "px"); style(bar, "marginTop", top + "px"); style(bar, "width", w + "px"); style(bar, "marginLeft", i * (w + 10) + "px"); }
         if (pic.matches("[data-chart]")) { style(pic, "maxWidth", "none"); window.pgnLensChart?.fit(pic.dataset.chart, inW, inH); }
@@ -6173,7 +6173,7 @@ show(location.hash.slice(1));
     const zs = rows.map(c => ({z: numOf((c[3].match(/([\d.]+) σ/) || [])[1]), zone: (c[3].split("·")[1] || "").trim(), p: numOf(c[1])})), far = zs.reduce((x, y) => y.z > x.z ? y : x), loud = zs.filter(x => x.zone && x.zone !== "ordinary").length, small = Math.min(...zs.map(x => x.p));
     return {tone: loud ? "check" : "chance", text: loud ? n0(loud) + " of " + n0(zs.length) + " results of this session differ from chance after the correction" : "Nothing differs from chance: " + n0(zs.length) + " results, the largest difference is " + far.z.toFixed(1) + "\u00a0σ once corrected", sub: "Each result alone looks further away; corrected together for the number of looks (Holm), they agree with chance again. The more views you open, the more looks there are to correct.", facts: [[n0(zs.length), "Results compared"], [far.z.toFixed(1) + " σ", "Furthest, corrected"], ["p = " + small.toPrecision(2), "Smallest p, before the correction"]]}; };
   FROM_CARDS["disclosure-span-v2"] = pane => { const all = allCards(pane), t = all.find(([, b]) => b === "Tickets"), bl = all.find(([, b]) => b === "Blocks"), won = all.find(([, b]) => /^Tickets that won a block/.test(b)), per = all.find(([, b]) => /^Tickets per block/.test(b)); if (!t || !bl || !won || !per) return null;
-    return {tone: "note", text: t[0] + " tickets were revealed over " + bl[0] + " blocks, " + per[0] + " per block; " + won[0] + " of them won a block", sub: "Each dot is a ticket: its place on the number line across, the block that revealed it upwards. A gold ring marks a ticket that won its block.", facts: [t, bl, won]}; };
+    return {tone: "note", text: t[0] + " tickets were revealed over " + bl[0] + " blocks, " + per[0] + " per block; " + won[0] + " of them won a block", sub: "Each dot is a ticket: its place on the number line across, the block that revealed it upwards. A gold dot marks a ticket that won its block.", facts: [t, bl, won]}; };
   FROM_CARDS["residue-flows"] = pane => { const all = allCards(pane), gaps = all.find(([, b]) => b === "Published gaps"), paths = all.find(([, b]) => /^Different paths/.test(b)), classes = all.find(([, b]) => /^Classes a prime can take/.test(b)), common = all.find(([, b]) => /^Most common path/.test(b)); if (!gaps || !paths || !common) return null;
     const count = (common[1].match(/(\d+) gaps/) || [])[1];
     return {tone: "note", text: "The most common path is " + common[0] + ": " + count + " of " + gaps[0] + " gaps follow it", sub: "From the residue of the first prime, through the gap, to the residue of the next prime. " + paths[0] + " different paths are taken among the " + (classes ? classes[0] : "allowed") + " classes a prime can take; arithmetic forbids the others.", facts: [gaps, paths, common].map(([x, y]) => [x, y.length > 40 ? y.slice(0, 38) + "…" : y])}; };
@@ -6415,6 +6415,7 @@ show(location.hash.slice(1));
     for (const v of marks(d.x[0], d.x[1], Math.max(3, Math.round(o.w / 120)), o.xWhole, o.xlog)) s += '<path d="M' + X(v).toFixed(1) + " " + bottom + 'v5" stroke="' + C.line + '"/><text class="axis" x="' + X(v).toFixed(1) + '" y="' + (bottom + 18) + '" text-anchor="' + (X(v) > o.w - RIGHT - 24 ? "end" : "middle") + '">' + esc(label(v, o.xf)) + "</text>";
     s += '<path d="M' + L + " " + TOP + "V" + bottom + "H" + (o.w - RIGHT) + '" fill="none" stroke="' + C.line + '"/>';
     s += '<text class="axis strong" x="' + (o.w - RIGHT) + '" y="' + (o.h - 6) + '" text-anchor="end">' + esc(o.xl) + '</text><text class="axis strong" x="' + L + '" y="' + (o.h - 6) + '">↑ ' + esc(o.yl) + "</text>";
+    fine = crowd(o.pts, X, Y);
     s += '<g clip-path="url(#clip-' + id + ')">' + o.draw(X, Y, d) + (o.chance && chanceOn(id) ? o.chance.draw(X, Y, d) : "") + pinned(o, X, Y) + '</g>' + notes(o, X, Y, d) + '<path class="cross" d="" fill="none" stroke="#f8f2d6" stroke-opacity=".35" stroke-dasharray="3 4" visibility="hidden"/><circle class="ring" r="7" fill="none" stroke="#f8f2d6" stroke-width="1.6" visibility="hidden"/>';
     svg.innerHTML = s;
     const whole = d.x[0] <= o.x[0] && d.x[1] >= o.x[1] && d.y[0] <= o.y[0] && d.y[1] >= o.y[1], head = svg.closest("[data-plate]");
@@ -6446,8 +6447,9 @@ show(location.hash.slice(1));
     let s = "";
     const ringed = {gold: [], mine: []};
     for (const g of within(o.pts, X)) if (g.gap && inside(X(g.x), Y(g.y))) { if (mine(g.gap)) ringed.mine.push(g); else if (g.gap.gold) ringed.gold.push(g); }
+    // In a crowd a ring closes on its dot, and a Gold gap that the chart already draws in gold (goldDots) has none.
     for (const [who, r, color, width] of [["gold", 7.5, C.gold, 1.8], ["mine", 9, C.mine, 2.6]])
-      if (ringed[who].length) s += '<path d="' + circles(places(ringed[who], X, Y, 0), o.small ? 3.4 : r) + '" fill="none" stroke="' + color + '" stroke-width="' + (o.small ? 1 : width) + '"/>';
+      if (ringed[who].length && (o.small || fine > .6 || who === "mine" || !o.goldDots)) s += '<path d="' + circles(places(ringed[who], X, Y, 0), o.small ? 3.4 : fine > .6 ? sized(r) : sized(4.2) + 1) + '" fill="none" stroke="' + color + '" stroke-width="' + (o.small ? 1 : Math.max(.8, width * fine).toFixed(1)) + '"/>';
     for (const ln of o.lines || []) {
       if (ln.y !== undefined) { const y = Y(ln.y); if (y < TOP + 8 || y > bottom) continue; s += '<path d="M' + L + " " + y.toFixed(1) + "H" + right + '" stroke="' + ln.color + '" stroke-width="1.6" stroke-dasharray="7 5"/>' + tag(right - 6, y - 7, ln.text, ln.color, "end"); }
       else { const x = X(ln.x); if (x < L + 8 || x > right) continue; s += '<path d="M' + x.toFixed(1) + " " + TOP + "V" + bottom + '" stroke="' + ln.color + '" stroke-width="1.6" stroke-dasharray="7 5"/>' + tag(x + 7, TOP + 16 + (ln.row || 0) * 17, ln.text, ln.color); }
@@ -6706,7 +6708,22 @@ show(location.hash.slice(1));
     return out.join("");
   };
   const circles = (at, r) => at.map(([x, y]) => "M" + (x - r).toFixed(1) + " " + y.toFixed(1) + "a" + r + " " + r + " 0 1 0 " + 2 * r + " 0a" + r + " " + r + " 0 1 0 " + -2 * r + " 0").join("");
-  const dots = (list, X, Y, r, color, opacity = 1) => '<path d="' + circles(places(list, X, Y, r), r) + '" fill="' + color + '" fill-opacity="' + opacity + '"/>';
+  // Dots as large as the room allows: full size while they stand apart, down to a third where thousands share the same place
+  // (Robert, 28 Dec 2026). Measured on what the window shows, so a closer look makes them grow again.
+  let fine = 1;
+  const crowd = (list, X, Y) => {
+    const cell = 12, seen = new Set();
+    let count = 0;
+    for (const p of within(list, X)) {
+      const x = X(p.x), y = Y(p.y);
+      if (x < X.from || x > X.to || y < Y.from || y > Y.to) continue;
+      count++;
+      seen.add(Math.floor(x / cell) * 4096 + Math.floor(y / cell));
+    }
+    return count ? Math.max(.34, Math.min(1, Math.sqrt(3 * seen.size / count))) : 1;
+  };
+  const sized = r => Math.round(Math.max(Math.min(r, 1.1), r * fine) * 100) / 100;
+  const dots = (list, X, Y, full, color, opacity = 1, r = sized(full)) => '<path d="' + circles(places(list, X, Y, r), r) + '" fill="' + color + '" fill-opacity="' + opacity + '"/>';
   // Bars of a chart, [left, width, top, bottom, colour] in pixels, in the order they are painted. Much narrower than a pixel, they
   // blend into one another: what they give in each column of pixels is worked out here, and drawn as one bar per colour.
   const bars = (list, X) => {
@@ -6763,6 +6780,7 @@ show(location.hash.slice(1));
     first.watch?.disconnect(); first.watch = null;
     for (const old of table.querySelectorAll("tbody.next-lines")) old.remove();
     for (const h of heads) h.style.minWidth = "";
+    if (items.length > Lines) table.closest(".sheet")?.style.setProperty("--row", "0px");  // a long list scrolls: its lines are never stretched to fill the room
     blocks.push(first); write(0);
     if (items.length <= Lines) return;
     const tall = first.offsetHeight / size(0) || 28, all = document.createDocumentFragment();
@@ -6864,7 +6882,7 @@ show(location.hash.slice(1));
         Array.from({length: Math.floor(b) - Math.ceil(a) + 1}, (_, i) => Math.ceil(a) + i).filter((v, i, l) => l.length < 16 || i % 3 === 0).map(v => '<text class="axis" x="' + X(v).toFixed(1) + '" y="54" text-anchor="middle">2' + sup(v) + "</text>").join("") + "</svg>"; }, 62) +
         meta("Revealed so far: " + n0(rows.length) + " tickets, " + (100 * rows.length * w / (Number(m.range_limit) - Number(m.range_origin))).toExponential(1) + " % of the domain.") + "</section>"; })() : "";
     return tokens([[n0(s.byTicket.size), "Tickets with published gaps"], [n0(s.gaps.length), "Published gaps"], [f2(top.merit), "Highest merit · gap " + n0(top.gap)], [n0(rows.length), "Revealed reports"]]) +
-      chart("range-atlas", {title: "Gaps by place and merit", h: 360, record: p => "Record · gap " + n0(p.gap.gap) + " · merit " + f2(p.gap.merit), lines: st && st.n >= 10 ? [{y: st.median, text: "Median best merit " + f2(st.median), color: C.data}] : [], badge: () => st && st.n >= 10 ? {text: n0(st.above) + " above · " + n0(st.below) + " below the chance band (of " + n0(st.n) + ")", color: TC[toneOf(st.z)]} : null, x: [1, last], y: [yLow, Math.ceil(top.merit) + 0.5], xl: "Ticket on the number line", yl: "Merit", xWhole: true, min: 0.002, pts,
+      chart("range-atlas", {title: "Gaps by place and merit", h: 360, goldDots: true, record: p => "Record · gap " + n0(p.gap.gap) + " · merit " + f2(p.gap.merit), lines: st && st.n >= 10 ? [{y: st.median, text: "Median best merit " + f2(st.median), color: C.data}] : [], badge: () => st && st.n >= 10 ? {text: n0(st.above) + " above · " + n0(st.below) + " below the chance band (of " + n0(st.n) + ")", color: TC[toneOf(st.z)]} : null, x: [1, last], y: [yLow, Math.ceil(top.merit) + 0.5], xl: "Ticket on the number line", yl: "Merit", xWhole: true, min: 0.002, pts,
         chance: atlasChance(list, s), keys: [[C.data, s.source === "own" ? "Your gap" : "Near miss"], [C.gold, "Gold gap"], ...stages.filter(([k], i) => k === "audits_passed" || close && atlas.bins.some(b => b.values[i].positions > 0n)).map(x => [x[1], x[2]])],
         draw: (X, Y) => bars(within(cells, X, widest * (X.to - X.from) / (X.hi - X.lo), c => c[0]).map(([a, b, c]) => [X(a), Math.max(0.5, X(b) - X(a) - 0.6), Y(yLow) - 24, Y(yLow) - 6, c]), X) +
           dots(near, X, Y, 2.6, C.data, 0.75) + dots(gold, X, Y, 4, C.gold)}) + cut(s) + domain;
@@ -6894,7 +6912,7 @@ show(location.hash.slice(1));
     const reg = rows.map(r => ({x: r.t + .5, y: r.row.registered, get t() { return "Ticket " + n0(r.t) + " · registered in block " + n0(r.row.registered); }})), done = rows.filter(r => r.row.settled !== null).map(r => ({x: r.t + .5, y: r.row.settled, get t() { return "Ticket " + n0(r.t) + " · audits settled in block " + n0(r.row.settled); }}));
     const spans = rows.filter(r => r.row.settled !== null).map(r => ({x: r.t + .5, from: r.row.registered, to: r.row.settled})), gold = rows.filter(r => r.gold).map(r => ({x: r.t + .5, y: r.gold.height, get t() { return "Ticket " + n0(r.t) + " · won block " + n0(r.gold.height) + " · merit " + f2(r.gold.merit); }, gap: r.gold}));
     return tokens([[n0(rows.length), "Tickets"], [n0(tip), "Blocks"], [n0(gold.length), "Tickets that won a block"], [(rows.length / Math.max(1, tip)).toFixed(1), "Tickets per block"]]) +
-      chart("over-time", {title: "Ticket and block", h: 380, x: [1, last], y: [0, tip + 1], xl: "Ticket on the number line", yl: "Block", xWhole: true, yWhole: true, min: 0.01, pts: [...gold, ...reg, ...done], keys: [[C.data, "Registered"], [C.warm, "Audits settled"], [C.gold, "Won a block"]],
+      chart("over-time", {title: "Ticket and block", h: 380, goldDots: true, x: [1, last], y: [0, tip + 1], xl: "Ticket on the number line", yl: "Block", xWhole: true, yWhole: true, min: 0.01, pts: [...gold, ...reg, ...done], keys: [[C.data, "Registered"], [C.warm, "Audits settled"], [C.gold, "Won a block"]],
         draw: (X, Y) => '<path d="' + posts(spans, X, Y) + '" stroke="' + C.line + '" stroke-opacity=".55"/>' + dots(done, X, Y, 2.4, C.warm) + dots(reg, X, Y, 2.6, C.data) + dots(gold, X, Y, 4.2, C.gold)});
   }};
 
@@ -6931,7 +6949,7 @@ show(location.hash.slice(1));
     const list = s.source === "own" ? [...s.gaps].sort((a, b) => a.p < b.p ? -1 : 1) : s.gaps, at = s.source === "own" ? (g, i) => i + 1 : g => g.height, records = [];
     list.forEach((g, i) => { if (!records.length || of(g) > of(records.at(-1).g)) records.push({g, x: at(g, i)}); });
     const end = s.source === "own" ? list.length : s.meta.height || window.pgnMost(s.gaps.map(g => g.height)), low = window.pgnLeast(list.map(of)), top = of(records.at(-1).g);
-    const pts = list.slice(0, Most).map((g, i) => ({x: at(g, i), y: of(g), get t() { return describe(g); }, gap: g})), line = records.flatMap((r, i) => [[r.x, i ? of(records[i - 1].g) : low], [r.x, of(r.g)]]).concat([[end + .5, top]]);
+    const drawn = new Set(shownGaps(s)), pts = list.flatMap((g, i) => drawn.has(g) ? [{x: at(g, i), y: of(g), get t() { return describe(g); }, gap: g}] : []), line = records.flatMap((r, i) => [[r.x, i ? of(records[i - 1].g) : low], [r.x, of(r.g)]]).concat([[end + .5, top]]);
     return tokens([[show(top), by === "merit" ? "Record merit · gap " + n0(records.at(-1).g.gap) : "Longest gap · merit " + f2(records.at(-1).g.merit)], [n0(records.length), "Times the record was broken"], [s.source === "own" ? "—" : n0(records.at(-1).g.height), "Block of the last record"], [n0(list.length), "Gaps published"]]) +
       chart("history-" + by, {title: by === "merit" ? "Record merit, block after block" : "Longest gap, block after block", h: 320, x: [0, end + 1], y: [low - (top - low) * .06, top + (top - low) * .08], xl: s.source === "own" ? "Your gaps, along the number line" : "Block", yl: by === "merit" ? "Merit" : "Gap length", xWhole: true, min: .01, pts,
         keys: [[C.gold, "Record"], [C.data, "Published gap"]], draw: (X, Y) => dots(pts, X, Y, 2.2, C.data, .45) + path(line, X, Y, C.gold) + dots(records.map(r => ({x: r.x, y: of(r.g)})), X, Y, 4.5, C.gold)}) + cut(s) +
@@ -7260,7 +7278,7 @@ show(location.hash.slice(1));
   views["data-access"] = {needs: "", draw() {
     const c = store.chain, o = store.own, row = (name, what, state, count, button) => "<tr><td>" + name + "</td><td>" + what + "</td><td>" + esc(state) + "</td><td>" + esc(count) + "</td><td>" + (button && lensHost ? '<button type="button" data-ask="' + button + '">' + (window.pgnReadingStep?.(button) || "Read again") + '</button>' : "") + "</td></tr>";
     const word = s => s.status === "ready" ? "Read" : s.status === "unavailable" ? "Unavailable: " + s.error : "Reading…", role = window.pgnLensRole === "full_node" ? "your full node" : "the network gateway";
-    return table(["Source", "What it gives", "State", "Read so far", ""], [row("Revealed reports", "Tickets, audits and report roots, from " + role, word(live), live.status === "ready" ? plural(live.rows.length, "report") + " · block " + n0(live.meta.height) : "—", "refresh-disclosures"), row("Ticket registry", "State of every ticket of the chain, from " + role, atlas ? "Read" : "Reading…", atlas ? plural(atlas.visible, "ticket") + " · block " + n0(atlas.height) : "—", "refresh-atlas"), row("Blocks of the chain", "The gaps published in each block", word(c), c.status === "ready" ? plural(c.gaps.length, "gap") + " · " + plural(c.meta.height, "block") : "—", "refresh-extremes"), row("Your reports", "The gaps kept by the miner of this computer", word(o), o.status === "ready" ? plural(o.gaps.length, "gap") + " · " + plural(new Set(o.gaps.map(g => g.request)).size, "report") : "—", "refresh-own"), row("Exact sieve", "Consecutive primes computed on this computer", "Always available", n0(data.firstPairs.length) + " first gaps to 2,000,000", "")], "Sources of the Number Lens") + meta("The full node can also keep a corpus of every revealed report: build it in <a href=\"#source-export\">Source + Export</a>.");
+    return table(["Source", "What it gives", "State", "Read so far", ""], [row("Revealed reports", "Tickets, audits and report roots, from " + role, word(live), live.status === "ready" ? plural(live.rows.length, "report") + " · block " + n0(live.meta.height) : "—", "refresh-disclosures"), row("Ticket registry", "State of every ticket of the chain, from " + role, atlas ? "Read" : "Reading…", atlas ? plural(atlas.visible, "ticket") + " · block " + n0(atlas.height) : "—", "refresh-atlas"), row("Blocks of the chain", "The gaps published in each block", word(c), c.status === "ready" ? plural(c.gaps.length, "gap") + " · " + plural(c.meta.height, "block") : "—", "refresh-extremes"), row("Your reports", "The gaps kept by the miner of this computer", word(o), o.status === "ready" ? plural(o.gaps.length, "gap") + " · " + plural(new Set(o.gaps.map(g => g.request)).size, "report") : "—", "refresh-own"), row("Small primes", "Where each gap size first occurs below 2,000,000", "Comes with Horizon", n0(data.firstPairs.length) + " gap sizes", "")], "Sources of the Number Lens") + meta("The full node can also keep a corpus of every revealed report: build it in <a href=\"#source-export\">Source + Export</a>.");
   }};
 
   // ---- Messages when a source is missing: what is missing, and what fills it.

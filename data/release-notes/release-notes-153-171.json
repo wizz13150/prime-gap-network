@@ -10,11 +10,17 @@
   ],
   "improved": [
    "Mining (tab 01) · A card asked to stop while it still waits for its first work stops at once. A ticket already started is always finished.",
+   "Number Lens (tab 03) · The dots of a crowded graph get smaller, so each ticket and each gap can be seen. Zoom in and they grow again.",
+   "Mining (tab 01) · The Gap size table no longer opens with a line that repeated the next one.",
    "Diagnostics · Each cause of a waiting report has its own words: a paid report, a report that waits for its audit and a refused rosette are told apart.",
    "Diagnostics · The log says whether Horizon runs with its window or without."
   ],
   "fixed": [
    "Graphics cards · A GeForce RTX 40 was opened with the mining program of the RTX 30, which refuses it. It now gets its own.",
+   "Number Lens (tab 03) · Record history drew the oldest gaps of a long chain only. It now draws the highest merits of the whole chain.",
+   "Wallet · Earnings shows the dates you want: the last 365 days, this year, everything since the first reward, or two dates of your choice.",
+   "Number Lens (tab 03) · The lines of a long list keep their height, and its end shows at once.",
+   "Number Lens (tab 03) · In the sources, the line \"Exact sieve\" is now \"Small primes\" and says what it is: a table that comes with Horizon.",
    "Rosettes · A proof that the node refuses waits an hour alone and no longer holds back the proofs of your other tickets.",
    "Rosettes · A proof the node did not take is no longer noted as delivered.",
    "Your computers · An order to stop a card that was just starting is no longer refused.",

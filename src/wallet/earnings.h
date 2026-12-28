@@ -4,6 +4,7 @@
 #include <QDateTime>
 #include <QList>
 #include <QStringList>
+#include <algorithm>
 #include <array>
 #include <memory>
 #include <optional>
@@ -23,7 +24,7 @@ struct EarnedSum {
     qint64 total() const { return coins[0] + coins[1] + coins[2]; }
 };
 enum class EarnedStep { Day, Week, Month };
-struct EarnedBar { QDate from, to; EarnedSum sum; }; // both days included
+struct EarnedBar { QDate from, to; EarnedSum sum; EarnedStep step{}; }; // both days included
 
 // On any thread. Empty when the file is not there yet, or belongs to another chain or another version.
 inline std::optional<Earnings> readEarnings(const QString& file, const QString& genesis, const QStringList& scripts)
@@ -68,21 +69,34 @@ inline EarnedSum earnedSince(const Earnings& all, const QDate& day)
     for (auto it = all.hours.crbegin(); it != all.hours.crend() && it->hour >= from; ++it) addTo(sum, *it);
     return sum;
 }
-// The last `count` days, weeks (from Monday) or months, the current one last and the empty ones kept: a gap is a fact.
-inline QList<EarnedBar> earnedBars(const Earnings& all, EarnedStep step, int count, const QDate& today)
+// The first day of the day, the week (from Monday) or the month that holds this one, moved by so many of them.
+inline QDate earnedStart(EarnedStep step, const QDate& day, int moved = 0)
+{
+    return step == EarnedStep::Day ? day.addDays(moved) : step == EarnedStep::Week ? day.addDays(1 - day.dayOfWeek() + 7 * moved) : QDate(day.year(), day.month(), 1).addMonths(moved);
+}
+// Every day, week or month between two days, both included; the empty ones are kept: a gap is a fact. The first and the
+// last bar hold only the days asked for.
+inline QList<EarnedBar> earnedBars(const Earnings& all, EarnedStep step, const QDate& from, const QDate& to)
 {
     QList<EarnedBar> bars;
-    const auto start = [&](int back) {
-        return step == EarnedStep::Day ? today.addDays(-back) : step == EarnedStep::Week ? today.addDays(1 - today.dayOfWeek() - 7 * back) : QDate(today.year(), today.month(), 1).addMonths(-back);
-    };
-    for (int back = count - 1; back >= 0; --back) bars.append({start(back), back ? start(back - 1).addDays(-1) : today, {}});
+    for (auto start = from; start.isValid() && start <= to;) {
+        const auto next = earnedStart(step, start, 1);
+        bars.append({start, std::min(next.addDays(-1), to), {}, step});
+        start = next;
+    }
     qsizetype at = 0;
     for (const auto& hour : all.hours) {
         const auto day = QDateTime::fromSecsSinceEpoch(hour.hour).toLocalTime().date();
-        if (day < bars.first().from) continue;
-        while (at + 1 < bars.size() && day > bars[at].to) ++at;
+        if (day < from) continue;
+        if (day > to || bars.isEmpty()) break;
+        while (day > bars[at].to) ++at;
         addTo(bars[at].sum, hour);
     }
     return bars;
+}
+// The last `count` of them, the current one last.
+inline QList<EarnedBar> earnedBars(const Earnings& all, EarnedStep step, int count, const QDate& today)
+{
+    return earnedBars(all, step, earnedStart(step, today, 1 - count), today);
 }
 }

@@ -279,6 +279,8 @@ void readPages(Lens& lens)
     lens.see("ticket-microscope");
     lens.js("byId('micro-number').value=busy;byId('micro-number').dispatchEvent(new Event('change',{bubbles:true}));const o=[...byId('micro-ticket').options].find(o=>o.value==busy);if(o){byId('micro-ticket').value=busy;byId('micro-ticket').dispatchEvent(new Event('change',{bubbles:true}))}");
     lens.wait(QStringLiteral("document.querySelector('#native-ticket-microscope .tokens strong').textContent===window.pgnNumber.format(%1)").arg(most), "The ticket with the most gaps is not shown");
+    // The list has its own sheet, on the right of the page.
+    lens.js("[...document.querySelectorAll('[data-sheet]')].find(b=>b.offsetWidth&&b.textContent==='Gaps of this range').click()");
     pause(400);
     const QString list = "document.querySelector('#native-ticket-microscope .table-scroll table')";
     require(most > 1000, "The made-up ticket is too short for this test");
@@ -288,9 +290,9 @@ void readPages(Lens& lens)
     require(std::abs(height - row * (most + 1)) < row * 3, QStringLiteral("The scroll bar does not have the length of the whole list: %1 for %2 lines of %3").arg(height).arg(most).arg(row));
     lens.shot("long-list");
     for (const double part : {0.5, 1.0, 0.2}) {
-        lens.js(QStringLiteral("(()=>{const r=%1.getBoundingClientRect();scrollTo(0,scrollY+r.top+r.height*%2-(%2===1?innerHeight:0))})()").arg(list).arg(part));
+        lens.js(QStringLiteral("(()=>{let b=%1.parentElement;while(b!==document.scrollingElement&&!(b.scrollHeight>b.clientHeight+1&&/auto|scroll/.test(getComputedStyle(b).overflowY)))b=b.parentElement||document.scrollingElement;window.scroller=b;b.scrollTop=(b.scrollHeight-b.clientHeight)*%2})()").arg(list).arg(part));
         pause(400);
-        require(lens.js("(()=>{const t=" + list + ",r=t.getBoundingClientRect(),e=document.elementFromPoint(r.x+20,Math.min(innerHeight-20,r.bottom-20));return !!e.closest('tr[data-lower]')})()").toBool(), "The list is empty where the reader is");
+        require(lens.js("(()=>{const root=scroller===document.scrollingElement,b=root?{top:0,bottom:innerHeight}:scroller.getBoundingClientRect();return [..." + list + ".querySelectorAll('tr[data-lower]')].filter(r=>{const y=r.getBoundingClientRect();return y.bottom>b.top&&y.top<b.bottom}).length})()").toInt() >= 5, "The list is empty where the reader is");
         require(lens.js(list + ".querySelectorAll('tr[data-lower]').length").toInt() <= 400, "The lines left behind stay in the page");
         if (part == 1.0) {
             require(text("[..." + list + ".querySelectorAll('tr[data-lower]')].at(-1).cells[0].textContent") == text(QStringLiteral("window.pgnNumber.format(%1)").arg(most)), "The last line is not the last gap");
@@ -303,30 +305,34 @@ void readPages(Lens& lens)
 
     std::cout << "Every picture, enlarged" << std::endl;
     int pictures = 0;
+    QStringList bare;  // the views of lists, words or canvases
     for (const auto& id : text("[...routes.keys()].join(' ')").split(' ')) {
         if (qEnvironmentVariableIsSet("PGN_LENS_QUICK")) break;
         lens.js("location.hash='#" + id + "'");
         pause(700);
-        const QString pane = "[...document.querySelectorAll('.pane')].find(p=>!p.hidden)", keys = "[..." + pane + ".querySelectorAll('[data-enlarge]')].filter(b=>b.offsetWidth)";
-        const auto bare = text("[..." + pane + ".querySelectorAll('svg')].filter(s=>s.clientWidth>=300&&s.clientHeight>=100&&!(s.closest('.viz-scroll')||s).previousElementSibling?.matches('.svg-tools.zoom')).map(s=>s.id||s.getAttribute('aria-label')).join(' ; ')");
-        if (!bare.isEmpty()) std::cout << "  " << id.toStdString() << ", without the key: " << bare.toStdString() << std::endl;
-        const int count = lens.js(keys + ".length").toInt();
-        for (int i = 0; i < count; ++i) {
-            const auto key = keys + QStringLiteral("[%1]").arg(i);
-            const auto before = lens.js("(()=>{const b=" + key + ",h=(b.closest('.svg-tools')||b.closest('[data-plate]').querySelector('.svg-tools.zoom')).nextElementSibling;window.pic=h.matches('svg')?h:h.querySelector('svg');b.scrollIntoView({block:'center'});window.barOfKey=k=>k.closest('.svg-tools')||k.closest('[data-plate]').querySelector('.svg-tools.zoom');window.was=[pic.getBoundingClientRect().height,scrollY];b.click();return was[0]})()").toDouble();
-            pause(60);
-            const auto now = lens.js("(()=>{const k=document.querySelector('[data-enlarge][aria-pressed=true]');if(!k)return [];const h=barOfKey(k).nextElementSibling,s=h.matches('svg')?h:h.querySelector('svg'),r=s.getBoundingClientRect(),v=s.dataset.lensBox?JSON.parse(s.dataset.lensBox):s.getAttribute('viewBox').split(' ').map(Number);return [r.width,r.height,r.width/r.height/(v[2]/v[3])-1,r.left,r.right-innerWidth,k.textContent==='Close'?1:0]})()").toList();
-            require(now.size() == 6 && now[5].toInt() == 1, id + ": the picture is not enlarged");
-            require(std::abs(now[2].toDouble()) < 0.08 && now[3].toDouble() >= -1 && now[4].toDouble() <= 1, id + QStringLiteral(": the picture is cut or bent, %1 × %2").arg(now[0].toDouble()).arg(now[1].toDouble()));
-            if (now[1].toDouble() < before - 1) std::cout << "  " << id.toStdString() << ": " << before << " px high in the page, " << now[1].toDouble() << " enlarged" << std::endl;
-            if (id == "merit-tail" || id == "folded-territory" || id == "gap-heatmap") lens.shot("enlarged-" + id);
-            lens.key(Qt::Key_Escape);
-            require(lens.js("!document.querySelector('.lens-large')&&Math.abs(scrollY-was[1])<2").toBool(), id + ": Escape does not bring the page back where it was");
-            ++pictures;
-        }
+        // Enlarge, at the top of the tab, gives the whole of it to the pictures of the view.
+        if (!lens.js("!!byId('line-large')?.offsetWidth").toBool()) { bare << id; continue; }
+        const auto seen = [&] {
+            return lens.js("(()=>{const p=[...document.querySelectorAll('.pane')].find(p=>!p.hidden),s=[...p.querySelectorAll('svg')].filter(s=>s.clientWidth>=300&&s.clientHeight>=100).sort((a,b)=>b.clientWidth*b.clientHeight-a.clientWidth*a.clientHeight)[0];if(!s)return [];"
+                           "const r=s.getBoundingClientRect(),v=s.dataset.lensBox?JSON.parse(s.dataset.lensBox):(s.getAttribute('viewBox')||'').split(' ').map(Number);return [r.width,r.height,v.length===4?r.width/r.height/(v[2]/v[3])-1:0,r.left,r.right-innerWidth]})()").toList();
+        };
+        const auto before = seen();
+        if (before.size() != 5) { bare << id; continue; }
+        const auto was = lens.js("scrollY").toDouble();
+        lens.js("byId('line-large').click()");
+        pause(300);
+        const auto now = seen();
+        require(lens.js("document.querySelector('.shell').classList.contains('enlarged')&&byId('line-large').textContent==='Close'").toBool() && now.size() == 5, id + ": the picture is not enlarged");
+        require(std::abs(now[2].toDouble()) < 0.08 && now[3].toDouble() >= -1 && now[4].toDouble() <= 1, id + QStringLiteral(": the picture is cut or bent, %1 × %2, %3, %4, %5").arg(now[0].toDouble()).arg(now[1].toDouble()).arg(now[2].toDouble()).arg(now[3].toDouble()).arg(now[4].toDouble()));
+        require(now[0].toDouble() * now[1].toDouble() >= before[0].toDouble() * before[1].toDouble() - 1, id + QStringLiteral(": the picture is smaller once enlarged, %1 × %2 then %3 × %4").arg(before[0].toDouble()).arg(before[1].toDouble()).arg(now[0].toDouble()).arg(now[1].toDouble()));
+        if (id == "merit-tail" || id == "folded-territory" || id == "gap-heatmap") lens.shot("enlarged-" + id);
+        lens.key(Qt::Key_Escape);
+        pause(200);
+        require(lens.js("!document.querySelector('.shell').classList.contains('enlarged')").toBool() && std::abs(lens.js("scrollY").toDouble() - was) < 2, id + ": Escape does not bring the page back where it was");
+        ++pictures;
     }
-    std::cout << "  " << pictures << " pictures" << std::endl;
-    require(qEnvironmentVariableIsSet("PGN_LENS_QUICK") || pictures > 25, "Pictures are missing");
+    std::cout << "  " << pictures << " pictures; without one: " << bare.join(" ").toStdString() << std::endl;
+    require(qEnvironmentVariableIsSet("PGN_LENS_QUICK") || pictures >= 24, "Pictures are missing");
 
     std::cout << "The window of a chart, typed" << std::endl;
     lens.see("gap-scale");

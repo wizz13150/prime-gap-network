@@ -35,7 +35,8 @@ public:
     Sheet(int width, int height) : width_(width), height_(height), cells_(qsizetype(width) * height) {}
     int width() const { return width_; }
     int height() const { return height_; }
-    const QVector<Place>& places() const { return places_; }
+    const QVector<Place>& places() const& { return places_; }
+    QVector<Place> places() && { return std::move(places_); }  // of a sheet not kept: never a reference into it
     void press(Place place) { places_.append(std::move(place)); }
 
     // Writes at most `most` characters and says where it stopped. A text that is too long ends with "…".
