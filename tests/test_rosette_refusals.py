@@ -245,6 +245,10 @@ class Refusals(RosetteFlow):
                 self.assertEqual(list(miner._inspect(self.core.head, rebind=False)), [])
                 self.path.write_bytes(worker.canonical_bytes(dict(state, report_root="d4" * 32)) + b"\n")
                 miner._rosette_path(self.path).write_bytes(r.script_of(claim).encode("ascii"))
+                # An older turn of the queue may still give the active name to the same report.
+                (_, sealed, report, _), = miner._rosettes_due.values()
+                miner._rosettes_due["older"] = [self.path, sealed, report, 0]
+                miner._rosettes_due.move_to_end("older", last=False)
                 return False
             self.client.stage_rosette_claims = replaced_meanwhile
             miner.status = lambda text: held.append(miner._files.locked()) if text == worker.ROSETTE_REFUSAL else None

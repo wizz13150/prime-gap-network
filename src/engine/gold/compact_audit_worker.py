@@ -1136,9 +1136,10 @@ class CompactAuditHandoff:
             try:
                 if not path.is_file() or read_state(path) != state:
                     # Its report was set aside during the offer: its proof is under the name of the archive now, and
-                    # another report may have taken this one.
+                    # another report may have taken this one, which an older turn of the queue may still give.
                     path = next((kept for kept, sealed, other, _ in self._rosettes_due.values()
-                                 if other.request == report.request and sealed["report_root"] == state["report_root"]),
+                                 if other.request == report.request and sealed["report_root"] == state["report_root"]
+                                 and kept.is_file() and read_state(kept).get("report_root") == state["report_root"]),
                                 None)
                 if path is not None:
                     utime(self._rosette_path(path), (until, until))
