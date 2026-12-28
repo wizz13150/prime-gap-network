@@ -35,6 +35,7 @@ class LateReport(AuditFork):
             sent.append(script)
             if lost_ack and len(sent) == 1:
                 raise worker.WorkConnectionError("ack lost")
+            return True
         self.client.stage_rosette_claims = send
 
         def exchange(head, op, payload):

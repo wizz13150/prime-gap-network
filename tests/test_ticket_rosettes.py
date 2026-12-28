@@ -81,7 +81,7 @@ class TicketsWithoutGold(EarlyRosettes):
         self.assertTrue(self.path.with_suffix(".json.settled").is_file())
 
     def proofs(self):
-        return sorted(p.name for p in self.path.parent.glob("*.rosettes*") if "kept" not in p.name)
+        return sorted(p.name for p in self.path.parent.glob("*.rosettes*") if "delivered" not in p.name)
 
 
 def load_tests(loader, _, __):
@@ -101,7 +101,7 @@ class NotDelivered(TicketsWithoutGold):
         self.settle(miner)
         reply = self.service.miner_work(data.OWNER, [relay.report_wire(self.report)])
         self.assertEqual(reply["audited"], [])
-        self.assertFalse(list(self.path.parent.glob("*rosettes-kept*")))
+        self.assertFalse(list(self.path.parent.glob("*rosettes-delivered*")))
         self.core.height = START + 50
         self.core.mine()
         self.idle(self.new_miner())
@@ -154,7 +154,8 @@ class FromTheHeight(TicketsWithoutGold):
         self.reach()
         archive = self.path.with_name(self.path.name + ".settled")
         state = worker.canonical_bytes(worker.read_state(archive))
-        archive.with_suffix(".rosettes-done-" + worker.sha256(state).hexdigest()).write_bytes(b"")
+        for mark in ("done", "kept"):  # until 23 December, then until Beta 152
+            archive.with_suffix(f".rosettes-{mark}-" + worker.sha256(state).hexdigest()).write_bytes(b"")
         for _ in range(3):
             self.idle(self.new_miner())
         self.assertTrue(self.next_gold())

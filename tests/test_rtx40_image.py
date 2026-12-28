@@ -73,7 +73,8 @@ class Rtx40Image(unittest.TestCase):
                        patch.dict(contract.ADA_PROOF_MANIFESTS, {PLATFORM: sha(manifest)}),
                        patch.dict(contract.TURING_IMAGES, {PLATFORM: sha(TURING)}),
                        patch.dict(contract.TURING_PROOF_MANIFESTS, {PLATFORM: sha(manifest)}),
-                       patch.object(contract, 'TURING_SOURCE_MANIFEST', sha(b'Turing source'))):
+                       patch.object(contract, 'TURING_SOURCE_MANIFEST', sha(b'Turing source')),
+                       patch.object(capabilities, 'TURING_SOURCE_MANIFEST', sha(b'Turing source'))):
             change.start()
             self.addCleanup(change.stop)
 
@@ -212,11 +213,12 @@ class Rtx40Image(unittest.TestCase):
         self.assertEqual(metadata['image_sha256'], sha(TURING))
 
     def test_turing_never_accepts_an_ampere_identity(self):
-        old = contract.module_metadata(self.image(86, 32))
-        with patch.object(runtime, 'module_metadata', return_value=old):
+        read = contract.module_metadata
+        with patch.object(capabilities, 'module_metadata',
+                          lambda path: read(Path(str(path).replace('-sm75-', '-sm86-')))):
             result = self.prepare(RTX20, RTX30)
         self.assertEqual([row['gpu_uuid'] for row in result['profiles']], [RTX30['id']])
-        self.assertIn('Unqualified Turing engine artifact', result['unsupported'][0]['reason'])
+        self.assertIn('Unqualified engine artifact', result['unsupported'][0]['reason'])
 
     def test_turing_profiles_reserve_display_space(self):
         for total, used, expected in ((4, 0, 16), (6, 0, 32), (8, 0, 32), (11, 0, 64),

@@ -42,12 +42,9 @@ public:
         active_ = true;
         auditFrame_ = {};
         epoch_ = QUuid::createUuid().toString(QUuid::WithoutBraces);
-        if (frame_.value("phase") == "computing") frame_.insert("sample_stale", true);
-        clearLiveMeasurements();
-        resetSample();
-        notify();
+        atRest();
     }
-    void stop() { active_ = false; auditFrame_ = {}; clearLiveMeasurements(); resetSample(); notify(); }
+    void stop() { active_ = false; auditFrame_ = {}; atRest(); }
     bool active() const { return active_; }
     QString epoch() const { return epoch_; }
     QJsonObject observation() const { return auditFrame_.isEmpty() ? frame_ : auditFrame_; }
@@ -268,6 +265,13 @@ private:
         samplePositions_=done;
     }
 
+    // The miner is not at work: what an unfinished ticket had measured stays, as measures of before.
+    void atRest() {
+        if (frame_.value("phase") == "computing") frame_.insert("sample_stale", true);
+        clearLiveMeasurements();
+        resetSample();
+        notify();
+    }
     void clearLiveMeasurements() {
         for (const auto* key : {"gpu_utilization", "speed_rate", "average_rate", "compute_tests_rate", "eta_rate"})
             frame_.remove(key);

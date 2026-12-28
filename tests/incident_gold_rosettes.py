@@ -51,7 +51,8 @@ class RosetteFlow(AuditFork):
         self.sent.append(script)
         if self.down:
             raise worker.WorkConnectionError("offline")
-        return self.queue.stage(dict(head_hash=head, claims=script))
+        answer = self.queue.stage(dict(head_hash=head, claims=script))
+        return answer["verified"] + answer["early"] >= r.rosettes_in(script)  # as LightWorkClient answers
 
     def idle(self):
         self.delivery._offer_due_rosettes(lambda: False)

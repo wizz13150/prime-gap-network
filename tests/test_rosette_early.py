@@ -47,7 +47,7 @@ class Chain:
 
 
 def entries_of(script):
-    return worker.CompactAuditHandoff._rosette_entries(script)
+    return r.rosette_entries(script)
 
 
 class EarlyRosettes(AuditFork):

@@ -168,7 +168,7 @@ class BeforeFirstOffer(AuditFork):
         previous.write_bytes(raw.encode("ascii"))
         self.detail.unlink()  # pre-aa7d142 closed between unlink and acknowledgement
         sent = []
-        self.client.stage_rosette_claims = lambda head, script: sent.append(script)
+        self.client.stage_rosette_claims = lambda head, script: sent.append(script) or True
 
         def restart(settled):
             miner = self.miner()
@@ -196,7 +196,7 @@ class BeforeFirstOffer(AuditFork):
         self.path.write_bytes(worker.canonical_bytes(state))
         self.client.observe_compact_report = lambda *a, **k: dict(confirmed_report=dict(height=108))
         sent = []
-        self.client.stage_rosette_claims = lambda head, script: sent.append((head, script))
+        self.client.stage_rosette_claims = lambda head, script: sent.append((head, script)) or True
 
         def restart():
             miner = self.miner()

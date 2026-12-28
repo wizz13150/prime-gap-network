@@ -51,6 +51,14 @@ static void keys()
 
 static void sheets()
 {
+    // A ticket whose measures stopped shows no share done, never 0 %.
+    auto silent = example(1);
+    auto rows = silent["cards"].toArray();
+    auto held = rows[0].toObject();
+    held.remove("progress"), held.remove("seconds_left");
+    rows[0] = held, silent["cards"] = rows;
+    require(plain(screen::board(example(1), {}, 120, 40)).contains("68.0 %") && !plain(screen::board(silent, {}, 120, 40)).contains(" %"), "an unknown share is not 0 %");
+
     // Every size draws within its edges, and what can be pressed is inside the screen and never on top of something else.
     for (const int cards : {0, 1, 2, 4})
         for (int width = 40; width <= 200; width += 7)

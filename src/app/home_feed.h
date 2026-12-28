@@ -232,7 +232,7 @@ public:
         state_.mining = on;
         const auto shown = rows.isEmpty() ? QJsonObject{} : rows.at(told).toObject();
         state_.ticket = shown.value("ticket").toString();
-        state_.progress = shown.contains("progress") ? std::optional(shown.value("progress").toDouble()) : std::nullopt;
+        state_.progress = shown.contains("progress") && !shown.contains("stale") ? std::optional(shown.value("progress").toDouble()) : std::nullopt;
     }
 
     // The gaps the local check found worth submitting to the list of first occurrences.

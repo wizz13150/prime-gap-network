@@ -1927,6 +1927,7 @@ class LightWorkClient:
         _id(head_hash)
         if type(script) is not str or not 0 < len(script) <= 2 * MAX_GOLD_SCRIPT_BYTES:
             raise ValueError("Expected a bounded Gold rosette claim")
+        from compact_gold_rosettes import rosettes_in
         from gold_audit_proof import ROSETTE_TAG
         from gold_publication import pushed_payload
 
@@ -1935,6 +1936,7 @@ class LightWorkClient:
         result = self._exchange("POST", "/v1/rosette-claims", "PGN_LIGHT_ROSETTE_CLAIMS_V1",
                                 dict(head_hash=head_hash, claims=script))
         # "early": claims the node keeps until a block carries their audit (compact_gold_rosettes._too_early).
+        # The node answers for those it kept, which can be a part of the batch: False then.
         early = result.get("early", 0)
         if (not result["ready"] or result["head_hash"] != head_hash
                 or type(result.get("verified")) is not int or type(early) is not int
@@ -1942,7 +1944,7 @@ class LightWorkClient:
             raise WorkConnectionError("Gold rosette acknowledgement differs from the claim tip")
         if combined and result.get("combined_rosettes_retained") is not True:
             raise WorkServiceUnavailable("This Work relay cannot safely retain combined rosette proofs")
-        return result["verified"]
+        return result["verified"] + early >= rosettes_in(script)
 
     def planned_gold_inclusion(self, head_hash, report):
         return self.observe_compact_report(head_hash, report).get("inclusion")

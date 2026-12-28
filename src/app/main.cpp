@@ -3061,7 +3061,8 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
       pgn::ui::presentResources(canvas,*sample);
       pgn::ui::presentBenchmarkResources(benchmark,*sample);
       auto environment=pgn::app::lightLaunchEnvironment(root,installedGenesis,state,false,QCoreApplication::applicationDirPath());
-       auto profileGpu=lightWorker->running()?device->deviceId:pgn::app::lightProfileGpu(environment);
+      int profileArchitecture=0;
+      auto profileGpu=lightWorker->running()?device->deviceId:pgn::app::lightProfileGpu(environment,&profileArchitecture);
       if(profileGpu.isEmpty()&&environment.value("PGN_HORIZON_LIGHT_PROFILE").isEmpty()){
        const auto reported=value.value("devices").toArray();
        // Alex, 14 Dec 2026: a GPU is chosen by its UUID, never by its index (indexes change at each reboot).
@@ -3104,9 +3105,11 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
       QString turingRefusal;
       if(!lightWorker->running())for(const auto& row:value.value("devices").toArray()){
        const auto adapter=row.toObject();
-       if(adapter.value("compute_capability")!="7.5"||adapter.value("engine_qualified").toBool()
-          ||(!profileGpu.isEmpty()&&adapter.value("id").toString().compare(profileGpu,Qt::CaseInsensitive)!=0))continue;
-       turingRefusal=adapter.value("engine_refusal_reason").toString();
+       const bool named=adapter.value("id").toString().compare(profileGpu,Qt::CaseInsensitive)==0;
+       // Some drivers do not tell the capability of a card: the profile that names it does.
+       const bool turing=adapter.value("compute_capability")=="7.5"||(named&&profileArchitecture==75);
+       if(!turing||adapter.value("engine_qualified").toBool()||(!profileGpu.isEmpty()&&!named))continue;
+       turingRefusal=adapter.value("engine_refusal_reason").toString("No qualified engine for this graphics card");
        break;
       }
       const auto match=std::find_if(sample->devices.cbegin(),sample->devices.cend(),[&profileGpu,&turingRefusal](const auto& gpu){
@@ -3627,7 +3630,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
    pgn::ui::bindVanityGpu(inspectWallet,vanityGpu);
    auto* closeAttempt=new pgn::ui::MiningWorkerCloseAttempt(&window,stream);
    closeAttempt->onReady=closeOwned;
-   *gatewayStillUsed=[cpu=QPointer(cpuFleet),worker=QPointer(stream)]{return (worker&&worker->state()!=QProcess::NotRunning)||(cpu&&!cpu->allStopped());};
+   *gatewayStillUsed=[others=*gatewayStillUsed,worker=QPointer(stream)]{return (worker&&worker->state()!=QProcess::NotRunning)||(others&&others());};
    closeAttempt->onWaiting=[pendingNetwork,testnetSummary,ticketProgressRail,canvas]{
     *pendingNetwork=false;testnetSummary->setText("Closing · saving checkpoint and releasing GPU");auto frame=canvas->property("pgn_network_ticket_frame").toJsonObject();frame.insert("phase","Stopping");ticketProgressRail->present(frame);
    };

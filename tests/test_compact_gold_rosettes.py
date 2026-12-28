@@ -19,7 +19,7 @@ import unittest
 SOURCE = Path(os.environ.get("PGN_GOLD_SOURCE") or Path(__file__).resolve().parents[1] / "src/engine/gold")
 sys.path[:0] = [str(SOURCE), str(SOURCE.parents[1] / "protocol"), str(SOURCE.parent / "runtime_host")]
 
-from compact_gold_rosettes import CompactGoldRosettes, claim_wire_key  # noqa: E402
+from compact_gold_rosettes import CompactGoldRosettes, claim_wire_key, rosette_entries, rosettes_in  # noqa: E402
 from gold_audit_proof import MAX_GOLD_SCRIPT_BYTES, ROSETTE_TAG, rosette_batch  # noqa: E402
 from gold_publication import pushed_payload  # noqa: E402
 from horizon_core_rpc import CoreRpcError  # noqa: E402

@@ -195,8 +195,10 @@ inline void cards(Sheet& sheet, int y, int height, const QJsonObject& state, con
         sheet.right(width - 2, row, told, ink::Plain);
         if (i < own) sheet.press({1, row, width - 2, cardRows(card), QStringLiteral("card:%1").arg(i)});
         if (cardRows(card) == 2 && row + 1 < y + height - 1) {
+            // Without a measure of now, no share of the ticket is told.
+            const bool known = card.contains("progress");
             const auto part = card.value("progress").toDouble();
-            const auto end = QStringLiteral("%1 %").arg(number(part * 100, 1), 5) + (card.contains("seconds_left") ? QStringLiteral(" · %1 left").arg(duration(card.value("seconds_left").toInteger())) : QString{});
+            const auto end = (known ? QStringLiteral("%1 %").arg(number(part * 100, 1), 5) : QString(QChar(0x2014))) + (card.contains("seconds_left") ? QStringLiteral(" · %1 left").arg(duration(card.value("seconds_left").toInteger())) : QString{});
             bar(sheet, 6, row + 1, std::max(8, width - 10 - 18), part);
             sheet.right(width - 2, row + 1, end, ink::Strong);
         }

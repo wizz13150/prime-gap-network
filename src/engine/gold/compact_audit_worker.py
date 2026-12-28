@@ -8,7 +8,7 @@ from hashlib import sha256
 from heapq import nsmallest
 from itertools import chain
 import json
-from os import name as os_name, scandir
+from os import name as os_name, scandir, utime
 from random import uniform
 import re
 from secrets import token_hex
@@ -254,7 +254,6 @@ class CompactAuditHandoff:
         self._settled_seen = OrderedDict()  # request -> (observed report generation, first head height)
         # Fresh settlements and idle recovery share a queue, one key per exact archive.
         self._rosettes_due = OrderedDict()
-        self._rosette_refusals = OrderedDict()
         self._rosettes_early = OrderedDict()  # Golds already queued at their audit, before their settlement
         self._rosettes_unbuilt = set()  # reports whose proofs were not ready in time to leave with them
         self._rosettes_handed = OrderedDict()  # reports whose rosettes were handed over before their audit's block
@@ -262,12 +261,11 @@ class CompactAuditHandoff:
         self._handover_idle = True
         self._handovers = deque()              # (key, path, state, report, transport failures)
         self._rosette_after = ""
-        self._rosette_waits = {}  # proof file: the time from which a refused one may be offered again
-        self._rosette_scan = self._pending_rosettes(restart=True)
+        self._rosette_scan = self._pending_rosettes()
         self._rosettes_again = monotonic() + ROSETTES_AGAIN_SECONDS
         self._tickets_taken = False  # the chain takes the rosettes of a ticket without a Gold (ticket_rosettes_from)
         self._tickets_scanned, self._catch_up_at = False, 0.0  # _catch_up_tickets; None once nothing is left
-        self._ticket_scan = self._tickets_without_gold()
+        self._ticket_scan = self._tickets_to_offer()
         self._rosette_lock = Lock()
         self._round_reached = False
         self._served_local_slots = deque(maxlen=2 * MAX_PENDING_REPORTS)
@@ -590,13 +588,13 @@ class CompactAuditHandoff:
                     continue
                 detailed = self.cycle.outbox.root / "tickets" / hash_text(state["ticket"]) / "network-report.json"
                 if self.rosette_builder is not None:
-                    key = self._rosette_key(path, report)
-                    deferred = self._rosette_refusal_waiting(key)
+                    prepared = self._rosette_path(path)
+                    deferred = self._refused_until(prepared)
                     if not deferred:
                         try:
                             self._offer_rosettes(path, state, report, head, detailed)
                         except RosetteClaimsDeclined:
-                            self._defer_rosette_refusal(key)
+                            self._rest_refused(prepared)
                             deferred = True
                         except (ArithmeticError, KeyError, OSError, RuntimeError, TypeError, ValueError, SubprocessError):
                             self.status("Gold accepted · rosette publication will retry")
@@ -608,8 +606,6 @@ class CompactAuditHandoff:
                 with self._files:
                     if cancelled is not None and cancelled():
                         return
-                    if self.rosette_builder is not None:
-                        self._rosette_refusals.pop(key, None)
                     detailed.unlink(missing_ok=True)
                     self._retire_files(path, report.request)
                 continue
@@ -664,9 +660,14 @@ class CompactAuditHandoff:
         """Where an archive that stays notes its offer done. None: its proof file alone tells what is left to offer."""
         if not path.suffix.startswith(_LATE_ARCHIVES + ((".settled",) if self._tickets_taken else ())):
             return None
-        # Two archives can share a request, but have different blinding factors. Until 23 Dec 2026 the mark was named
-        # "done", and a node could still drop what it had answered for: those are offered once more.
-        return path.with_suffix(".rosettes-kept-" + sha256(canonical_bytes(state)).hexdigest())
+        # The mark was named "done" until 23 Dec 2026, when a node could still drop what it had answered for, then "kept"
+        # until Beta 152, written as soon as the node took a part of the proof: those are offered once more.
+        return self._rosette_mark(path, state, "delivered")
+
+    @staticmethod
+    def _rosette_mark(path, state, name):
+        # Two archives can share a request, but have different blinding factors.
+        return path.with_suffix(f".rosettes-{name}-" + sha256(canonical_bytes(state)).hexdigest())
 
     def _early_rosettes(self, path, state, report):
         """Queue the rosettes of a Gold as soon as a block carries its audit: Core takes them from then on.
@@ -793,8 +794,8 @@ class CompactAuditHandoff:
             self._tickets_taken = rules.ticket_rosettes_active((self.client.status().get("head_height") or 0) + 1)
         return self._tickets_taken
 
-    def _tickets_without_gold(self):
-        """At activation, offer retained proofs and rebuild those discarded by older miners."""
+    def _tickets_to_offer(self):
+        """Offer retained proofs and rebuild those discarded by older miners."""
         rules, root = rules_for(self.client.genesis), self.cycle.outbox.root
         if not rules.ticket_rosettes_from:
             return
@@ -809,7 +810,8 @@ class CompactAuditHandoff:
                 if path.suffix.startswith(".settled"):
                     try:
                         archived = self._archived_report(root, path, rosettes=True)
-                        if archived is not None and self._won_no_gold(archived[1]):
+                        if archived is not None and (self._won_no_gold(archived[1])
+                                                     or self._rosette_mark(*archived[:2], "kept").exists()):
                             self._late_rosettes(*archived)
                     except (KeyError, OSError, TypeError, ValueError, RecursionError) as error:
                         self._attention("Retained rosette needs attention", error)
@@ -834,8 +836,8 @@ class CompactAuditHandoff:
         except (KeyError, OSError, TypeError, ValueError, WorkConnectionError, WorkServiceUnavailable):
             return  # the node is unreachable: tried again
         with self._files:
-            if self._tickets_scanned and all(due[3] or self._rosette_refusal_waiting(key)
-                                             for key, due in self._rosettes_due.items()):
+            if self._tickets_scanned and all(due[3] or self._refused_until(self._rosette_path(due[0]))
+                                             for due in self._rosettes_due.values()):
                 self._catch_up_at = None
                 return
         self._offer_rosettes_aside(cancelled)
@@ -853,12 +855,11 @@ class CompactAuditHandoff:
             return False
 
     def _stage_rosettes(self, head, script, state, *, handover=False):
-        """Split a refused batch so its other claims can still reach the relay. False: the node took nothing, its
-        proof stays to be offered."""
+        """Split a batch the node did not keep whole, so its other claims can still reach it. False: its proof stays to
+        be offered."""
         def accepted(part):
             try:
-                self.client.stage_rosette_claims(head, part)
-                return True
+                return self.client.stage_rosette_claims(head, part)
             except WorkConnectionError as error:
                 if (error.observation or {}).get("http_status") != 400:
                     raise  # an outage: the whole batch stays retained
@@ -869,7 +870,9 @@ class CompactAuditHandoff:
         if handover or (rules_for(self.client.genesis).open_audits and not self._tickets_taken
                         and self._won_no_gold(state)):
             return False
-        pending, declined = [self._rosette_entries(script)], False
+        from compact_gold_rosettes import rosette_entries
+
+        pending, declined = [rosette_entries(script)], False
         while pending:
             entries = pending.pop()
             if len(entries) == 1:
@@ -883,33 +886,6 @@ class CompactAuditHandoff:
             # HTTP 400 also covers branch-dependent failures. Keep the whole proof.
             raise RosetteClaimsDeclined(ROSETTE_REFUSAL)
         return True
-
-    @staticmethod
-    def _rosette_entries(script):
-        """Each claim of a batch with its key, as rosette_batch takes them."""
-        from compact_gold_rosettes import claim_wire_key
-        from gold_audit_proof import ROSETTE_TAG
-        from gold_publication import pushed_payload
-        from horizon_gold_publications import Reader
-
-        payload = pushed_payload(canonical_hex(script), ROSETTE_TAG)
-        reader = Reader(payload)
-        reader.take(len(b"PGN/GOLD-ROSETTE-CLAIMS/1\0"))  # checked by _retained_rosette_script
-        entries = []
-        for _ in range(reader.count()):
-            start = reader.at
-            reader.take(32)
-            opens_roots = int.from_bytes(reader.take(4), "little") >> 31
-            reader.count()
-            reader.take(32 * reader.count())
-            reader.field(len(payload))
-            reader.field(len(payload))
-            if opens_roots:
-                reader.take(64)
-            entry = payload[start:reader.at]
-            entries.append((claim_wire_key(entry), entry))
-        reader.end()
-        return entries
 
     def _build_rosettes(self, state, report, seconds=None):
         """The proofs of every near miss of one retained report, as the script a node takes; empty without any.
@@ -1011,7 +987,7 @@ class CompactAuditHandoff:
             return  # Offered at its audit: the settlement offers this same proof again, without building it.
         prepared.unlink(missing_ok=True)
 
-    def _pending_rosettes(self, *, restart=False):
+    def _pending_rosettes(self):
         """Page the archive queue independently of the open audit draw."""
         folder = self.cycle.outbox.root / "compact-audits"
         try:
@@ -1019,38 +995,22 @@ class CompactAuditHandoff:
             if row["genesis"] == self.client.genesis and row["owner"] == self.cycle.script:
                 if _ROSETTE_NAME.fullmatch(row["after"]):
                     self._rosette_after = row["after"]
-                if restart:
-                    # Each refused proof keeps its own hour across a restart, and never holds the others.
-                    now = time()
-                    self._rosette_waits = {name: min(until, now + ROSETTES_AGAIN_SECONDS)
-                                           for name, until in row.get("refused", {}).items()
-                                           if type(until) is int and until > now}
-                    if self._rosette_waits:
-                        self._rosettes_again = monotonic() + min(self._rosette_waits.values()) - now
         except FileNotFoundError:
             pass
-        except (AttributeError, KeyError, OSError, TypeError, ValueError, RecursionError) as error:
+        except (KeyError, OSError, TypeError, ValueError, RecursionError) as error:
             self._attention("Rosette scan will restart at the beginning", error)
         if folder.is_dir():
             for page in self._archive_pages(folder, self._rosette_after, pattern=_ROSETTE_NAME):
                 for _, name in page:
                     yield folder / name
 
-    def _save_rosette_turn(self, prepared, *, refused=False):
+    def _save_rosette_turn(self, prepared):
         # A failed offer must give the next proof a turn even if the worker
         # restarts between every pair of idle passes. Never trust a cursor as a path.
-        if not _ROSETTE_NAME.fullmatch(prepared.name) or (self._rosette_after == prepared.name and not refused):
+        if not _ROSETTE_NAME.fullmatch(prepared.name) or self._rosette_after == prepared.name:
             return  # an active record's proof is not part of this scan
         try:
             row = dict(genesis=self.client.genesis, owner=self.cycle.script, after=prepared.name)
-            waits = {name: until for name, until in self._rosette_waits.items()
-                     if until > time() and name != prepared.name}
-            if refused:
-                waits[prepared.name] = int(time()) + ROSETTES_AGAIN_SECONDS
-            self._rosette_waits = dict(sorted(waits.items(), key=lambda wait: wait[1])[-4096:])
-            if self._rosette_waits:
-                # As many as read_state takes back; the older ones are offered once more after a restart.
-                row["refused"] = {name: int(until) for name, until in list(self._rosette_waits.items())[-64:]}
             atomic_bytes(prepared.parent / "rosettes.cursor", canonical_bytes(row))
             self._rosette_after = prepared.name
         except (OSError, TypeError, ValueError) as error:
@@ -1063,9 +1023,9 @@ class CompactAuditHandoff:
                 self._rosettes_again = monotonic() + ROSETTES_AGAIN_SECONDS
                 self._rosette_scan = self._pending_rosettes()
             return
-        wait = self._rosette_waits.get(prepared.name, 0) - time()
-        if wait > 0:
-            self._rosettes_again = min(self._rosettes_again, monotonic() + wait)
+        until = self._refused_until(prepared)
+        if until:
+            self._rosettes_again = min(self._rosettes_again, monotonic() + until - time())
             return
         suffix = prepared.suffix.removeprefix(".rosettes")
         late = "." + suffix.removeprefix("-")
@@ -1101,7 +1061,7 @@ class CompactAuditHandoff:
                 try:
                     next(self._ticket_scan, None)
                 except (OSError, WorkConnectionError) as error:
-                    self._ticket_scan = self._tickets_without_gold()
+                    self._ticket_scan = self._tickets_to_offer()
                     self._attention("Rosette scan will retry", error)
             self._offer_next_rosette(cancelled)
         finally:
@@ -1129,21 +1089,21 @@ class CompactAuditHandoff:
                 return
             request, due = next(iter(self._rosettes_due.items()))
             self._rosettes_due.move_to_end(request)
-            if self._rosette_refusal_waiting(request):
-                return
             path, state, report, failures = due
+            prepared = self._rosette_path(path)
+            if self._refused_until(prepared):
+                return
             if self._offered_early(path) and not path.is_file():
                 self._rosettes_due.pop(request, None)  # set aside meanwhile: its settlement queued the same proof
                 return
-        prepared = self._rosette_path(path)
         try:
             detailed = self.cycle.outbox.root / "tickets" / hash_text(state["ticket"]) / "network-report.json"
             self._offer_rosettes(path, state, report, self.cycle._ready_head(), detailed)
         except RosetteClaimsDeclined:
-            self._defer_rosette_refusal(request)
+            self._rest_refused(prepared)
             if self._offered_early(path):
                 return  # The report still has its active proof; the next hourly turn can use it.
-            self._save_rosette_turn(prepared, refused=True)
+            self._save_rosette_turn(prepared)
         except (WorkConnectionError, WorkServiceUnavailable):
             self._save_rosette_turn(prepared)
             self.status("Gold accepted · rosette publication will retry")
@@ -1155,21 +1115,26 @@ class CompactAuditHandoff:
             if due[3] < ROSETTE_ATTEMPTS:
                 return
             # Never given up: the proof file stays, and the next pass over them offers it again (_pending_rosettes).
-        else:
-            with self._files:
-                self._rosette_refusals.pop(request, None)
         with self._files:
             self._rosettes_due.pop(request, None)
 
-    def _rosette_refusal_waiting(self, key):
-        return monotonic() < self._rosette_refusals.get(key, 0)
+    @staticmethod
+    def _refused_until(prepared):
+        """The time a refused proof waits for, else 0. It is the date of its own file: it follows the proof into the
+        archive and across a restart, and a proof written again is offered at once. A clock set back never holds one."""
+        try:
+            until = prepared.stat().st_mtime
+        except OSError:
+            return 0
+        return until if 1 < until - time() <= ROSETTES_AGAIN_SECONDS + 1 else 0
 
-    def _defer_rosette_refusal(self, key):
-        with self._files:
-            self._rosette_refusals[key] = monotonic() + ROSETTES_AGAIN_SECONDS
-            self._rosette_refusals.move_to_end(key)
-            while len(self._rosette_refusals) > 4096:
-                self._rosette_refusals.popitem(last=False)
+    def _rest_refused(self, prepared):
+        until = time() + ROSETTES_AGAIN_SECONDS
+        self._rosettes_again = min(self._rosettes_again, monotonic() + ROSETTES_AGAIN_SECONDS)
+        try:
+            utime(prepared, (until, until))
+        except OSError as error:
+            self._attention("A refused rosette is offered again at the next look", error)
         self.status(ROSETTE_REFUSAL)
 
     @staticmethod
@@ -2157,13 +2122,8 @@ class CompactAuditHandoff:
                     pass
                 except OSError as error:
                     self._attention("Rosette offer kept in memory", error)
-                active_key = self._rosette_key(path, report)
-                archived_key = self._rosette_key(archived, report)
-                self._rosettes_due.pop(active_key, None)
-                retry_at = self._rosette_refusals.pop(active_key, None)
-                if retry_at is not None:
-                    self._rosette_refusals[archived_key] = max(retry_at, self._rosette_refusals.get(archived_key, 0))
-                self._rosettes_due.setdefault(archived_key, [archived, archived_state, report, 0])
+                self._rosettes_due.pop(self._rosette_key(path, report), None)
+                self._rosettes_due.setdefault(self._rosette_key(archived, report), [archived, archived_state, report, 0])
             self._retire_files(path, state.get("request"))
         self.status("Gold audit settled in a block")
         return True

@@ -239,6 +239,7 @@ void retainedLightTelemetry() {
     check(desk.observation().value("speed_rate").toDouble()==6000,"fresh GPU sample supplies a rate");
     desk.stop();
     check(!desk.active()&&!desk.observation().contains("speed_rate"),"stopped worker clears the live rate");
+    check(desk.observation().value("sample_stale").toBool(),"what a stopped worker had measured is told as measures of before");
     desk.start();
     const auto retained=desk.observation();
     check(retained.value("sample_stale").toBool()&&!retained.contains("speed_rate")&&

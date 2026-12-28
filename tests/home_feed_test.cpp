@@ -195,6 +195,9 @@ try {
         && one.value("ticket") == "5253" && one.value("progress") == 0.68 && one.value("eta") == 100 && one.value("best") == 1176
         && one.value("audits").toArray().size() == 2 && other.value("tier") == "Gold", "every card this person manages");
     check(feed.summary(at).ticket == "5261" && feed.summary(at).progress == 0.2, "the chosen card, where there is room for one");
+    cards[1].frame["sample_stale"] = true;
+    feed.mining(cards, "GPU-b", false);
+    check(feed.summary(at).ticket == "5261" && !feed.summary(at).progress, "a measure of before is not told as the progress of now");
     cards[1].frame = work(5261, "Auditing", 0, 0);
     feed.mining(cards, "GPU-b", false);
     check(cardRows().at(1).toObject().value("best") == 1290 && cardRows().at(1).toObject().value("tier") == "Gold", "the best gap stays while the audits run");

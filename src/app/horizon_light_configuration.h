@@ -27,7 +27,8 @@ inline bool validLightGateway(const QUrl& origin, const QString& pin)
            origin.port() != 0;
 }
 
-inline QString lightProfileGpu(const QProcessEnvironment& environment)
+// `asked`: the architecture the profile names for this card.
+inline QString lightProfileGpu(const QProcessEnvironment& environment, int* asked = nullptr)
 {
     const auto path = environment.value("PGN_HORIZON_LIGHT_PROFILE");
     const QFileInfo info(path);
@@ -45,6 +46,7 @@ inline QString lightProfileGpu(const QProcessEnvironment& environment)
     if (profile.value("schema") != "PGN_PRIVATE_LIGHT_WORKER_PROFILE_V1" ||
         (architecture != 75 && architecture != 86 && architecture != 89 && architecture != 120) || !uuid.match(gpu).hasMatch())
         return {};
+    if (asked) *asked = architecture;
     return gpu;
 }
 

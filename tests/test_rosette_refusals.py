@@ -183,15 +183,14 @@ class Refusals(RosetteFlow):
         with patch.object(worker, "monotonic", lambda: now[0]), patch.object(worker, "time", lambda: now[0]):
             self.passes(1)
             self.assertEqual(self.sent, [refused_script])
-            cursor = worker.read_state(self.path.parent / "rosettes.cursor")
-            retry_after = cursor["refused"][self.prepared.name]
+            retry_after = self.prepared.stat().st_mtime
             self.assertEqual(retry_after - now[0], worker.ROSETTES_AGAIN_SECONDS)
             self.passes(3)
             self.assertEqual(self.sent, [refused_script, other_script], "the refused proof waits alone")
             self.assertEqual(self.prepared.read_bytes(), refused_script.encode("ascii"))
 
             self.rpc.refused.clear()
-            now[0] = retry_after - 1
+            now[0] = retry_after - 2
             self.passes(3)
             self.assertEqual(self.sent, [refused_script, other_script])
             now[0] = retry_after
@@ -212,7 +211,7 @@ class Refusals(RosetteFlow):
             self.passes(6)
         self.assertIn(r.script_of(refused), self.sent)
         self.assertTrue(prepared.is_file())
-        self.assertFalse(list(late.parent.glob("*rosettes-kept-*")))
+        self.assertFalse(list(late.parent.glob("*rosettes-delivered-*")))
         self.assertEqual(self.sent, [r.script_of(refused)], "a new worker keeps the hour of a refused proof")
 
     def test_a_refused_proof_is_offered_again_at_its_own_hour_not_at_the_next_scan(self):
@@ -237,16 +236,52 @@ class Refusals(RosetteFlow):
             self.passes(3, miner)
             self.assertEqual(len(self.sent), 2)
 
-    def test_the_waits_of_many_refused_proofs_are_read_back_after_a_restart(self):
+    def test_every_refused_proof_keeps_its_hour_after_a_restart_however_many(self):
         miner = self.new_worker()
-        names = [f"{number:064x}.json.rosettes-superseded-{'a' * 64}" for number in range(200)]
-        for name in names:
-            miner._save_rosette_turn(self.prepared.with_name(name), refused=True)
-        self.assertEqual(len(miner._rosette_waits), 200)
+        proofs = [self.prepared.with_name(f"{number:064x}.json.rosettes-superseded-{'a' * 64}") for number in range(200)]
+        for proof in proofs:
+            proof.write_bytes(b"")
+            miner._rest_refused(proof)
         again = self.new_worker()
-        list(again._pending_rosettes(restart=True))
-        self.assertEqual(len(again._rosette_waits), 64)
-        self.assertLessEqual(set(again._rosette_waits), set(names))
+        self.assertTrue(all(again._refused_until(proof) for proof in proofs))
+        self.assertFalse(again._refused_until(self.prepared))
+
+    def test_a_proof_refused_while_its_report_is_active_keeps_its_hour_in_the_archive_after_a_restart(self):
+        claim, = self.claims(1)
+        self.rpc.refused.add(claim.gap)
+        now = [1_798_000_000.0]
+        with patch.object(worker, "monotonic", lambda: now[0]), patch.object(worker, "time", lambda: now[0]):
+            miner = self.observe_payment()
+            self.prepared.replace(miner._rosette_path(self.path))
+            miner._early_rosettes(*next(miner._active()))
+            self.passes(2, miner)
+            self.assertEqual(len(self.sent), 1)
+            self.advance_payment_depth()
+            self.assertEqual(list(miner._inspect(self.core.head, rebind=False)), [])
+            now[0] += 60
+            self.passes(4)
+            self.assertEqual(len(self.sent), 1, "a new worker, the same hour")
+            now[0] += worker.ROSETTES_AGAIN_SECONDS
+            self.passes(4)
+            self.assertEqual(len(self.sent), 2)
+
+    def test_a_node_that_kept_a_part_of_a_batch_leaves_the_proof_to_be_offered(self):
+        self.won_a_block()
+        kept, lost = self.claims(1, 2)
+        before = self.prepared.read_bytes()
+        self.client.stage_rosette_claims = lambda head, script: self.sent.append(script) or script == r.script_of(kept)
+        self.passes(3)
+        self.assertEqual(self.sent, [r.script_of(kept, lost), r.script_of(kept), r.script_of(lost)])
+        self.assertEqual(self.prepared.read_bytes(), before)
+        self.assertFalse(list(self.path.parent.glob("*rosettes-delivered-*")))
+
+    def test_the_client_says_when_the_node_kept_only_a_part(self):
+        script = r.script_of(*self.claims(1, 2))
+        client = worker.LightWorkClient.__new__(worker.LightWorkClient)
+        for verified, early, whole in ((2, 0, True), (1, 1, True), (1, 0, False), (0, 1, False)):
+            client._exchange = lambda *_: dict(ready=True, head_hash="ab" * 32, verified=verified, early=early,
+                                               combined_rosettes_retained=True)
+            self.assertIs(client.stage_rosette_claims("ab" * 32, script), whole, (verified, early))
 
     def test_an_outage_between_two_halves_loses_nothing(self):
         self.won_a_block()

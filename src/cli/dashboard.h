@@ -146,7 +146,7 @@ private:
         view_.first = 0;
         view_.note.clear();
         answer_.clear();
-        items_.clear(); // Enter chooses what this page has drawn, nothing of the one before
+        places_.clear(); // a key or a click orders what this page has drawn, nothing of the one before
         read();
         refresh();
     }
@@ -375,11 +375,16 @@ private:
         if (key == "M") return state_.isEmpty() ? void() : go(QStringLiteral("menu"));
         if (key == "E") return go(QStringLiteral("events"));
         if (view_.page == "board") {
-            if (key == "S" || key == "P") return act(QStringLiteral("switch"));
-            if (const int number = key.toInt(); number > 0 && number <= cards().size()) return act(QStringLiteral("card:%1").arg(number - 1));
+            if (key == "S" || key == "P") return press(QStringLiteral("switch"));
+            if (const int number = key.toInt(); number > 0) return press(QStringLiteral("card:%1").arg(number - 1));
             if (key == "ENTER") return go(QStringLiteral("menu"));
-        } else if (key == "ENTER" || key == "RIGHT") act(QStringLiteral("open"));
-        else if (const int number = key.toInt(); number > 0) act(QStringLiteral("line:%1").arg(number - 1));
+        } else if (key == "ENTER" || key == "RIGHT") press(QStringLiteral("line:%1").arg(view_.line));
+        else if (const int number = key.toInt(); number > 0) press(QStringLiteral("line:%1").arg(number - 1));
+    }
+    // A key does what the screen shows now, as a click does.
+    void press(const QString& key)
+    {
+        if (std::any_of(places_.cbegin(), places_.cend(), [&](const auto& place) { return place.key == key; })) act(key);
     }
     void move(int way, int steps)
     {
@@ -401,8 +406,8 @@ private:
         if (key == "menu" || key == "events") return go(key);
         if (key == "earlier" || key == "later") return move(key == "earlier" ? -1 : 1, screen::eventRows(console_.size().height()) - 1);
         if (word == "card") { view_.card = rest.toInt(); return refresh(); }
-        if (key == "open" || word == "line") {
-            const int at = word == "line" ? rest.toInt() : view_.line;
+        if (word == "line") {
+            const int at = rest.toInt();
             if (at < 0 || at >= items_.size()) return;
             view_.line = at;
             if (view_.page == "menu") menuLine_ = at;

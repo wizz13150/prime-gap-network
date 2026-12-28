@@ -62,14 +62,24 @@ def claim_wire_key(entry):
     return entry[:32], segment, record
 
 
-def rosette_entries(script):
-    """Each claim of a canonical rosette claim output, with its key, as rosette_batch takes them."""
+def _claims(script):
+    """The payload of a canonical rosette claim output, its reader at the first claim, and how many it holds."""
     payload = pushed_payload(canonical_hex(script), ROSETTE_TAG)
     reader = Reader(payload)
     reader.domain(b"PGN/GOLD-ROSETTE-CLAIMS/2\0" if payload.startswith(b"PGN/GOLD-ROSETTE-CLAIMS/2\0")
                   else b"PGN/GOLD-ROSETTE-CLAIMS/1\0")
+    return payload, reader, reader.count()
+
+
+def rosettes_in(script):
+    return _claims(script)[2]
+
+
+def rosette_entries(script):
+    """Each claim of a canonical rosette claim output, with its key, as rosette_batch takes them."""
+    payload, reader, count = _claims(script)
     entries = []
-    for _ in range(reader.count()):
+    for _ in range(count):
         start = reader.at
         reader.take(32)
         opens_roots = int.from_bytes(reader.take(4), "little") >> 31
