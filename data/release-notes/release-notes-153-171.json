@@ -14,6 +14,7 @@
    "Diagnostics · The log says whether Horizon runs with its window or without."
   ],
   "fixed": [
+   "Graphics cards · A GeForce RTX 40 was opened with the mining program of the RTX 30, which refuses it. It now gets its own.",
    "Rosettes · A proof that the node refuses waits an hour alone and no longer holds back the proofs of your other tickets.",
    "Rosettes · A proof the node did not take is no longer noted as delivered.",
    "Your computers · An order to stop a card that was just starting is no longer refused.",
