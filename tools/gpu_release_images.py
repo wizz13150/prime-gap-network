@@ -8,7 +8,7 @@ import shutil
 import sys
 import tempfile
 
-from stage_component_bundle import MAX_FILE, _plain_chain, _primary_format, gpu_worker_groups
+from stage_component_bundle import MAX_FILE, _plain_chain, _primary_format, gpu_worker_files
 
 RUNTIME_SOURCE = Path(__file__).resolve().parents[1] / 'src/engine/runtime_host'
 if str(RUNTIME_SOURCE) not in sys.path:
@@ -53,14 +53,14 @@ def _families(runtime, platform):
     if bool(turing) != bool(proof):
         raise ValueError('Turing image and proof runtime pins must be declared together')
     families = []
-    groups = gpu_worker_groups(PLATFORMS[platform])
+    names = gpu_worker_files(PLATFORMS[platform])
     if opencl:
-        families.append((groups['opencl'], {image.lower() for image in opencl}))
+        families.append((names['opencl'], {image.lower() for image in opencl}))
     if turing:
         verify_exact_proof_runtime(runtime / 'lib/proof' / platform, proof, resolve_file=_plain_chain)
-        families.append((groups['turing'], {turing.lower()}))
+        families.append((names['turing'], {turing.lower()}))
     target = _plain_chain(runtime / 'bin')
-    allowed = {name for names, _ in families for name in names}
+    allowed = {name for name, _ in families}
     if target.is_dir():
         for path in target.iterdir():
             if GPU_IMAGE_NAME.fullmatch(path.name.lower()) and f'bin/{path.name}' not in allowed:
@@ -78,48 +78,38 @@ def _checked_image(path, platform, expected):
 def qualified_gpu_files(root, platform):
     """Return EngineRuntime-relative paths and exact hashes for enabled GPU families."""
     runtime = Path(root)
-    result = {}
-    for (primary, *aliases), allowed in _families(runtime, platform):
-        digest = _checked_image(runtime / primary, platform, allowed)
-        result[primary] = digest
-        for alias in aliases:
-            result[alias] = _checked_image(runtime / alias, platform, {digest})
-    return result
+    return {name: _checked_image(runtime / name, platform, allowed)
+            for name, allowed in _families(runtime, platform)}
 
 
 def stage_gpu_release_images(runtime, platform, artifact_dir=None):
-    """Copy explicit release executables into an isolated runtime and verify every alias."""
+    """Copy explicit release executables into an isolated runtime and verify them."""
     if artifact_dir is None:
         return qualified_gpu_files(runtime, platform)
     runtime, artifact_dir = Path(runtime), Path(artifact_dir)
     target = runtime / 'bin'
     plans = []
-    for names, allowed in _families(runtime, platform):
-        source = artifact_dir / Path(names[0]).name
+    for name, allowed in _families(runtime, platform):
+        path = runtime / name
+        source = artifact_dir / path.name
         digest = _checked_image(source, platform, allowed)
-        missing = []
-        for name in names:
-            path = runtime / name
-            if path.exists() or path.is_symlink():
-                _checked_image(path, platform, {digest})
-            else:
-                missing.append(path)
-        if missing:
-            plans.append((source, digest, missing))
+        if path.exists() or path.is_symlink():
+            _checked_image(path, platform, {digest})
+        else:
+            plans.append((source, digest, path))
     if not plans:
         return qualified_gpu_files(runtime, platform)
     target.mkdir(parents=True, exist_ok=True)
     installed = []
     with tempfile.TemporaryDirectory(prefix='.pgn-gpu-release-', dir=target) as folder:
         try:
-            for source, digest, missing in plans:
+            for source, digest, path in plans:
                 staged = Path(folder) / source.name
                 shutil.copyfile(source, staged)
                 _checked_image(staged, platform, {digest})
                 staged.chmod(0o755)
-                for path in missing:
-                    os.link(staged, path)
-                    installed.append(path)
+                os.link(staged, path)
+                installed.append(path)
             return qualified_gpu_files(runtime, platform)
         except BaseException:
             for path in installed:

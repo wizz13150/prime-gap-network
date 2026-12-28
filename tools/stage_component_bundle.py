@@ -36,9 +36,10 @@ CHUNK = 1024 * 1024
 MARKER = b'PGN_COMPONENT_STAGE_CACHE_V1\n'
 IDS = {'ui', 'core', 'cpu', 'gpu'}
 _GPU_WORKER_ROOT = 'payload/gpu/EngineRuntime/'
-_GPU_WORKER_STEMS = {
-    'opencl': 'bin/prime-gap-worker-opencl',
-    'turing': 'bin/prime-gap-worker-sm75',
+# One file per card family: its profile is read from the name or the options it is started with.
+_GPU_WORKERS = {
+    'opencl': ('bin/prime-gap-worker-opencl', ''),
+    'turing': ('bin/prime-gap-worker-sm75', '-k64'),
 }
 DIGEST = re.compile(r'[0-9a-f]{64}\Z')
 TOKEN = re.compile(r'[A-Za-z0-9_][A-Za-z0-9.+_-]{0,79}\Z')
@@ -80,31 +81,20 @@ def require(condition, message):
         raise StageError(message)
 
 
-def gpu_worker_groups(platform):
-    """Return the worker alias groups relative to EngineRuntime."""
+def gpu_worker_files(platform):
+    """The mining program of each optional card family, relative to EngineRuntime."""
     require(platform in ('windows-x86_64', 'linux-x86_64'), 'Unsupported platform')
     suffix = '.exe' if platform == 'windows-x86_64' else ''
-    profiles = (64, 32, 16, 8)
-    opencl = _GPU_WORKER_STEMS['opencl']
-    turing = _GPU_WORKER_STEMS['turing']
-    return {
-        'opencl': (opencl + suffix, *(f'{opencl}-k{k}{suffix}' for k in profiles)),
-        'turing': tuple(f'{turing}-k{k}{suffix}' for k in profiles),
-    }
+    return {family: stem + profile + suffix for family, (stem, profile) in _GPU_WORKERS.items()}
 
 
-def _check_gpu_worker_groups(files, platform):
-    for family, paths in gpu_worker_groups(platform).items():
-        stem = (_GPU_WORKER_ROOT + _GPU_WORKER_STEMS[family]).casefold()
+def _check_gpu_worker_files(files, platform):
+    for family, path in gpu_worker_files(platform).items():
+        stem = (_GPU_WORKER_ROOT + _GPU_WORKERS[family][0]).casefold()
         prefixes = (stem + '-', stem + '.', stem + '/')
         present = {name for name in files
                    if name.casefold() == stem or name.casefold().startswith(prefixes)}
-        if not present:
-            continue
-        require(present == {_GPU_WORKER_ROOT + path for path in paths},
-                f'Invalid {family} GPU worker names for {platform}')
-        identities = {(files[name]['sha256'], files[name]['bytes']) for name in present}
-        require(len(identities) == 1, f'{family} GPU worker aliases must share SHA256 and length')
+        require(present <= {_GPU_WORKER_ROOT + path}, f'Invalid {family} GPU worker name for {platform}')
 
 
 def sha(data):
@@ -368,7 +358,7 @@ def _manifest(raw, context, selected):
         require(row['primary'] in {f['path'] for f in row['files']}, 'Primary executable absent from component manifest')
         require(not any(name.startswith(row['primary'] + '/') for name in files), 'File/directory path collision')
         components[component] = row
-    _check_gpu_worker_groups(files, manifest['platform'])
+    _check_gpu_worker_files(files, manifest['platform'])
     require(len(files) + 1 <= MAX_ENTRIES and sum(f['bytes'] for f in files.values()) <= MAX_CACHE - 1024*1024, 'Bundle payload exceeds bound')
     for name in files:
         require(not any('/'.join(name.split('/')[:i]) in files for i in range(1, len(name.split('/')))), 'File/directory path collision')

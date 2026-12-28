@@ -160,7 +160,7 @@ class ComponentStageTests(unittest.TestCase):
         self.assertFalse((folder/'payload/core').exists())
         self.assertEqual(stage.verify_stage(folder, plan['manifest_sha256'], self.context, self.context_hash), plan)
 
-    def test_exact_gpu_worker_groups_stage_and_verify_for_each_platform(self):
+    def test_gpu_worker_files_stage_and_verify_for_each_platform(self):
         for platform, extension in [('windows-x86_64', '.exe'), ('linux-x86_64', '')]:
             with self.subTest(platform=platform):
                 self.context['platform'] = self.manifest['platform'] = platform
@@ -168,20 +168,15 @@ class ComponentStageTests(unittest.TestCase):
                 self.manifest['components'].clear()
                 self.payloads.clear()
                 self.add_component('gpu')
-                groups = {
-                    'opencl': tuple('bin/prime-gap-worker-' + name + extension
-                                    for name in ('opencl', 'opencl-k64', 'opencl-k32', 'opencl-k16', 'opencl-k8')),
-                    'turing': tuple('bin/prime-gap-worker-' + name + extension
-                                    for name in ('sm75-k64', 'sm75-k32', 'sm75-k16', 'sm75-k8')),
-                }
-                self.assertEqual(stage.gpu_worker_groups(platform), groups)
-                for family, names in groups.items():
+                workers = {'opencl': 'bin/prime-gap-worker-opencl' + extension,
+                           'turing': 'bin/prime-gap-worker-sm75-k64' + extension}
+                self.assertEqual(stage.gpu_worker_files(platform), workers)
+                for family, name in workers.items():
                     data = self.payloads[self.manifest['components'][0]['primary']] + family.encode()
-                    for name in names:
-                        payload = 'payload/gpu/EngineRuntime/' + name
-                        self.payloads[payload] = data
-                        self.manifest['components'][0]['files'].append(
-                            dict(path=payload, bytes=len(data), sha256=stage.sha(data)))
+                    payload = 'payload/gpu/EngineRuntime/' + name
+                    self.payloads[payload] = data
+                    self.manifest['components'][0]['files'].append(
+                        dict(path=payload, bytes=len(data), sha256=stage.sha(data)))
                 digest = self.make_zip()
                 folder, plan = stage.stage_bundle(self.bundle, digest, self.context, self.context_hash,
                                                   self.cache, ('gpu',), verified_catalog=self.manifest)
@@ -190,38 +185,28 @@ class ComponentStageTests(unittest.TestCase):
                 for name, data in self.payloads.items():
                     self.assertEqual((folder / name).read_bytes(), data)
 
-    def test_gpu_worker_groups_reject_partial_wrong_or_inconsistent_aliases(self):
+    def test_gpu_worker_files_reject_wrong_names_and_copies(self):
         self.add_component('gpu')
         files = self.manifest['components'][-1]['files']
         original = self.payloads.copy()
-        for family, names in stage.gpu_worker_groups('windows-x86_64').items():
+        for family, name in stage.gpu_worker_files('windows-x86_64').items():
+            bare = name.removesuffix('.exe')
             for case, paths in (
-                ('missing member', names[1:]),
-                ('missing profile', names[:-1]),
-                ('all wrong suffix', tuple(name.removesuffix('.exe') for name in names)),
-                ('extra wrong suffix', (*names, names[0].removesuffix('.exe'))),
-                ('wrong case', ('bin/' + names[0].removeprefix('bin/').upper(), *names[1:])),
-                ('extra profile', (*names, names[-1].removesuffix('-k8.exe') + '-k128.exe')),
-                ('mismatched hash', names),
-                ('mismatched size', names),
+                ('wrong suffix', (bare,)),
+                ('extra wrong suffix', (name, bare)),
+                ('wrong case', ('bin/' + name.removeprefix('bin/').upper(),)),
+                ('copy under a profile name', (name, bare.removesuffix('-k64') + '-k8.exe')),
             ):
                 with self.subTest(family=family, case=case):
                     self.payloads = original.copy()
                     del files[1:]
                     data = pe()
-                    for name in paths:
-                        payload = 'payload/gpu/EngineRuntime/' + name
+                    for path in paths:
+                        payload = 'payload/gpu/EngineRuntime/' + path
                         self.payloads[payload] = data
                         files.append(dict(path=payload, bytes=len(data), sha256=stage.sha(data)))
-                    message = f'Invalid {family} GPU worker names'
-                    if case == 'mismatched hash':
-                        files[-1]['sha256'] = '8' * 64
-                        message = f'{family} GPU worker aliases must share SHA256 and length'
-                    if case == 'mismatched size':
-                        files[-1]['bytes'] += 1
-                        message = f'{family} GPU worker aliases must share SHA256 and length'
                     self.make_zip()
-                    self.reject_clean(message)
+                    self.reject_clean(f'Invalid {family} GPU worker name')
 
     def test_installed_dependency_and_missing_or_conflicting_dependency(self):
         self.manifest['components'][0]['dependencies'] = [dict(id='core', version='2.0', abi='core.rpc.1')]

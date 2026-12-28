@@ -87,14 +87,9 @@ class GpuReleaseImagesTests(unittest.TestCase):
                     opencl_digest.upper(): sha256(source.read_bytes()).hexdigest().upper(),
                 })
                 files = release.stage_gpu_release_images(runtime, platform, artifacts)
-                self.assertEqual(len(files), 9)
-                self.assertEqual(set(files), {
-                    'bin/' + release.image_name(platform, family)
-                    for family in ['opencl', *(f'{group}-k{k}' for group in ('opencl', 'sm75') for k in (8, 16, 32, 64))]
-                })
+                self.assertEqual(files, {'bin/' + release.image_name(platform, 'opencl'): opencl_digest,
+                                         'bin/' + release.image_name(platform, 'sm75-k64'): turing_digest})
                 self.assertEqual({name: sha256((runtime / name).read_bytes()).hexdigest() for name in files}, files)
-                self.assertEqual([*files.values()].count(opencl_digest), 5)
-                self.assertEqual([*files.values()].count(turing_digest), 4)
                 self.assertEqual(release.stage_gpu_release_images(runtime, platform, artifacts), files)
                 self.assertEqual(release.stage_gpu_release_images(runtime, platform), files)
                 self.assertEqual((proof / 'manifest.json').read_bytes(), manifest)
@@ -124,10 +119,8 @@ class GpuReleaseImagesTests(unittest.TestCase):
         self.load_pins(runpy.run_path(str(output)))
         windows_files = release.stage_gpu_release_images(win_runtime, 'windows', win_artifacts)
         linux_files = release.stage_gpu_release_images(linux_runtime, 'linux', linux_artifacts)
-        self.assertEqual(len(windows_files), 5)
-        self.assertEqual(len(linux_files), 4)
-        self.assertTrue(all('opencl' in path for path in windows_files))
-        self.assertTrue(all('sm75' in path for path in linux_files))
+        self.assertEqual([*windows_files], ['bin/prime-gap-worker-opencl.exe'])
+        self.assertEqual([*linux_files], ['bin/prime-gap-worker-sm75-k64'])
 
     def test_empty_pins_leave_legacy_runtime_unchanged_and_reject_unpinned_extras(self):
         runtime = self.root / 'EngineRuntime'
@@ -142,15 +135,20 @@ class GpuReleaseImagesTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Unexpected GPU release image'):
             release.qualified_gpu_files(runtime, 'windows')
 
-    def test_no_alias_may_be_missing_or_have_different_bytes(self):
+    def test_no_program_may_be_missing_changed_or_copied(self):
         runtime, _, artifacts, _, _, _ = fixture = self.fixture('windows')
         self.load_pins(self.publish({'windows': fixture}))
         release.stage_gpu_release_images(runtime, 'windows', artifacts)
-        alias = runtime / 'bin' / 'prime-gap-worker-sm75-k16.exe'
-        alias.unlink()
+        worker = runtime / 'bin' / 'prime-gap-worker-sm75-k64.exe'
+        copy = worker.with_name('prime-gap-worker-sm75-k16.exe')
+        copy.write_bytes(worker.read_bytes())
+        with self.assertRaisesRegex(ValueError, 'Unexpected GPU release image'):
+            release.qualified_gpu_files(runtime, 'windows')
+        copy.unlink()
+        worker.unlink()
         with self.assertRaisesRegex(ValueError, 'Missing or oversized'):
             release.qualified_gpu_files(runtime, 'windows')
-        alias.write_bytes(image_bytes('windows', 'another Turing image'))
+        worker.write_bytes(image_bytes('windows', 'another Turing image'))
         with self.assertRaisesRegex(ValueError, 'Unqualified GPU release image'):
             release.stage_gpu_release_images(runtime, 'windows', artifacts)
 

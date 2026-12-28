@@ -108,11 +108,14 @@ class ArtifactLease:
 
 
 def program_file(path):
-    """The file of a mining program. Its profile is read from the name it is started with (search_worker.cu), so one
-    file, -k64, serves the four names of a card family. A name that has a file of its own keeps it."""
+    """The file of a mining program. Its profile is read from the name it is started with (search_worker.cu) or
+    from --profile-k (OpenCL), so one file serves the four names of a card family. A name that has a file of its own
+    keeps it."""
     path = Path(path)
-    name = re.fullmatch(r"(prime-gap-worker-sm[0-9]+)-k(?:8|16|32)((?:\.exe)?)", path.name)
-    return path if name is None or path.exists() else path.with_name(name[1] + "-k64" + name[2])
+    name = re.fullmatch(r"(prime-gap-worker-(?:sm[0-9]+|(opencl)))-k(?:8|16|32|64)((?:\.exe)?)", path.name)
+    if name is None or path.exists():
+        return path
+    return path.with_name(name[1] + ("" if name[2] else "-k64") + name[3])
 
 
 def file_digest(path, release_artifact=False):

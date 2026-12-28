@@ -60,7 +60,7 @@ class LinuxRuntimeBuilderTests(unittest.TestCase):
 
     def test_native_inputs_stage_both_gpu_families_in_the_ubuntu_inventory(self):
         from gpu_release_images import OPENCL_IMAGES, TURING_IMAGES, TURING_PROOF_MANIFESTS
-        from stage_component_bundle import gpu_worker_groups
+        from stage_component_bundle import gpu_worker_files
         with tempfile.TemporaryDirectory() as folder, patch.object(sys, 'path', sys.path.copy()):
             work = Path(folder)
             archive = work / 'qualified-native-inputs.tar.gz'
@@ -77,13 +77,13 @@ class LinuxRuntimeBuilderTests(unittest.TestCase):
                     package.addfile(item, io.BytesIO(contents))
             images = work / 'images'
             images.mkdir()
-            groups = gpu_worker_groups('linux-x86_64')
+            workers = gpu_worker_files('linux-x86_64')
             image = bytearray(128)
             image[:7] = b'\x7fELF\x02\x01\x01'
             struct.pack_into('<HHI', image, 16, 3, 62, 1)
             opencl, turing = image + b'OpenCL', image + b'Turing'
             for family, contents in {'opencl': opencl, 'turing': turing}.items():
-                (images / Path(groups[family][0]).name).write_bytes(contents)
+                (images / Path(workers[family]).name).write_bytes(contents)
             opencl_hash, turing_hash = (hashlib.sha256(contents).hexdigest() for contents in (opencl, turing))
             proof_hash = hashlib.sha256(proof).hexdigest()
             sys.path.insert(0, str(ROOT / 'src/engine/cpu_auditor/shared_service'))
@@ -102,9 +102,9 @@ class LinuxRuntimeBuilderTests(unittest.TestCase):
                 self.assertEqual(rows, {'bin/prime-gap-worker-sm86-k64': hashlib.sha256(data).hexdigest(),
                                         'lib/proof/linux/libproof.so': hashlib.sha256(library).hexdigest(),
                                         'lib/proof/linux/manifest.json': proof_hash,
-                                        **dict.fromkeys(groups['opencl'], opencl_hash),
-                                        **dict.fromkeys(groups['turing'], turing_hash)})
-                (runtime / 'EngineRuntime' / groups['opencl'][1]).write_bytes(b'damaged')
+                                        workers['opencl']: opencl_hash,
+                                        workers['turing']: turing_hash})
+                (runtime / 'EngineRuntime' / workers['opencl']).write_bytes(b'damaged')
                 with self.assertRaises(ValueError):
                     builder.write_inventory(runtime, builder.VERSIONS)
 

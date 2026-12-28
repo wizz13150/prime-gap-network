@@ -32,8 +32,8 @@ def opencl_memory_profile(device):
         raise ValueError("OpenCL GPU memory and work-group limits could not be measured") from None
     if any(type(size) is not int or size <= 0 for size in (total, allocation, local, lanes)):
         raise ValueError("OpenCL GPU memory and work-group limits could not be measured")
-    if local < 16 * 1024 or lanes < 64:
-        raise ValueError("OpenCL requires 16 KiB of local memory and 64 work-items per group")
+    if local < 16 * 1024 or lanes < 128:
+        raise ValueError("OpenCL requires 16 KiB of local memory and 128 work-items per group")
     for profile in OPENCL_PROFILES:
         # Descriptor bitmap, one halo block, alignment, and memory for other clients.
         bitmap = (((profile + 1) * (30 << 25) + 838) // 420) * 12

@@ -102,10 +102,8 @@ class ComponentManifestTests(unittest.TestCase):
             path.write_bytes(data)
         declaration = dict(release_version='2.0', network='testnet', published=False, platform='windows-x86_64',
                            components=[dict(id='gpu', version='2.0', root=str(runtime), files=list(existing))])
-        expected = {**existing, 'bin/prime-gap-worker-opencl.exe': opencl}
-        for profile in (8, 16, 32, 64):
-            expected[f'bin/prime-gap-worker-opencl-k{profile}.exe'] = opencl
-            expected[f'bin/prime-gap-worker-sm75-k{profile}.exe'] = turing
+        expected = {**existing, 'bin/prime-gap-worker-opencl.exe': opencl,
+                    'bin/prime-gap-worker-sm75-k64.exe': turing}
 
         context_path = self.root / 'context.json'
         context_path.write_text(json.dumps(dict(

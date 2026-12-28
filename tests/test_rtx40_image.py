@@ -106,6 +106,8 @@ class Rtx40Image(unittest.TestCase):
             self.assertEqual(program_file(path), path.with_name(path.name.replace(path.stem[path.stem.rindex('-k'):], '-k64')))
             self.assertEqual(contract.file_sha(path), image_hash(path))
         self.assertEqual(program_file('nvidia-smi'), Path('nvidia-smi'))
+        for profile in (8, 16, 32, 64):
+            self.assertEqual(program_file(f'prime-gap-worker-opencl-k{profile}.exe'), Path('prime-gap-worker-opencl.exe'))
         self.image(86, 64).write_bytes(b'damaged')
         with self.assertRaises(ValueError):
             self.workers('8.6')
