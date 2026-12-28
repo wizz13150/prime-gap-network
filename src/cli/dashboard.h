@@ -244,7 +244,6 @@ private:
             item(QStringLiteral("page:corpus"), QStringLiteral("Extra corpus"), QStringLiteral("Keep every large gap of every audited ticket, for research."));
             item(QStringLiteral("page:updates"), QStringLiteral("Updates"), QStringLiteral("Look for a new version and install it."));
             item(QStringLiteral("page:events"), QStringLiteral("Events"), QStringLiteral("What happened lately: tickets, audits, Golds, warnings."));
-            item(QStringLiteral("page:startup"), QStringLiteral("Start with the computer"), QStringLiteral("Open Horizon by itself, without a window, when you sign in."));
             item(QStringLiteral("page:close"), QStringLiteral("Close Horizon"), QStringLiteral("Mining and the node stop properly. Leaving this screen does not stop them."));
         } else if (name == "cards") {
             out.title = QStringLiteral("Graphics cards");
@@ -276,16 +275,15 @@ private:
             out.title = QStringLiteral("My computers");
             if (known(links_, QStringLiteral("Reading..."))) {
                 text(computersText(links_));
-                if (links_.value("window").toBool()) text(QStringLiteral("Horizon has a window here: link computers there, under PROFILE, Your computers."), ink::Quiet);
-                else if (!links_.value("off").toBool()) item(QStringLiteral("link"), QStringLiteral("Link another computer"), QStringLiteral("A code, the same number read on both, then what the other one may do here."));
+                if (!links_.value("off").toBool()) item(QStringLiteral("link"), QStringLiteral("Link another computer"), QStringLiteral("A code, the same number read on both, then what the other one may do here."));
                 for (const auto& each : links_.value("computers").toArray()) {
                     const auto one = each.toObject();
                     const auto called = one.value("name").toString();
                     if (one.value("here").toBool()) continue;
-                    if (!links_.value("window").toBool()) item(QStringLiteral("allow:") + called, QStringLiteral("What %1 may do here").arg(called), QStringLiteral("See each card, or also start it and stop it after its ticket."));
+                    item(QStringLiteral("allow:") + called, QStringLiteral("What %1 may do here").arg(called), QStringLiteral("See each card, or also start it and stop it after its ticket."));
                     item(QStringLiteral("remove:") + called, QStringLiteral("Unlink %1").arg(called), QStringLiteral("Both computers forget each other. Asked once more before it is done."));
                 }
-                if (links_.value("off").toBool()) { if (!links_.value("window").toBool()) item(QStringLiteral("access:on"), QStringLiteral("Allow remote access again"), QStringLiteral("With the rights given before.")); }
+                if (links_.value("off").toBool()) item(QStringLiteral("access:on"), QStringLiteral("Allow remote access again"), QStringLiteral("With the rights given before."));
                 else item(QStringLiteral("access:off"), QStringLiteral("Stop all remote access"), QStringLiteral("At once: no other computer sees or commands a card here."));
             }
         } else if (name == "corpus") {
@@ -300,10 +298,6 @@ private:
             if (known(update_, QStringLiteral("Looking for a new version..."))) text(update_.value("text").toString());
             if (update_.value("state") == "update") item(QStringLiteral("install"), QStringLiteral("Install it"), QStringLiteral("Mining pauses while Horizon restarts."));
             if (!update_.isEmpty() && !order_) item(QStringLiteral("page:updates"), QStringLiteral("Look again"), QStringLiteral("Asks the PGN repository."));
-        } else if (name == "startup") {
-            out.title = QStringLiteral("Start with the computer");
-            item(QStringLiteral("service:install"), QStringLiteral("Open Horizon at sign-in"), QStringLiteral("Without a window. Mining goes on as it was when Horizon closed."));
-            item(QStringLiteral("service:remove"), QStringLiteral("No longer open it at sign-in"), QStringLiteral("A Horizon that runs goes on."));
         } else if (name == "close") {
             out.title = QStringLiteral("Close Horizon");
             text(QStringLiteral("The cards finish what they must, then the node closes. Mining stops until Horizon is opened again."));
@@ -312,10 +306,8 @@ private:
         } else if (name == "closed") {
             out.title = QStringLiteral("Horizon is closed");
             text(QStringLiteral("Nothing is mined on this computer until it is open again."), ink::Quiet);
-            item(QStringLiteral("open:hidden"), QStringLiteral("Open without a window"), QStringLiteral("The node and mining, followed from this screen."));
-            if (desktop()) item(QStringLiteral("open"), QStringLiteral("Open with its window"), QStringLiteral("On the desktop of this computer."));
+            item(QStringLiteral("open"), QStringLiteral("Open it"), QStringLiteral("The node and mining, followed from this screen."));
             item(QStringLiteral("setup"), QStringLiteral("First questions"), QStringLiteral("Full Node or Light Miner, your public name, mining."));
-            item(QStringLiteral("page:startup"), QStringLiteral("Start with the computer"), QStringLiteral("Open Horizon by itself, without a window, when you sign in."));
             item(QStringLiteral("page:events"), QStringLiteral("Events"), QStringLiteral("What happened before it closed."));
         } else {
             out.title = QStringLiteral("Horizon");
@@ -326,14 +318,6 @@ private:
             out.told += answer_;
         }
         return out;
-    }
-    static bool desktop()
-    {
-#ifdef Q_OS_WIN
-        return true;
-#else
-        return !qEnvironmentVariableIsEmpty("DISPLAY") || !qEnvironmentVariableIsEmpty("WAYLAND_DISPLAY");
-#endif
     }
 
     void draw()
@@ -435,10 +419,9 @@ private:
         if (key == "backup") return order({key}, QStringLiteral("Saving and checking the copy..."));
         if (word == "corpus") return order({word, rest}, rest == "on" ? QStringLiteral("Turning it on...") : QStringLiteral("Turning it off..."));
         if (word == "access") return order({QStringLiteral("link"), rest}, QStringLiteral("One moment..."));
-        if (word == "service") return order({word, rest}, QStringLiteral("One moment..."));
         if (key == "install") return order({QStringLiteral("update"), key}, QStringLiteral("Preparing the update..."));
         if (key == "quit") return order({key}, QStringLiteral("Closing..."));
-        if (word == "open") return order(rest.isEmpty() ? QStringList{word} : QStringList{word, QStringLiteral("--no-window")}, QStringLiteral("Horizon is opening..."));
+        if (key == "open") return order({key}, QStringLiteral("Horizon is opening..."));
         if (key == "address" || key == "setup" || key == "link") return talk({key});
         if (word == "allow" || word == "remove") return talk({QStringLiteral("link"), word, rest});
     }

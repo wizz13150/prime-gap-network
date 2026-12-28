@@ -96,16 +96,13 @@ public:
         dialog_->activateWindow();
     }
 
+#ifdef PGN_WITHOUT_WINDOW
     // The same list and the same steps for a command given on this computer (`pgn link`). What it knows is told back;
-    // the identities of the chat are left out.
+    // the identities of the chat are left out. With a window, rights are given there, by the person in front of it.
     QJsonObject steer(const QJsonObject& wish)
     {
         static const QStringList known{"add", "join", "compared", "allow", "cancel", "finish", "remove"};
         const auto op = wish.value("op").toString();
-        // A right given to another computer needs a person here: in the window when there is one.
-        static const QStringList giving{"add", "join", "compared", "allow", "on"};
-        if (!ui::screenless() && giving.contains(op))
-            return {{"done", false}, {"window", true}, {"reason", "Horizon has a window on this computer. Use PROFILE, Your computers there."}};
         if (op == "off" || op == "on") { // needs neither the node nor the network
             access(op == "on");
             return {{"done", problem_.isEmpty()}, {"reason", problem_}, {"off", refused()}};
@@ -119,10 +116,10 @@ public:
         now.insert("off", refused() || state_.value("off").toBool());
         if (!problem_.isEmpty()) now.insert("problem", problem_);
         now.insert("done", problem_.isEmpty());
-        now.insert("window", !ui::screenless());
         if (!problem_.isEmpty()) now.insert("reason", problem_);
         return now;
     }
+#endif
 
 private:
     struct Work { QString computer, card, name; QJsonObject frame; qint64 ageMs{}; QElapsedTimer received; bool old{}; };

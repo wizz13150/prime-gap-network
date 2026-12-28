@@ -32,10 +32,9 @@ bool hasShutdownReason(HWND window)
 
 int main(int argc, char** argv) try
 {
-    qputenv("PGN_HORIZON_HEADLESS", "1");
     qunsetenv("QT_QPA_PLATFORM");
-    pgn::ui::prepareScreenless(argc, argv);
-    require(qgetenv("QT_QPA_PLATFORM") == "offscreen", "the headless mode restores offscreen before Qt starts");
+    pgn::ui::prepareScreenless();
+    require(qgetenv("QT_QPA_PLATFORM") == "offscreen", "Horizon without a window goes offscreen before Qt starts");
     QGuiApplication application(argc, argv);
     require(pgn::ui::screenless(), "Qt is running offscreen after an updater restart");
     int starts = 0;

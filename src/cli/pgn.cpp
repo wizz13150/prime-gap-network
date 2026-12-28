@@ -528,10 +528,8 @@ int link(const QString& action, const QString& name, bool script)
     if (!told.value.value("done").toBool()) return fail(Refused, told.value.value("reason").toString(Silent));
     if (action == "off") return print(stdout, QStringLiteral("Remote access is off: no other computer sees or commands a card here.\n")), Done;
     if (action == "on") return print(stdout, QStringLiteral("Remote access is allowed again, with the rights given before.\n")), Done;
-    if (action == "list") return print(stdout, script ? json(QJsonObject{{"computers", told.value.value("computers")}, {"off", told.value.value("off").toBool()}, {"window", told.value.value("window").toBool()}}) : cli::computersText(told.value)), Done;
+    if (action == "list") return print(stdout, script ? json(QJsonObject{{"computers", told.value.value("computers")}, {"off", told.value.value("off").toBool()}}) : cli::computersText(told.value)), Done;
     if (!terminal(stdin)) return fail(Usage, QStringLiteral(PGN_COMMAND " link asks questions: run it in a terminal."));
-    if (action != "remove" && told.value.value("window").toBool())
-        return fail(Refused, QStringLiteral("Horizon has a window on this computer. Use PROFILE, Your computers there."));
     const auto talk = conversation();
     if (named) {
         const auto one = cli::computerNamed(told.value, name);
