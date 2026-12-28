@@ -1,6 +1,6 @@
 """R40 : prepare sur ALEX le dossier a copier sur WIZZ, dans un zip. N'envoie rien et ne lance rien.
 
-  py -V:Astral/CPython3.11.15 -X utf8 -B qualification/rtx40/dossier_wizz.py <components-N.zip publie> <zip a creer>
+  py -V:Astral/CPython3.11.15 -X utf8 -B qualification/rtx40/dossier_wizz.py <components-N.zip publie> <zip a creer> [rtx40 | turing]
 
 Contenu : les sources et outils du dernier commit, l'image actuelle (K64 et K32) et ses bibliotheques, prises dans le
 paquet publie. Sur WIZZ, l'essai ne lit et ne modifie donc rien dans l'installation d'Horizon.
@@ -18,9 +18,9 @@ RACINE = Path(__file__).resolve().parents[2]
 PAQUET = "payload/gpu/EngineRuntime/"
 
 
-def main(paquet, sortie):
+def main(paquet, sortie, essai="rtx40"):
     depot = subprocess.run(["git", "-C", str(RACINE), "archive", "--format=zip", "HEAD", "src/engine/prime_gap_native",
-                            "tools/build_native_cuda.py", "qualification/rtx40"], capture_output=True, check=True).stdout
+                            "tools/build_native_cuda.py", "qualification/" + essai], capture_output=True, check=True).stdout
     with ZipFile(sortie, "x", ZIP_DEFLATED) as neuf:
         with ZipFile(io.BytesIO(depot)) as sources:
             for nom in sources.namelist():
