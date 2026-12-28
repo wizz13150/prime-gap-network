@@ -13,7 +13,7 @@ if exist "%SORTIE%\%IMAGE%" echo L'image existe deja, rien n'est refait.& exit /
 call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat" 10.0.26100.0 -vcvars_ver=14.36 > compilation-%1.log 2>&1
 if errorlevel 1 echo Compilateur Visual Studio introuvable, voir compilation-%1.log& exit /b 1
 echo Debut %TIME%
-start "" /low /b /wait "%PYTHON%" -X utf8 -B tools\build_native_cuda.py %CIBLE% --output %SORTIE% --proof-runtime EngineRuntime\lib\proof\windows --nvcc "%NVCC%" --host-compiler "%MSVC%" >> compilation-%1.log 2>&1
-if errorlevel 1 echo ECHEC de la compilation, voir compilation-%1.log& exit /b 1
+start "" /low /b /wait "%PYTHON%" -X utf8 -B tools\build_native_cuda.py %CIBLE% --output %SORTIE% --proof-runtime EngineRuntime\lib\proof\windows --nvcc "%NVCC%" --host-compiler "%MSVC%" > construction-%1.log 2>&1
+if errorlevel 1 echo ECHEC de la compilation, voir construction-%1.log& exit /b 1
 echo Fin %TIME%
 certutil -hashfile %SORTIE%\%IMAGE% SHA256

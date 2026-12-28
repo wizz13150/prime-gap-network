@@ -94,7 +94,7 @@ At 8 billion requested integers, the 20-group cap admitted at most 640 lanes per
 
 With the original workload cap, the calibrated four-deep in-order queue cut the device interval between dispatches from 99.237 to 62.262 ms on the 8-billion range. With a one-deep queue, the same range took 4,372.110 ms. The walk took 3,036.649 ms, the local sieve 898.631 ms and the large-prime sieve 173.301 ms. Each stage's event timestamps exclude transfers. The time between events can include transfers and device scheduling as well as host submission.
 
-Iris Xe now uses 114,660-integer local tiles with 3,276 bytes of local memory. The physical sieve chunks and large-prime segments retain their alignment. The local cutoff remains 20,000. Walk jobs above 8,192 class-30 slots save their original state and resume in steps of at most 32 candidate tests per lane, with up to 512 groups. Shorter walk jobs keep the original logical walk and use a wider dispatch budget. Iris Xe uses four queued commands once a batch has calibrated. Other devices keep their existing tile size, walk schedule and default queue depth.
+Iris Xe now uses 114,660-integer local tiles with 3,276 bytes of local memory. The physical sieve chunks and large-prime segments retain their alignment. The local cutoff remains 20,000. Walk jobs above 8,192 class-30 slots save their original state and resume in steps of at most 32 candidate tests per lane, with up to 512 groups. Shorter walk jobs keep the original logical walk and use a wider dispatch budget. Iris Xe uses four queued commands once a batch has calibrated. Other devices follow the [discrete-card schedule](#discrete-card-schedule-measured-on-an-rtx-3090).
 
 The three final warm runs had worker wall times of 1,475.331, 1,479.461 and 1,489.014 ms. The median run spent 461.853 ms in the local sieve, 172.951 ms in the large-prime sieve and 622.771 ms in the walk. Both workers sieved 8,053,064,040 physical integers and produced the same 1,220 gap, 20,483,798 tests and 8,786,016 jumps. The median rate rose from 1.830 to 5.407 billion requested integers/s, or from 437 to 148 reference lane-clocks per integer at 0.8 T lane-clocks/s. The final sieve used roughly 63.5 reference lane-clocks per integer and the walk used 62.3. The 80-cycle goal was not reached. These phase timings quantify the current implementation's costs. An absolute hardware limit remains unmeasured. [Before trace](../../../tests/opencl_sol44_before.txt) · [After trace](../../../tests/opencl_sol44_after.txt)
 
@@ -212,6 +212,22 @@ The probe and the lane replay can be run separately.
 python -B tests/test_opencl_profile.py --iris-xe --sieve-bands --max-groups 384
 python -B tests/opencl_sol47_replay.py
 ```
+
+## Discrete-card schedule, measured on an RTX 3090
+
+All cards other than Iris Xe now share one schedule. The sieve submits up to 2,048 tiles, the walk is always resumable with up to 2,048 groups and 512 candidate tests per dispatch, and the expanded sieve marks every prime through 80,000 in local tiles by groups of 128 lanes. The measured time still bounds each dispatch, with a 12 ms target.
+
+The former limits left the card idle. A walk group owned a whole slice, so one group alone exceeded the 24 ms target in the 16- to 64-block profiles and the batch never grew. The sieve sent 128 tiles, about 1 ms of work.
+
+The measurements used the OpenCL driver 610.88 at 1,500/5,001 MHz, threshold 976 and 64-block descriptors. The first two rows cover 257,698,037,760 integers, with the same 647,682,081 tests, 280,094,722 jumps and two gaps in every sieve variant.
+
+| Schedule | Sieve | Walk | Worker wall time | Longest dispatch |
+|---|---:|---:|---:|---:|
+| Wide dispatches, local cutoff 20,000, 64 lanes | 3,404.9 ms | 468.2 ms | 4,500.0 ms | 11.5 ms |
+| Expanded sieve through 80,000, 128 lanes | 968.7 ms | 468.1 ms | 1,926.8 ms | 11.5 ms |
+| Expanded sieve, 256 lanes, 1,500,000,000,000 integers | 6,209.9 ms | 2,519.1 ms | 9,504.5 ms | 11.5 ms |
+
+The former schedule needed 35 seconds for 64,424,509,440 integers. The last row is 157.8 billion integers per second, or 26.4 minutes for a 250-trillion-integer ticket. With the cutoff at 20,000 the worker matched all 37 reference gaps in the 8- and 64-block profiles. The expanded sieve remains to be run on that full reference. No Radeon, Arc or Pascal card has run this schedule.
 
 ## Reproduction
 

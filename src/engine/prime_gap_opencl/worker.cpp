@@ -49,9 +49,9 @@ using Clock = std::chrono::steady_clock;
 constexpr uint32_t sieveLimit = pgn_cpu::PGN_SIEVE_LIMIT;
 constexpr uint32_t tileWords = pgn_cpu::PGN_TILE_WORDS;
 constexpr uint32_t tileSpan = pgn_cpu::PGN_TILE_SPAN;
-constexpr uint32_t sieveChunk = 128u * tileSpan;
+constexpr uint32_t irisTiles = 128, cardTiles = 2048; // one card holds hundreds of groups at once
+constexpr uint32_t cardSieveLanes = 128;               // fastest of 64, 128 and 256 on an RTX 3090
 constexpr uint32_t gapCapacity = 4095;
-constexpr uint32_t localSieveLimit = 20000;
 constexpr uint32_t defaultAuditSm = 82;
 constexpr uint64_t fixtureLimit = 1048576;
 constexpr size_t lanes = 64;
@@ -146,8 +146,8 @@ struct Tables {
     bool expanded;
     uint32_t patternCount;
 
-    Tables(uint32_t localLimit, bool expandPatterns)
-        : expanded(expandPatterns && localLimit >= pgn_cpu::PGN_EXPANDED_SMALL_LIMIT),
+    explicit Tables(uint32_t localLimit)
+        : expanded(localLimit >= pgn_cpu::PGN_EXPANDED_SMALL_LIMIT),
           patternCount(expanded ? pgn_cpu::PGN_EXPANDED_PATTERN_COUNT : pgn_cpu::PGN_PATTERN_COUNT) {
         const uint32_t last = patternCount - 1u;
         patterns.reserve(pgn_cpu::pgn_pattern_offset[last] + 3u * pgn_cpu::pgn_period[last]);
@@ -291,7 +291,7 @@ class CpuScan {
     uint32_t radix;
 
 public:
-    CpuScan(uint32_t sieveLocal, uint32_t wordRadix) : tables(sieveLocal, true), radix(wordRadix) {}
+    CpuScan(uint32_t sieveLocal, uint32_t wordRadix) : tables(sieveLocal), radix(wordRadix) {}
 
     std::vector<Gap> scan(const Batch &b, pgn_cpu::PgnWalk walk, uint64_t rangeLength, Result &out,
                           const Batch *) {
@@ -397,8 +397,8 @@ bool isRadeon(const Device &device) {
 }
 
 std::string kernelOptions(bool radeon, bool irisXe, const GpuOptions &config,
-                          uint32_t sieveDivisor, bool expandedSieve, bool partialWalk) {
-    std::string options = radeon ? "-cl-std=CL1.2 -DPGN_RADIX=24" : "-cl-std=CL1.2 -DPGN_RADIX=32";
+                          uint32_t sieveDivisor, bool expandedSieve) {
+    std::string options = "-cl-std=CL1.2 -DPGN_PART_WALK=1 -DPGN_RADIX=" + std::string(radeon ? "24" : "32");
     if (irisXe)
         options += " -DPGN_IRIS_XE=1";
     if (config.countBitmap)
@@ -409,22 +409,19 @@ std::string kernelOptions(bool radeon, bool irisXe, const GpuOptions &config,
         options += " -DPGN_TILE_DIVISOR=" + std::to_string(sieveDivisor);
     if (expandedSieve)
         options += " -DPGN_EXPANDED_SIEVE=1";
-    if (partialWalk)
-        options += " -DPGN_PART_WALK=1";
     return options;
 }
 
 class GpuScan {
     Tables tables;
     size_t local, sieveWidth;
-    bool irisXe, radeon, trace, guard, forceParts, traceLanes;
-    uint32_t fixedGroups, queueDepth, sieveDivisor;
+    bool irisXe, trace, guard, partWalk, traceLanes;
+    uint32_t fixedGroups, queueDepth, sieveDivisor, sieveTiles;
     std::string stopFile;
     uint64_t previousEnd = 0;
     Queue queue;
     Program program;
-    Kernel sieve, large, walk, walkTail;
-    std::optional<Kernel> walkPart;
+    Kernel sieve, large, walk, walkTail, walkPart;
     Buffer primeTable, patternTable, bitmap, rows, stats, tailState;
     std::optional<Buffer> rootTable;
     std::vector<uint32_t> rootSeeds;
@@ -436,7 +433,7 @@ class GpuScan {
     std::optional<SievePrefix> sievePrefix;
     Timing timing;
     DispatchBatch sieveBatch, largeBatch, walkBatch;
-    RadeonWalkDispatch radeonWalk;
+    WalkDispatch cardWalk;
 
     double record(EventProfile event, size_t groups, size_t width, KernelTiming &stage,
                   const char *name) {
@@ -554,7 +551,7 @@ class GpuScan {
     void prefetchSieve(const Batch &next) {
         seedSieve(next);
         const uint32_t groupSpan = tileSpan / sieveDivisor;
-        const uint32_t firstChunk = uint32_t(std::min<uint64_t>(next.span(), sieveChunk));
+        const uint32_t firstChunk = uint32_t(std::min<uint64_t>(next.span(), sieveTiles * tileSpan));
         const uint32_t groups = sieveBatch.take(ceilDiv(firstChunk, groupSpan));
         const uint32_t span = std::min(firstChunk, groups * groupSpan);
         setSieveRange(sieve, next, 0, span);
@@ -583,7 +580,7 @@ class GpuScan {
 
     std::vector<Gap> collectRows(Result &out, const Batch *next) {
         // The current walk has completed. The next local sieve only writes the bitmap.
-        if (next && !radeon)
+        if (next && irisXe)
             prefetchSieve(*next);
         DeviceStats counters{};
         download(stats, counters.data(), sizeof(counters), 0, sievePrefix ? &sievePrefix->stats : nullptr);
@@ -601,7 +598,7 @@ class GpuScan {
 
     std::vector<Gap> scanParts(const Batch &b, const pgn_cpu::PgnWalk &geometry, Result &out,
                                const Batch *next) {
-        auto &part = *walkPart;
+        auto &part = walkPart;
         const auto states = queue.buffer(size_t(geometry.jobs) * sizeof(pgn_cpu::PgnJob));
         using Progress = std::array<uint32_t, 5>;
         const auto progressBytes = sizeof(uint32_t) * (traceLanes ? 5u : 4u);
@@ -636,12 +633,12 @@ class GpuScan {
             out.bitmapReads += partial[2];
             return std::pair{partial, ms};
         };
-        if (radeon) {
-            radeonWalk.beginDescriptor();
-            while (!radeonWalk.done(count)) {
-                const auto slice = radeonWalk.next(count);
+        if (!irisXe) {
+            cardWalk.beginDescriptor();
+            while (!cardWalk.done(count)) {
+                const auto slice = cardWalk.next(count);
                 const auto [partial, ms] = scan(slice.first, slice.groups, slice.resume, slice.candidates);
-                radeonWalk.completed(slice, ms, partial[0], uint32_t(local), partial[3] != 0);
+                cardWalk.completed(slice, ms, partial[0], uint32_t(local), partial[3] != 0);
             }
             return collectRows(out, next);
         }
@@ -664,30 +661,31 @@ class GpuScan {
 public:
     GpuScan(const Runtime &runtime, const Device &device, size_t words, uint32_t sieveLocal,
             const GpuOptions &config, std::string stop = {})
-        : tables(sieveLocal, isIrisXe(device)),
+        : tables(sieveLocal),
           local(device.vendor.find("Intel") != std::string::npos ? 32u : lanes),
-          sieveWidth(tables.expanded ? 64u : local),
-          irisXe(isIrisXe(device)), radeon(isRadeon(device)),
-          trace(config.trace), guard(config.guard || trace || config.partWalk), forceParts(radeon || config.partWalk),
+          sieveWidth(!isIrisXe(device) ? cardSieveLanes : tables.expanded ? lanes : local),
+          irisXe(isIrisXe(device)),
+          trace(config.trace), guard(config.guard || trace || config.partWalk), partWalk(config.partWalk),
           traceLanes(irisXe && config.traceLanes),
           fixedGroups(config.fixedGroups),
-          queueDepth(radeon ? 1u : (config.queueDepth ? config.queueDepth : (irisXe ? 4u : 1u))),
+          queueDepth(!irisXe ? 1u : (config.queueDepth ? config.queueDepth : 4u)),
           sieveDivisor(irisXe && !tables.expanded ? 5u : 1u),
+          sieveTiles(irisXe ? irisTiles : cardTiles),
           stopFile(std::move(stop)),
           queue(runtime, device),
           program(queue.build(openclKernelSource,
-                              kernelOptions(radeon, irisXe, config, sieveDivisor, tables.expanded,
-                                            irisXe || forceParts).c_str())),
+                              kernelOptions(isRadeon(device), irisXe, config, sieveDivisor, tables.expanded).c_str())),
           sieve(program.kernel("pgn_sieve")), large(program.kernel("pgn_large")),
           walk(program.kernel("pgn_walk")), walkTail(program.kernel("pgn_walk_tail")),
+          walkPart(program.kernel("pgn_walk_part")),
           primeTable(queue.buffer(tables.primes.size() * sizeof(uint32_t))),
           patternTable(queue.buffer(tables.patterns.size() * sizeof(uint32_t))),
           bitmap(queue.buffer(words * sizeof(uint32_t))), rows(queue.buffer(gapCapacity * sizeof(Gap))),
           stats(queue.buffer(sizeof(DeviceStats) + (trace ? walkCounterCount *
                              ceilDiv(1024u * 1024u, local) * sizeof(uint32_t) : 0))),
           tailState(queue.buffer(sizeof(pgn_cpu::PgnJob))),
-          sieveBatch{128u * sieveDivisor, 12, radeon}, largeBatch{128u, 12, radeon},
-          walkBatch{irisXe ? 128u : 8192u, 24} {
+          sieveBatch{sieveTiles * sieveDivisor, 12, !irisXe}, largeBatch{sieveTiles, 12, !irisXe},
+          walkBatch{128u, 24} {
         if (device.local_mem_bytes < localMemoryRequired || device.max_work_group_size < std::max(local, sieveWidth))
             throw std::runtime_error("OpenCL requires 16 KiB of local memory and a full work group");
         upload(primeTable, tables.primes.data(), tables.primes.size() * sizeof(uint32_t));
@@ -718,13 +716,10 @@ public:
         walkTail.buffer(11, rows);
         walkTail.buffer(12, stats);
         walkTail.buffer(13, tailState);
-        if (irisXe || forceParts) {
-            walkPart.emplace(program.kernel("pgn_walk_part"));
-            walkPart->scalar(9, gapCapacity);
-            walkPart->buffer(10, bitmap);
-            walkPart->buffer(11, rows);
-            walkPart->buffer(12, stats);
-        }
+        walkPart.scalar(9, gapCapacity);
+        walkPart.buffer(10, bitmap);
+        walkPart.buffer(11, rows);
+        walkPart.buffer(12, stats);
     }
 
     std::vector<Gap> scan(const Batch &b, pgn_cpu::PgnWalk geometry, uint64_t, Result &out,
@@ -737,6 +732,7 @@ public:
         if (!sievePrefix)
             seedSieve(b);
         const uint32_t prefix = finishSievePrefix(groupSpan);
+        const uint32_t sieveChunk = sieveTiles * tileSpan;
         for (uint64_t cursor = 0; cursor < b.span(); cursor += sieveChunk) {
             const uint32_t span = uint32_t(std::min<uint64_t>(sieveChunk, b.span() - cursor));
             const uint32_t ready = cursor ? 0u : prefix;
@@ -747,7 +743,8 @@ public:
         }
         if (!geometry.jobs)
             return {};
-        if (walkPart && !fixedGroups && (forceParts || slotsPerJob > 8192u))
+        // One group follows its numbers one by one: a long slice is cut in time, and every group of the card works.
+        if (!fixedGroups && (!irisXe || partWalk || slotsPerJob > 8192u))
             return scanParts(b, geometry, out, next);
         DeviceStats counters{};
         upload(stats, counters.data(), sizeof(counters));
@@ -997,7 +994,7 @@ struct NativeMemory {
 NativeMemory nativeMemory(const Device &device, const Range &range, const Plan &plan,
                           uint32_t sieveLocal, const GpuOptions &gpu) {
     const bool iris = isIrisXe(device);
-    const Tables tables(sieveLocal, iris);
+    const Tables tables(sieveLocal);
     const uint64_t words = bitmapWords(range, plan);
     const uint64_t tableBytes = (tables.primes.size() + tables.patterns.size()) * sizeof(uint32_t);
     const uint64_t seedBytes = tables.expanded
@@ -1005,15 +1002,13 @@ NativeMemory nativeMemory(const Device &device, const Range &range, const Plan &
     const uint64_t statsBytes = sizeof(DeviceStats) + (gpu.trace ? walkCounterCount *
         ceilDiv(1024u * 1024u, device.vendor.find("Intel") != std::string::npos ? 32u : lanes) *
         sizeof(uint32_t) : 0);
-    const uint64_t partBytes = (iris || isRadeon(device) || gpu.partWalk)
-        ? plan.auditSm * 1024u * sizeof(pgn_cpu::PgnJob) : 0;
+    const uint64_t partBytes = plan.auditSm * 1024u * sizeof(pgn_cpu::PgnJob);
     NativeMemory memory{words * sizeof(uint32_t), gapCapacity * sizeof(Gap),
         tableBytes + seedBytes + statsBytes + partBytes + sizeof(pgn_cpu::PgnJob) +
-            (partBytes ? 5u * sizeof(uint32_t) : 0),
+            5u * sizeof(uint32_t),
         device.global_mem_bytes, device.global_mem_bytes};
     if (device.local_mem_bytes < localMemoryRequired ||
-        device.max_work_group_size < (device.vendor.find("Intel") != std::string::npos &&
-                                     !tables.expanded ? 32u : lanes)) {
+        device.max_work_group_size < (!iris ? cardSieveLanes : tables.expanded ? lanes : 32u)) {
         memory.reason = "insufficient_opencl_local_resources";
     } else if (std::max({memory.bitmap, memory.results, tableBytes, seedBytes, statsBytes, partBytes}) >
                device.max_alloc_bytes) {
@@ -1184,7 +1179,7 @@ int run(int argc, char **argv) {
     GpuOptions gpu;
     std::string_view deviceSelector = "0";
     uint32_t threshold = 960;
-    uint32_t fixtureCut = 0, auditSm = 0, descriptorBlocks = 64, sieveLocal = 0;
+    uint32_t fixtureCut = 0, auditSm = 0, descriptorBlocks = 64, sieveLocal = sieveLimit;
     uint32_t radix = 0;
     std::optional<uint32_t> emit;
     std::optional<Range> requested;
@@ -1385,8 +1380,6 @@ int run(int argc, char **argv) {
         const size_t words = (size_t(range.length) + 31u) / 32u;
         result.sieve.resize(words);
         result.primes.resize(words);
-        if (!sieveLocal)
-            sieveLocal = localSieveLimit;
         CpuScan scanner(sieveLocal, radix ? radix : 32u);
         scanRange(scanner, range, plan, threshold, result);
         if (!requested && threshold == 960 && result.gaps != std::vector<Gap>{{1000u, 2220u}})
@@ -1426,8 +1419,6 @@ int run(int argc, char **argv) {
     }
     if (!selected || (nativeMode && (native.driver.empty() || !selected->discrete)))
         throw std::invalid_argument("Requested OpenCL GPU or pinned driver was not found");
-    if (!sieveLocal)
-        sieveLocal = isIrisXe(*selected) ? sieveLimit : localSieveLimit;
     if (nativeMode) {
         const auto interval = pgn_release_plan::range(low64(range.start), range.start.word[2],
                                                        range.length, descriptorBlocks);

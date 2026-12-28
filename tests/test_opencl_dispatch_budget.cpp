@@ -6,7 +6,7 @@
 #include <stdexcept>
 
 using pgn_opencl::DispatchBatch;
-using pgn_opencl::RadeonWalkDispatch;
+using pgn_opencl::WalkDispatch;
 
 void expect(bool condition, const char* message) {
     if (!condition)
@@ -39,7 +39,7 @@ int main() {
     expect(reached && refused, "Only a run of minimum-size overruns stops the card");
 
     constexpr auto count = 72u, lanes = 64u;
-    RadeonWalkDispatch walk;
+    WalkDispatch walk;
     for (unsigned i = 0; i < 6; ++i) {
         const auto pack = walk.next(count);
         const auto work = pack.groups * pack.candidates;
@@ -78,7 +78,7 @@ int main() {
         ++sends;
     }
     expect(performed == expected, "Repartitioning did not conserve the modeled candidates");
-    std::cout << "Radeon sieve at 5x: 24 groups/60 ms -> 4 groups/10 ms; minimum overrun refused\n"
-              << "Radeon walk at 3x: 24 groups/36 ms -> 8 groups/12 ms; "
+    std::cout << "Sieve at 5x: 24 groups/60 ms -> 4 groups/10 ms; minimum overrun refused\n"
+              << "Walk at 3x: 24 groups/36 ms -> 8 groups/12 ms; "
               << performed << " modeled candidates across " << sends << " dispatches\n";
 }
