@@ -1,0 +1,224 @@
+"""GPU-free checks of OpenCL discovery and pre-ticket admission."""
+
+from contextlib import redirect_stdout, ExitStack
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, call, patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / path) for path in (
+    "src/engine/runtime_host", "src/engine/gold", "src/engine/shared_composite",
+    "src/engine/cpu_auditor/shared_service", "src/protocol",
+)]
+
+import desktop_light_worker as worker
+import horizon_engine_host as host
+import horizon_hardware_probe as hardware
+import horizon_local_runtime as runtime
+import horizon_scientific_bundle as scientific
+from horizon_engine_capabilities import opencl_probe_path
+
+
+UUID = "abcdef01-2345-6789-abcd-ef0123456789"
+AMD = "OPENCL-UUID-" + UUID
+INTEL = "OPENCL-PCI-0000:03:00.0"
+TURING = "GPU-75000000-0000-0000-0000-000000000075"
+REFUSAL = "No qualified OpenCL engine is available for this card."
+NVIDIA = (
+    "GPU-89000000-0000-0000-0000-000000000089,RTX 4070,8.9,580,8192,0,1,25,200,40,1500,5001\n"
+    "GPU-86000000-0000-0000-0000-000000000086,RTX 3070,8.6,580,8192,0,1,25,200,40,1500,5001\n"
+    "GPU-12000000-0000-0000-0000-000000000120,RTX 5070,12.0,580,8192,0,1,25,200,40,1500,5001\n"
+)
+
+
+def card(**fields):
+    return dict(dict(vendor_id=0x1002, name="Radeon RX", driver_version="fixture", discrete=True,
+                     uuid=UUID, pci_bus="0000:02:00.0"), **fields)
+
+
+def inventory(*rows):
+    return json.dumps(dict(schema="PGN_OPENCL_HARDWARE_V1", devices=rows))
+
+
+class OpenClAdmissionTests(unittest.TestCase):
+    def test_bundled_probe_lists_only_discrete_amd_and_intel(self):
+        executable = opencl_probe_path(ROOT)
+        payload = inventory(
+            card(),
+            card(name="Intel Arc", vendor_id=0x8086, uuid=None, pci_bus="0000:03:00.0"),
+            card(name="Integrated Radeon", discrete=False),
+            card(name="GeForce", vendor_id=0x10DE),
+            card(name="Unknown GPU", discrete=None),
+            card(name="No persistent identity", uuid=None, pci_bus=None),
+        )
+        fake_code = f"import sys; assert sys.argv[1:] == ['--list-json']; print({payload!r})"
+        real_child = hardware.run_bounded_child
+
+        def fake_child(command, request, **limits):
+            self.assertEqual(command, [str(executable), "--list-json"])
+            self.assertEqual(request, b"")
+            self.assertEqual(limits, dict(timeout=6, stdout_limit=65536))
+            return real_child([sys.executable, "-I", "-B", "-c", fake_code, *command[1:]], request, **limits)
+
+        with patch.object(hardware.shutil, "which", return_value=None), \
+             patch.object(Path, "is_file", autospec=True, side_effect=lambda path: path == executable), \
+             patch.object(hardware, "run_bounded_child", side_effect=fake_child) as child:
+            found = hardware.probe(bundle=ROOT)
+        child.assert_called_once()
+        self.assertTrue(found["available"])
+        self.assertEqual([(row["id"], row["name"]) for row in found["devices"]],
+                         [(INTEL, "Intel Arc"), (AMD, "Radeon RX")])
+        for row in found["devices"]:
+            self.assertIs(row["engine_qualified"], False)
+            self.assertEqual(row["engine_refusal_reason"], REFUSAL)
+
+    def test_aliases_and_identity_across_reboots_and_slots(self):
+        uuid_row = card(uuid=UUID.upper())
+        pci_only = card(name="Other driver", uuid=None)
+        uuid_only = card(pci_bus=None)
+        peer = card(uuid=None, pci_bus="0000:0A:00.0")
+        for rows in [(pci_only, uuid_only, uuid_row, peer), (peer, uuid_row, uuid_only, pci_only)]:
+            devices = hardware.parse_opencl_inventory(inventory(*rows))
+            self.assertEqual([row["id"] for row in devices], ["OPENCL-PCI-0000:0a:00.0", AMD])
+        moved, = hardware.parse_opencl_inventory(inventory(card(pci_bus="0000:09:00.0")))
+        self.assertEqual(moved["id"], AMD)
+
+    def test_invalid_or_timed_out_opencl_probe_preserves_nvidia_inventory(self):
+        native = SimpleNamespace(returncode=0, stdout=NVIDIA)
+        with patch.object(hardware, "query", return_value=native):
+            nvidia = hardware.probe(program="fixture-nvidia")
+            with patch.object(Path, "is_file", side_effect=PermissionError):
+                self.assertEqual(hardware.probe(program="fixture-nvidia", bundle=ROOT), nvidia)
+            for output in (b"not JSON", inventory().encode(), b"x" * 65537):
+                with self.subTest(output=output[:40]), patch.object(
+                    hardware, "run_bounded_child", return_value=SimpleNamespace(returncode=0, stdout=output)
+                ):
+                    self.assertEqual(hardware.probe(program="fixture-nvidia", opencl_program="fixture"), nvidia)
+            with patch.object(hardware, "run_bounded_child", side_effect=subprocess.TimeoutExpired("fixture", 6)):
+                self.assertEqual(hardware.probe(program="fixture-nvidia", opencl_program="fixture"), nvidia)
+
+    def test_valid_opencl_inventory_survives_malformed_nvidia_output(self):
+        broken = SimpleNamespace(returncode=0, stdout="unexpected NVIDIA row")
+        opencl = SimpleNamespace(returncode=0, stdout=inventory(card()).encode())
+        with patch.object(hardware, "query", return_value=broken), \
+             patch.object(hardware, "run_bounded_child", return_value=opencl):
+            with self.assertRaisesRegex(ValueError, "Unexpected NVIDIA inventory fields"):
+                hardware.probe(program="fixture-nvidia")
+            mixed = hardware.probe(program="fixture-nvidia", opencl_program="fixture")
+        self.assertEqual([row["id"] for row in mixed["devices"]], [AMD])
+
+    def test_mixed_preparation_keeps_nvidia_profiles_in_order_and_refuses_opencl(self):
+        bootstrap_path = ROOT / "network" / "bootstrap.json"
+        host_path = ROOT / "network" / ("horizon-engine-host.exe" if os.name == "nt" else "horizon-engine-host")
+        genesis = "a" * 64
+        checkpoint = dict(height=1, hash="b" * 64)
+        bootstrap = dict(schema="PGN_TESTNET_BOOTSTRAP_V1", genesis=genesis, checkpoint=checkpoint)
+        connection = dict(schema="PGN_CORE_LOCAL_CONNECTION_V1", genesis=genesis, rpc_port=49152,
+                          wallet="fixture", cookie_file=str(ROOT / "unused-test-auth"))
+        nvidia = hardware.parse_gpu_csv(NVIDIA)
+        opencl = hardware.parse_opencl_inventory(inventory(card()))
+        real_stat = Path.stat
+        rpc, qualify = Mock(), Mock()
+        rpc.call.return_value = ["fixture"]
+
+        def prepare(devices):
+            return runtime.prepare(
+                ROOT, ROOT / "unused-test-state", connection,
+                dict(schema="PGN_LOCAL_HARDWARE_V1", devices=devices),
+                rpc=rpc, module_checker=qualify,
+            )
+
+        with patch.object(Path, "is_file", autospec=True, side_effect=lambda path: path in (bootstrap_path, host_path)), \
+             patch.object(Path, "read_bytes", autospec=True, return_value=json.dumps(bootstrap).encode()), \
+             patch.object(Path, "stat", autospec=True, side_effect=lambda path, **kwargs: (
+                 SimpleNamespace(st_size=256) if path == bootstrap_path else real_stat(path, **kwargs)
+             )), patch.object(runtime, "registered_wallet_address", return_value="fixture-miner"), \
+             patch.object(runtime, "owned_address") as address:
+            baseline = prepare(nvidia)
+            qualify.reset_mock()
+            mixed = prepare(nvidia + opencl)
+        self.assertEqual(mixed["profiles"], baseline["profiles"])
+        self.assertEqual([profile["implementation_architecture"] for profile in mixed["profiles"]], [89, 86, 120])
+        self.assertEqual(qualify.call_args_list, [call(ROOT, arch) for arch in (89, 86, 120)])
+        self.assertEqual(mixed["unsupported"], [dict(id=AMD, name="Radeon RX", reason=REFUSAL)])
+        self.assertFalse(mixed["allocation_requested"])
+        address.assert_not_called()
+
+    def test_prepare_command_passes_bundle_to_probe(self):
+        with patch.object(sys, "stdin", io.StringIO("{}")), redirect_stdout(io.StringIO()), \
+             patch.object(runtime, "probe", return_value={}) as probe, \
+             patch.object(runtime, "prepare", return_value={}):
+            self.assertEqual(runtime.main(["--bundle", str(ROOT), "--state-root", str(ROOT)]), 0)
+        probe.assert_called_once_with(bundle=ROOT, qualify_turing=False)
+
+    def test_direct_opencl_engine_is_refused_before_scientific_source_loading(self):
+        with patch.object(scientific, "load") as load, self.assertRaisesRegex(ValueError, "No qualified OpenCL"):
+            scientific.create_engine(ROOT, ROOT, AMD, 0, Mock())
+        load.assert_not_called()
+
+    def test_direct_profiles_preflight_with_host_before_reserving(self):
+        args = ["light-worker", "--bundle", str(ROOT), "--state-root", str(ROOT), "--genesis", "fixture"]
+        engine = worker.program(ROOT / "network" / "horizon-engine-host")
+
+        def run_host(command, **options):
+            output = io.StringIO()
+            with patch.object(sys, "argv", list(map(str, command))), redirect_stdout(output):
+                code = host.main()
+            return subprocess.CompletedProcess(command, code, output.getvalue().encode())
+
+        for gpu, architecture, expected in ((AMD, 0, REFUSAL), (TURING, 75, "No qualified Turing fixture")):
+            with self.subTest(architecture=architecture), ExitStack() as stack:
+                stack.enter_context(patch.dict(os.environ, {"PGN_HORIZON_LIGHT_PROFILE": "fixture-profile",
+                                                            "PGN_HORIZON_LIGHT_ORIGIN": "fixture"}, clear=True))
+                stack.enter_context(patch.object(sys, "argv", args))
+                stack.enter_context(patch.object(worker, "read_object", return_value=dict(
+                    schema="PGN_PRIVATE_LIGHT_WORKER_PROFILE_V1", gpu=gpu, architecture=architecture)))
+                launch = stack.enter_context(patch.object(worker.subprocess, "run", side_effect=run_host))
+                turing = stack.enter_context(patch.object(hardware, "turing_profile_for_gpu",
+                                                          side_effect=ValueError(expected)))
+                status = stack.enter_context(patch.object(worker, "status"))
+                forbidden = [stack.enter_context(patch.object(module, name)) for module, name in (
+                    (worker, "LightWorkClient"), (worker, "Wallet"), (worker, "LightTicketCycle"),
+                    (host, "EngineService"), (Path, "mkdir"),
+                )]
+                self.assertEqual(worker.main(), 1)
+                for operation in forbidden:
+                    operation.assert_not_called()
+                self.assertEqual(launch.call_args.args[0], [engine, "--check-admission", "--bundle", ROOT,
+                                                            "--gpu", gpu, "--architecture", str(architecture)])
+                status.assert_called_once_with(f"Light Miner needs attention \u00b7 {expected}")
+                if architecture == 75:
+                    turing.assert_called_once_with(ROOT, TURING)
+                else:
+                    turing.assert_not_called()
+
+    def test_turing_admission_can_succeed_without_constructing_engine(self):
+        with patch.object(hardware, "turing_profile_for_gpu", return_value=16) as qualify, \
+             patch.object(host, "EngineService") as service, patch.object(host, "emit") as output:
+            self.assertEqual(host.check_admission(["--bundle", str(ROOT), "--gpu", TURING,
+                                                   "--architecture", "75"]), 0)
+        qualify.assert_called_once_with(ROOT, TURING)
+        service.assert_not_called()
+        output.assert_called_once_with(dict(type="installation", verified=True))
+
+    def test_legacy_light_profiles_bypass_preflight(self):
+        args = ["light-worker", "--bundle", str(ROOT), "--state-root", str(ROOT), "--genesis", "fixture"]
+        for arch in (86, 89, 120):
+            with self.subTest(arch=arch), patch.object(sys, "argv", args), \
+                 patch.dict(os.environ, {"PGN_HORIZON_LIGHT_PROFILE": "fixture-profile"}, clear=True), \
+                 patch.object(worker, "read_object", return_value=dict(
+                     schema="PGN_PRIVATE_LIGHT_WORKER_PROFILE_V1", gpu=TURING, architecture=arch)), \
+                 patch.object(worker.subprocess, "run") as launch, patch.object(worker, "status") as status:
+                self.assertEqual(worker.main(), 1)
+                launch.assert_not_called()
+                status.assert_called_once_with("Light Miner needs attention \u00b7 The Gold gateway is not configured")
+
+
+if __name__ == "__main__":
+    unittest.main()

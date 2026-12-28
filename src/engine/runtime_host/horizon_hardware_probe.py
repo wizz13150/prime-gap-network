@@ -1,5 +1,6 @@
-"""Read-only local NVIDIA discovery. No CUDA job or reservation is started."""
+"""Read-only local GPU discovery. No GPU job or reservation is started."""
 import csv,io,json,math,re,shutil,subprocess,sys
+from horizon_bounded_child import run as run_bounded_child
 from pgn_native_contract import TURING_ARCHITECTURE
 FIELDS=('uuid','name','compute_cap','driver_version','memory.total','memory.used','utilization.gpu','power.draw','power.limit','temperature.gpu','clocks.sm','clocks.mem')
 # What the driver says holds the clocks down, the most serious first. The class is the word every screen reads.
@@ -32,6 +33,72 @@ def parse_gpu_csv(text,available=(86,89,120)):
  return devices
 def query(executable,fields):
  return subprocess.run([str(executable),'--query-gpu='+','.join(fields),'--format=csv,noheader,nounits'],capture_output=True,text=True,encoding='utf8',errors='replace',timeout=6,**({'creationflags':0x08000000}if sys.platform=='win32'else{}))
+
+
+OPENCL_SCHEMA = "PGN_OPENCL_HARDWARE_V1"
+
+
+def parse_opencl_inventory(text):
+    """Read --list-json rows with vendor_id, name, driver_version, discrete, uuid and pci_bus.
+
+    Set discrete to true only for confirmed discrete GPUs. Use cl_khr_device_uuid
+    and cl_khr_pci_bus_info for uuid and dddd:bb:dd.f pci_bus, or null if unavailable.
+    """
+    if len(text.encode("utf8")) > 65536:
+        raise ValueError("OpenCL inventory exceeds 64 KiB")
+    report = json.loads(text)
+    if not isinstance(report, dict) or report.get("schema") != OPENCL_SCHEMA:
+        raise ValueError("Unexpected OpenCL inventory schema")
+    rows = report.get("devices")
+    if not isinstance(rows, list) or len(rows) > 32:
+        raise ValueError("Expected at most 32 OpenCL inventory rows")
+
+    groups = []
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError("Invalid OpenCL device row")
+        vendor = row.get("vendor_id")
+        if type(vendor) is not int or vendor not in (0x1002, 0x8086) or row.get("discrete") is not True:
+            continue
+        uuid, pci = row.get("uuid"), row.get("pci_bus")
+        ids = []
+        if (isinstance(uuid, str) and re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", uuid, re.I)
+                and uuid != "00000000-0000-0000-0000-000000000000"):
+            ids.append("OPENCL-UUID-" + uuid.lower())
+        if isinstance(pci, str) and re.fullmatch(r"[0-9a-f]{4}:[0-9a-f]{2}:[01][0-9a-f]\.[0-7]", pci, re.I):
+            ids.append("OPENCL-PCI-" + pci.lower())
+        if not ids:
+            continue
+        name, driver = row.get("name"), row.get("driver_version")
+        if not isinstance(name, str) or not name.strip() or not isinstance(driver, str):
+            raise ValueError("Missing OpenCL device name or driver version")
+        device = dict(id=ids[0], name=name.strip()[:128], vendor_id=vendor,
+                      driver_version=driver[:128], backend="opencl")
+        aliases = set(ids)
+        duplicates = [group for group in groups if aliases & group[0]]
+        for group in duplicates:
+            groups.remove(group)
+            aliases.update(group[0])
+        # A driver without UUID can still share a PCI address with one that reports it.
+        preferred = min([device, *(group[1] for group in duplicates)], key=lambda item: (
+            item["id"].startswith("OPENCL-PCI-"), item["id"], item["name"],
+            item["driver_version"], item["vendor_id"]))
+        groups.append((aliases, preferred))
+    return sorted((device for _, device in groups), key=lambda device: device["id"])
+
+
+def probe_opencl(program):
+    """Run the inventory-only option of the bundled OpenCL program."""
+    try:
+        result = run_bounded_child([str(program), "--list-json"], b"", timeout=6, stdout_limit=65536)
+        if result.returncode:
+            raise ValueError("OpenCL hardware query failed")
+        devices = parse_opencl_inventory(result.stdout.decode("utf8"))
+    except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
+        return dict(schema=OPENCL_SCHEMA, available=False, reason=str(error)[:240], devices=[])
+    return dict(schema=OPENCL_SCHEMA, available=True, devices=devices)
+
+
 def _qualified_turing_profile(bundle, device):
     if device["compute_capability"] != "7.5":
         raise ValueError("The Turing engine requires CUDA compute capability 7.5")
@@ -57,7 +124,7 @@ def turing_profile_for_gpu(bundle, gpu_uuid):
     return _qualified_turing_profile(bundle, matches[0])
 
 
-def probe(program=None,*,bundle=None):
+def _probe_nvidia(program=None,*,bundle=None):
  executable=program or shutil.which('nvidia-smi')
  if not executable:return dict(schema='PGN_LOCAL_HARDWARE_V1',available=False,reason='NVIDIA driver utility not found',devices=[])
  try:
@@ -75,6 +142,41 @@ def probe(program=None,*,bundle=None):
    else:
     device.update(implementation_architecture=TURING_ARCHITECTURE,engine_qualified=True,max_profile_k=profile)
  return dict(schema='PGN_LOCAL_HARDWARE_V1',available=True,devices=devices)
+
+
+def probe(program=None, *, bundle=None, opencl_program=None, qualify_turing=True):
+    if opencl_program is None and bundle is not None:
+        from horizon_engine_capabilities import opencl_probe_path
+        candidate = opencl_probe_path(bundle)
+        try:
+            if candidate.is_file():
+                opencl_program = candidate
+        except OSError:
+            pass
+    nvidia_error = None
+    try:
+        inventory = _probe_nvidia(program, bundle=bundle if qualify_turing else None)
+    except (ValueError, csv.Error) as error:
+        if opencl_program is None:
+            raise
+        nvidia_error = error
+        inventory = dict(schema="PGN_LOCAL_HARDWARE_V1", devices=[])
+    if opencl_program is None:
+        return inventory
+    devices = probe_opencl(opencl_program)["devices"]
+    if not devices:
+        if nvidia_error is not None:
+            raise nvidia_error
+        return inventory
+    from horizon_engine_capabilities import opencl_refusal
+    refusal = opencl_refusal(bundle)
+    for device in devices:
+        device.update(engine_qualified=False, engine_refusal_reason=refusal)
+    inventory["devices"].extend(devices)
+    inventory["available"] = True
+    inventory.pop("reason", None)
+    return inventory
+
 
 def main(*, bundle=None):
     try:

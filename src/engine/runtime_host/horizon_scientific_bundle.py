@@ -141,6 +141,9 @@ def _warn_unprotected(bundle):
 
 
 def create_engine(bundle,state_root,gpu_uuid,architecture,observer,*,required=False,stopping=None):
+    if isinstance(gpu_uuid, str) and gpu_uuid.startswith("OPENCL-"):
+        from horizon_engine_capabilities import opencl_refusal
+        raise ValueError(opencl_refusal(bundle))
     from horizon_engine_host import EngineService
     specification=load(bundle,architecture,required=required)
     if specification is None:

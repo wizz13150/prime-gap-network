@@ -33,7 +33,7 @@ from pgn_threshold_policy import at_position, verify_pin
 from pgn_work_pieces import next_piece
 from pgn_index import SessionIndexWalBudgetExceeded
 
-from horizon_engine_capabilities import IMAGES, qualified_workers
+from horizon_engine_capabilities import IMAGES, opencl_refusal, qualified_workers
 
 ENGINE_HOST_VERSION = "2026.11.24.114"
 GPU_ARCHITECTURES = (TURING_ARCHITECTURE, 86, 89, 120)
@@ -789,7 +789,30 @@ class EngineService:
                 self.lease.__exit__(None, None, None)
 
 
+def check_admission(argv):
+    parser = argparse.ArgumentParser(description="Check card admission without starting a worker.")
+    parser.add_argument("--bundle", type=Path, required=True)
+    parser.add_argument("--gpu", required=True)
+    parser.add_argument("--architecture", type=int, required=True)
+    args = parser.parse_args(argv)
+    try:
+        if args.gpu.startswith("OPENCL-"):
+            raise ValueError(opencl_refusal(args.bundle))
+        if args.architecture != TURING_ARCHITECTURE or not re.fullmatch(r"GPU-[0-9a-fA-F-]{36}", args.gpu):
+            raise ValueError("A locally selected Turing GPU is required")
+        from horizon_hardware_probe import turing_profile_for_gpu
+        with ArtifactLease():
+            turing_profile_for_gpu(args.bundle, args.gpu)
+    except (OSError, ValueError, RuntimeError) as error:
+        emit(dict(type="error", phase="FAILED", message=str(error)[:8192], network_accepted=False))
+        return 1
+    emit(dict(type="installation", verified=True))
+    return 0
+
+
 def main():
+    if sys.argv[1:2] == ["--check-admission"]:
+        return check_admission(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] == "--extra-corpus":
         if not getattr(sys, 'frozen', False):
             sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'gold'))

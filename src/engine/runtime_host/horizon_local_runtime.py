@@ -2,7 +2,7 @@
 from pathlib import Path
 import argparse,hashlib,json,os,re,sys
 from horizon_core_rpc import CoreRpc,CoreRpcError
-from horizon_engine_capabilities import qualified_workers,ADA_ARCHITECTURE
+from horizon_engine_capabilities import opencl_refusal,qualified_workers,ADA_ARCHITECTURE
 from horizon_scientific_bundle import DESCRIPTOR,qualified_bundle_workers,UnsupportedScientificArchitecture
 from horizon_hardware_probe import probe
 from pgn_native_contract import TURING_ARCHITECTURE,TURING_PROFILES
@@ -76,7 +76,9 @@ def prepare(bundle,state_root,connection,hardware,*,rpc=None,module_checker=qual
  bootstrap=json.loads(bootstrap_file.read_bytes());checkpoint=bootstrap.get('checkpoint',{})
  if bootstrap.get('schema')!='PGN_TESTNET_BOOTSTRAP_V1'or bootstrap.get('genesis')!=genesis or type(checkpoint.get('height'))is not int or checkpoint['height']<1 or not re.fullmatch('[0-9a-f]{64}',str(checkpoint.get('hash',''))):raise ValueError('Approved testnet bootstrap checkpoint required')
  devices=hardware.get('devices')
- if not isinstance(devices,list)or len(devices)>32:raise ValueError('Bounded local hardware inventory required')
+ if not isinstance(devices,list)or len(devices)>64 or any(not isinstance(device,dict)for device in devices):raise ValueError('Bounded local hardware inventory required')
+ opencl_count=sum(device.get('backend')=='opencl'for device in devices)
+ if opencl_count>32 or len(devices)-opencl_count>32:raise ValueError('Bounded local hardware inventory required')
  rpc=rpc or CoreRpc(port,cookie,genesis,wallet);rpc.verify()
  loaded=rpc.call('listwallets')
  if not isinstance(loaded,list)or wallet not in loaded:raise ValueError('Selected wallet is not loaded; complete wallet setup')
@@ -95,6 +97,10 @@ def prepare(bundle,state_root,connection,hardware,*,rpc=None,module_checker=qual
    mining_started=False,allocation_requested=False,audit_identity=dict(address=address,genesis=genesis,wallet=wallet))
  for device in devices:
   identity=device.get('id');capability=device.get('compute_capability')
+  if device.get('backend')=='opencl':
+   if not isinstance(identity,str)or not identity.startswith('OPENCL-')or identity in seen:raise ValueError('Unique actual GPU identity required')
+   seen.add(identity)
+   unsupported.append(dict(id=identity,name=device['name'],reason=opencl_refusal(bundle)));continue
   arch=TURING_ARCHITECTURE if capability=='7.5' else device.get('implementation_architecture')
   if not isinstance(identity,str)or not re.fullmatch(r'GPU-[0-9a-fA-F-]{36}',identity)or identity in seen:raise ValueError('Unique actual GPU identity required')
   seen.add(identity)
@@ -132,7 +138,7 @@ def main(argv=None):
  line=sys.stdin.readline(32769)
  if len(line)>32768:raise ValueError('Local Core context exceeds 32 KiB')
  connection=json.loads(line)
- hardware=dict(schema='PGN_LOCAL_HARDWARE_V1',devices=[])if args.cpu_only else probe()
+ hardware=dict(schema='PGN_LOCAL_HARDWARE_V1',devices=[])if args.cpu_only else probe(bundle=args.bundle,qualify_turing=False)
  result=prepare(args.bundle,args.state_root,connection,hardware,cpu_only=args.cpu_only)
  print(json.dumps(result,separators=(',',':')));return 0
 if __name__=='__main__':sys.exit(main())

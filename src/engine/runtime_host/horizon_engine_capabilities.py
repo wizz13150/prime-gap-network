@@ -3,7 +3,7 @@ import os
 import re
 from pathlib import Path
 from pgn_native_contract import (
-    module_metadata, ADA_ARCHITECTURE, ADA_IMAGES, ADA_PROFILES,
+    file_sha, module_metadata, ADA_ARCHITECTURE, ADA_IMAGES, ADA_PROFILES,
     TURING_ARCHITECTURE, TURING_IMAGES, TURING_PROFILES, TURING_PROOF_MANIFESTS,
     TURING_SOURCE_MANIFEST,
 )
@@ -16,6 +16,24 @@ IMAGES = {
     ("linux", 120): "80996328BEDBE84DD9DD25D5AB82EDE53897E83B21540F9A7B35378C37350859",
 }
 IMAGES.update({(platform, ADA_ARCHITECTURE): image for platform, image in ADA_IMAGES.items() if image})
+
+
+OPENCL_IMAGES = frozenset()
+
+
+def opencl_probe_path(bundle):
+    suffix = ".exe" if os.name == "nt" else ""
+    return Path(bundle) / "bin" / f"prime-gap-worker-opencl{suffix}"
+
+
+def opencl_refusal(bundle):
+    if OPENCL_IMAGES and bundle is not None:
+        try:
+            if file_sha(opencl_probe_path(bundle)) in OPENCL_IMAGES:
+                return "OpenCL mining is not enabled in this version."
+        except (OSError, ValueError):
+            pass
+    return "No qualified OpenCL engine is available for this card."
 
 
 def turing_release_image(platform):

@@ -36,6 +36,27 @@ def program(path):
     return path.with_suffix(".exe") if os.name == "nt" else path
 
 
+def engine_admission_refusal(engine, bundle, gpu, architecture):
+    unavailable = "The engine admission check could not be completed"
+    command = [engine, "--check-admission", "--bundle", bundle,
+               "--gpu", gpu, "--architecture", str(architecture)]
+    try:
+        result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, timeout=30,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        event = json.loads(result.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return unavailable
+    if isinstance(event, dict):
+        message = event.get("message")
+        if result.returncode != 0 and event.get("type") == "error" and isinstance(message, str) and message:
+            return message
+        if (architecture == TURING_ARCHITECTURE and result.returncode == 0
+                and event.get("type") == "installation" and event.get("verified") is True):
+            return None
+    return unavailable
+
+
 def stop_engine(engine):
     """Stop the engine in the middle of a ticket; the next job starts a fresh one."""
     try:
@@ -267,9 +288,18 @@ def main():
             settings = {}
             gpu = os.environ.get("PGN_HORIZON_LIGHT_LOCAL_GPU", "")
             architecture = int(os.environ.get("PGN_HORIZON_LIGHT_LOCAL_ARCH", "0"))
-        if (not isinstance(gpu, str) or not re.fullmatch(r"GPU-[0-9a-fA-F-]{36}", gpu)
-                or type(architecture) is not int or architecture not in (TURING_ARCHITECTURE, 86, 89, 120)):
+        if type(architecture) is not int or not isinstance(gpu, str):
             raise ValueError("A locally selected native GPU is required")
+        opencl = architecture == 0 and gpu.startswith("OPENCL-")
+        cuda = architecture in (TURING_ARCHITECTURE, 86, 89, 120) and re.fullmatch(r"GPU-[0-9a-fA-F-]{36}", gpu)
+        if not (opencl or cuda):
+            raise ValueError("A locally selected native GPU is required")
+        engine = program(args.bundle / "network" / "horizon-engine-host")
+        if opencl or architecture == TURING_ARCHITECTURE:
+            refusal = engine_admission_refusal(engine, args.bundle, gpu, architecture)
+            if refusal:
+                status(f"Light Miner needs attention · {refusal}")
+                return 1
         if not os.environ.get("PGN_HORIZON_LIGHT_ORIGIN"):
             status("Light Miner needs attention · The Gold gateway is not configured")
             return 1
@@ -297,7 +327,6 @@ def main():
         client.card_root = args.state_root  # voie B: the sibling cards' computed ranges are read from here
         if ca_file:
             os.environ["SSL_CERT_FILE"] = ca_file
-        engine = program(args.bundle / "network" / "horizon-engine-host")
         signer = program(args.bundle / "light" / "pgn-light-key-provider")
         state.mkdir(parents=True, exist_ok=True)
         supervisor = state / "supervisor"
