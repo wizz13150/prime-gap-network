@@ -10,7 +10,7 @@ from pathlib import Path
 from opencl_frequency import FrequencySampler, active_node_deltas
 
 
-def profile(radix, max_groups, iris_xe, frequency):
+def profile(radix, max_groups, iris_xe, frequency, pieces):
     os.environ['NEO_CACHE_PERSISTENT'] = '0'
     handle, uint, size = cl.c_void_p, cl.c_uint, cl.c_size_t
     u64, pointer = cl.c_uint64, cl.byref
@@ -81,6 +81,8 @@ def profile(radix, max_groups, iris_xe, frequency):
     options = f'-cl-std=CL1.2 -DPGN_RADIX={radix}'
     if iris_xe:
         options += ' -DPGN_IRIS_XE=1'
+    if pieces and iris_xe:
+        options += ' -DPGN_PIECES=1 -DPGN_TILE_DIVISOR=5'
     try:
         api('clBuildProgram', handle, uint, handle, cl.c_char_p, handle, handle)(
             program, 1, pointer(device), options.encode(), None, None)
@@ -129,20 +131,34 @@ def profile(radix, max_groups, iris_xe, frequency):
         print(f'{name}: SIMD {width.value or "unknown"}, spill bytes '
               f'{scratch.value if spills else "unknown"}', flush=True)
 
-    output = handle(make_buffer(context, 1, 4 * max_groups * local.value, None))
+    tile_words = 819 if iris_xe else 4095
+    output_words = max_groups * (tile_words if pieces else local.value)
+    output = handle(make_buffer(context, 1, 4 * output_words, None))
     primes = [n for n in range(53, 2000) if all(n % d for d in range(2, int(n ** 0.5) + 1))][:256]
-    prime_rows = (uint * (2 * len(primes)))(*(a for p in primes for a in (p, (1 << 32) // p)))
-    random_bits = random.Random(41)
-    bitmap = (uint * 65536)(*(random_bits.getrandbits(32) | random_bits.getrandbits(32) |
-                              random_bits.getrandbits(32) for _ in range(65536)))
 
     def input_buffer(values, flags=4):
         return handle(make_buffer(context, flags | 32, cl.sizeof(values), values))
 
-    counts = input_buffer((uint * 2)(), 1)
-    cases = [('square', 64, []), ('euler', 2, []), ('roots', 64, [input_buffer(prime_rows)]),
-             *[(f'atomics:{mode}', 128, [uint(mode), None]) for mode in range(3)],
-             ('bitmap', 64, [input_buffer(bitmap)]), ('residency', 384, [counts, None])]
+    counts = None
+    if pieces:
+        rows = (uint * (3 * len(primes)))(*(a for p in primes for a in
+                                          (p, (1 << 32) // p, pow(p, -1, 210))))
+        bits = random.Random(46)
+        patterns = input_buffer((uint * 21915)(*(bits.getrandbits(32) for _ in range(21915))))
+        cases = [('square', 64, []), ('euler', 16, []), ('seed', 32, []), ('shift', 64, []),
+                 ('finish:0', 64, [uint(0)]), ('finish:1', 64, [uint(1)]),
+                 ('first_mark', 64, [input_buffer(rows)]),
+                 ('sieve_io:0', 1, [uint(0), patterns, None]),
+                 ('sieve_io:1', 1, [uint(1), patterns, None])]
+    else:
+        prime_rows = (uint * (2 * len(primes)))(*(a for p in primes for a in (p, (1 << 32) // p)))
+        bits = random.Random(41)
+        bitmap = (uint * 65536)(*(bits.getrandbits(32) | bits.getrandbits(32) |
+                                  bits.getrandbits(32) for _ in range(65536)))
+        counts = input_buffer((uint * 2)(), 1)
+        cases = [('square', 64, []), ('euler', 2, []), ('roots', 64, [input_buffer(prime_rows)]),
+                 *[(f'atomics:{mode}', 128, [uint(mode), None]) for mode in range(3)],
+                 ('bitmap', 64, [input_buffer(bitmap)]), ('residency', 384, [counts, None])]
     for name in ('pgn_sieve', 'pgn_large', 'pgn_walk', 'pgn_walk_tail'):
         kernel = make_kernel(program, name.encode())
         report(kernel, name, 1 if name == 'pgn_walk_tail' else local.value)
@@ -153,12 +169,15 @@ def profile(radix, max_groups, iris_xe, frequency):
         kernel = make_kernel(program, ('probe_' + name.split(':')[0]).encode())
         for i, value in enumerate([output, uint(rounds), *extra]):
             local_bytes = 16384 if name == 'residency' else 2048
+            if name.startswith('sieve_io:'):
+                local_bytes = tile_words * cl.sizeof(uint)
             set_arg(kernel, i, local_bytes if value is None else cl.sizeof(value),
                     None if value is None else pointer(value))
         report(kernel, name)
         for groups in sorted({min(n, max_groups) for n in (1, 16, 96, max_groups)}):
             ms = dispatch(kernel, groups)
-            print(f'{name} groups={groups} ops={groups * local.value * rounds} ms={ms:.6f}', flush=True)
+            items = tile_words if name.startswith('sieve_io:') else local.value
+            print(f'{name} groups={groups} ops={groups * items * rounds} ms={ms:.6f}', flush=True)
             if ms * 16 >= 35:
                 break
         if name == 'euler' and frequency and frequency.engine_kind is not None:
@@ -169,10 +188,11 @@ def profile(radix, max_groups, iris_xe, frequency):
             print(f'Sustained Euler dispatches: max {longest:.3f} ms, '
                   f'actual MHz {frequency.summary(clock_start, time.perf_counter())}', flush=True)
         api('clReleaseKernel', handle)(kernel)
-    peak = (uint * 2)()
-    api('clEnqueueReadBuffer', handle, handle, uint, size, size, handle, uint, handle, handle)(
-        queue, counts, 1, 0, cl.sizeof(peak), peak, 0, None, None)
-    print(f'Observed overlapping groups in the 16 KiB instrumented probe: {peak[1]}', flush=True)
+    if counts:
+        peak = (uint * 2)()
+        api('clEnqueueReadBuffer', handle, handle, uint, size, size, handle, uint, handle, handle)(
+            queue, counts, 1, 0, cl.sizeof(peak), peak, 0, None, None)
+        print(f'Observed overlapping groups in the 16 KiB instrumented probe: {peak[1]}', flush=True)
     if frequency:
         print('Actual MHz near dispatches:', frequency.summary(begin, time.perf_counter())
               or frequency.diagnostic or 'no samples during dispatches', flush=True)
@@ -182,10 +202,8 @@ def profile(radix, max_groups, iris_xe, frequency):
             print('WDDM activity:', active_node_deltas(before, frequency.process_node_times()),
                   frequency.process_diagnostic, flush=True)
     api('clReleaseMemObject', handle)(output)
-    for _, _, extra in cases:
-        for value in extra:
-            if isinstance(value, handle):
-                api('clReleaseMemObject', handle)(value)
+    for allocation in {value.value for _, _, extra in cases for value in extra if isinstance(value, handle)}:
+        api('clReleaseMemObject', handle)(handle(allocation))
     api('clReleaseProgram', handle)(program)
     api('clReleaseCommandQueue', handle)(queue)
     api('clReleaseContext', handle)(context)
@@ -197,6 +215,7 @@ if __name__ == '__main__':
     parser.add_argument('--max-groups', type=int, choices=(1, 16, 96, 384), default=1)
     parser.add_argument('--iris-xe', action='store_true', help='Build the production Iris Xe kernels')
     parser.add_argument('--frequency', action='store_true')
+    parser.add_argument('--pieces', action='store_true', help='Measure arithmetic and first-mark components')
     parser.add_argument('--node', type=int, help='WDDM ordinal identified by process activity')
     args = parser.parse_args()
     if args.iris_xe and args.radix != 32:
@@ -205,9 +224,9 @@ if __name__ == '__main__':
         with FrequencySampler(engine_ordinal=args.node) as sampler:
             if sampler.driver_error:
                 raise RuntimeError(sampler.diagnostic)
-            profile(args.radix, args.max_groups, args.iris_xe, sampler)
+            profile(args.radix, args.max_groups, args.iris_xe, sampler, args.pieces)
         if sampler.driver_error:
             raise RuntimeError(sampler.diagnostic)
         print('Frequency status:', sampler.diagnostic or 'available', flush=True)
     else:
-        profile(args.radix, args.max_groups, args.iris_xe, None)
+        profile(args.radix, args.max_groups, args.iris_xe, None, args.pieces)

@@ -131,14 +131,18 @@ public:
     Program build(std::string_view source, const char* options) const;
     void write(const Buffer& buffer, const void* data, std::size_t bytes, std::size_t offset = 0) const;
     void read(const Buffer& buffer, void* data, std::size_t bytes, std::size_t offset = 0) const;
+    EventProfile readIndependent(const Buffer& buffer, void* data, std::size_t bytes, std::size_t offset);
     Event enqueue(const Kernel& kernel, std::size_t global, std::size_t local) const;
     void flush() const;
 
 private:
+    void readBuffer(_cl_command_queue* queue, const Buffer& buffer, void* data,
+                    std::size_t bytes, std::size_t offset, _cl_event** event) const;
     _cl_device_id* device_;
     std::uint64_t max_alloc_bytes_;
     detail::Handle<_cl_context> context_;
     detail::Handle<_cl_command_queue> queue_;
+    detail::Handle<_cl_command_queue> read_queue_;
 };
 
 } // namespace pgn_opencl

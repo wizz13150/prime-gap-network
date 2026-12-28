@@ -66,10 +66,11 @@ static inline PgnNumber pgn_reduce(PgnNumber a, PgnNumber n) {
     return borrow ? a : difference;
 }
 
-static inline PgnNumber pgn_double(PgnNumber a, PgnNumber n) {
-    return pgn_reduce(pgn_number((a.word[0] << 1) & PGN_MASK,
-                                 ((a.word[1] << 1) | (a.word[0] >> (PGN_RADIX - 1))) & PGN_MASK,
-                                 (a.word[2] << 1) | (a.word[1] >> (PGN_RADIX - 1))), n);
+static inline PgnNumber pgn_shift_small(PgnNumber a, uint bits) {
+    const uint shift = PGN_RADIX - 1u - bits;
+    return pgn_number((a.word[0] << bits) & PGN_MASK,
+                      ((a.word[1] << bits) | ((a.word[0] >> shift) >> 1u)) & PGN_MASK,
+                      (a.word[2] << bits) | ((a.word[1] >> shift) >> 1u));
 }
 
 #if PGN_RADIX == 24
@@ -81,7 +82,7 @@ static inline uint pgn_inverse_product(uint a, uint b) {
     return (a * b) & PGN_MASK;
 }
 
-static inline PgnNumber pgn_square(PgnNumber a, PgnNumber n, uint inverse) {
+static inline PgnNumber pgn_square_raw(PgnNumber a, PgnNumber n, uint inverse) {
     PGN_SQUARE_COUNT();
     const uint x = a.word[0], y = a.word[1], z = a.word[2];
     const uint l = n.word[0], m = n.word[1], h = n.word[2];
@@ -97,7 +98,7 @@ static inline PgnNumber pgn_square(PgnNumber a, PgnNumber n, uint inverse) {
           pgn_mul24(q1, h) + pgn_mul24(q2, m);
     const uint lo = (uint)col & PGN_MASK;
     col = (col >> 24) + pgn_mul24(z, z) + pgn_mul24(q2, h);
-    return pgn_reduce(pgn_number(lo, (uint)col & PGN_MASK, (uint)(col >> 24)), n);
+    return pgn_number(lo, (uint)col & PGN_MASK, (uint)(col >> 24));
 }
 #else
 static inline void pgn_mul_add(uint *t, PgnNumber a, uint b) {
@@ -110,7 +111,7 @@ static inline void pgn_mul_add(uint *t, PgnNumber a, uint b) {
     t[3] += carry;
 }
 
-static inline PgnNumber pgn_square(PgnNumber a, PgnNumber n, uint inverse) {
+static inline PgnNumber pgn_square_raw(PgnNumber a, PgnNumber n, uint inverse) {
     PGN_SQUARE_COUNT();
     uint t[4] = {0, 0, 0, 0};
     for (uint i = 0; i < 3; ++i) {
@@ -120,9 +121,13 @@ static inline PgnNumber pgn_square(PgnNumber a, PgnNumber n, uint inverse) {
             t[j] = t[j + 1];
         t[3] = 0;
     }
-    return pgn_reduce(pgn_number(t[0], t[1], t[2]), n);
+    return pgn_number(t[0], t[1], t[2]);
 }
 #endif
+
+static inline PgnNumber pgn_square(PgnNumber a, PgnNumber n, uint inverse) {
+    return pgn_reduce(pgn_square_raw(a, n, inverse), n);
+}
 
 static inline PgnNumber pgn_radix_number(PgnNumber n) {
 #if PGN_RADIX == 24
@@ -139,11 +144,45 @@ static inline PgnNumber pgn_radix_bit(uint bit) {
     return result;
 }
 
-static inline PgnNumber pgn_power_two(PgnNumber n, uint top, uint exponent) {
-    PgnNumber result = pgn_radix_bit(top);
-    for (uint bit = top; bit < exponent; ++bit)
-        result = pgn_double(result, n);
-    return result;
+static inline float pgn_upper(PgnNumber a) {
+#if PGN_RADIX == 24
+    const float scale = 0x1p-24f;
+#else
+    const float scale = 0x1p-32f;
+#endif
+    return (float)a.word[2] + (float)a.word[1] * scale;
+}
+
+static inline PgnNumber pgn_power_shift(PgnNumber a, PgnNumber n, uint bits, float reciprocal) {
+#ifdef PGN_OPENCL_CPU
+    typedef std::int64_t SignedLimb;
+#else
+    typedef long SignedLimb;
+#endif
+    // At most 14 bits per step. The estimate is within one quotient unit.
+    // Integer carries and correction determine the exact residue.
+    while (bits) {
+        const uint shift = bits < 14u ? bits : 14u;
+        const uint scale = 1u << shift;
+        const uint q = (uint)((pgn_upper(a) * (float)scale) * reciprocal);
+        SignedLimb carry = 0;
+        for (uint i = 0; i < 3; ++i) {
+            const SignedLimb word = (SignedLimb)a.word[i] * scale - (SignedLimb)n.word[i] * q + carry;
+            a.word[i] = (uint)word & PGN_MASK;
+            carry = word >> PGN_RADIX;
+        }
+        if (carry < 0) {
+            ulong sum = 0;
+            for (uint i = 0; i < 3; ++i) {
+                sum = (ulong)a.word[i] + n.word[i] + (sum >> PGN_RADIX);
+                a.word[i] = (uint)sum & PGN_MASK;
+            }
+        } else {
+            a = pgn_reduce(a, n);
+        }
+        bits -= shift;
+    }
+    return a;
 }
 
 static inline uint pgn_bit_length(PgnNumber n) {
@@ -158,30 +197,30 @@ static inline uint pgn_bit(PgnNumber n, uint bit) {
     return (n.word[bit / 32u] >> (bit % 32u)) & 1u;
 }
 
-static inline int pgn_euler(PgnNumber raw) {
-    const uint top = pgn_bit_length(raw) - 1u;
-    const PgnNumber n = pgn_radix_number(raw);
+static inline uint pgn_inverse(uint low) {
     uint inverse = 1u;
     for (uint i = 0; i < 5; ++i)
-        inverse *= 2u - n.word[0] * inverse;
-    inverse = 0u - inverse;
+        inverse *= 2u - low * inverse;
+    return 0u - inverse;
+}
+
+static inline PgnNumber pgn_euler_seed(PgnNumber raw, PgnNumber n, PgnNumber *one, uint *next) {
+    const uint top = pgn_bit_length(raw) - 1u;
     // For odd n, the exponent is n >> 1. Its leading window denotes a power
     // of two below n. Encoding it costs shifts but no Montgomery squares.
-    uint next = top;
+    uint bit = top;
     uint prefix = 0u;
-    while (next && 2u * prefix + pgn_bit(raw, next) <= top) {
-        prefix = 2u * prefix + pgn_bit(raw, next);
-        --next;
+    while (bit && 2u * prefix + pgn_bit(raw, bit) <= top) {
+        prefix = 2u * prefix + pgn_bit(raw, bit);
+        --bit;
     }
-    const PgnNumber one = pgn_power_two(n, top, 3u * PGN_RADIX);
-    PgnNumber value = one;
-    for (uint i = 0; i < prefix; ++i)
-        value = pgn_double(value, n);
-    while (next) {
-        value = pgn_square(value, n, inverse);
-        if (pgn_bit(raw, next--))
-            value = pgn_double(value, n);
-    }
+    const float reciprocal = 1.0f / pgn_upper(n);
+    *one = pgn_power_shift(pgn_radix_bit(top), n, 3u * PGN_RADIX - top, reciprocal);
+    *next = bit;
+    return pgn_power_shift(*one, n, prefix, reciprocal);
+}
+
+static inline int pgn_euler_matches(PgnNumber raw, PgnNumber n, PgnNumber value, PgnNumber one) {
     if (((raw.word[0] >> 1u) ^ (raw.word[0] >> 2u)) & 1u) {
         for (uint i = 0, borrow = 0; i < 3; ++i) {
             const uint sum = n.word[i] - one.word[i];
@@ -193,6 +232,36 @@ static inline int pgn_euler(PgnNumber raw) {
         return 1;
     }
     return pgn_equal(value, one);
+}
+
+static inline int pgn_euler(PgnNumber raw) {
+    const PgnNumber n = pgn_radix_number(raw);
+    const uint inverse = pgn_inverse(n.word[0]);
+    PgnNumber one;
+    uint next;
+    PgnNumber value = pgn_euler_seed(raw, n, &one, &next);
+#if PGN_RADIX == 32
+    // Two exponent bits use two squares and a shift of at most three.
+    // With n < 2^71 and R = 2^96, REDC(a^2) < 2n for a < 16n.
+    while (next >= 2u) {
+        value = pgn_square_raw(value, n, inverse);
+        value = pgn_square_raw(value, n, inverse);
+        value = pgn_shift_small(value, 2u * pgn_bit(raw, next) + pgn_bit(raw, next - 1u));
+        next -= 2u;
+    }
+    if (next)
+        value = pgn_shift_small(pgn_square_raw(value, n, inverse), pgn_bit(raw, next));
+    value = pgn_reduce(value, pgn_shift_small(n, 3u));
+    value = pgn_reduce(value, pgn_shift_small(n, 2u));
+    value = pgn_reduce(pgn_reduce(value, pgn_shift_small(n, 1u)), n);
+#else
+    while (next) {
+        value = pgn_square(value, n, inverse);
+        if (pgn_bit(raw, next--))
+            value = pgn_reduce(pgn_shift_small(value, 1u), n);
+    }
+#endif
+    return pgn_euler_matches(raw, n, value, one);
 }
 
 #undef PGN_MASK
@@ -257,23 +326,21 @@ static inline uint pgn_mod(uint value, uint p, uint reciprocal) {
 }
 
 static inline uint pgn_root(PgnNumber origin, uint p, uint reciprocal) {
-    // At depth 80000 a 16-bit step can overflow a 32-bit dividend.
-    const uint lo = origin.word[0], mid = origin.word[1], hi = origin.word[2];
-    uint rem = pgn_mod(hi >> 26, p, reciprocal);
-    rem = pgn_mod((rem << 15) | ((hi >> 11) & 32767u), p, reciprocal);
-    rem = pgn_mod((rem << 15) | (((hi << 4) | (mid >> 28)) & 32767u), p, reciprocal);
-    rem = pgn_mod((rem << 15) | ((mid >> 13) & 32767u), p, reciprocal);
-    rem = pgn_mod((rem << 15) | (((mid << 2) | (lo >> 30)) & 32767u), p, reciprocal);
-    rem = pgn_mod((rem << 15) | ((lo >> 15) & 32767u), p, reciprocal);
-    rem = pgn_mod((rem << 15) | (lo & 32767u), p, reciprocal);
-    return rem;
+    // The upper origin word is at most 128, including alignment. For p <= 80000,
+    // the final two-limb dividend has at most one carry past bit 31.
+    const uint radix = 0u - p * reciprocal;
+    const uint high = pgn_mod(origin.word[2] * radix + pgn_mod(origin.word[1], p, reciprocal),
+                              p, reciprocal);
+    const ulong combined = (ulong)high * radix + pgn_mod(origin.word[0], p, reciprocal);
+    const uint rem = pgn_mod((uint)combined, p, reciprocal) + (uint)(combined >> 32) * radix;
+    return rem >= p ? rem - p : rem;
 }
 
 static inline uint pgn_first_mark(PgnNumber origin, __global const uint *row, uint *phase) {
     const uint p = row[0];
     const uint rem = pgn_root(origin, p, row[1]);
     const uint first = rem ? p - rem : 0u;
-    const uint multiplier = ((first % 210u) * row[2]) % 210u;
+    const uint multiplier = (first * row[2]) % 210u;
     const uint adjust = pgn_adjust[multiplier];
     *phase = pgn_rank[(multiplier + adjust) % 210u];
     return first + adjust * p;
@@ -285,15 +352,22 @@ static inline void pgn_pattern_words(__local uint *tile, uint lane, uint lanes,
     for (uint i = 0u; i < 5u; ++i) {
         const uint p = pgn_period[i];
         const uint r = pgn_root(origin, p, pgn_period_reciprocal[i]);
-        phase[i] = pgn_mod(r * pgn_period_inverse[i], p, pgn_period_reciprocal[i]);
+        phase[i] = pgn_mod(r * pgn_period_inverse[i] + lane, p, pgn_period_reciprocal[i]);
     }
-    for (uint w = lane; w < words; w += lanes) {
-        uint result = 0u;
+    // Each pattern phase covers three words. Every period exceeds the group size.
+    for (uint c = lane; c < words / 3u; c += lanes) {
+        uint a = 0u, b = 0u, d = 0u;
         for (uint i = 0u; i < 5u; ++i) {
-            const uint cycle = pgn_mod(phase[i] + w / 3u, pgn_period[i], pgn_period_reciprocal[i]);
-            result |= patterns[pgn_pattern_offset[i] + cycle * 3u + w % 3u];
+            const uint index = pgn_pattern_offset[i] + phase[i] * 3u;
+            a |= patterns[index];
+            b |= patterns[index + 1u];
+            d |= patterns[index + 2u];
+            const uint next = phase[i] + lanes;
+            phase[i] = next >= pgn_period[i] ? next - pgn_period[i] : next;
         }
-        tile[w] = result;
+        tile[c * 3u] = a;
+        tile[c * 3u + 1u] = b;
+        tile[c * 3u + 2u] = d;
     }
 }
 
@@ -420,18 +494,16 @@ static inline ulong pgn_walk_value(ulong slot) {
     return slot / 48u * 210u + pgn_wheel[slot % 48u];
 }
 
-static inline ulong pgn_lower_slot(ulong value) {
+static inline ulong pgn_lower_slot_adjusted(ulong value, uint *adjust) {
     const ulong first = value / 210u * 48u;
     const uint rest = (uint)(value % 210u);
-    uint lo = 0u, hi = 48u;
-    while (lo < hi) {
-        const uint mid = lo + (hi - lo) / 2u;
-        if (pgn_wheel[mid] < rest)
-            lo = mid + 1u;
-        else
-            hi = mid;
-    }
-    return first + lo;
+    *adjust = pgn_adjust[rest];
+    return first + pgn_rank[rest + *adjust];
+}
+
+static inline ulong pgn_lower_slot(ulong value) {
+    uint adjust;
+    return pgn_lower_slot_adjusted(value, &adjust);
 }
 
 static inline uint pgn_live_word(__global const uint *bitmap, ulong index, uint *reads) {
@@ -521,8 +593,9 @@ static inline ulong pgn_accept(PgnWalk walk, PgnJob *job, ulong candidate) {
         job->phase = PGN_DONE;
     } else {
         const ulong last = pgn_class_value(target) + walk.class_origin;
-        job->forward = pgn_lower_slot(last);
-        job->cursor = pgn_lower_slot(last + 1u);
+        uint adjust;
+        job->forward = pgn_lower_slot_adjusted(last, &adjust);
+        job->cursor = job->forward + (adjust == 0u);
         job->phase = PGN_BACK;
     }
     if (gap_start != pgn_no_position && (uint)(value - gap_start) >= walk.threshold)
@@ -627,6 +700,9 @@ __kernel void pgn_walk_tail(uint lo, uint mid, uint hi, ulong class_origin, ulon
 }
 
 #ifdef PGN_PART_WALK
+#ifdef PGN_TRACE_LANES
+#pragma OPENCL EXTENSION cl_intel_subgroups : enable
+#endif
 #ifdef PGN_IRIS_XE
 __attribute__((intel_reqd_sub_group_size(8)))
 #endif
@@ -656,6 +732,12 @@ __kernel void pgn_walk_part(uint lo, uint mid, uint hi, ulong class_origin, ulon
 
     __local uint4 totals[64];
     totals[lane] = counts;
+#ifdef PGN_TRACE_LANES
+    __local uint wave_slots[8];
+    const uint peak = sub_group_reduce_max(counts.x);
+    if (get_sub_group_local_id() == 0u)
+        wave_slots[get_sub_group_id()] = get_sub_group_size() * peak;
+#endif
     for (uint stride = lanes / 2u; stride; stride /= 2u) {
         barrier(CLK_LOCAL_MEM_FENCE);
         if (lane < stride)
@@ -668,6 +750,12 @@ __kernel void pgn_walk_part(uint lo, uint mid, uint hi, ulong class_origin, ulon
         atomic_add(progress + 2, totals[0].z);
 #endif
         atomic_or(progress + 3, totals[0].w != 0u);
+#ifdef PGN_TRACE_LANES
+        uint slots = 0u;
+        for (uint i = 0u; i < get_num_sub_groups(); ++i)
+            slots += wave_slots[i];
+        atomic_add(progress + 4, slots);
+#endif
     }
 }
 #endif

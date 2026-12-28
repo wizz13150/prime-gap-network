@@ -66,6 +66,18 @@ static void checkModulus(Wide n, uint64_t &seed) {
     for (const auto a : operands) {
         checkSquare<pgn_cpu::PgnNumber>(a, n, 32, pgn_cpu::pgn_radix_number, pgn_cpu::pgn_square);
         checkSquare<pgn_cpu24::PgnNumber>(a, n, 24, pgn_cpu24::pgn_radix_number, pgn_cpu24::pgn_square);
+        const auto n32 = words<pgn_cpu::PgnNumber>(n);
+        const auto n24 = pgn_cpu24::pgn_radix_number(words<pgn_cpu24::PgnNumber>(n));
+        const auto a24 = pgn_cpu24::pgn_radix_number(words<pgn_cpu24::PgnNumber>(a));
+        for (const unsigned shift : {0u, 1u, 14u, 15u, 65u}) {
+            const Wide expected = multiply(a, (Wide(1) << shift) % n, n);
+            const auto v32 = pgn_cpu::pgn_power_shift(words<pgn_cpu::PgnNumber>(a), n32, shift,
+                                                      1.0f / pgn_cpu::pgn_upper(n32));
+            const auto v24 = pgn_cpu24::pgn_power_shift(a24, n24, shift, 1.0f / pgn_cpu24::pgn_upper(n24));
+            if (!pgn_cpu::pgn_equal(v32, words<pgn_cpu::PgnNumber>(expected)) ||
+                !pgn_cpu24::pgn_equal(v24, pgn_cpu24::pgn_radix_number(words<pgn_cpu24::PgnNumber>(expected))))
+                throw std::runtime_error("Power-of-two shift differs from the integer oracle");
+        }
     }
 }
 
@@ -83,5 +95,7 @@ int main() {
             checkModulus(boundary | (((high << 64u) | low) & (boundary - 1u)) | 1u, seed);
         }
     }
-    std::cout << "CPU oracle: 700 moduli, 7000 squares and 1400 Euler-Jacobi comparisons passed\n";
+    for (const Wide distance : {Wide(1), Wide(3), (Wide(1) << 32u) - 1u})
+        checkModulus((Wide(1) << 71u) - distance, seed);
+    std::cout << "CPU oracle: 703 moduli, 7030 squares, 35150 shifts and 1406 Euler-Jacobi comparisons passed\n";
 }

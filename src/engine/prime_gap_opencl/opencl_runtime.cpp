@@ -335,13 +335,33 @@ void Queue::write(const Buffer& buffer, const void* data, std::size_t bytes, std
 }
 
 void Queue::read(const Buffer& buffer, void* data, std::size_t bytes, std::size_t offset) const {
+    readBuffer(queue_.get(), buffer, data, bytes, offset, nullptr);
+}
+
+EventProfile Queue::readIndependent(const Buffer& buffer, void* data, std::size_t bytes, std::size_t offset) {
+    if (!bytes)
+        return {};
+    const auto& api = queue_.get_deleter().api;
+    if (!read_queue_) {
+        ClInt status = success;
+        const auto queue = api->clCreateCommandQueue(context_.get(), device_, queue_profiling_enable, &status);
+        check(status, "clCreateCommandQueue for reads");
+        read_queue_ = own<&Api::clReleaseCommandQueue>(queue, api);
+    }
+    ClEvent raw = nullptr;
+    readBuffer(read_queue_.get(), buffer, data, bytes, offset, &raw);
+    return Event(own<&Api::clReleaseEvent>(raw, api)).wait();
+}
+
+void Queue::readBuffer(ClQueue queue, const Buffer& buffer, void* data, std::size_t bytes,
+                       std::size_t offset, ClEvent* event) const {
     if (offset > buffer.bytes_ || bytes > buffer.bytes_ - offset) {
         throw std::runtime_error("OpenCL read exceeds the buffer size");
     }
     if (bytes != 0) {
         const auto& api = queue_.get_deleter().api;
-        check(api->clEnqueueReadBuffer(queue_.get(), buffer.memory_.get(), cl_true, offset, bytes, data,
-                                      0, nullptr, nullptr), "clEnqueueReadBuffer");
+        check(api->clEnqueueReadBuffer(queue, buffer.memory_.get(), cl_true, offset, bytes, data,
+                                       0, nullptr, event), "clEnqueueReadBuffer");
     }
 }
 

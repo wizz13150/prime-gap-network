@@ -118,6 +118,55 @@ The model transfers the 5.407 billion integers/s median rate using each card's n
 
 All OpenCL rows exceed the 30-minute threshold in this model. The supplied RTX 3090 CUDA reference is 4 minutes 30 seconds with a clock of 1,500 MHz.
 
+## SOL-46 arithmetic, dispatch and Radeon issue model
+
+At the reference origin, the old radix-32 test performs 94 preparatory doubles before its 60 squares. Radix 24 performs 70 preparatory doubles. The new seed advances by at most 14 bits per step. A float estimates the quotient and the integer carry chain determines the residue. Over the admitted range the absolute quotient error from rounding and the omitted low limb is less than one for a 14-bit step. The signed difference therefore lies in `[-n, 2n)`. An add on a negative difference or a conditional subtract on a nonnegative difference yields the canonical residue. The Jacobi sign still comes from the low three bits. [OpenCL C floating-point accuracy](https://registry.khronos.org/OpenCL/specs/3.0-unified/html/OpenCL_C.html#relative-error-as-ulps)
+
+Radix 32 groups two exponent bits into two Montgomery squares and one shift by the two-bit digit. For `R = 2^96`, `n < 2^71` and `a < 16n`, the unnormalized square is below `n + a²/R < 2n`. The shift is at most three bits, keeping the value below `16n`. Subtracting `8n`, `4n`, `2n` and `n` conditionally at the end recovers the canonical residue. Radix 24 uses canonical per-square reduction and the short seed because `R = 2^72` gives a tighter bound near the top of the range.
+
+The wheel tables now replace the binary search for the first candidate slot. The pair of boundaries at `last` and `last+1` differs by one slot exactly when `last` is a wheel residue. In the sieve, `B = 2^32 mod p` is obtained from the existing reciprocal. Reducing the radix-32 limbs with `B` replaces seven serial reductions with four. The prime depth of 80,000 bounds the final intermediate to less than `2^33`, so its single carry contributes one more `B`. The five small-prime phases advance across each three-word wheel cycle. The total sieve depth is fixed so the worker preserves CUDA's composite-anchor behavior.
+
+The old 8-billion trace had 52 resumed-walk dispatches with a test in every submitted lane in every one of 32 rounds. Those dispatches account for 13,440,000 of 20,483,798 tests. The 524,288-test dispatch was one of them. `--trace-lanes` counts `SIMD width × max(tests per lane)` using the Intel subgroup reduction. At both the 20,000 and 80,000 local cutoffs, it measured 20,483,798 useful tests out of 22,797,352 slots, or 89.85%. The counter measures test issue slots. Masking inside a test, divergence on accepted candidates and memory stalls occur inside those slots. [Intel subgroup extension](https://registry.khronos.org/OpenCL/extensions/intel/cl_intel_subgroups.html)
+
+The isolated 384-group probes reported 2.462 ms for 196,608 Euler tests and 0.555 ms for 393,216 seed evaluations, at SIMD8. At the previous 0.8 T lane-clocks/s reference these are about 10,020 and 1,130 lane-clocks per operation. In independent probes a canonical square took 159, a canonical double 34, the Jacobi comparison with input feed 70, and final normalization plus comparison with input feed 148. First-mark setup with table loads took 209–252. Those probes have different dependency chains and occupancy. The sieve I/O probes wrote 314,496 words in 25.4 µs with simple local initialization and 46.5 µs with the pattern. Setting the local cutoff to 47 isolated pattern generation and bitmap writing in the worker at 8.15 ms over 8 billion. The 20,000 split in the same sweep spent 452.63 ms in the local stage and 171.31 ms in the large-prime stage. The dense marking and its setup dominate the local stage.
+
+The local cutoffs 8,000, 20,000, 32,000, 47,000, 80,000 preserve the same gap and counters on the 8-billion fixture. In the interleaved three-run comparison, 20,000, 32,000 and 80,000 had wall medians of 1,373.8, 1,275.2 and 1,268.5 ms. Iris Xe uses 80,000 by default, eliminating the separate large-prime stage. The other devices keep the 20,000 split. The wider sieve chunk trial increased inter-dispatch gaps and was discarded.
+
+Three interleaved 8-billion runs per default configuration measured 1,501.236, 1,543.073 and 1,559.359 ms for SOL-44 and 1,315.387, 1,881.399 and 1,262.466 ms for SOL-46. Median wall throughput increased from 5.184 to 6.082 G integers/s, or from 154.3 to 131.5 reference lane-clocks per integer. Median walk GPU time was 619.97 → 381.14 ms. Median sieve GPU time was 629.79 → 629.28 ms. Every run returned gap 1,220, 20,483,798 tests and 8,786,016 jumps. The longest event in the comparison was 13.541 ms, on SOL-44. The longest SOL-46 event was 8.125 ms. The high SOL-46 wall sample still spent 383.11 ms in the walk and 629.28 ms in the sieve. The wall change has more variance than the two kernel totals.
+
+When a descriptor has a successor, the next local sieve prefix is issued on the compute queue after the last walk event retires. The independent read queue only touches the completed counters and rows. The next descriptor waits for and accounts for that prefix before completing its sieve. The 8.15-billion two-descriptor fixture returned the same gap and both counters as the baseline. Its one prefetched prefix had zero measured timestamp intersection with the reads on Iris Xe at both local sieve cutoffs, 20,000 and 80,000. The separate queues permit overlap, while the implementation's scheduler decides actual concurrency. [OpenCL queues and event timestamps](https://registry.khronos.org/OpenCL/specs/unified/html/OpenCL_API.html)
+
+### Radeon projection from compiled assembly
+
+Clang 22.1.8 emitted Wave32 assembly for each RDNA target with a test shim for OpenCL geometry, memory and synchronization builtins. The standalone Euler test, both sieve kernels and both walk kernels contain zero machine calls. The table counts static instructions in the final code. Static counts alone do not measure throughput because each kernel contains loops and masked branches.
+
+| Targets | Euler | Local sieve | Global sieve | Walk | Resumed tail |
+|---|---:|---:|---:|---:|---:|
+| `gfx1030` / `gfx1031` | 336 | 373 | 125 | 1,454 | 1,116 |
+| `gfx1100` / `gfx1101` | 427 | 423 | 153 | 1,691 | 1,294 |
+| `gfx1200` / `gfx1201` | 469 | 479 | 162 | 1,902 | 1,436 |
+
+The dynamic estimate counts issued vector slots, using one unit for ordinary instructions and four for wide integer multiplication and multiply-add following the LLVM cost model. It counts 60 square iterations per test and charges 26 conditional double blocks per wave in the central scenario. Over the exact 8-billion interval nine such blocks are mandatory and up to 43 can be issued in any one wave. The assumed Euler fill is 85.62% from the CPU scheduling fixture. The sieve replay counts the maximum mark count per 32-lane prime batch across the physical interval, yielding 2,710,036,768 issued mark slots and 1,884,950,037 useful marks. It also charges root setup, pattern and store loops. The model omits scalar issue, wait states, atomics, memory and walk control outside Euler. [RDNA 2 ISA](https://gpuopen.com/download/rdna2-shader-instruction-set-architecture.pdf) · [RDNA 3 ISA](https://gpuopen.com/download/rdna3-shader-instruction-set-architecture-feb-2023.pdf) · [RDNA 4 ISA](https://gpuopen.com/download/rdna4-instruction-set-architecture.pdf) · [LLVM AMDGPU cost model](https://github.com/llvm/llvm-project/blob/llvmorg-22.1.8/llvm/lib/Target/AMDGPU/AMDGPUTargetTransformInfo.cpp)
+
+| Radeon | Issue units per integer, before → after | Ideal issue minutes | Required game-clock peak for 15 / 30 min |
+|---|---:|---:|---:|
+| RX 6700 XT | 36.14 → 33.98 | 22.8 | 152% / 76% |
+| RX 6800 XT | 36.14 → 33.98 | 15.2 | 102% / 51% |
+| RX 7800 XT | 36.49 → 33.88 | 17.3 | 115% / 58% |
+| RX 7900 XTX | 36.49 → 33.88 | 10.0 | 67% / 33% |
+| RX 9060 XT | 36.15 → 33.55 | 27.0 | 180% / 90% |
+| RX 9070 XT | 36.15 → 33.55 | 14.2 | 95% / 47% |
+
+The required percentages divide the ideal issue time by the ticket target. The remaining real costs require hardware measurements of the whole worker on Radeon. The 7800 XT budget at its published game clock is 58.72 lane-clocks per integer for a 30-minute ticket. The 9070 XT budget is 70.78 and the 7900 XTX budget is 50.87 for 15 minutes. [Radeon 6000 clocks](https://www.amd.com/de/products/graphics/desktops/radeon/6000-series.html) · [Radeon 7000 clocks](https://www.amd.com/en/products/graphics/desktops/radeon/7000-series.html) · [Radeon 9000 specifications](https://www.amd.com/en/partner/browse-by-product/radeon-resources.html)
+
+```powershell
+python tests/opencl_sol46_amd.py gfx1030 gfx1031 gfx1100 gfx1101 gfx1200 gfx1201
+python tests/opencl_sol46_amd.py --revision 6ee38b94 --blocks probe_euler gfx1100
+python tests/opencl_sol46_amd.py --blocks probe_euler --blocks pgn_sieve --blocks pgn_large gfx1100
+```
+
+The CPU self-test, 21 oracle fixtures per radix and the native CUDA parity fixture passed. The arithmetic oracle covered 703 moduli, 7,030 squares, 35,150 shifts and 1,406 Euler comparisons. At the final Iris Xe default, the ten 1,048,576-integer device fixtures returned all 257 gaps in the same order as the CPU. The known-gap and resumed-tail fixtures passed. `tests/test_opencl_dispatch.py --steady --steady-length 8150000000 --descriptor-blocks 8` selects the two-descriptor reproduction. The release compiler and direct Clang syntax checks stayed in the worktree. The external `verif.sh` was skipped because its absolute `/tmp` output would leave the permitted paths.
+
 ## Reproduction
 
 Build the standalone target and run the processor tests from the repository root. The Python oracle checks sieve and exact-primality bitmaps, ordered pairs, range and tile edges, and values on both sides of 2^68, 2^69 and 2^70, for each radix.

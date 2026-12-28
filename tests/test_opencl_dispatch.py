@@ -48,8 +48,11 @@ def parse_trace(stderr, expected_dispatches):
 def measure(args, label, start, length, threshold, audit_sm, walk_groups=None):
     print(f"{label}: {start} + {length} integers", flush=True)
     command = [str(args.worker), "--range", str(start), str(length), "--gap-min", str(threshold),
-               "--emit-min-gap", str(threshold), "--audit-sm", str(audit_sm), "--descriptor-blocks", "64",
-               "--device", args.device, "--trace-dispatch"]
+               "--emit-min-gap", str(threshold), "--audit-sm", str(audit_sm), "--descriptor-blocks",
+               str(args.descriptor_blocks), "--device", args.device,
+               "--trace-lanes" if args.trace_lanes else "--trace-dispatch"]
+    if args.sieve_local_limit is not None:
+        command.extend(("--sieve-local-limit", str(args.sieve_local_limit)))
     if walk_groups is not None:
         command.extend(("--walk-groups", str(walk_groups)))
     worker = run_worker(command, gpu=True, cache_dir=args.cache_dir)
@@ -106,6 +109,10 @@ def main():
     parser.add_argument("--device", required=True, help="Exact OpenCL device name or device index")
     parser.add_argument("--cache-dir", type=Path, help="Existing Intel compiler cache directory in the worktree")
     parser.add_argument("--steady", action="store_true", help="Measure the 8-billion-integer range after the probe")
+    parser.add_argument("--steady-length", type=int, default=8_000_000_000)
+    parser.add_argument("--descriptor-blocks", type=int, choices=(8, 16, 32, 64), default=64)
+    parser.add_argument("--sieve-local-limit", type=int)
+    parser.add_argument("--trace-lanes", action="store_true", help="Instrument resumed Iris Xe subgroups")
     parser.add_argument("--raw", action="store_true", help="Print the raw worker trace")
     args = parser.parse_args()
     try:
@@ -117,7 +124,7 @@ def main():
                 raise RuntimeError("The cache directory must be inside the worktree")
         measure(args, "Probe", BOUNDARY - 8191, 1, 300, 1)
         if args.steady:
-            measure(args, "Steady state", REFERENCE_START, 8_000_000_000, 960, 82)
+            measure(args, "Steady state", REFERENCE_START, args.steady_length, 960, 82)
             return
         measure(args, "Production trace", REFERENCE_START, 1_006_632_960, 960, 82)
         reference = None
