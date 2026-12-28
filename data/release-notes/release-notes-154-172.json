@@ -13,7 +13,10 @@
    "Mining (tab 01) · A card that cannot mine says why: too little memory, a missing driver, or a check it did not pass.",
    "Your computers · The cards of all makers appear on your linked computers, once these run this Beta too."
   ],
-  "fixed": [],
+  "fixed": [
+   "Rewards · Since the new difficulty, a rosette could show the wrong color and amount when its ticket had started after a long wait for a Gold. Horizon now reads the exact difficulty of each ticket. The coins paid were always right.",
+   "Rewards · The first opening of this Beta reads the blocks again, once, to correct the colors already shown."
+  ],
   "impact": {
    "miner": "Nothing to do. An RTX 30, 40 or 50 keeps its program and its speed.",
    "node": "Nothing to do. The rules of the chain do not change.",

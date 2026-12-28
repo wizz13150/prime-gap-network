@@ -168,6 +168,9 @@ int probe(const QString& mode){
     const bool cardWorkersLive=false;
     struct NoCardWorkers {QString rememberedAttached(){return {};}bool running(const QString&){return false;}} noCardWorkers;
     auto* cardWorkers=&noCardWorkers;
+    Worker backend;
+    auto* lightWorker=&backend;
+    const int profileArchitecture=0;
     /* PICK */
     struct Device {QString deviceId;} adapter{profileGpu};
     auto* device=&adapter;
@@ -177,8 +180,6 @@ int probe(const QString& mode){
     auto* switchRun=&run;
     auto switchTo=std::make_shared<QString>(),switchFrom=std::make_shared<QString>();
     auto switchStarted=std::make_shared<bool>(false);
-    Worker backend;
-    auto* lightWorker=&backend;
     QJsonArray commands;
     const auto recordMiningRequested=[&](const char*){commands.append(device->deviceId);};
     /* REQUEST */

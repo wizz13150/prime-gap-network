@@ -1,4 +1,6 @@
 // Real checks and callbacks. The process, screen, operator and clock are fixtures.
+#include "engine/runtime_host/mining_card_identity.h"
+using pgn::isCudaMiningCardIdentity;
 #include "app/horizon_update_selector.h"
 #include "ui/public_profile_store.h"
 #include <QSaveFile>
