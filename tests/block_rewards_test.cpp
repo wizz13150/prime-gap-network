@@ -49,9 +49,9 @@ int main(int argc,char** argv){qputenv("QT_QPA_PLATFORM","offscreen");QApplicati
     }
     book.addPage(QJsonObject{{"state",QJsonObject{{"leases",leases}}},{"reports",reports},{"audits",audits}});
     require(book.size()==3&&book.reports.value(request('\x33')).ticketNumber=="9"&&book.reports.value(request('\x11')).targetHeight==1,"report book misread");
-    {rewards::ReportBook started;auto judged=audits;auto first=judged.at(0).toObject();first["ticket_target_height"]=5;judged[0]=first;
+    {rewards::ReportBook started;auto judged=audits;auto first=judged.at(0).toObject();first["ticket_target_q16"]=5;judged[0]=first;
      started.addPage(QJsonObject{{"state",QJsonObject{{"leases",leases}}},{"reports",reports},{"audits",judged}});
-     require(started.reports.value(request('\x11')).targetHeight==5&&started.reports.value(request('\x22')).targetHeight==1,"the target of the start of a ticket does not judge its rosettes");}
+     require(started.reports.value(request('\x11')).target==5&&started.reports.value(request('\x22')).target==0,"the target of the start of a ticket does not judge its rosettes");}
     // Tickets without a Gold, as CoreRuntime hands them over; ticket 2490 settled twice, without and with its Gold.
     {const auto id=[](char c){return QString(64,c);};const auto lease=[&](char r,const char* number,int height,bool gold){return QJsonObject{{"request",id(r)},{"gold",gold},{"ticket_number",number},{"start","150622250000000000000"},{"end","150622500000000000000"},{"settlement_height",height},{"report_root",id(r)},{"miner_script",b}};};
      const auto row=[&](char k,char r,int height,bool gold){QJsonObject o{{"request_id",id(k)},{"gold",gold},{"report_root",id(r)},{"height",height},{"miner_script",b},{"state","audits_passed"},{"scientific_accepted",true}};if(k!=r)o["ticket_request"]=id(r);return o;};
@@ -194,22 +194,21 @@ int main(int argc,char** argv){qputenv("QT_QPA_PLATFORM","offscreen");QApplicati
       Store back;require(back.open(folder.path(),genesis,"policy")&&back.last()&&!back.held(),"the kept blocks were lost with the lock");}
      Store memory;require(memory.open({},genesis,"policy")&&memory.add(k1,28*65536,one.save())&&memory.last()&&memory.totals().golds==1,"without a disk nothing is kept");
      Store copy;require(copy.openImage(memory.image())&&copy.totals().golds==1&&copy.file().isEmpty(),"a store in memory cannot be read by another thread");}
-    // Back to 1.48e20 on the same chain (23 Dec 2026): a store kept before is renumbered in place, never read again.
-    {QTemporaryDir folder;const QString genesis="551f12d3bf09cd5a48522b80be1846b2df42713422ef93602ceaf86aaa7437bd";
-     using Store=rewards::RewardStore;rewards::Ledger one(*parsed);rewards::BlockRewards k1,k2,k3;
-     require(one.add(1,QString(64,'1'),1700000000,block1,targets,book,&k1),"moved block refused");
-     const auto waiting=one.save();require(one.add(2,QString(64,'2'),1700000600,block2,targets,book,&k2),"moved block refused");
-     {Store store;require(store.open(folder.path(),genesis,"policy")&&store.beginReports()&&store.addReports(book.reports.values())&&store.endReports()&&store.add(k1,28*65536,waiting)&&store.add(k2,28*65536,waiting),"fixture");}
-     const auto path=folder.filePath(genesis.left(16)+"-rewards.sqlite");
-     const auto old=[&]{sqlite3* raw{};require(sqlite3_open(path.toUtf8().constData(),&raw)==SQLITE_OK&&sqlite3_exec(raw,"UPDATE meta SET value=replace(value,':6:',':5:') WHERE key='identity'",nullptr,nullptr,nullptr)==SQLITE_OK&&sqlite3_changes(raw)==1,"fixture");sqlite3_close(raw);};
-     old();
-     for(int pass=0;pass<2;++pass){Store moved;require(moved.open(folder.path(),genesis,"policy")&&moved.last()&&moved.last()->height==2,"the kept blocks were read again");
-      const auto kept=moved.block(2,QString(64,'2'))->awards;int numbered=0;require(kept.size()==k2.awards.size(),"a kept payment was lost");
-      for(int i=0;i<kept.size();++i){const auto was=k2.awards[i].ticketNumber;numbered+=!was.isEmpty();require(kept[i].ticketNumber==(was.isEmpty()?was:QString::number(was.toLongLong()+8000)),"the kept rosettes did not follow their tickets, or moved twice");}require(numbered>=3,"fixture");
-      for(const auto& r:book.reports)if(!r.ticketNumber.isEmpty())require(moved.report(r.request).ticketNumber==QString::number(r.ticketNumber.toLongLong()+8000),"a kept report kept its old number");
-      rewards::Ledger resumed(*parsed);require(resumed.restore(moved.last()->ledger)&&resumed.pendingClaims()==3&&resumed.height()==1,"the waiting rosettes were lost");
-      require(resumed.add(2,QString(64,'2'),1700000600,block2,targets,book,&k3),"fixture");int shifted=0;
-      for(int i=0;i<k3.awards.size();++i)if(k3.awards[i].kind!=Kind::Gold&&!k2.awards[i].ticketNumber.isEmpty()){require(k3.awards[i].ticketNumber==QString::number(k2.awards[i].ticketNumber.toLongLong()+8000),"a waiting rosette kept its old number");++shifted;}require(shifted==3,"waiting rosettes without a ticket");}}
+    // A store of the format before (28 Dec 2026): its colours came from the target of a block, the chain is read again.
+    {QTemporaryDir folder;const QString genesis(64,'7');using Store=rewards::RewardStore;rewards::Ledger one(*parsed);rewards::BlockRewards k1;
+     require(one.add(1,QString(64,'1'),1700000000,block1,targets,book,&k1),"fixture");
+     {Store store;require(store.open(folder.path(),genesis,"policy")&&store.add(k1,28*65536,one.save()),"fixture");}
+     {Store same;require(same.open(folder.path(),genesis,"policy")&&same.last()&&same.last()->height==1,"the kept blocks were read again");}
+     const auto path=folder.filePath(genesis.left(16)+"-rewards.sqlite");sqlite3* raw{};
+     require(sqlite3_open(path.toUtf8().constData(),&raw)==SQLITE_OK&&sqlite3_exec(raw,"UPDATE meta SET value=replace(value,':7:',':6:') WHERE key='identity'",nullptr,nullptr,nullptr)==SQLITE_OK&&sqlite3_changes(raw)==1,"fixture");sqlite3_close(raw);
+     Store older;require(older.open(folder.path(),genesis,"policy")&&!older.last(),"colours of the format before were kept");}
+    // The target of the start of a ticket, which no block may carry: 27.25 is Silver under block 1 (28), Bronze under 28.3.
+    {auto exact=book;const QString first=request('\x11');const auto waits=[&](const rewards::ReportBook& known){rewards::Ledger one(*parsed);rewards::BlockRewards out;
+      require(one.add(1,QString(64,'1'),1700000000,block1,targets,known,&out),"fixture");return one.waiting({},"7");};
+     require(waits(exact)[0]==1&&waits(exact)[1]==0,"fixture");
+     const auto judged=qint64(28.3*65536);exact.reports[first].target=judged;if(exact.tickets.contains(first))exact.tickets[first].target=judged;
+     require(waits(exact)[0]==0&&waits(exact)[1]==1,"a rosette is coloured by the target of a block, not by the one that judged its ticket");
+     rewards::RewardStore store;require(store.open({},QString(64,'8'),"policy")&&store.beginReports()&&store.addReports(exact.reports.values())&&store.report(first).target==judged&&store.target(store.report(first))==judged,"the target that judged a ticket is not kept");}
     // The explorer itself, on a chain of plain blocks: a second opening reads only what is new.
     {QTemporaryDir folder;const QString genesis(64,'5');int tip=30,coinbases=0,ticketPages=0;char branch='a';
      const auto hashOf=[&](int h){return QString::number(h).rightJustified(8,'0')+QString(56,h>25?branch:'a');};

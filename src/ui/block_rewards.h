@@ -57,6 +57,7 @@ struct Output { qint64 value{}; QByteArray script; };
 struct Report {
     QString request,ticketRequest,ticketNumber,owner,ticket,detailsRoot,start,end;
     int height{},targetHeight{};
+    qint64 target{};          // the difficulty of the start of its ticket /65536, as Core tells it; else the one of block targetHeight
     QStringList auditors;     // scripts of its first and second audit, once both passed
 };
 struct Award {
@@ -185,8 +186,8 @@ struct ReportBook {
             const bool validated=row.value("state")=="audits_passed"&&row.value("scientific_accepted").toBool()&&audit.value("audited").toBool()&&passedSlots==QList<int>{0,1};
             const bool early=validated&&passedHeights==QSet<int>{report.height};
             report.targetHeight=early&&!jobs.isEmpty()?jobs.first().toObject().value("issued").toInt():report.height;
-            // Beta 144: the target of the start of its ticket judges all its gaps, and Core names the block that carries it.
-            if(const auto started=audit.value("ticket_target_height").toInt();started>0)report.targetHeight=started;
+            // Beta 144: the target of the start of its ticket judges all its gaps. No block may carry it: it eases while a Gold is awaited.
+            report.target=audit.value("ticket_target_q16").toInteger();
             if(validated)for(const auto& j:jobs)if(j.toObject().value("state")=="passed")report.auditors<<j.toObject().value("actor").toString();
             add(report);read.append(report);
         }
@@ -226,7 +227,7 @@ public:
                     const auto proven=std::find_if(tickets.begin(),tickets.end(),[&](const Report& r){return inReport(claim,r);});
                     if(proven!=tickets.end())report=*proven;else if(report.request.isEmpty()&&!tickets.isEmpty())report=tickets.first();
                     if(report.request.isEmpty())return false;
-                    const auto target=known.target(report.targetHeight);
+                    const auto target=report.target>0?report.target:known.target(report.targetHeight);
                     const double scaled=double(claim.gap)*65536.0/lnDecimal(claim.lower);
                     Kind colour=Kind::Audit;
                     if(target>0){if(scaled>=target-65536&&scaled<target)colour=Kind::Silver;else if(scaled>=target-2*65536&&scaled<target)colour=Kind::Bronze;else if(scaled>=target-3*65536&&scaled<target)colour=Kind::Rust;}
@@ -291,8 +292,6 @@ public:
     // The rosettes the last Gold inscribed. The next Gold pays them: until then they have no coin.
     QVector<Award> inscribed()const{QVector<Award> out;for(const auto& p:pending_){Award a;a.kind=p.colour;a.owner=p.owner;a.request=p.request;a.ticketNumber=p.ticketNumber;a.gap=p.gap;a.lower=p.lower;a.merit=detail::merit(p.gap,p.lower);a.claimedAt=p.claimedAt;out.append(a);}
         std::stable_sort(out.begin(),out.end(),[](const Award& a,const Award& b){return a.kind<b.kind;});return out;}
-    // The tickets keep their place and take another number (RewardStore::renumber).
-    void shiftTickets(qint64 by){for(auto& p:pending_)if(!p.ticketNumber.isEmpty())p.ticketNumber=QString::number(p.ticketNumber.toLongLong()+by);}
     // What the next block needs: everything but the policy, which the genesis gives again.
     QByteArray save()const{QByteArray bytes;QDataStream s(&bytes,QIODevice::WriteOnly);s.setVersion(QDataStream::Qt_6_0);s<<qint32(height_)<<hash_<<golds_<<pots_[0]<<pots_[1]<<pots_[2]<<qint32(pending_.size());
         for(const auto& p:pending_)s<<p.identity<<qint32(p.colour)<<p.owner<<p.gap<<p.lower<<p.request<<p.ticketNumber<<qint32(p.claimedAt);return bytes;}

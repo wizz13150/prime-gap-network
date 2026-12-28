@@ -1421,7 +1421,7 @@ public:
             t.start=lease.value("start").toString();t.end=lease.value("end").toString();t.target=today;if(t.number.isEmpty())continue;
             auto reports=store.ticketReports(t.request);if(reports.isEmpty())if(const auto one=store.report(t.request);!one.request.isEmpty())reports.append(one);
             for(const auto& report:reports)if(report.owner==lease.value("miner_script").toString()&&!report.ticket.isEmpty()&&!report.detailsRoot.isEmpty()){
-                t.report=report;if(const auto target=store.target(report.targetHeight);target>0)t.target=target;break;}
+                t.report=report;if(const auto target=store.target(report);target>0)t.target=target;break;}
             t.paid=store.paidRosettes(t.number,read);tickets.append(t);}
         return tickets;
     }
