@@ -67,7 +67,7 @@ class ComponentBundleTests(unittest.TestCase):
  def test_deployment_survives_actual_archive(self):
   _,value=self.deployment()
   context=json.loads(self.context.read_bytes())
-  for edition in (None, 'cli', 'headless'):
+  for edition in (None, *stage.EDITIONS):
    with self.subTest(edition=edition):
     fields={} if edition is None else dict(edition=edition)
     raw=json.dumps(dict(value,**fields)).encode()

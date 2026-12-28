@@ -35,7 +35,7 @@ MAX_RATIO = 200
 CHUNK = 1024 * 1024
 MARKER = b'PGN_COMPONENT_STAGE_CACHE_V1\n'
 IDS = {'ui', 'core', 'cpu', 'gpu'}
-EDITIONS = ('cli', 'headless')
+EDITIONS = ('cli', 'headless', 'cli-debian13', 'headless-debian13')  # none: Horizon with its window
 DEPLOYMENT_DESCRIPTOR = 'UpdateRuntime/deployment.json'
 UI_DEPLOYMENT_PATH = 'payload/ui/' + DEPLOYMENT_DESCRIPTOR
 MAX_DEPLOYMENT_DESCRIPTOR = 8192
@@ -206,7 +206,7 @@ def edition_of(value):
     if 'edition' not in value:
         return None
     edition = value['edition']
-    require(edition in EDITIONS, 'Invalid update edition (expected cli or headless)')
+    require(type(edition) is str and edition in EDITIONS, f'Invalid update edition (expected {", ".join(EDITIONS)})')
     return edition
 
 

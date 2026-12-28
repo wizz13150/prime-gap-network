@@ -196,7 +196,7 @@ ComponentUpdateDeployment componentUpdateDeployment(const QString& applicationDi
     const auto doc=QJsonDocument::fromJson(descriptor.readAll(),&error);
     const auto config=doc.object();
     require(error.error==QJsonParseError::NoError&&config.value("schema")=="PGN_UPDATE_DEPLOYMENT_V1","Update deployment is invalid");
-    require(validUpdateEdition(config.value("edition")),"Invalid update deployment edition: expected cli, headless, or no edition");
+    require(validUpdateEdition(config.value("edition")),"Invalid update deployment edition");
     require(config.value("network").toString()==(testnet?"testnet":"main"),"Update deployment belongs to another network");
     require(QRegularExpression("^[0-9a-f]{64}$").match(config.value("genesis_hash").toString()).hasMatch(),"Update genesis is invalid");
     const auto helperName=QSysInfo::kernelType()=="winnt"?"UpdateRuntime/horizon-updater.exe":"UpdateRuntime/horizon-updater";
@@ -248,7 +248,7 @@ QJsonObject componentUpdateRequest(const ComponentUpdateDeployment& deployment,c
     const QString& applicationDirectory,const QString& mutableDataRoot,const QString& action,const QStringList& selected){
     const auto config=deployment.context;
     const auto edition=config.value("edition");
-    require(validUpdateEdition(edition),"Invalid update deployment edition: expected cli, headless, or no edition");
+    require(validUpdateEdition(edition),"Invalid update deployment edition");
     QJsonArray installed,selection;
     // Catalogue discovery is read-only and must also describe an older public
     // build. Preparation/installation retain the actual verified version floor.

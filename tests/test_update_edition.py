@@ -25,7 +25,7 @@ import stage_component_bundle as stage
 
 
 WORKTREE = Path(__file__).resolve().parents[1]
-EDITIONS = (None, 'cli', 'headless')
+EDITIONS = (None, *stage.EDITIONS)
 PLATFORMS = ('windows-x86_64', 'linux-x86_64')
 SEQUENCE = 172
 GENESIS = '5' * 64
