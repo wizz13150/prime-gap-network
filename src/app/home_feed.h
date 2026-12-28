@@ -213,8 +213,10 @@ public:
             if (card.late) row["late"] = true;
             const bool stale = card.frame.value("source_stale") == true || card.frame.value("sample_stale") == true;
             if (stale) row["stale"] = true;
-            // A card at rest keeps its last progress; one at work tells only what is measured now.
-            if (card.progress && *card.progress >= 0 && *card.progress <= 1 && !(stale && works(card))) row["progress"] = *card.progress;
+            // A card at rest keeps its last progress; one at work tells only what is measured now. Alone, it stands for
+            // the mining of this computer.
+            const bool atWork = works(card) || (asked && cards.size() == 1);
+            if (card.progress && *card.progress >= 0 && *card.progress <= 1 && !((stale || card.late) && atWork)) row["progress"] = *card.progress;
             if (card.eta && *card.eta >= 0 && !card.late && !stale) row["eta"] = qint64(*card.eta);
             auto found = best_.value(card.id);
             if (found.ticket != ticket) found = {ticket};

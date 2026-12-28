@@ -202,6 +202,15 @@ try {
     feed.mining(cards, "GPU-b", false);
     check(cardRows().at(1).toObject().value("progress") == 0.2, "a card at rest keeps its last progress");
     cards[1].on = true;
+    // Alone and at rest, it stands for the mining asked here: what it measured before is not the progress of now.
+    for (const bool late : {false, true}) {
+        QVector<Card> alone{cards[1]};
+        alone[0].on = alone[0].late = late;
+        feed.mining(alone, "GPU-b", true);
+        check(!cardRows().at(0).toObject().contains("progress"), "mining asked, nothing measured yet");
+        feed.mining(alone, "GPU-b", false);
+        check(cardRows().at(0).toObject().contains("progress"), "at rest, the last progress is known");
+    }
     cards[1].frame = work(5261, "Auditing", 0, 0);
     feed.mining(cards, "GPU-b", false);
     check(cardRows().at(1).toObject().value("best") == 1290 && cardRows().at(1).toObject().value("tier") == "Gold", "the best gap stays while the audits run");

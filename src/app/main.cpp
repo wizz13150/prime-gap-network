@@ -2960,11 +2960,11 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
     const auto source=id.compare(device->deviceId,Qt::CaseInsensitive)==0?QString("GPU"):id;
     if(ticketProgressRail->selectWorkSource(source))pgn::ui::selectMiningCard(canvas,id);
    });
+   cardWorkers->onStarted=[cardView](const QString& id){cardView(id)->start();};
    cardWorkers->onChanged=[cardWorkers,cardView,refreshCardSelection](const QString& id){
     auto* worker=cardWorkers->worker(id);auto* view=cardView(id);
     if(!worker)return;
-    if(worker->running()&&!view->active())view->start();
-    else if(!worker->running()&&!worker->requested()&&view->active())view->stop();
+    if(!worker->running()&&!worker->requested()&&view->active())view->stop();
     else if(view->changed)view->changed();
     refreshCardSelection();
    };

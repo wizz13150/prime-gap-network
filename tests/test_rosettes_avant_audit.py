@@ -328,6 +328,23 @@ class Node(r.Case):
         self.assertEqual((answer["verified"], answer["early"]), (1, 0), "B is not held: its owner must know it")
         self.assertEqual(sorted(self.queued()), sorted([a.gap, c.gap]))
 
+    def test_a_claim_refused_now_is_not_kept_because_a_second_offer_set_it_aside_again(self):
+        a, b = self.claims(1, 2)
+        b.request, b.entry = a.request, a.entry[:32] + (9).to_bytes(4, "little") + a.entry[36:]
+        b.key = r.claim_wire_key(b.entry)
+        self.core.claims[b.entry] = b
+        self.hold(1)
+        self.core.audited.add(a.request)
+        self.core.refused.add(b.gap)
+        keep = self.queue._keep
+
+        def then_the_second_offer(*args):
+            keep(*args)
+            self.queue._too_early(r.HEAD, r.script_of(a, b))
+        self.queue._keep = then_the_second_offer
+        answer = self.stage(a, b)
+        self.assertEqual((answer["verified"], answer["early"]), (1, 0))
+
     def test_kept_before_the_audit_queued_after_it(self):
         a, = self.claims(1)
         answer = self.stage(a)

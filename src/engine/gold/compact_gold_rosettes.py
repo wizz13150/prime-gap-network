@@ -450,7 +450,8 @@ class CompactGoldRosettes:
         except InvalidScope:
             requests = self._too_early(tip, payload["claims"])
             # Its audit may already be in a block, one claim of it refused for another reason: judged now.
-            rows, processed, small = self._judge(tip, self._audited(tip, requests))
+            audited = self._audited(tip, requests)
+            rows, processed, small = self._judge(tip, audited)
             self._see_target(tip)
             batch = {key for key, _ in rosette_entries(payload["claims"])}
         self.gateway._ready_head(tip, "Gold rosette claims")
@@ -458,10 +459,11 @@ class CompactGoldRosettes:
         verified, early = len(rows), 0
         if batch is not None:
             # Claims of the same reports that waited here were judged too: the answer is about this batch alone, for its
-            # owner drops it once all of it is kept. A near miss no block pays is not refused: its owner would send the
-            # others again one by one.
+            # owner drops it once all of it is kept. One refused now is not, even if another offer of the same batch set
+            # it aside again meanwhile. A near miss no block pays is not refused: its owner would send the others again
+            # one by one.
             verified = len(batch & {key for _, key, _, _ in rows})
-            early = len(batch & (small | self._waiting(requests)))
+            early = len(batch & (small | self._waiting([request for request in requests if request not in audited])))
             if not verified and not early:
                 raise InvalidScope("Rosette claim rejected at the selected Gold tip")
         return {"schema": "PGN_LIGHT_ROSETTE_CLAIMS_V1", **head, "verified": verified, "early": early,

@@ -594,7 +594,7 @@ class CompactAuditHandoff:
                         try:
                             self._offer_rosettes(path, state, report, head, detailed)
                         except RosetteClaimsDeclined:
-                            self._rest_refused(prepared)
+                            self._rest_refused(path, state, report)
                             deferred = True
                         except (ArithmeticError, KeyError, OSError, RuntimeError, TypeError, ValueError, SubprocessError):
                             self.status("Gold accepted · rosette publication will retry")
@@ -1101,13 +1101,7 @@ class CompactAuditHandoff:
             detailed = self.cycle.outbox.root / "tickets" / hash_text(state["ticket"]) / "network-report.json"
             self._offer_rosettes(path, state, report, self.cycle._ready_head(), detailed)
         except RosetteClaimsDeclined:
-            with self._files:
-                if not prepared.is_file():
-                    # Its report was set aside during the offer: the proof is under the name of the archive now.
-                    prepared = next((self._rosette_path(kept) for kept, sealed, other, _ in self._rosettes_due.values()
-                                     if other.request == report.request
-                                     and sealed["report_root"] == state["report_root"]), prepared)
-                self._rest_refused(prepared)
+            self._rest_refused(path, state, report)
             if self._offered_early(path):
                 return  # The report still has its active proof; the next hourly turn can use it.
             self._save_rosette_turn(prepared)
@@ -1135,13 +1129,23 @@ class CompactAuditHandoff:
             return 0
         return until if 1 < until - time() <= ROSETTES_AGAIN_SECONDS + 1 else 0
 
-    def _rest_refused(self, prepared):
-        until = time() + ROSETTES_AGAIN_SECONDS
+    def _rest_refused(self, path, state, report):
+        until, failure = time() + ROSETTES_AGAIN_SECONDS, None
         self._rosettes_again = min(self._rosettes_again, monotonic() + ROSETTES_AGAIN_SECONDS)
-        try:
-            utime(prepared, (until, until))
-        except OSError as error:
-            self._attention("A refused rosette is offered again at the next look", error)
+        with self._files:
+            try:
+                if not path.is_file() or read_state(path) != state:
+                    # Its report was set aside during the offer: its proof is under the name of the archive now, and
+                    # another report may have taken this one.
+                    path = next((kept for kept, sealed, other, _ in self._rosettes_due.values()
+                                 if other.request == report.request and sealed["report_root"] == state["report_root"]),
+                                None)
+                if path is not None:
+                    utime(self._rosette_path(path), (until, until))
+            except (OSError, ValueError) as error:
+                failure = error
+        if failure is not None:
+            self._attention("A refused rosette is offered again at the next look", failure)
         self.status(ROSETTE_REFUSAL)
 
     @staticmethod

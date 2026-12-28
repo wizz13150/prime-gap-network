@@ -71,7 +71,7 @@ public:
     int preparingCheckMs{3000};
     std::function<void(const QString& device, const QString& event, const QJsonObject& detail)> onDiagnostic;
     std::function<void(const QString& device, const QJsonObject& packet)> onObservation;
-    std::function<void(const QString& device)> onChanged;
+    std::function<void(const QString& device)> onStarted, onChanged;
     std::function<QString()> attachedDevice;  // the card the attached worker mines on (worker 0)
     std::function<bool()> attachedMining;     // whether it mines
     std::function<bool()> canReconnect;     // same rule as the attached worker (no restart while closing or updating)
@@ -168,7 +168,7 @@ public:
             worker->onDiagnostic = [this, id](const QString& event, const QJsonObject& detail) {
                 if (onDiagnostic) onDiagnostic(id, event, detail);
             };
-            worker->onStarted = [this, id] { if (onChanged) onChanged(id); };
+            worker->onStarted = [this, id] { if (onStarted) onStarted(id); if (onChanged) onChanged(id); };
             at = m_workers.emplace(key(device), Card{device, number, worker, toggle, summary}).first;
         }
         if (!at->second.worker->start()) return QStringLiteral("The miner of this card could not start");
@@ -204,7 +204,7 @@ public:
         // Workers first: each one still refers to its toggle and label, which m_hidden owns. A worker whose process
         // is still alive can report its end while it is deleted: nothing is called back from here, and each entry
         // leaves the map before its worker is deleted (Fable audit of voie B, finding 10).
-        onObservation = nullptr; onChanged = nullptr; onAllStopped = nullptr; canReconnect = nullptr; onDiagnostic = nullptr;
+        onObservation = nullptr; onStarted = nullptr; onChanged = nullptr; onAllStopped = nullptr; canReconnect = nullptr; onDiagnostic = nullptr;
         while (!m_workers.empty()) {
             auto* worker = m_workers.begin()->second.worker;
             m_workers.erase(m_workers.begin());

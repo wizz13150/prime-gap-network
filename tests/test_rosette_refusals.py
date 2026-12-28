@@ -231,6 +231,28 @@ class Refusals(RosetteFlow):
         self.assertEqual([due[0] for due in miner._rosettes_due.values()], [late])
         self.assertTrue(miner._rosette_path(late).is_file())
 
+    def test_a_refusal_never_dates_the_proof_of_the_report_that_took_its_name(self):
+        claim, = self.claims(1)
+        now, held = [1_798_000_000.0], []
+        with patch.object(worker, "monotonic", lambda: now[0]), patch.object(worker, "time", lambda: now[0]):
+            miner = self.observe_payment()
+            state = worker.read_state(self.path)
+            self.prepared.replace(miner._rosette_path(self.path))
+            miner._early_rosettes(*next(miner._active()))
+
+            def replaced_meanwhile(head, script):
+                self.advance_payment_depth()
+                self.assertEqual(list(miner._inspect(self.core.head, rebind=False)), [])
+                self.path.write_bytes(worker.canonical_bytes(dict(state, report_root="d4" * 32)) + b"\n")
+                miner._rosette_path(self.path).write_bytes(r.script_of(claim).encode("ascii"))
+                return False
+            self.client.stage_rosette_claims = replaced_meanwhile
+            miner.status = lambda text: held.append(miner._files.locked()) if text == worker.ROSETTE_REFUSAL else None
+            self.passes(1, miner)
+            self.assertTrue(miner._refused_until(miner._rosette_path(self.archive)))
+            self.assertFalse(miner._refused_until(miner._rosette_path(self.path)))
+            self.assertEqual(held, [False], "a slow reader of the status never holds the reports")
+
     def test_a_refusal_that_comes_back_after_the_archive_keeps_its_hour(self):
         claim, = self.claims(1)
         now = [1_798_000_000.0]
@@ -279,10 +301,13 @@ class Refusals(RosetteFlow):
 
     def test_every_refused_proof_keeps_its_hour_after_a_restart_however_many(self):
         miner = self.new_worker()
-        proofs = [self.prepared.with_name(f"{number:064x}.json.rosettes-superseded-{'a' * 64}") for number in range(200)]
-        for proof in proofs:
-            proof.write_bytes(b"")
-            miner._rest_refused(proof)
+        sealed, state, proofs = self.archive.read_bytes(), worker.read_state(self.archive), []
+        for number in range(200):
+            kept = self.archive.with_name(f"{number:064x}.json.superseded-{'a' * 64}")
+            kept.write_bytes(sealed)
+            proofs.append(miner._rosette_path(kept))
+            proofs[-1].write_bytes(b"")
+            miner._rest_refused(kept, state, None)
         again = self.new_worker()
         self.assertTrue(all(again._refused_until(proof) for proof in proofs))
         self.assertFalse(again._refused_until(self.prepared))
