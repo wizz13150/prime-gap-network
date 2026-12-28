@@ -1,5 +1,6 @@
 #pragma once
 
+#include "cli/command_name.h"
 #include "cli/setup.h"
 #include "ui/date_text.h"
 
@@ -50,7 +51,7 @@ inline bool linkComputer(const Talk& talk, const LinkAsk& ask, const std::functi
     if (reach({{"op", "cancel"}}, "list").isEmpty()) return leave(QStringLiteral("Horizon does not answer. Nothing was linked."));
     auto now = reach({{"op", "add"}}, "code");
     if (now.isEmpty()) return leave(QStringLiteral("Horizon does not answer. Nothing was linked."));
-    if (code.isEmpty()) talk.say(QStringLiteral("On the other computer, run pgn link or open \"Your computers\" and add another computer. Type there: %1\nWaiting for it...\n").arg(now.value("code").toString()));
+    if (code.isEmpty()) talk.say(QStringLiteral("On the other computer, run " PGN_COMMAND " link or open \"Your computers\" and add another computer. Type there: %1\nWaiting for it...\n").arg(now.value("code").toString()));
     else {
         ask({{"op", "join"}, {"code", code}});
         talk.say(QStringLiteral("Looking for the other computer...\n"));
@@ -102,7 +103,7 @@ inline QString computersText(const QJsonObject& now)
         out += QStringLiteral("  ") + (cards.isEmpty() ? QStringLiteral("No mining card") : cards.join(QStringLiteral(" · "))) + '\n';
         if (!here) out += QStringLiteral("  ") + (may.isEmpty() ? QStringLiteral("Sees nothing of this computer") : QStringLiteral("Here it may use ") + may.join(QStringLiteral(", "))) + '\n';
     }
-    if (now.value("off").toBool()) out += QStringLiteral("Remote access is off on this computer. Allow it again: pgn link on\n");
+    if (now.value("off").toBool()) out += QStringLiteral("Remote access is off on this computer. Allow it again: " PGN_COMMAND " link on\n");
     return out;
 }
 

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "cli/command_name.h"
 #include "app/horizon_first_run.h"
 
 #include <QString>
@@ -12,9 +13,9 @@ namespace pgn::cli {
 
 inline QString headlessSetupError(const QString& roleFile)
 {
-    if (!QFileInfo(roleFile).exists()) return QStringLiteral("Answer the first questions once: pgn setup");
+    if (!QFileInfo(roleFile).exists()) return QStringLiteral("Answer the first questions once: " PGN_COMMAND " setup");
     if (!app::readStartupRole(true, true, roleFile).warning.isEmpty())
-        return QStringLiteral("The saved startup mode cannot be read. Set it again with: pgn setup");
+        return QStringLiteral("The saved startup mode cannot be read. Set it again with: " PGN_COMMAND " setup");
     return {};
 }
 

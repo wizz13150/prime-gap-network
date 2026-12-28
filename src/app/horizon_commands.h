@@ -15,6 +15,7 @@
 
 namespace pgn::app {
 
+#ifdef PGN_WITHOUT_WINDOW
 // What the `pgn` command (src/cli) may ask of the Horizon that runs for this user: one line of JSON, one line back.
 // It reads what Home reads and gives the orders of the clicks, nothing more. The socket belongs to this user alone.
 class HorizonCommands final : public QObject {
@@ -33,6 +34,7 @@ public:
     static constexpr qint64 LineBytes = 16384;     // the longest question
     static constexpr int PatienceMs = 600000;      // a wallet backup may take this long; one question per connection
     static bool understands(const QByteArray& line) { return line.startsWith('{'); }
+    static constexpr auto WithoutWindow = "without-window\n"; // told to a Horizon with a window that opens beside this one
 
     void answer(QLocalSocket* socket, const QByteArray& line)
     {
@@ -90,5 +92,22 @@ public:
         } else refuse(QStringLiteral("This version of Horizon does not know this command."));
     }
 };
+#else
+// Horizon with its window takes no order from a terminal: it only says so to the `pgn` of another package.
+class HorizonCommands final : public QObject {
+public:
+    using QObject::QObject;
+    static constexpr qint64 LineBytes = 16384;
+    static constexpr int PatienceMs = 2000;
+    static constexpr auto WithoutWindow = "without-window\n";
+    static bool understands(const QByteArray& line) { return line.startsWith('{'); }
+
+    void answer(QLocalSocket* socket, const QByteArray&)
+    {
+        socket->write("{\"done\":false,\"reason\":\"Horizon is open with its window on this computer. Close it to use this command.\"}\n");
+        socket->disconnectFromServer();
+    }
+};
+#endif
 
 }

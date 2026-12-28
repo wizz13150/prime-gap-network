@@ -124,7 +124,7 @@ int main(int argc, char** argv) try {
         }
     }
     const auto unit = serviceUnit(QStringLiteral("/home/ada/PGN \"100%\"/pgn"));
-    require(unit.contains(QStringLiteral("ExecStart=\"/home/ada/PGN \\\"100%%\\\"/pgn\" open --no-window\n")) && unit.contains("ExecStop=") && !unit.contains("%1"), "the service quotes its program");
+    require(unit.contains(QStringLiteral("ExecStart=\"/home/ada/PGN \\\"100%%\\\"/pgn\" open\n")) && unit.contains("ExecStop=") && !unit.contains("%1"), "the service quotes its program");
 #ifndef Q_OS_WIN
     {
         QTemporaryDir home;
@@ -139,6 +139,20 @@ int main(int argc, char** argv) try {
         QFile::remove(link);
         put(link);
         require(!app::followCommandLink(old, true, link) && !QFileInfo(link).isSymLink(), "another program of that name stays");
+        const auto server = app::commandLink(home.path(), "pgn-headless");
+        put(old + "/pgn-headless");
+        require(app::followCommandLink(old, true, server) && QFileInfo(server).symLinkTarget() == old + "/pgn-headless", "each package has its own command");
+#ifndef PGN_WITHOUT_WINDOW
+        const auto package = [&](const QByteArray& text) { const auto path = old + "/UpdateRuntime/deployment.json"; put(path); QFile file(path); require(file.open(QIODevice::WriteOnly) && file.write(text) == text.size(), "a package description"); };
+        require(!app::dropFormerCommand(link) && QFileInfo::exists(link), "a program that is not a link stays");
+        QFile::remove(link);
+        require(QFile::link(old + "/pgn", link) && !app::dropFormerCommand(link), "a folder that says nothing keeps its link");
+        package("{\"schema\":\"PGN_UPDATE_DEPLOYMENT_V1\",\"edition\":\"cli\"}");
+        require(!app::dropFormerCommand(link) && QFileInfo(link).isSymLink(), "the command of PGN CLI stays");
+        package("{\"schema\":\"PGN_UPDATE_DEPLOYMENT_V1\"}");
+        require(app::dropFormerCommand(link) && !QFileInfo(link).isSymLink(), "the command of the Beta 153 goes");
+        require(QFile::link(home.filePath("gone/pgn"), link) && app::dropFormerCommand(link) && !QFileInfo(link).isSymLink(), "a link to a removed Beta 153 goes");
+#endif
     }
 #else
     {
@@ -163,6 +177,14 @@ int main(int argc, char** argv) try {
         asked.start();
         require(asked.waitForFinished(20000) && asked.readAllStandardOutput().trimmed() == "a b|c" && asked.exitCode() == 3, "the command hands over the words and the exit code");
         require(!app::followCommandLink(home.filePath("none"), true, link), "a folder without the program changes nothing");
+#ifndef PGN_WITHOUT_WINDOW
+        const auto package = [&](const QByteArray& text) { QDir().mkpath(next + "/UpdateRuntime"); QFile file(next + "/UpdateRuntime/deployment.json"); require(file.open(QIODevice::WriteOnly) && file.write(text) == text.size(), "a package description"); };
+        require(!app::dropFormerCommand(link) && QFileInfo::exists(link), "a folder that says nothing keeps its command");
+        package("{\"schema\":\"PGN_UPDATE_DEPLOYMENT_V1\",\"edition\":\"cli\"}");
+        require(!app::dropFormerCommand(link) && QFileInfo::exists(link), "the command of PGN CLI stays");
+        package("{\"schema\":\"PGN_UPDATE_DEPLOYMENT_V1\"}");
+        require(app::dropFormerCommand(link) && !QFileInfo::exists(link), "the command of the Beta 153 goes");
+#endif
     }
     {
         QTemporaryDir home;
@@ -172,6 +194,21 @@ int main(int argc, char** argv) try {
         using Operation = WindowsRunOperation;
         using Result = WindowsRunResult;
         const auto name = windowsRunName();
+        {
+            QDir().mkpath(home.filePath("former/UpdateRuntime"));
+            const auto former = home.filePath("former/PGN-Horizon.exe");
+            QFile package(home.filePath("former/UpdateRuntime/deployment.json"));
+            require(package.open(QIODevice::WriteOnly) && package.write("{\"schema\":\"PGN_UPDATE_DEPLOYMENT_V1\"}") > 0, "the package of a Beta 153");
+            package.close();
+            run.setValue(name, u'"' + QDir::toNativeSeparators(former) + QStringLiteral("\" --no-window --start-hidden"));
+            require(updateWindowsRun(run, Operation::Refresh, former) == Result::Written && run.value(name).toString() == windowsRunCommand(former), "the sign-in entry of a Beta 153 is taken over");
+#ifndef PGN_WITHOUT_WINDOW
+            require(app::dropFormerSignIn(run) && !run.contains(name), "Horizon with its window ends the sign-in entry of a Beta 153");
+            run.setValue(name, QStringLiteral("\"C:\\Else\\Other.exe\""));
+            require(!app::dropFormerSignIn(run) && run.contains(name), "the entry of another program stays");
+#endif
+            run.remove(name);
+        }
         const auto old = home.filePath(QStringLiteral("PGN Andr\u00e9 Martin/PGN-Horizon.exe"));
         const auto next = home.filePath("runtime/cohorts/123456789abcdef01234/PGN-Horizon.exe");
         for (const auto& program : {old, next})
@@ -181,7 +218,7 @@ int main(int argc, char** argv) try {
         const auto enabled = QByteArray::fromHex("020000000000000000000000");
         require(name == "PGN Horizon", "the sign-in entry has the visible application name");
         require(windowsRunCommand(QStringLiteral("C:/Users/Andr\u00e9 Martin/PGN/PGN-Horizon.exe")) ==
-                QStringLiteral("\"C:\\Users\\Andr\u00e9 Martin\\PGN\\PGN-Horizon.exe\" --no-window --start-hidden"),
+                QStringLiteral("\"C:\\Users\\Andr\u00e9 Martin\\PGN\\PGN-Horizon.exe\" --start-hidden"),
                 "Run launches the graphical executable directly with quoting and Unicode");
         require(updateWindowsRun(run, Operation::Refresh, old) == Result::Missing && !run.contains(name),
                 "refresh does not enroll the user in automatic startup");

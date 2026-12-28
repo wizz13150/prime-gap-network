@@ -12,7 +12,7 @@
 #include <optional>
 #endif
 
-// `pgn service`: open Horizon without a window at sign-in.
+// `pgn-headless service`: start with the session.
 namespace pgn::cli {
 
 #ifdef Q_OS_WIN
@@ -41,7 +41,7 @@ namespace windows_run_detail {
 inline constexpr wchar_t Name[] = L"PGN Horizon";
 inline constexpr int ApprovalBytes = 12;
 
-inline QString arguments() { return QStringLiteral("\" --no-window --start-hidden"); }
+inline QString arguments() { return QStringLiteral("\" --start-hidden"); }
 }
 
 inline QString windowsRunName() { return QString::fromWCharArray(windows_run_detail::Name); }
@@ -62,10 +62,13 @@ inline QString program(const QVariant& value)
 {
     if (value.metaType().id() != QMetaType::QString) return {};
     const auto command = value.toString();
-    const auto tail = arguments();
-    if (!command.startsWith(u'"') || !command.endsWith(tail)) return {};
-    const auto path = command.mid(1, command.size() - tail.size() - 1);
-    return windowsRunCommand(path) == command ? QDir::fromNativeSeparators(path) : QString{};
+    // The Beta 153, one package for all, also wrote --no-window.
+    for (const auto& tail : {QStringLiteral("\" --no-window --start-hidden"), arguments()}) {
+        if (!command.startsWith(u'"') || !command.endsWith(tail)) continue;
+        const auto path = command.mid(1, command.size() - tail.size() - 1);
+        return windowsRunCommand(path) == u'"' + path + arguments() ? QDir::fromNativeSeparators(path) : QString{};
+    }
+    return {};
 }
 
 // An invalid value means absent. An empty optional means the read failed.
@@ -172,7 +175,7 @@ inline QString serviceUnit(const QString& program)
                           "[Service]\n"
                           "Type=oneshot\n"
                           "RemainAfterExit=yes\n"
-                          "ExecStart=%1 open --no-window\n"
+                          "ExecStart=%1 open\n"
                           "ExecStop=%1 quit\n"
                           "TimeoutStartSec=300\n"
                           "TimeoutStopSec=240\n\n"

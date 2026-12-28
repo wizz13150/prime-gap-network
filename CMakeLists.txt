@@ -3,6 +3,11 @@ project(PGN VERSION 0.1.0 LANGUAGES CXX)
 add_subdirectory(src/engine/prime_gap_opencl EXCLUDE_FROM_ALL)
 enable_testing()
 include(cmake/TestFixtures.cmake)
+# One source, two Horizons: with its window, or without one for PGN CLI and PGN headless.
+option(PGN_WITHOUT_WINDOW "Build the Horizon of PGN CLI and PGN headless" OFF)
+if(PGN_WITHOUT_WINDOW)
+ add_compile_definitions(PGN_WITHOUT_WINDOW=1)
+endif()
 add_library(pgn-mining-model src/mining/raw_metrics.cpp)
 add_executable(pgn-next-work-policy-test tests/next_work_policy_test.cpp)
 target_include_directories(pgn-next-work-policy-test PRIVATE src)
@@ -1007,10 +1012,14 @@ if(NOT gold_testnet_genesis_length EQUAL 64 OR NOT PGN_GOLD_TESTNET_GENESIS MATC
     message(FATAL_ERROR "PGN_GOLD_TESTNET_GENESIS must be a canonical nonzero block hash")
 endif()
 target_compile_definitions(PGN-Horizon PRIVATE PGN_GOLD_TESTNET_GENESIS="${PGN_GOLD_TESTNET_GENESIS}")
-# `pgn`: the same Horizon from a terminal (src/cli).
+# The commands of the packages without a window (src/cli): `pgn` of PGN CLI, `pgn-headless` of PGN headless.
 add_executable(pgn src/cli/pgn.cpp)
-target_compile_definitions(pgn PRIVATE PGN_GOLD_TESTNET_GENESIS="${PGN_GOLD_TESTNET_GENESIS}")
-target_link_libraries(pgn PRIVATE pgn-diagnostics)
+add_executable(pgn-headless src/cli/pgn.cpp)
+target_compile_definitions(pgn-headless PRIVATE PGN_HEADLESS_COMMAND=1)
+foreach(pgn_command IN ITEMS pgn pgn-headless)
+ target_compile_definitions(${pgn_command} PRIVATE PGN_GOLD_TESTNET_GENESIS="${PGN_GOLD_TESTNET_GENESIS}")
+ target_link_libraries(${pgn_command} PRIVATE pgn-diagnostics)
+endforeach()
 add_executable(pgn-cli-state-test tests/cli_state_test.cpp)
 target_include_directories(pgn-cli-state-test PRIVATE src)
 target_link_libraries(pgn-cli-state-test PRIVATE Qt6::Core)
@@ -1047,7 +1056,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
  target_compile_definitions(PGN-Horizon PRIVATE PGN_LINUX_NUMBER_LENS=1)
  target_link_libraries(pgn-wallet-view PRIVATE pgn-pages-loader)
 
- if(TARGET Qt6::WebEngineWidgets)
+ if(TARGET Qt6::WebEngineWidgets AND NOT PGN_WITHOUT_WINDOW)
   add_library(pgn-pages SHARED
    src/ui/web/pages.cpp src/ui/web/audit_surface.cpp src/ui/web/lens_surface.cpp
    assets/number-lens.qrc)

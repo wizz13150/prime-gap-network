@@ -1,11 +1,16 @@
-// `pgn`: Horizon from a terminal. It asks the Horizon that runs for this user (src/app/horizon_commands.h) and prints
-// the answer; it mines nothing, opens no wallet and listens to nothing.
+// `pgn` and `pgn-headless` (cli/command_name.h): they ask the Horizon without a window that runs for this user
+// (src/app/horizon_commands.h) and print the answer; it mines nothing, opens no wallet and listens to nothing.
 #include "app/horizon_ui_lease.h"
 #include "app/horizon_user_paths.h"
 #include "app/pgn_command.h"
+#ifndef PGN_HEADLESS_COMMAND
 #include "cli/dashboard.h"
+#endif
+#include "cli/command_name.h"
 #include "cli/link.h"
+#ifdef PGN_HEADLESS_COMMAND
 #include "cli/service.h"
+#endif
 #include "cli/setup.h"
 #include "cli/state.h"
 #include "diagnostics/timeline.h"
@@ -35,31 +40,56 @@ using namespace pgn;
 
 enum Exit { Done = 0, Refused = 1, Usage = 2, NotRunning = 3 };
 
+#ifdef PGN_HEADLESS_COMMAND
 constexpr auto Help =
-R"(pgn: PGN Horizon from a terminal
+R"(pgn-headless: Prime Gap Network on a computer without a screen
+
+  pgn-headless setup             the first questions: Full Node or Light Miner, name, mining
+  pgn-headless open              start the miner and the node, in the background
+  pgn-headless service install   start them with the computer (Windows sign-in, or systemd user session)
+  pgn-headless service remove    stop starting them with the computer
+  pgn-headless status            node, tickets, wallet and cards
+  pgn-headless cards             the graphics cards and what they do
+  pgn-headless start [card]      start mining, on every card or on one
+  pgn-headless stop [card]       stop after the current ticket: nothing is lost
+  pgn-headless address           the public address that mining pays to
+  pgn-headless log               the latest events (-n 50: the last 50)
+  pgn-headless update            is there a new version? (pgn-headless update install: take it)
+  pgn-headless link              link this computer with another of yours (also: list, allow, remove, off, on)
+  pgn-headless backup [folder]   save a checked copy of the wallet
+  pgn-headless corpus            the extra corpus: every large gap, for research (corpus on [folder], corpus off)
+  pgn-headless quit              close the miner and the node properly
+  pgn-headless version
+
+A card is its number in `pgn-headless cards`, or a part of its name.
+--json gives the answer of status, cards, log, corpus, update and link list to a script.
+Exit codes: 0 done, 1 refused, 2 unknown command, 3 not running.
+)";
+#else
+constexpr auto Help =
+R"(pgn: Prime Gap Network in a terminal
 
   pgn                   the live screen: cards, gaps, wallet, and a menu for the mouse or the keys
+  pgn setup             the first questions: Full Node or Light Miner, name, mining
+  pgn open              start the miner and the node, in the background
   pgn status            node, tickets, wallet and cards (--watch: follow it live)
   pgn cards             the graphics cards and what they do
   pgn start [card]      start mining, on every card or on one
   pgn stop [card]       stop after the current ticket: nothing is lost
   pgn address           the public address that mining pays to
   pgn log               the latest events (-n 50: the last 50)
-  pgn setup             the first questions: Full Node or Light Miner, name, mining
-  pgn open              open Horizon (--no-window: on a computer without a screen)
   pgn update            is there a new version? (pgn update install: take it)
   pgn link              link this computer with another of yours (also: list, allow, remove, off, on)
   pgn backup [folder]   save a checked copy of the wallet
   pgn corpus            the extra corpus: every large gap, for research (pgn corpus on [folder], pgn corpus off)
-  pgn quit              close Horizon properly
-  pgn service install   open Horizon without a window at sign-in (Windows or systemd user session)
-  pgn service remove    stop opening Horizon at sign-in
+  pgn quit              close the miner and the node properly
   pgn version
 
 A card is its number in `pgn cards`, or a part of its name.
 --json gives the answer of status, cards, log, corpus, update and link list to a script.
-Exit codes: 0 done, 1 refused, 2 unknown command, 3 Horizon is not running.
+Exit codes: 0 done, 1 refused, 2 unknown command, 3 not running.
 )";
+#endif
 
 bool terminal(FILE* file)
 {
@@ -143,7 +173,7 @@ bool alive(qint64 pid)
     return pid > 0 && kill(pid_t(pid), 0) == 0;
 #endif
 }
-const auto Closed = QStringLiteral("Horizon is not running. Open it with: pgn open");
+const auto Closed = QStringLiteral("Horizon is not running. Open it with: " PGN_COMMAND " open");
 // Horizon is there and said nothing: it is opening, or older than this command.
 const auto Silent = QStringLiteral("Horizon did not answer: it is still opening, or older than this command.");
 
@@ -200,7 +230,7 @@ int order(bool start, const QString& wanted)
         const auto card = item.toObject();
         const auto reply = ask({{"op", start ? "start" : "stop"}, {"card", card.value("id")}}, 15000);
         bool done = reply.value.value("done").toBool();
-        auto said = !reply.running ? Closed : reply.value.isEmpty() ? QStringLiteral("No answer yet. See: pgn cards") : reply.value.value("reason").toString();
+        auto said = !reply.running ? Closed : reply.value.isEmpty() ? QStringLiteral("No answer yet. See: " PGN_COMMAND " cards") : reply.value.value("reason").toString();
         // Without work from the network yet, the card is on but answers only with its first ticket.
         if (reply.running && reply.value.isEmpty() && start)
             for (const auto& now : look(false).state.value("cards").toArray())
@@ -268,12 +298,12 @@ cli::Talk conversation()
 }
 int setup()
 {
-    if (!terminal(stdin)) return fail(Usage, QStringLiteral("pgn setup asks questions: run it in a terminal."));
+    if (!terminal(stdin)) return fail(Usage, QStringLiteral(PGN_COMMAND " setup asks questions: run it in a terminal."));
     const auto data = dataRoot();
     // Two Horizons never write the same settings; the lock also stops one from opening meanwhile.
     const app::HorizonUiLease lease(lockFile());
     if (!lease.error().isEmpty()) return fail(Refused, lease.error());
-    if (!lease.owned()) return fail(Refused, QStringLiteral("Horizon is running. Close it first with: pgn quit"));
+    if (!lease.owned()) return fail(Refused, QStringLiteral("Horizon is running. Close it first with: " PGN_COMMAND " quit"));
     if (const auto error = app::installHorizonSettings(); !error.isEmpty()) return fail(Refused, error);
     QSettings settings;
     const auto role = app::horizonRoleFile(data);
@@ -296,13 +326,13 @@ int setup()
         print(stdout, QStringLiteral("\nNo open keyring here: without a window, Horizon keeps the key of your Mining wallet in a file\n"
                                      "that only this account can read. Keep this account to yourself.\n%1\n").arg(miningKey()));
 #endif
-    print(stdout, QStringLiteral("\nSaved. To open without a window: pgn open --no-window\n"));
+    print(stdout, QStringLiteral("\nSaved. To start: " PGN_COMMAND " open\n"));
     return Done;
 }
-int open(bool window)
+int open()
 {
-    if (ask({{"op", "status"}, {"fresh", false}}, 1500).running) {
-        print(stdout, QStringLiteral("Horizon is already running.\n"));
+    if (const auto now = ask({{"op", "status"}, {"fresh", false}}, 1500); now.running) {
+        print(stdout, now.value.value("reason").toString(QStringLiteral("Horizon is already running.")) + '\n');
         return Done;
     }
 #ifdef Q_OS_WIN
@@ -313,17 +343,15 @@ int open(bool window)
     if (!QFileInfo(program).isExecutable()) return fail(Refused, QStringLiteral("PGN-Horizon is not beside this command."));
     QProcess horizon;
     horizon.setProgram(program);
-    if (!window) {
-        if (const auto error = cli::headlessSetupError(app::horizonRoleFile(dataRoot())); !error.isEmpty()) return fail(Refused, error);
-        horizon.setArguments({QStringLiteral("--no-window"), QStringLiteral("--start-hidden")});
+    if (const auto error = cli::headlessSetupError(app::horizonRoleFile(dataRoot())); !error.isEmpty()) return fail(Refused, error);
+    horizon.setArguments({QStringLiteral("--start-hidden")});
 #ifdef Q_OS_WIN
-        horizon.setStandardInputFile(QProcess::nullDevice());
-        horizon.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* args) {
-            args->flags &= ~CREATE_NEW_CONSOLE;
-            args->flags |= DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
-        });
+    horizon.setStandardInputFile(QProcess::nullDevice());
+    horizon.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* args) {
+        args->flags &= ~CREATE_NEW_CONSOLE;
+        args->flags |= DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
+    });
 #endif
-    }
     horizon.setStandardOutputFile(QProcess::nullDevice());
     horizon.setStandardErrorFile(QProcess::nullDevice());
     if (!horizon.startDetached()) return fail(Refused, QStringLiteral("Horizon could not be started: ") + horizon.errorString());
@@ -333,8 +361,9 @@ int open(bool window)
             print(stdout, QStringLiteral("Horizon is ready.\n"));
             return Done;
         }
-    return fail(Refused, QStringLiteral("Horizon is not ready after 3 minutes. See: pgn log"));
+    return fail(Refused, QStringLiteral("Horizon is not ready after 3 minutes. See: " PGN_COMMAND " log"));
 }
+#ifdef PGN_HEADLESS_COMMAND
 #ifdef Q_OS_WIN
 int windowsService(bool install)
 {
@@ -353,12 +382,12 @@ int windowsService(bool install)
     if (!install) return print(stdout, QStringLiteral("Horizon no longer opens at sign-in.\n")), Done;
     if (cli::windowsRunDisabled(cli::windowsStartupApprovedSettings()))
         return print(stdout, QStringLiteral("Saved, but it is turned off in Task Manager, Startup apps. Turn it on there.\n")), Done;
-    return print(stdout, QStringLiteral("Horizon will open without a window each time you sign in. To turn it off: pgn service remove\n")), Done;
+    return print(stdout, QStringLiteral("Horizon will open without a window each time you sign in. To turn it off: " PGN_COMMAND " service remove\n")), Done;
 }
 #endif
 int service(const QString& action)
 {
-    if (action != "install" && action != "remove") return fail(Usage, QStringLiteral("Use: pgn service install, or pgn service remove"));
+    if (action != "install" && action != "remove") return fail(Usage, QStringLiteral("Use: " PGN_COMMAND " service install, or " PGN_COMMAND " service remove"));
 #ifdef Q_OS_WIN
     return windowsService(action == "install");
 #else
@@ -391,9 +420,10 @@ int service(const QString& action)
     return Done;
 #endif
 }
+#endif
 int updates(const QString& action, bool script)
 {
-    if (!action.isEmpty() && action != "install") return fail(Usage, QStringLiteral("Use: pgn update, or pgn update install"));
+    if (!action.isEmpty() && action != "install") return fail(Usage, QStringLiteral("Use: " PGN_COMMAND " update, or " PGN_COMMAND " update install"));
     QElapsedTimer age;
     age.start();
     const auto told = [](bool install) { return ask({{"op", "update"}, {"install", install}}, 15000); };
@@ -413,7 +443,7 @@ int updates(const QString& action, bool script)
         if (script) return print(stdout, json(QJsonObject{{"state", state}, {"text", words(now.value)}, {"detail", now.value.value("detail")}})), good ? Done : Refused;
         print(good ? stdout : stderr, QStringLiteral("Updates: ") + words(now.value) + '\n');
         if (!good && now.value.contains("detail")) print(stderr, now.value.value("detail").toString() + '\n');
-        else if (state == "update") print(stdout, QStringLiteral("Install: pgn update install. Mining pauses while Horizon restarts.\n"));
+        else if (state == "update") print(stdout, QStringLiteral("Install: " PGN_COMMAND " update install. Mining pauses while Horizon restarts.\n"));
         return good ? Done : Refused;
     }
     const auto started = told(true);
@@ -431,14 +461,14 @@ int updates(const QString& action, bool script)
         else if (!step.isEmpty() && step.at(0).isLetter() && step != last) print(stdout, text + '\n');
         last = step;
     }
-    if (now.running) return fail(Refused, QStringLiteral("\nThe update is still running after an hour. See: pgn log"));
+    if (now.running) return fail(Refused, QStringLiteral("\nThe update is still running after an hour. See: " PGN_COMMAND " log"));
     print(stdout, QStringLiteral("\nHorizon restarts...\n"));
     for (age.start(); age.elapsed() < 300000; QThread::msleep(1000))
         if (const auto seen = look(false); seen.code == Done) {
             print(stdout, QStringLiteral("Horizon %1 is ready.\n").arg(seen.state.value("version").toString()));
             return Done;
         }
-    return fail(Refused, QStringLiteral("Horizon is not back after 5 minutes. See: pgn log"));
+    return fail(Refused, QStringLiteral("Horizon is not back after 5 minutes. See: " PGN_COMMAND " log"));
 }
 int backup(const QString& place)
 {
@@ -463,7 +493,7 @@ int backup(const QString& place)
 int corpus(const QString& action, const QString& place, bool script, const cli::Style& style)
 {
     if ((!action.isEmpty() && action != "on" && action != "off") || (!place.isEmpty() && action != "on"))
-        return fail(Usage, QStringLiteral("Use: pgn corpus, pgn corpus on, pgn corpus on FOLDER, pgn corpus off"));
+        return fail(Usage, QStringLiteral("Use: " PGN_COMMAND " corpus, " PGN_COMMAND " corpus on, " PGN_COMMAND " corpus on FOLDER, " PGN_COMMAND " corpus off"));
     QJsonObject wish{{"op", action}};
     if (!place.isEmpty()) {
         const QFileInfo folder(place);
@@ -491,7 +521,7 @@ int link(const QString& action, const QString& name, bool script)
     static const QStringList known{"", "list", "allow", "remove", "off", "on"};
     const bool named = action == "allow" || action == "remove";
     if (!known.contains(action) || named == name.isEmpty())
-        return fail(Usage, QStringLiteral("Use: pgn link, pgn link list, pgn link allow NAME, pgn link remove NAME, pgn link off, pgn link on"));
+        return fail(Usage, QStringLiteral("Use: " PGN_COMMAND " link, " PGN_COMMAND " link list, " PGN_COMMAND " link allow NAME, " PGN_COMMAND " link remove NAME, " PGN_COMMAND " link off, " PGN_COMMAND " link on"));
     const auto wish = [](const QJsonObject& one) { return ask({{"op", "link"}, {"wish", one}}, 10000); };
     const auto told = wish(action == "off" || action == "on" ? QJsonObject{{"op", action}} : QJsonObject{});
     if (!told.running) return fail(NotRunning, Closed);
@@ -499,14 +529,14 @@ int link(const QString& action, const QString& name, bool script)
     if (action == "off") return print(stdout, QStringLiteral("Remote access is off: no other computer sees or commands a card here.\n")), Done;
     if (action == "on") return print(stdout, QStringLiteral("Remote access is allowed again, with the rights given before.\n")), Done;
     if (action == "list") return print(stdout, script ? json(QJsonObject{{"computers", told.value.value("computers")}, {"off", told.value.value("off").toBool()}, {"window", told.value.value("window").toBool()}}) : cli::computersText(told.value)), Done;
-    if (!terminal(stdin)) return fail(Usage, QStringLiteral("pgn link asks questions: run it in a terminal."));
+    if (!terminal(stdin)) return fail(Usage, QStringLiteral(PGN_COMMAND " link asks questions: run it in a terminal."));
     if (action != "remove" && told.value.value("window").toBool())
         return fail(Refused, QStringLiteral("Horizon has a window on this computer. Use PROFILE, Your computers there."));
     const auto talk = conversation();
     if (named) {
         const auto one = cli::computerNamed(told.value, name);
         const auto called = one.value("name").toString();
-        if (one.isEmpty()) return fail(Usage, QStringLiteral("No linked computer is called \"%1\". See: pgn link list").arg(name));
+        if (one.isEmpty()) return fail(Usage, QStringLiteral("No linked computer is called \"%1\". See: " PGN_COMMAND " link list").arg(name));
         QJsonObject change{{"op", action}, {"device", one.value("id")}};
         if (action == "allow") {
             const auto cards = cli::askRights(talk, called, one.value("allowed").toArray());
@@ -519,14 +549,14 @@ int link(const QString& action, const QString& name, bool script)
         print(stdout, action == "allow" ? QStringLiteral("Saved.\n") : QStringLiteral("%1 is unlinked.\n").arg(called));
         return Done;
     }
-    if (told.value.value("off").toBool()) return fail(Refused, QStringLiteral("Remote access is off on this computer. Allow it again: pgn link on"));
+    if (told.value.value("off").toBool()) return fail(Refused, QStringLiteral("Remote access is off on this computer. Allow it again: " PGN_COMMAND " link on"));
     return cli::linkComputer(talk, [&](const QJsonObject& one) { return wish(one).value; }, [] { QThread::msleep(500); }) ? Done : Refused;
 }
 int address()
 {
     auto seen = look(false);
     if (!seen.code && !seen.state.contains("mining_address") && !QFileInfo::exists(miningKey()))
-        return fail(Refused, QStringLiteral("No mining address yet: it is made when this computer mines for the first time. See: pgn start"));
+        return fail(Refused, QStringLiteral("No mining address yet: it is made when this computer mines for the first time. See: " PGN_COMMAND " start"));
     // A Horizon that has just opened learns it a few seconds later.
     for (int looks = 0; !seen.code && looks < 20 && !seen.state.contains("mining_address"); ++looks) {
         QThread::msleep(1000);
@@ -552,6 +582,7 @@ int quit()
         }
     return fail(Refused, QStringLiteral("Horizon is still closing after 3 minutes."));
 }
+#ifndef PGN_HEADLESS_COMMAND
 // The live screen: it runs these same commands, and gives the terminal back to those that ask questions.
 int dashboard()
 {
@@ -568,6 +599,7 @@ int dashboard()
     print(stdout, screen.running() ? QStringLiteral("This screen is closed. Horizon goes on as it was.\n") : QStringLiteral("This screen is closed.\n"));
     return code;
 }
+#endif
 }
 
 int main(int argc, char** argv)
@@ -584,33 +616,41 @@ int main(int argc, char** argv)
 #endif
     auto words = QCoreApplication::arguments().mid(1);
     const auto take = [&words](const QString& option) { return words.removeAll(option) > 0; };
-    const bool help = take("--help") | take("-h"), script = take("--json"), watch = take("--watch"), hidden = take("--no-window");
+    const bool help = take("--help") | take("-h"), script = take("--json");
+#ifdef PGN_HEADLESS_COMMAND
+    constexpr bool watch = false;
+#else
+    const bool watch = take("--watch");
+#endif
     const cli::Style style{colours && !script};
     int count = 30;
     if (const auto at = words.indexOf("-n"); at >= 0) {
         bool ok = at + 1 < words.size();
         if (ok) count = words.at(at + 1).toInt(&ok);
-        if (!ok || count < 1 || count > 5000) return fail(Usage, QStringLiteral("-n wants a number of lines, for example: pgn log -n 50"));
+        if (!ok || count < 1 || count > 5000) return fail(Usage, QStringLiteral("-n wants a number of lines, for example: " PGN_COMMAND " log -n 50"));
         words.remove(at, 2);
     }
     const auto verb = words.isEmpty() ? QString{} : words.takeFirst();
 #ifndef Q_OS_WIN
     if (!watch) std::signal(SIGPIPE, SIG_IGN); // an order goes on to its last card, even once nobody reads its answers
 #endif
+#ifndef PGN_HEADLESS_COMMAND
     if (verb.isEmpty() && !help && !script && colours && terminal(stdin)) return dashboard();
+#endif
     if (help || verb.isEmpty() || verb == "help") return print(stdout, QString::fromUtf8(Help)), Done;
-    if (hidden && verb != "open") return fail(Usage, QStringLiteral("Use --no-window with: pgn open --no-window"));
     const auto extra = words.value(0);
     if (extra.startsWith('-') || words.size() > (verb == "link" || verb == "corpus" ? 2 : 1) || (!extra.isEmpty() && verb != "start" && verb != "stop" && verb != "service" && verb != "update" && verb != "backup" && verb != "link" && verb != "corpus"))
-        return fail(Usage, QStringLiteral("Not understood: %1. See: pgn help").arg(extra.startsWith('-') || words.size() < 2 ? extra : words.last()));
+        return fail(Usage, QStringLiteral("Not understood: %1. See: " PGN_COMMAND " help").arg(extra.startsWith('-') || words.size() < 2 ? extra : words.last()));
     if (verb == "status") return status(watch, script, style);
     if (verb == "cards") return cards(script, style);
     if (verb == "start" || verb == "stop") return order(verb == "start", extra);
     if (verb == "log") return log(count, script, style);
     if (verb == "setup") return setup();
-    if (verb == "open") return open(!hidden);
+    if (verb == "open") return open();
     if (verb == "quit") return quit();
+#ifdef PGN_HEADLESS_COMMAND
     if (verb == "service") return service(extra);
+#endif
     if (verb == "update") return updates(extra, script);
     if (verb == "backup") return backup(extra);
     if (verb == "link") return link(extra, words.value(1), script);
@@ -629,5 +669,5 @@ int main(int argc, char** argv)
         print(stdout, release + '\n');
         return Done;
     }
-    return fail(Usage, QStringLiteral("Unknown command: %1. See: pgn help").arg(verb));
+    return fail(Usage, QStringLiteral("Unknown command: %1. See: " PGN_COMMAND " help").arg(verb));
 }

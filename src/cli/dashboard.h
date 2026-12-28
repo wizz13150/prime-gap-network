@@ -1,5 +1,6 @@
 #pragma once
 
+#include "cli/command_name.h"
 #include "cli/console.h"
 #include "cli/link.h"
 #include "cli/screen.h"
@@ -269,7 +270,7 @@ private:
             else text(QStringLiteral("Balance      ") + wallet.value("balance").toString() + unit + (wallet.contains("maturing") ? QStringLiteral("\nMaturing     ") + wallet.value("maturing").toString() + unit : QString{}));
             const auto address = state_.value("mining_address").toString();
             text(QStringLiteral("Mining pays  ") + (address.isEmpty() ? QStringLiteral("The address is made when this computer mines for the first time.") : address));
-            item(QStringLiteral("backup"), QStringLiteral("Save a copy of the wallet"), QStringLiteral("A checked file in %1. For another folder: pgn backup FOLDER").arg(QDir::toNativeSeparators(QDir::homePath())));
+            item(QStringLiteral("backup"), QStringLiteral("Save a copy of the wallet"), QStringLiteral("A checked file in %1. For another folder: " PGN_COMMAND " backup FOLDER").arg(QDir::toNativeSeparators(QDir::homePath())));
             if (!address.isEmpty()) item(QStringLiteral("address"), QStringLiteral("Show the address to copy it"), QStringLiteral("Alone in the terminal, so that the mouse can select it."));
         } else if (name == "computers") {
             out.title = QStringLiteral("My computers");
@@ -291,7 +292,7 @@ private:
             out.title = QStringLiteral("Extra corpus");
             if (known(corpus_, QStringLiteral("Reading..."))) {
                 text(corpusText(corpus_, Style{}));
-                if (corpus_.value("state") == "off") item(QStringLiteral("corpus:on"), QStringLiteral("Turn it on"), QStringLiteral("In the folder above. For another folder: pgn corpus on FOLDER"));
+                if (corpus_.value("state") == "off") item(QStringLiteral("corpus:on"), QStringLiteral("Turn it on"), QStringLiteral("In the folder above. For another folder: " PGN_COMMAND " corpus on FOLDER"));
                 else item(QStringLiteral("corpus:off"), QStringLiteral("Turn it off"), QStringLiteral("The lists already saved stay where they are."));
             }
         } else if (name == "updates") {

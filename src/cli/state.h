@@ -1,5 +1,6 @@
 #pragma once
 
+#include "cli/command_name.h"
 #include <QDateTime>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -243,8 +244,8 @@ inline Choice choose(const QJsonArray& cards, const QString& wanted)
             (wanted.size() >= 6 && card.value("id").toString().startsWith(wanted, Qt::CaseInsensitive))) found.append(card);
     }
     if (found.size() == 1) return {found, {}};
-    return {{}, found.isEmpty() ? QStringLiteral("No card is called \"%1\". See: pgn cards").arg(wanted)
-                                : QStringLiteral("Several cards match \"%1\". Use the number shown by: pgn cards").arg(wanted)};
+    return {{}, found.isEmpty() ? QStringLiteral("No card is called \"%1\". See: " PGN_COMMAND " cards").arg(wanted)
+                                : QStringLiteral("Several cards match \"%1\". Use the number shown by: " PGN_COMMAND " cards").arg(wanted)};
 }
 
 }
