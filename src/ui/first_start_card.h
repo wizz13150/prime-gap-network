@@ -4,6 +4,7 @@
 // what Horizon already shows elsewhere, read once a second while the card is there, and never from an elapsed time.
 // It lies inside the workspace, so it cannot cover the header, the footer or, checked at each placing, a tab bar. It never
 // takes the keyboard; a click closes it. When a step takes long, the card folds into one line that says which one.
+#include "app/card_name.h"
 #include "app/horizon_first_run.h"
 #include "ui/render/launch_thread.h"
 
@@ -71,8 +72,7 @@ inline FirstStartFacts readFirstStart(const QWidget* window, const QWidget* canv
     // Mining: searching now, or off because nobody asked for it.
     const auto phase = canvas->property("pgn_worker_stream_phase").toString(), stage = canvas->property("pgn_local_runtime_stage").toString();
     const bool on = canvas->property("pgn_network_desired_on").toBool(), asked = settings.value(app::first_run_key::autoMinePending, false).toBool();
-    auto card = canvas->property("pgn_card_names").toJsonObject().value(canvas->property("pgn_managed_source_device").toString().toLower()).toString();
-    card.remove(QStringLiteral("NVIDIA ")).remove(QStringLiteral("GeForce "));
+    auto card = app::shortCardName(canvas->property("pgn_card_names").toJsonObject().value(canvas->property("pgn_managed_source_device").toString().toLower()).toString());
     if (card.isEmpty()) card = QStringLiteral("Your graphics card");
     facts.mining.name = QStringLiteral("Mining");
     if (on && phase == QStringLiteral("Searching")) facts.mining = {facts.mining.name, QStringLiteral("%1 is searching").arg(card), State::Done};

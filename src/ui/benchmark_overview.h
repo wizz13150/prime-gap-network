@@ -5,6 +5,7 @@
 // the measurements agree with each other. Real saved measurements only: nothing is estimated, nothing is
 // published.
 
+#include "app/card_name.h"
 #include "ui/date_text.h"
 #include "mining/benchmark_hardware.h"
 #include "mining/benchmark_score.h"
@@ -61,8 +62,7 @@ inline QList<BenchmarkCard> benchmarkCards(const QJsonArray& receipts)
         const auto at = QDateTime::fromString(r.value("observed_utc").toString(), Qt::ISODateWithMs);
         if (r.value("schema").toString() != QLatin1String("pgn-source-window-benchmark-v1") || !(rate > 0) || !std::isfinite(rate) || !at.isValid()) continue;
         const auto profile = r.value("profile").toObject();
-        auto name = profile.value("gpu_name").toString().simplified();
-        name.remove(QStringLiteral("NVIDIA ")).remove(QStringLiteral("GeForce "));
+        auto name = app::shortCardName(profile.value("gpu_name").toString());
         if (name.isEmpty()) name = QStringLiteral("Unknown card");
         const auto uuid = profile.value("gpu_uuid").toString();
         auto& card = cards[uuid.isEmpty() ? name : uuid];
@@ -99,8 +99,7 @@ inline QList<QStringList> benchmarkOverview(const QJsonArray& receipts)
         const auto profile = r.value("profile").toObject();
         const auto card = pgn::mining::bench::normalizeGpu(profile.value("gpu_name").toString());
         // The words of the maker's own name, not the normalised ones that serve to compare.
-        auto hardware = profile.value("gpu_name").toString().simplified();
-        hardware.remove(QStringLiteral("NVIDIA ")).remove(QStringLiteral("GeForce "));
+        auto hardware = app::shortCardName(profile.value("gpu_name").toString());
         if (hardware.isEmpty()) hardware = card.model;
         auto engine = profile.value("version").toString();
         const auto artifact = profile.value("engine_artifact_sha256").toString();
@@ -184,7 +183,7 @@ inline BenchmarkNote benchmarkNote(const QJsonArray& receipts)
     }
     for (auto it = others.begin(); it != others.end(); ++it) {
         const double times = last.rate / pgn::mining::bench::median(it.value());
-        note.details.append(QStringLiteral("%1 times the speed of the %2 of this computer").arg(times, 0, 'f', 2).arg(QString(names[it.key()]).remove(QStringLiteral("NVIDIA ")).remove(QStringLiteral("GeForce "))));
+        note.details.append(QStringLiteral("%1 times the speed of the %2 of this computer").arg(times, 0, 'f', 2).arg(app::shortCardName(names[it.key()])));
     }
     return note;
 }

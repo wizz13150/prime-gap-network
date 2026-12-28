@@ -92,6 +92,11 @@ inline QString miningProblemRead(const QString& reason,bool offline)
   {"WorkAuditPoolUnavailable|refused the audit request","Gateway refused the audit request"},
   {"WorkRoundAlreadyAudited|already audited","Ticket already audited"},
   {"WorkConnectionError|refused a request|gateway refused the request","Gateway refused the request"},
+  {"GPU gaps differ|outside the reference range|^This card gave","This card gave a wrong result · it cannot mine"},
+  {"estimated ticket time|qualification exceeded|^This card is too slow","This card is too slow to finish a ticket in time"},
+  {"Insufficient (free )?GPU memory|^Not enough free memory","Not enough free memory on this card"},
+  {"OpenCL requires|^No qualified OpenCL|^This card cannot run","This card cannot run the mining program"},
+  {"GPU qualification|Native GPU|^The check of this card","The check of this card could not finish"},
   {"NVIDIA driver utility not found|NVIDIA driver not found","NVIDIA driver not found"},
   {"NVIDIA hardware query failed|nvidia.*(fail|timed out|communicate|lost|not responding)|unknown error.*cuda|CUDA_ERROR","NVIDIA driver not responding"},
   {"(runtime discovery|GPU check|preparation).*timed out","Local GPU check timed out"},
@@ -100,7 +105,7 @@ inline QString miningProblemRead(const QString& reason,bool offline)
   {"preparation was refused","Local GPU setup was refused"},
   {"(engine host|mining controller) is missing|GPU engine file","GPU engine file missing"},
   {"worker is missing|^Miner file","Miner file missing"},
-  {"work profile is unavailable|no compatible","No compatible NVIDIA GPU"},
+  {"work profile is unavailable|no compatible","No compatible GPU"},
   {"configured GPU","Configured GPU not detected"},
   {"network identity","Network identity not verified"},
   {"^CalledProcessError$|^GPU engine crashed$","GPU engine crashed"},
@@ -152,18 +157,18 @@ struct MiningStatusLine {
  bool stopped{false};
 };
 
-// No NVIDIA GPU here: this computer runs a Full Node but cannot mine. Said plainly instead of
+// No card that can mine here: this computer runs a Full Node but cannot mine. Said plainly instead of
 // 'awaiting assignment', which read as a broken miner (Alex, 9 Dec 2026: the GPU mines on another PC).
 inline bool miningNoLocalGpu(const MiningStatusLine& line)
 {
- return line.text==QLatin1String("NVIDIA driver not found")||line.text==QLatin1String("No compatible NVIDIA GPU");
+ return line.text==QLatin1String("NVIDIA driver not found")||line.text==QLatin1String("No compatible GPU");
 }
 
 // The cards of a linked computer leave tab 01 with its link: say who is missing, not that nothing mines.
 inline QString miningNoGpuTitle(const QStringList& silent)
 {
- if(silent.isEmpty())return QStringLiteral("This computer does not mine · no NVIDIA GPU");
- return QStringLiteral("No NVIDIA GPU here · ")+silent.join(QStringLiteral(", "))+(silent.size()==1?QStringLiteral(" is"):QStringLiteral(" are"))+QStringLiteral(" not connected");
+ if(silent.isEmpty())return QStringLiteral("This computer does not mine · no compatible GPU");
+ return QStringLiteral("No compatible GPU here · ")+silent.join(QStringLiteral(", "))+(silent.size()==1?QStringLiteral(" is"):QStringLiteral(" are"))+QStringLiteral(" not connected");
 }
 
 // An empty line means an ordinary state, which keeps its ordinary short caption.

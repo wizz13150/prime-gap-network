@@ -2,6 +2,7 @@
 // Horizon beside the clock (Alex, 21 Dec 2026, task 30): a fourth button on the main window puts the
 // window away; the icon by the clock keeps Horizon alive, a live card on hover tells what the miner is doing,
 // and a right click opens a short menu. The card follows the window's art direction and only reads values.
+#include "app/card_name.h"
 #include "ui/horizon_tray_hover.h"
 #include "ui/motion_material.h"
 #include <QApplication>
@@ -68,7 +69,7 @@ inline TrayCardState trayCardState(const QJsonObject& sample,double progress=-1)
         int index=0;
         for(const auto& value:sample.value("hardware").toObject().value("devices").toArray()){
             const auto d=value.toObject();const auto name=d.value("name").toString();
-            TrayWorker w{QString("GPU %1").arg(index)+(name.isEmpty()?QString():" · "+QString(name).remove("NVIDIA ").remove("GeForce ")),{},-1,0,
+            TrayWorker w{QString("GPU %1").arg(index)+(name.isEmpty()?QString():" · "+app::shortCardName(name)),{},-1,0,
                 d.value("utilization_percent").isDouble()?qBound(0,d.value("utilization_percent").toInt(),100):-1};
             if(index==0){w.ticket=number(ticket.value("ticket_number"));w.progress=progress;w.rate=minerRate;}
             s.workers.append(w);++index;

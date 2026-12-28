@@ -1,3 +1,4 @@
+#include "app/card_name.h"
 #include "app/horizon_user_paths.h"
 // MIT. Genuine local Core key custody and explicitly selected public-only workers.
 #include "ui/vanity_view.h"
@@ -224,7 +225,7 @@ public:
   for(auto* process:workers)if(process->state()!=QProcess::NotRunning)process->kill();
   for(auto* process:workers)if(process->state()!=QProcess::NotRunning)process->waitForFinished(int(qMax<qint64>(1,1500-ending.elapsed())));
  }
- void setGpuServices(const VanityGpuServices& services){gpuServices_=services;auto label=services.label;label.remove("NVIDIA GeForce ");gpu_->setText(label+" · GPU");gpu_->setToolTip(services.label);gpu_->setChecked(true);gpu_->setEnabled(!busy_);devicePicker_->refresh();}
+ void setGpuServices(const VanityGpuServices& services){gpuServices_=services;gpu_->setText(app::shortCardName(services.label)+" · GPU");gpu_->setToolTip(services.label);gpu_->setChecked(true);gpu_->setEnabled(!busy_);devicePicker_->refresh();}
  bool drainForClose(std::function<void()> done){
   if(!busy_)return false;
   if(startCheck_){startCheck_=0;busy(false);return false;} // Nothing started yet: nothing to drain.

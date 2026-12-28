@@ -1,3 +1,4 @@
+#include "app/card_name.h"
 #include "app/horizon_user_paths.h"
 #include "ui/engine_tools_view.h"
 #include "ui/loading_outline.h"
@@ -107,7 +108,7 @@ QString fieldName(const QString& key){
 // One line for each saved measurement; every digit is in the bubble of its cell.
 void measurementRow(QTableWidget* t,const QJsonObject& r){
  const auto profile=r.value("profile").toObject();const auto at=QDateTime::fromString(r.value("observed_utc").toString(),Qt::ISODateWithMs);
- const auto positions=positionFormats(r.value("positions").toString());auto card=profile.value("gpu_name").toString().simplified();card.remove("NVIDIA ").remove("GeForce ");
+ const auto positions=positionFormats(r.value("positions").toString());auto card=app::shortCardName(profile.value("gpu_name").toString());
  // A field the file does not have stays unavailable: never a speed of zero.
  const auto measured=[&](const char* key,auto text){return r.value(key).isDouble()?QString(text(r.value(key).toDouble())):QStringLiteral("Unavailable");};
  const QStringList cells{at.isValid()?localDateText(at.toSecsSinceEpoch()):QStringLiteral("Unavailable"),card.isEmpty()?QStringLiteral("Unavailable"):card,measured("positions_per_second",[](double v){return benchmarkSpeedText(v);}),measured("tests_per_second",[](double v){return benchmarkSpeedText(v,false)+" tests/s";}),
@@ -203,19 +204,19 @@ public:
   if(memory_)presentMemoryBenchmarkSource(memory_,v);
   latest_=v;const auto p=profile(v);QList<QStringList> profileRows;for(const auto* key:{"gpu_name","gpu_uuid","engine","version","engine_artifact_sha256","profile","start","end","number_bits","source_observed_utc"})profileRows.append({fieldName(key),profileText(key,p)});stableRows(source_,profileRows);
   setProperty("pgn_engine_actual_run",v.runId);setProperty("pgn_engine_profile",p);
-  const auto next=counter(v);if(!first_){if(bench_)measure_->setEnabled(bool(next));if(!property("pgn_benchmark_last_receipt").isValid()&&!property("pgn_benchmark_error").isValid())status_->setText(!bench_?(next?"The running engine answers":"Waiting for the running engine"):next?QString("The %1 is mining: a measurement takes 30 seconds and does not stop it.").arg(shortCard(v.gpuName)):v.raw.value("pgn_process_running").toBool()&&v.raw.value("pgn_work_role")=="audit"?QString("The %1 is computing an audit. It can be measured as soon as it searches again.").arg(shortCard(v.gpuName)):v.raw.value("pgn_process_running").toBool()?"Mining is running. Its counters are late: the measurement waits for them.":NotMining);return;}
+  const auto next=counter(v);if(!first_){if(bench_)measure_->setEnabled(bool(next));if(!property("pgn_benchmark_last_receipt").isValid()&&!property("pgn_benchmark_error").isValid())status_->setText(!bench_?(next?"The running engine answers":"Waiting for the running engine"):next?QString("The %1 is mining: a measurement takes 30 seconds and does not stop it.").arg(app::shortCardName(v.gpuName)):v.raw.value("pgn_process_running").toBool()&&v.raw.value("pgn_work_role")=="audit"?QString("The %1 is computing an audit. It can be measured as soon as it searches again.").arg(app::shortCardName(v.gpuName)):v.raw.value("pgn_process_running").toBool()?"Mining is running. Its counters are late: the measurement waits for them.":NotMining);return;}
   if(!next){
    // An audit between two ranges is not a stop: the measurement waits for the search that follows.
-   if(v.raw.value("pgn_process_running").toBool()&&v.raw.value("pgn_work_role")=="audit"&&!v.stale){timeout_->start(45000);status_->setText(QString("The %1 is computing an audit. The 30 seconds start again with its next range.").arg(shortCard(v.gpuName)));}
+   if(v.raw.value("pgn_process_running").toBool()&&v.raw.value("pgn_work_role")=="audit"&&!v.stale){timeout_->start(45000);status_->setText(QString("The %1 is computing an audit. The 30 seconds start again with its next range.").arg(app::shortCardName(v.gpuName)));}
    return;
   }
   if(next->engine!=first_->engine||next->version!=first_->version||next->profile!=first_->profile||next->artifact!=first_->artifact){finishError("The identity of the engine changed during the measurement. Nothing was saved: measure again.");return;}
   // The card went on to its next range: 30 seconds of one range only, so they start again.
-  if(next->run!=first_->run||next->start!=first_->start||next->end!=first_->end||next->clock!=first_->clock){first_=next;firstHardware_=hardwareSnapshot_;seconds_->begin();timeout_->start(45000);status_->setText(QString("The %1 started its next range: the 30 seconds start again.").arg(shortCard(v.gpuName)));return;}
+  if(next->run!=first_->run||next->start!=first_->start||next->end!=first_->end||next->clock!=first_->clock){first_=next;firstHardware_=hardwareSnapshot_;seconds_->begin();timeout_->start(45000);status_->setText(QString("The %1 started its next range: the 30 seconds start again.").arg(app::shortCardName(v.gpuName)));return;}
   if(next->ns<first_->ns){finishError("Source clock reset. No result saved.");return;}
   if(next->ns<=first_->ns)return;
   if(next->positions<first_->positions||next->tests<first_->tests||next->retained<first_->retained){finishError("Source counter reset. No result saved.");return;}
-  const auto elapsed=next->ns-first_->ns;status_->setText(QString("Measuring the %1 · %2 of 30 seconds · mining goes on").arg(shortCard(v.gpuName)).arg(double(elapsed)/1e9,0,'f',1));seconds_->reached(double(elapsed)/1e9);
+  const auto elapsed=next->ns-first_->ns;status_->setText(QString("Measuring the %1 · %2 of 30 seconds · mining goes on").arg(app::shortCardName(v.gpuName)).arg(double(elapsed)/1e9,0,'f',1));seconds_->reached(double(elapsed)/1e9);
   if(elapsed<30000000000ULL)return;
   const double seconds=double(elapsed)/1e9;const auto positions=next->positions-first_->positions,tests=next->tests-first_->tests,retained=next->retained-first_->retained;
   QJsonObject receipt{{"schema","pgn-source-window-benchmark-v1"},{"observed_utc",QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)},
@@ -227,7 +228,7 @@ public:
   first_.reset();timeout_->stop();cancel_->setEnabled(false);cancel_->hide();measure_->setEnabled(true);setProperty("pgn_benchmark_last_receipt",receipt);status_->setText(QString("Saved: %1 over %2 seconds. Kept on this computer only.").arg(benchmarkSpeedText(double(positions)/seconds)).arg(seconds,0,'f',1));chosen_=v.gpuUuid;history(true);tabs_->setCurrentIndex(1);
  }
  void resources(const FrontierResourceTelemetrySnapshot& v){if(!bench_)return;QJsonArray devices;QList<QStringList> hardwareRows;
-  for(const auto& d:v.devices){hardwareRows.append({shortCard(d.name),optionalText(d.smClockMhz),optionalText(d.utilizationPercent),optionalText(d.memoryUtilizationPercent),d.powerWatts?QString::number(*d.powerWatts,'f',0):optionalText(d.powerWatts),optionalText(d.temperatureC),localDateText(v.observedUtc.toSecsSinceEpoch(),true)});
+  for(const auto& d:v.devices){hardwareRows.append({app::shortCardName(d.name),optionalText(d.smClockMhz),optionalText(d.utilizationPercent),optionalText(d.memoryUtilizationPercent),d.powerWatts?QString::number(*d.powerWatts,'f',0):optionalText(d.powerWatts),optionalText(d.temperatureC),localDateText(v.observedUtc.toSecsSinceEpoch(),true)});
    devices.append(QJsonObject{{"device",d.deviceId},{"name",d.name},{"sm_mhz",d.smClockMhz?QJsonValue(*d.smClockMhz):QJsonValue()},{"gpu_percent",d.utilizationPercent?QJsonValue(*d.utilizationPercent):QJsonValue()},{"memory_percent",d.memoryUtilizationPercent?QJsonValue(*d.memoryUtilizationPercent):QJsonValue()},{"temperature_c",d.temperatureC?QJsonValue(*d.temperatureC):QJsonValue()},{"power_watts",d.powerWatts?QJsonValue(*d.powerWatts):QJsonValue()},{"throttle_class",d.throttleClass}});}
   stableRows(hardware_,hardwareRows);hardwareSnapshot_={{"valid",v.valid},{"stale",v.stale},{"observed_utc",v.observedUtc.toUTC().toString(Qt::ISODateWithMs)},{"devices",devices}};
  }
@@ -302,7 +303,6 @@ public:
   }
  }
 private:
- static QString shortCard(QString name){return name.remove("NVIDIA ").remove("GeForce ");}
  // The chips follow the cards measured here; the one shown stays shown.
  void chooseCard(bool fresh){
   QStringList now;for(const auto& card:known_)now<<card.id+card.name;
@@ -334,7 +334,7 @@ private:
   auto overview=pgn::ui::benchmarkOverview(receipts_);
   if(overview.isEmpty())overview.append({"No measurement saved yet","Press \"Measure 30 seconds\" while mining","0","","",""});
   const auto note=pgn::ui::benchmarkNote(receipts_);note_->setVisible(!note.card.isEmpty());mark_->setText(note.mark);mark_->setVisible(!note.mark.isEmpty());
-  mark_->setStyleSheet(QString("font:700 44px 'Segoe UI';color:%1").arg(note.trend<0?"#ffbd69":"#69efc5"));verdict_->setText(shortCard(note.card)+QString::fromUtf8(" \u00b7 ")+note.verdict);compared_->setText(note.details.join('\n'));
+  mark_->setStyleSheet(QString("font:700 44px 'Segoe UI';color:%1").arg(note.trend<0?"#ffbd69":"#69efc5"));verdict_->setText(app::shortCardName(note.card)+QString::fromUtf8(" \u00b7 ")+note.verdict);compared_->setText(note.details.join('\n'));
   known_=benchmarkCards(receipts_);cards_->show(known_);cards_->setVisible(known_.size()>1);chooseCard(fresh);
   stableRows(overview_,overview);overview_->setVisible(!known_.isEmpty());setProperty("pgn_benchmark_overview_rows",int(overview.size()));
  }

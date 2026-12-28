@@ -1,4 +1,5 @@
 #include "ui/recovery_view.h"
+#include "app/card_name.h"
 #include "ui/refresh_button.h"
 #include "ui/slider_style.h"
 
@@ -812,7 +813,7 @@ QString RecoveryView::Display::cardName(const std::string& id) const
 {
     const auto known = std::ranges::find(state.devices, id, &RecoveryDevice::id);
     const auto* card = known != state.devices.end() ? &*known : id.empty() && state.devices.size() == 1 ? &state.devices.front() : nullptr;
-    return card && !card->name.empty() ? text(card->name).remove(QStringLiteral("NVIDIA GeForce ")) : QStringLiteral("card");
+    return card && !card->name.empty() ? app::shortCardName(text(card->name)) : QStringLiteral("card");
 }
 
 void RecoveryView::Display::showFacts()

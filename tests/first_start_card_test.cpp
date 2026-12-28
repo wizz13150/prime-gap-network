@@ -165,9 +165,9 @@ int main(int argc, char** argv)
     // A step that does not succeed: the card folds and names it.
     FirstStartCard::FoldMs = 1;
     h.canvas->setProperty("pgn_local_runtime_stage", "gpu_unavailable");
-    h.canvas->setProperty("pgn_local_runtime_status", "No compatible NVIDIA GPU");
+    h.canvas->setProperty("pgn_local_runtime_status", "No compatible GPU");
     card->look(); pass(10); card->look();
-    check(card->folded() && card->height() < 60 && card->findChild<QLabel*>("pgn-first-start-title")->text() == "Mining · No compatible NVIDIA GPU", "the step that failed is not named");
+    check(card->folded() && card->height() < 60 && card->findChild<QLabel*>("pgn-first-start-title")->text() == "Mining · No compatible GPU", "the step that failed is not named");
     shoot("carte-4-repliee");
     pass(400); check(card && card->isVisible(), "the failed step was forgotten");
     // A click closes it, for good.

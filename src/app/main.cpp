@@ -1,5 +1,6 @@
 #include "ui/render/network_status_label.h"
 #include "science/record_submissions.h"
+#include "app/card_name.h"
 #include "app/horizon_application.h"
 #include "app/live_gpu_sampler.h"
 #include "app/horizon_user_paths.h"
@@ -2919,7 +2920,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
      }
      auto packet=miningViewPacket(observed,report,*created,*worker,id,cardWorkers->summary(id),streamId,sequence+1);
      packet.insert("pgn_card_worker",true);
-     packet.insert("pgn_card_name",canvas->property("pgn_card_names").toJsonObject().value(id.toLower()).toString().remove("NVIDIA ").remove("GeForce "));
+     packet.insert("pgn_card_name",pgn::app::shortCardName(canvas->property("pgn_card_names").toJsonObject().value(id.toLower()).toString()));
      ticketProgressRail->present(packet);
      const auto phase=observed.value("phase").toString();
      const bool retained=phase=="computed"||phase=="staged";
@@ -3242,7 +3243,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
         canvas->setProperty("pgn_managed_source_device",QString{});
         *device=FrontierResourceDevice{};
        }
-       const auto reason=profileGpu.isEmpty()?QString("No compatible NVIDIA GPU"):QString("Configured GPU not detected");
+       const auto reason=profileGpu.isEmpty()?QString("No compatible GPU"):QString("Configured GPU not detected");
        pgn::ui::presentMiningStartup(canvas,ticketProgressRail,"gpu_unavailable",
          engineRefusal.isEmpty()?reason:engineRefusal);
       }

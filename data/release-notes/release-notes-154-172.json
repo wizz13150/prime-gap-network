@@ -1,5 +1,26 @@
 [
  {
+  "version": "154",
+  "title": "PGN Horizon Beta 154 · Gold Testnet",
+  "date": "2026-12-29",
+  "added": [
+   "Graphics cards · GeForce RTX 20 and GTX 16 can mine, with a program of their own.",
+   "Graphics cards · Radeon, Intel Arc and GeForce GTX 10 can mine through OpenCL, which comes with the driver of the card.",
+   "Graphics cards · Before its first ticket, a card of these new families searches ranges whose gaps are known. It mines only once it has found every one of them, and Horizon keeps the result.",
+   "Terminal · pgn cards, pgn start and pgn stop work with every card, whatever its maker."
+  ],
+  "improved": [
+   "Mining (tab 01) · A card that cannot mine says why: too little memory, a missing driver, or a check it did not pass.",
+   "Your computers · The cards of all makers appear on your linked computers, once these run this Beta too."
+  ],
+  "fixed": [],
+  "impact": {
+   "miner": "Nothing to do. An RTX 30, 40 or 50 keeps its program and its speed.",
+   "node": "Nothing to do. The rules of the chain do not change.",
+   "light_miner": "Nothing to do. If a new card is not listed, update its driver and open Horizon again."
+  }
+ },
+ {
   "version": "153",
   "title": "PGN Horizon Beta 153 · Gold Testnet",
   "date": "2026-12-29",
@@ -471,52 +492,6 @@
    "miner": "See cached tickets at startup, with rosettes that no longer flicker or clip.",
    "node": "Opening Number Lens reads new blocks from the node and batches the first read; Core stays on the Beta 143 version.",
    "light_miner": "Tickets show cached results on opening, and Number Lens fills on Ubuntu once data arrives."
-  }
- },
- {
-  "version": "143",
-  "title": "PGN Horizon Beta 143 · Gold Testnet",
-  "date": "2026-12-22",
-  "added": [
-   "Mining (tab 01) · In Session, a white line shows your average for an equal number of positions once you have enough history, except for Gold if its target changed.",
-   "Tickets (tab 02) · On a full node, rosettes appear on a ticket's row before they are paid, as soon as your node knows them: pale with a hollow badge while they wait, bright with a full badge once paid.",
-   "Number Lens (tab 03) · New view Closest large gaps, in Sizes & extremes: the closest and the furthest pairs of gaps above a chosen length.",
-   "Horizon · Diagnostics name the last crash and the last miner error."
-  ],
-  "improved": [
-   "Mining (tab 01) · Active miners replaces Reporting miners once the tickets are read: it also counts the miners who hold a ticket they have not handed back.",
-   "Tickets (tab 02) · Block dots are gold, distinct from the tickets being searched.",
-   "Tickets (tab 02) · On a full node, the block of the current best merit (30 or more) wears the ranking's colour for that merit, and the line above the graph names it.",
-   "Tickets (tab 02) · The tab opens at the top of the table with no ticket selected.",
-   "Tickets (tab 02) · The last page of tickets kept on this computer completes it at opening.",
-   "Tickets (tab 02) · The 3D model of Animation is read ahead, behind the graph.",
-   "Tickets (tab 02) · Switches are outlined when they are on.",
-   "Tickets (tab 02) · Search and filters fold behind a chevron, Refresh has its own button, and pages are centred with a page field.",
-   "Tickets (tab 02) · A new block updates the table and the panel beside it in place, without a reload.",
-   "Number Lens (tab 03) · The six checks are rewritten in plain words, in two groups.",
-   "Number Lens (tab 03) · Smaller dots, and ranges as narrow as 1.5e20 to 1.51e20.",
-   "Leaderboard, Block Explorer and network · Top 100 ranges shows the Gold difficulty each range was judged by.",
-   "Leaderboard, Block Explorer and network · Merits from 30 wear the ranking's colours, ranges without a Gold show their ticket, and miners keep their names after a restart.",
-   "Leaderboard, Block Explorer and network · The Rosette pot says what its coins are and when they are paid.",
-   "Leaderboard, Block Explorer and network · The window behind Network, top right, is redrawn as one picture: every full node with its connections and its requests, the room left on the network, the Light Miners connected, and three health lamps.",
-   "Leaderboard, Block Explorer and network · The peer map separates your direct connections from the network.",
-   "Leaderboard, Block Explorer and network · Large numbers are written 1.5e20 throughout the tabs.",
-   "Chat · The last messages read are kept: they show at once when Horizon opens, while the node starts, and stay on screen when it stops answering.",
-   "Chat · The counter counts messages only.",
-   "Horizon · Rosettes, merits, the last page of tickets, the Top 100 ranges and the 3D model are read or written beside the interface, so they no longer hold the window.",
-   "Horizon · The card beside the clock opens only while the pointer is on the icon, and the button that hides Horizon sits in the title bar.",
-   "Horizon · Loading buttons have clean corners."
-  ],
-  "fixed": [
-   "Leaderboard, Block Explorer and network · A node that answers late no longer shows a technical error above the ranking.",
-   "Chat · A message whose confirmation is late stays on its way, and its words no longer come back into the box.",
-   "Horizon · A click no longer leaves a button outlined; the outline is for the keyboard.",
-   "Horizon · Closing Horizon always ends, even when Windows leaves it waiting."
-  ],
-  "impact": {
-   "miner": "See your own session average, more complete counts of active miners and mining diagnostics.",
-   "node": "See your node’s connections, requests and health, plus its unpaid rosettes.",
-   "light_miner": "See paid rosettes and connected Light Miners in the network view; node failover can still take about three minutes."
   }
  }
 ]

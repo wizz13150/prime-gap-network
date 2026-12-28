@@ -1,5 +1,6 @@
 // Walks through every mining state that can stop or delay the work and checks the
 // one line that the ticket rail shows for it.
+#include "app/card_name.h"
 #include "ui/mining_attention_status.h"
 #include "ui/mining_startup_status.h"
 #include "ui/mining_ticket_progress.h"
@@ -132,7 +133,14 @@ static const Case cases[] = {
     {"Paused", "", "gpu_unavailable", "Mining controller: NVIDIA-SMI has failed because it couldn't communicate with the NVIDIA driver", "NVIDIA driver not responding"},
     {"Paused", "", "gpu_unavailable", "NVIDIA driver utility not found", "NVIDIA driver not found"},
     {"Paused", "", "gpu_unavailable", "NVIDIA hardware query failed", "NVIDIA driver not responding"},
-    {"Paused", "", "gpu_unavailable", "No compatible NVIDIA GPU", "No compatible NVIDIA GPU"},
+    {"Paused", "", "gpu_unavailable", "No compatible GPU", "No compatible GPU"},
+    // The check of a new card before its first ticket.
+    {"Paused", "", "gpu_unavailable", "GPU qualification at 148782895792664862720: GPU gaps differ from the 3090 reference (expected 36, got 35)", "This card gave a wrong result · it cannot mine"},
+    {"Paused", "", "gpu_unavailable", "GPU qualification exceeded 240 seconds", "This card is too slow to finish a ticket in time"},
+    {"Paused", "", "gpu_unavailable", "GPU qualification measured 310.000 s for 9,953,586,708,480 positions. The estimated ticket time is 7786.2 s and the deadline is 7200.0 s.", "This card is too slow to finish a ticket in time"},
+    {"Paused", "", "gpu_unavailable", "Insufficient GPU memory for the smallest OpenCL profile (k8)", "Not enough free memory on this card"},
+    {"Paused", "", "gpu_unavailable", "OpenCL requires 16 KiB of local memory and 128 work-items per group", "This card cannot run the mining program"},
+    {"Paused", "", "gpu_unavailable", "GPU qualification could not run the selected program: exit code 1", "The check of this card could not finish"},
     {"Paused", "", "gpu_unavailable", "Configured GPU not detected", "Configured GPU not detected"},
     {"Paused", "", "gpu_unavailable", "WIZZ GPU not detected", "WIZZ GPU not detected"},
     {"Paused", "", "gpu_unavailable", "WIZZ not responding", "WIZZ not responding"},
@@ -186,12 +194,17 @@ int main(int argc, char** argv)
     check(back.value("status").toString().startsWith("Searching") && !back.value("problem").toBool(), "The problem stays after the recovery");
     const QString unknown = miningProblem(QString("A very long explanation that no rule knows. ").repeated(20));
     check(unknown.size() <= 72 && unknown.endsWith(QChar(0x2026)), "An unknown reason does not fit on one line");
-    // No NVIDIA GPU here: the rail says this computer does not mine; a driver that does not answer is not that case.
+    // No card that can mine here: the rail says this computer does not mine; a driver that does not answer is not that case.
     const auto noGpu = [](const char* startup) { return miningNoLocalGpu(miningStatusLine(QJsonObject{{"phase", "Paused"}}, "gpu_unavailable", startup)); };
-    check(noGpu("NVIDIA driver utility not found") && noGpu("No compatible NVIDIA GPU"), "No NVIDIA GPU: this computer does not mine");
+    check(noGpu("NVIDIA driver utility not found") && noGpu("No compatible GPU"), "No compatible GPU: this computer does not mine");
     check(!noGpu("NVIDIA hardware query failed") && !noGpu("Installed local runtime returned an invalid response"), "A GPU that fails is not 'no GPU'");
-    check(miningNoGpuTitle({}) == QString::fromUtf8("This computer does not mine · no NVIDIA GPU") &&
-          miningNoGpuTitle({"Wizz"}) == QString::fromUtf8("No NVIDIA GPU here · Wizz is not connected") &&
+    using pgn::app::shortCardName;
+    check(shortCardName("NVIDIA GeForce RTX 3090") == "RTX 3090" && shortCardName("NVIDIA RTX A4000") == "RTX A4000" &&
+              shortCardName("AMD Radeon RX 7900 XTX") == "RX 7900 XTX" && shortCardName("AMD Radeon(TM) RX 6800") == "RX 6800" &&
+              shortCardName("Intel(R) Arc(TM) A770 Graphics") == "Arc A770" && shortCardName({}).isEmpty(),
+          "A card is named without its maker");
+    check(miningNoGpuTitle({}) == QString::fromUtf8("This computer does not mine · no compatible GPU") &&
+          miningNoGpuTitle({"Wizz"}) == QString::fromUtf8("No compatible GPU here · Wizz is not connected") &&
           miningNoGpuTitle({"Wizz", "Office"}).endsWith("Wizz, Office are not connected"), "A computer without a card does not say which linked computer is missing");
     std::cout << (failed ? "FAILED mining status line" : "PASS mining status line") << " · " << std::size(cases) << " states" << std::endl;
     return failed ? 1 : 0;

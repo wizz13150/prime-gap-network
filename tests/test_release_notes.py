@@ -161,10 +161,10 @@ class ReleaseNotesTests(unittest.TestCase):
         self.assertFalse(result['publisher_authenticated'])
 
     def test_real_history_is_valid_and_newest_first(self):
-        history = ROOT/'data/release-notes/release-notes-153-171.json'
-        notes = update.parse_release_notes(history.read_bytes(), '153')
+        history = ROOT/'data/release-notes/release-notes-154-172.json'
+        notes = update.parse_release_notes(history.read_bytes(), '154')
         self.assertEqual([row['version'] for row in notes if int(row['version'].split('.')[0]) > 144],
-                         ['153', '152', '151', '150', '149', '148', '147', '146', '145'])
+                         ['154', '153', '152', '151', '150', '149', '148', '147', '146', '145'])
 
 
 class ReferenceTufNotesTests(unittest.TestCase):

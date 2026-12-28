@@ -2,6 +2,7 @@
 // The other computers of this person. The device service (remote_device_service.py) is the only one that speaks with them,
 // through the Core of this computer; this file gives it what the person does and what the cards of this computer do, and
 // gives the window, tab 01 and the chat profile what it answers. An order that arrives goes through the doors of tab 01.
+#include "app/card_name.h"
 #include "app/horizon_corpus.h"
 #include "app/horizon_home.h"
 #include "diagnostics/flight_recorder.h"
@@ -135,7 +136,6 @@ private:
     {
         return QString::fromStdString(miningCardIdentityFromToken(token.toStdString()));
     }
-    static QString shortName(QString card) { return card.remove("NVIDIA ").remove("GeForce ").trimmed(); }
     QString offFile() const { return QDir(directory_).filePath("remote-access-off"); }
     bool refused() const { return forbidden_ || QFileInfo::exists(offFile()); }
 
@@ -209,7 +209,7 @@ private:
             const auto token = cardToken(id);
             if (token.isEmpty()) continue;
             card.insert("id", token);
-            card.insert("name", shortName(card.value("name").toString()));
+            card.insert("name", shortCardName(card.value("name").toString()));
             cards.append(card);
         }
         say({{"op", "cards"}, {"cards", cards}});
@@ -295,7 +295,7 @@ private:
             const auto id = card.value("id").toString();
             if (!ui::remoteMiningCard(canvas_, computer, id)) continue;  // a card of this computer, or one another computer shows
             here.insert(id.toLower());
-            Work work{computer, id, name + QString::fromUtf8(" · ") + shortName(card.value("name").toString()), card.value("view").toObject().value("work").toObject(), ageMs, {}, false};
+            Work work{computer, id, name + QString::fromUtf8(" · ") + shortCardName(card.value("name").toString()), card.value("view").toObject().value("work").toObject(), ageMs, {}, false};
             if (work.frame.isEmpty()) continue;
             work.received.start();
             works_.insert(id.toLower(), work);
@@ -418,7 +418,7 @@ private:
             one.id = row.value("id").toString();
             one.name = row.value("name").toString();
             QStringList names;
-            for (const auto& name : row.value("cards").toArray()) names << shortName(name.toString());
+            for (const auto& name : row.value("cards").toArray()) names << shortCardName(name.toString());
             one.cards = names.join(QString::fromUtf8(" · "));
             one.here = row.value("here").toBool();
             one.online = row.value("online").toBool();

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "app/card_name.h"
 #include "cli/state.h"
 
 #include <QDateTime>
@@ -146,7 +147,6 @@ inline void footer(Sheet& sheet, const QVector<Button>& buttons, const View& vie
 }
 
 inline QString speed(double positions) { return positions > 0 ? number(positions / 1e9) + QStringLiteral(" Gpos/s") : QString(QChar(0x2014)); }
-inline QString cardName(QString name) { return name.remove(QStringLiteral("NVIDIA ")).remove(QStringLiteral("GeForce ")).trimmed(); }
 
 inline void metric(Sheet& sheet, int x, int y, int width, const QString& title, const QString& value, const QString& detail)
 {
@@ -172,7 +172,7 @@ inline void cards(Sheet& sheet, int y, int height, const QJsonObject& state, con
     for (const auto& item : state.value("linked_computers").toArray()) all.append(item);
     if (all.isEmpty()) sheet.put(2, y + 1, QStringLiteral("No graphics card found on this computer."), ink::Quiet);
     qsizetype names = 0;
-    for (const auto& item : std::as_const(all)) names = std::max(names, cardName(item.toObject().value("name").toString()).size());
+    for (const auto& item : std::as_const(all)) names = std::max(names, app::shortCardName(item.toObject().value("name").toString()).size());
     names = std::min<qsizetype>(names, 28);
     int row = y + 1;
     for (int i = 0; i < all.size() && row < y + height - 1; ++i) {
@@ -180,7 +180,7 @@ inline void cards(Sheet& sheet, int y, int height, const QJsonObject& state, con
         const bool on = card.value("mining").toBool(), chosen = i == view.card && i < own;
         sheet.put(2, row, chosen ? QString(QChar(0x203a)) : QStringLiteral(" "), ink::Accent);
         sheet.put(3, row, i < own ? QString::number(i + 1) : QStringLiteral("-"), ink::Accent);
-        sheet.put(6, row, cardName(card.value("name").toString()), on || chosen ? ink::Strong : ink::Plain, int(names));
+        sheet.put(6, row, app::shortCardName(card.value("name").toString()), on || chosen ? ink::Strong : ink::Plain, int(names));
         int x = 8 + int(names);
         const auto word = card.value("stopping").toBool() ? QStringLiteral("Stops after its ticket") : on ? QStringLiteral("Mining")
             : card.value("waiting").toBool() ? QStringLiteral("On, waiting for work")

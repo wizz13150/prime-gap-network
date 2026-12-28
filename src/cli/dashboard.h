@@ -189,7 +189,7 @@ private:
     {
         const auto say = [this, page = view_.page](const QStringList& lines, const char* style) {
             if (view_.page != page || lines.isEmpty()) return;
-            if (page == "board") return note(screen::cardName(lines.last()), style == screen::ink::Warn);
+            if (page == "board") return note(app::shortCardName(lines.last()), style == screen::ink::Warn);
             answer_.clear();
             for (const auto& line : lines) answer_.append({line, style});
             refresh();
@@ -253,7 +253,7 @@ private:
                 const bool runs = card.value("mining").toBool() || card.value("waiting").toBool();
                 on += runs;
                 const auto now = work(card);
-                item(orderFor(card), screen::cardName(card.value("name").toString()),
+                item(orderFor(card), app::shortCardName(card.value("name").toString()),
                      card.value("stopping").toBool() ? QStringLiteral("Stops after its ticket.")
                      : runs ? (now.isEmpty() ? QStringLiteral("On, waiting for work.") : now + '.') + QStringLiteral(" Open: stop it after this ticket.")
                             : QStringLiteral("Off. Open: start mining with it."));

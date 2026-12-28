@@ -1,3 +1,4 @@
+#include "app/card_name.h"
 #include "ui/date_text.h"
 #include "ui/card_motion.h"
 #include "ui/render/card_metric_caption.h"
@@ -1509,7 +1510,7 @@ public:
             if (card.kind != "GPU") continue;
             const auto& raw = card.snapshot.raw;
             const bool on = raw.value("pgn_device_enabled").toBool();
-            out.append({card.stableId, QString(card.snapshot.gpuName.isEmpty() ? card.label : card.snapshot.gpuName).remove("NVIDIA ").remove("GeForce ").trimmed(),
+            out.append({card.stableId, pgn::app::shortCardName(card.snapshot.gpuName.isEmpty() ? card.label : card.snapshot.gpuName),
                         on, on && raw.value("pgn_device_draining").toBool(), remoteCard(card.stableId) && card.snapshot.stale});
         }
         return out;
@@ -3844,7 +3845,7 @@ private:
         painter.setFont(Font(9, QFont::DemiBold, true));
         painter.setPen(color);
         const QRectF titleRect(pod.left() + 12, pod.top() + 7, pod.width() - 124, 17);
-        QString identity = lane.gpuName.isEmpty() ? stableDeviceId : lane.gpuName;identity.replace("NVIDIA ","");identity.replace("GeForce ","");
+        const QString identity = lane.gpuName.isEmpty() ? stableDeviceId : pgn::app::shortCardName(lane.gpuName);
         painter.drawText(titleRect, Qt::AlignLeft | Qt::AlignVCenter,
                          QFontMetrics(painter.font()).elidedText(
                              identity, Qt::ElideRight, qFloor(titleRect.width())));
@@ -4130,7 +4131,7 @@ private:
             compactGpuName.remove(QRegularExpression(QStringLiteral("\\s+[0-9]+\\s*$")));
             compactGpuName = compactGpuName.simplified();
         } else {
-            compactGpuName.replace(QStringLiteral("NVIDIA GeForce "), QString{});
+            compactGpuName = pgn::app::shortCardName(compactGpuName);
         }
         const QString title = compactGpuName.isEmpty() ? QStringLiteral("UNBOUND DEVICE")
                                                         : compactGpuName;
@@ -4635,7 +4636,7 @@ private:
         auto cards = miningLaneCards();
         for (const auto& remote : m_remoteCards) {
             auto lane = remote.lane;
-            lane.gpuName = remote.computerName + QString::fromUtf8(" · ") + QString(lane.gpuName).remove("NVIDIA ").remove("GeForce ");
+            lane.gpuName = remote.computerName + QString::fromUtf8(" · ") + pgn::app::shortCardName(lane.gpuName);
             lane.stale = lane.stale || !remote.fresh();
             cards.append({lane, m_resourceHistories.value(remote.device.deviceId), remote.computerName,
                           deviceIdentityColor(remote.device.deviceId, "GPU"), "GPU", remote.device.deviceId});
