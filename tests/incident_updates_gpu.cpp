@@ -1,4 +1,5 @@
 // Test-only adapter. Tagged regions are filled from the worktree at compile time.
+#include "app/horizon_mining_card.h"
 #include "app/horizon_update_selector.h"
 #include <QSemaphore>
 #include <QTimer>
@@ -92,7 +93,7 @@ struct Worker{
  QString m_state,m_problem;
  Box toggle,summary;
  Box *m_toggle=&toggle,*m_summary=&summary;
- bool m_stopping=false,m_requested=false,m_reconnecting=false,m_preparing=false,discardLine_=false,m_draining=false;
+ bool m_stopping=false,m_requested=false,m_reconnecting=false,m_preparing=false,discardLine_=false,m_draining=false,m_admissionRefused=false;
  Timer m_restart,m_watch,m_countdown,m_run;
  QDateTime m_launchUtc,m_progressUtc;
  int m_failures=0,preparingCheckMs=3000,lastingRunMs=120000,longestRestartMs=60000,firstRestartMs=2000;
@@ -111,7 +112,6 @@ struct Worker{
  void showCountdown(){}
  //@worker
 };
-struct FrontierResourceDevice {QString deviceId,name;};
 struct Sample {QList<FrontierResourceDevice> devices;};
 struct CardWorkers {
  bool running(const QString&)const{return false;}
@@ -184,8 +184,10 @@ int main(int argc,char** argv){
    std::optional<Sample> sample;
    if(value.contains("devices")){
       sample=Sample{};
-      for(const auto& item:value.value("devices").toArray())
-         sample->devices.push_back({item.toObject()["id"].toString(),item.toObject()["name"].toString()});
+      for(const auto& item:value.value("devices").toArray()){
+         FrontierResourceDevice card;card.deviceId=item.toObject()["id"].toString();card.name=item.toObject()["name"].toString();
+         sample->devices.push_back(card);
+      }
    }
    QString error;
    //@missing

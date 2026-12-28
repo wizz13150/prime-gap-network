@@ -65,6 +65,7 @@ CPP = r"""
 #include "app/horizon_first_run.h"
 #include "app/horizon_gold_host_config.h"
 #include "app/horizon_user_paths.h"
+#include "wallet/known_neighbours.h"
 #include "wallet/setup_deployment.h"
 #include <QCoreApplication>
 #include <QFile>
@@ -86,7 +87,8 @@ static QByteArray saved(const Folder& config) {
     need(f.open(QIODevice::ReadOnly)&&f.size()<32768,"profile read");
     return f.readAll();
 }
-static QStringList argsOf(const CoreProfile& profile_,const QString& root_) {
+static QStringList argsOf(const CoreProfile& profile_,const QString& root_,const QString& runtimeDirectory_) {
+    std::optional<KnownNeighbours> neighbours_;
     const bool corpusSupported_=false;bool corpusMayBeEnabled_=false; // no Extra corpus in this case
     /* ARGS */
     return args;
@@ -139,7 +141,7 @@ static QJsonObject observe(QString task, QString kind) {
     need(profile.validate(root).isEmpty()&&profile.walletDisabled&&profile.walletName.isEmpty(),"wallet-free profile");
     need(!QFileInfo::exists(config.path+"/wallet-pending-setup.json"),"pending change left");
     return {{"profile",QJsonDocument::fromJson(saved(config)).object()},
-            {"args",QJsonArray::fromStringList(argsOf(profile,root))}};
+            {"args",QJsonArray::fromStringList(argsOf(profile,root,config.path))}};
 }
 int main(int argc,char**argv){
     QCoreApplication app(argc,argv);

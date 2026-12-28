@@ -63,6 +63,7 @@ struct WalletCoreView: QWidget {
  void setCoreClosing(bool v){closing=v;}
  bool coreClosing()const{return closing;}
  pgn::wallet::CoreRuntime* networkRuntime(){return &runtime;}
+ void backUpTo(QString,std::function<void(QJsonObject)>){}
 };
 void abortMiningUpdateShutdown(QWidget* view,QString error){view->setProperty("error",error);}
 //@view
@@ -78,7 +79,8 @@ struct HorizonRestart {QString program;QStringList arguments;QString workingDire
 int main(int argc,char** argv){
  QApplication app(argc,argv);
  const auto mode=app.arguments().at(1);
- const bool useLocalCore=mode!="remote", goldOnlyTestnet=true;
+ const bool useLocalCore=mode!="remote", goldOnlyTestnet=true, noWindow=false;
+ const auto nodeStopped=std::make_shared<bool>(false);
  const bool owns=mode=="owned"||mode=="launch"||mode=="busy"||mode=="slow"||mode=="reading"||mode.startsWith("update");
  QWidget window;
  pgn::ui::WalletCoreView view;

@@ -53,11 +53,11 @@ def gpu_source():
         'timeout': region(main, 'const bool expired=device->deviceId.isEmpty()&&std::any_of(pendingUpdateResume', '\n   });'),
         'reconnect': region(main, 'canvas->setProperty("pgn_worker_reconnect_delay_ms"', 'if(!pendingControl->isEmpty())',
                             'lightWorker->onReconnecting='),
-        'click': region(main, 'static const QRegularExpression gpuUuid(', '\n   });',
+        'click': region(main, 'const bool miningCard=pgn::isMiningCardIdentity(', '\n   });',
                         'pgn::ui::bindMiningResourceControls(canvas,[canvas,lightWorker'),
         'missing': region(main, 'if(!sample){', 'pgn::ui::presentResources(canvas,*sample);',
-                          'auto sample=pgn::engine::localHardwareSnapshot(value);'),
-        'scan': region(main, 'auto profileGpu=lightWorker->running()?', 'pgn->present(pgn::ui::miningCardStates(canvas));'),
+                          'auto sample=pgn::app::miningHardwareSnapshot(value);'),
+        'scan': region(main, 'int profileArchitecture=0;', 'pgn->present(pgn::ui::miningCardStates(canvas));'),
     }
     for key, body in parts.items():
         template = template.replace('//@' + key, body)
