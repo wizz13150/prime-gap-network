@@ -5106,7 +5106,7 @@ show(location.hash.slice(1));
       u.boxes.forEach((box, i) => {
         const pic = box.querySelector(PICTURES), named = open.length > 1; if (named) { if (box.dataset.name !== nameOf(box)) box.dataset.name = nameOf(box); } else delete box.dataset.name;
         style(box, "top", top + "px"); style(box, "marginTop", top + "px"); style(box, "marginLeft", i * (w + 10) + "px"); style(box, "width", w + "px"); style(box, "height", high + "px"); box.classList.toggle("long", !!u.long[i]);
-        if (pic.matches("table")) { const lines = pic.tBodies[0]?.rows.length || 1, head = pic.tHead?.offsetHeight || 0; box.style.setProperty("--row", Math.max(0, Math.min(box.matches(".heat") ? 140 : 64, Math.floor((high - 4 - head - (named ? 24 : 0)) / lines))) + "px"); }
+        if (pic.matches("table")) { const lines = pic.querySelector(".next-lines") ? Infinity : pic.tBodies[0]?.rows.length || 1, head = pic.tHead?.offsetHeight || 0; box.style.setProperty("--row", Math.max(0, Math.min(box.matches(".heat") ? 140 : 64, Math.floor((high - 4 - head - (named ? 24 : 0)) / lines))) + "px"); }
         const inW = w - 18, inH = high - 18 - (named ? 24 : 0), bar = box.previousElementSibling;
         if (bar?.matches(".svg-tools.zoom")) { style(bar, "top", top + "px"); style(bar, "marginTop", top + "px"); style(bar, "width", w + "px"); style(bar, "marginLeft", i * (w + 10) + "px"); }
         if (pic.matches("[data-chart]")) { style(pic, "maxWidth", "none"); window.pgnLensChart?.fit(pic.dataset.chart, inW, inH); }
@@ -6780,6 +6780,7 @@ show(location.hash.slice(1));
     first.watch?.disconnect(); first.watch = null;
     for (const old of table.querySelectorAll("tbody.next-lines")) old.remove();
     for (const h of heads) h.style.minWidth = "";
+    if (items.length > Lines) table.closest(".sheet")?.style.setProperty("--row", "0px");  // a long list scrolls: its lines are never stretched to fill the room
     blocks.push(first); write(0);
     if (items.length <= Lines) return;
     const tall = first.offsetHeight / size(0) || 28, all = document.createDocumentFragment();

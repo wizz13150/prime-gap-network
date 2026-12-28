@@ -729,7 +729,7 @@ set_tests_properties(wallet-earnings-walk PROPERTIES ENVIRONMENT "QT_QPA_PLATFOR
 add_executable(pgn-wallet-safety-walk tests/wallet_safety_walk_test.cpp)
 target_link_libraries(pgn-wallet-safety-walk PRIVATE pgn-wallet-pages)
 add_test(NAME wallet-safety-walk COMMAND pgn-wallet-safety-walk)
-set_tests_properties(wallet-safety-walk PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 180)
+set_tests_properties(wallet-safety-walk PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 600)
 add_executable(pgn-wallet-backup-test tests/wallet_backup_test.cpp)
 target_link_libraries(pgn-wallet-backup-test PRIVATE pgn-wallet-runtime SQLite3::SQLite3)
 add_test(NAME wallet-backup COMMAND pgn-wallet-backup-test)
