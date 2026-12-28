@@ -62,7 +62,7 @@ class BindingTests(unittest.TestCase):
                 self.assertEqual(worker.trace.count('monitor_close'),1)
                 if failure=='sync':self.assertIn('monitor_start',worker.trace);self.assertIn('source_close',worker.trace)
     def test_unknown_diagnosis_does_not_become_scheduler_authority(self):
-        worker=self.worker();worker.rpc=SimpleNamespace(verify=lambda:None,call=lambda method,args=None:['fixture'])
+        worker=self.worker();worker.source=SimpleNamespace();worker.rpc=SimpleNamespace(verify=lambda:None,call=lambda method,args=None:['fixture'])
         class Flow:
             closed=True
             def __init__(self,parent):self.parent=parent
