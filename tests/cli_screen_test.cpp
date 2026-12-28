@@ -56,7 +56,8 @@ static void sheets()
     const auto opens = [&](int width, int height, const QVector<screen::Choice>& items) {
         screen::View view;
         view.page = "menu", view.line = 1;
-        for (const auto& place : screen::choices(example(1), view, "Menu", items, {}, width, height).places())
+        const auto sheet = screen::choices(example(1), view, "Menu", items, {}, width, height);
+        for (const auto& place : sheet.places())
             if (place.y == height - 2 && place.key.startsWith("line:")) return place.key;
         return QString{};
     };
