@@ -934,9 +934,33 @@ void printTime(const Timing &time, double wall, uint64_t count, const Result &re
     }
 }
 
+std::string jsonText(std::string_view text) {
+    std::string quoted = "\"";
+    for (const unsigned char one : text) {
+        if (one == '"' || one == '\\')
+            quoted += '\\';
+        quoted += one < 0x20 || one > 0x7e ? '?' : char(one);
+    }
+    return quoted + '"';
+}
+
+// What Horizon reads to name the cards: horizon_hardware_probe.parse_opencl_inventory.
+void listJson(const std::vector<Device> &devices) {
+    std::cout << "{\"schema\":\"PGN_OPENCL_HARDWARE_V1\",\"devices\":[";
+    for (size_t i = 0; i < devices.size(); ++i) {
+        const auto &device = devices[i];
+        const auto orNull = [](const std::string &text) { return text.empty() ? std::string("null") : jsonText(text); };
+        std::cout << (i ? "," : "") << "{\"vendor_id\":" << device.vendor_id << ",\"name\":" << jsonText(device.name)
+                  << ",\"driver_version\":" << jsonText(device.driver) << ",\"discrete\":"
+                  << (device.discrete ? "true" : "false") << ",\"uuid\":" << orNull(device.uuid)
+                  << ",\"pci_bus\":" << orNull(device.pci_bus) << '}';
+    }
+    std::cout << "]}\n";
+}
+
 void usage() {
-    std::cout << "prime-gap-worker-opencl --list | --self-test | --range <start> <length>\n"
-                 "  --device <index or exact name> --gap-min <n> --emit-min-gap <n> --time\n"
+    std::cout << "prime-gap-worker-opencl --list | --list-json | --self-test | --range <start> <length>\n"
+                 "  --device <index, exact name or card id> --gap-min <n> --emit-min-gap <n> --time\n"
                  "  --audit-sm <CUDA SM count> --descriptor-blocks <8|16|32|64>\n"
                  "  --sieve-local-limit <n>\n"
                  "  --guard-dispatch | --trace-dispatch [--walk-groups <1..256>]\n"
@@ -947,7 +971,7 @@ void usage() {
 }
 
 int run(int argc, char **argv) {
-    bool list = false, cpu = false, time = false;
+    bool list = false, json = false, cpu = false, time = false;
     GpuOptions gpu;
     std::string_view deviceSelector = "0";
     uint32_t threshold = 960;
@@ -967,6 +991,8 @@ int run(int argc, char **argv) {
             return 0;
         } else if (arg == "--list") {
             list = true;
+        } else if (arg == "--list-json") {
+            list = json = true;
         } else if (arg == "--self-test") {
             cpu = true;
         } else if (arg == "--time") {
@@ -1044,6 +1070,10 @@ int run(int argc, char **argv) {
             throw std::runtime_error("Use --list on its own");
         const Runtime runtime;
         const auto &devices = runtime.devices();
+        if (json) {
+            listJson(devices);
+            return 0;
+        }
         for (size_t i = 0; i < devices.size(); ++i) {
             const auto &device = devices[i];
             std::cout << i << ' ' << device.vendor << ' ' << device.name << " | driver " << device.driver
@@ -1102,7 +1132,9 @@ int run(int argc, char **argv) {
             selected = &devices[size_t(index)];
     } else {
         const auto found = std::find_if(devices.begin(), devices.end(), [deviceSelector](const Device &device) {
-            return device.name == deviceSelector;
+            return device.name == deviceSelector ||
+                   (!device.uuid.empty() && "OPENCL-UUID-" + device.uuid == deviceSelector) ||
+                   (!device.pci_bus.empty() && "OPENCL-PCI-" + device.pci_bus == deviceSelector);
         });
         if (found != devices.end())
             selected = &*found;

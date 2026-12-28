@@ -45,6 +45,10 @@ struct Device {
     std::uint64_t max_alloc_bytes;
     std::uint64_t global_mem_bytes;
     std::size_t max_work_group_size;
+    std::uint32_t vendor_id = 0;
+    bool discrete = false;   // its own memory, not the one of the processor
+    std::string uuid;        // empty when the driver does not give one
+    std::string pci_bus;     // dddd:bb:dd.f, or empty
 
 private:
     friend class Runtime;

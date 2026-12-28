@@ -1,6 +1,7 @@
 #include "opencl_runtime.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <stdexcept>
 
@@ -52,6 +53,12 @@ constexpr ClUInt device_name = 0x102b;
 constexpr ClUInt device_vendor = 0x102c;
 constexpr ClUInt driver_version = 0x102d;
 constexpr ClUInt device_version = 0x102f;
+constexpr ClUInt device_vendor_id = 0x1001;
+constexpr ClUInt device_host_unified_memory = 0x1035;
+constexpr ClUInt device_uuid_khr = 0x106a;
+constexpr ClUInt device_pci_bus_info_khr = 0x410f;
+constexpr ClUInt device_topology_amd = 0x4037;
+constexpr ClUInt device_board_name_amd = 0x4038;
 constexpr std::intptr_t context_platform = 0x1084;
 constexpr ClUInt program_build_log = 0x1183;
 constexpr ClUInt profiling_command_start = 0x1282;
@@ -189,6 +196,57 @@ std::string device_string(const Api& api, ClDevice device, ClUInt parameter) {
     return value;
 }
 
+// What an extension answers, or nothing: a driver without it is no error.
+std::vector<unsigned char> optional_bytes(const Api& api, ClDevice device, ClUInt parameter) {
+    std::size_t bytes = 0;
+    if (api.clGetDeviceInfo(device, parameter, 0, nullptr, &bytes) != success || bytes == 0 || bytes > 4096) {
+        return {};
+    }
+    std::vector<unsigned char> value(bytes);
+    if (api.clGetDeviceInfo(device, parameter, bytes, value.data(), nullptr) != success) {
+        return {};
+    }
+    return value;
+}
+
+std::string uuid_text(const std::vector<unsigned char>& bytes) {
+    if (bytes.size() != 16 || std::all_of(bytes.begin(), bytes.end(), [](unsigned char one) { return one == 0; })) {
+        return {};
+    }
+    std::string text;
+    for (std::size_t i = 0; i < bytes.size(); ++i) {
+        char pair[3];
+        std::snprintf(pair, sizeof(pair), "%02x", bytes[i]);
+        text += (i == 4 || i == 6 || i == 8 || i == 10 ? "-" : "");
+        text += pair;
+    }
+    return text;
+}
+
+std::string pci_text(const Api& api, ClDevice device) {
+    unsigned domain = 0, bus = 0, slot = 0, function = 0;
+    if (const auto khr = optional_bytes(api, device, device_pci_bus_info_khr); khr.size() == 4 * sizeof(ClUInt)) {
+        ClUInt fields[4];
+        std::memcpy(fields, khr.data(), sizeof(fields));
+        domain = fields[0], bus = fields[1], slot = fields[2], function = fields[3];
+    } else if (const auto amd = optional_bytes(api, device, device_topology_amd); amd.size() >= 24) {
+        ClUInt type = 0;
+        std::memcpy(&type, amd.data(), sizeof(type));
+        if (type != 1) { // 1: PCIe, the only type of cl_amd_device_attribute_query
+            return {};
+        }
+        bus = amd[21], slot = amd[22], function = amd[23];
+    } else {
+        return {};
+    }
+    if (domain > 0xffff || bus > 0xff || slot > 0x1f || function > 7) {
+        return {};
+    }
+    char text[16];
+    std::snprintf(text, sizeof(text), "%04x:%02x:%02x.%x", domain, bus, slot, function);
+    return text;
+}
+
 std::string build_log(const Api& api, ClProgram program, ClDevice device) {
     std::size_t bytes = 0;
     if (api.clGetProgramBuildInfo(program, device, program_build_log, 0, nullptr, &bytes) != success ||
@@ -253,6 +311,19 @@ Runtime::Runtime() : api_(std::make_shared<Api>()) {
             check(api.clGetDeviceInfo(id, device_max_work_item_sizes, item_sizes.size() * sizeof(std::size_t),
                                       item_sizes.data(), nullptr), "clGetDeviceInfo");
             device.max_work_group_size = std::min(device.max_work_group_size, item_sizes.front());
+            device.vendor_id = device_value<ClUInt>(api, id, device_vendor_id);
+            const auto unified = optional_bytes(api, id, device_host_unified_memory);
+            device.discrete = unified.size() == sizeof(ClUInt) &&
+                std::all_of(unified.begin(), unified.end(), [](unsigned char one) { return one == 0; });
+            device.uuid = uuid_text(optional_bytes(api, id, device_uuid_khr));
+            device.pci_bus = pci_text(api, id);
+            // AMD calls its cards gfx1100; the name on the box is asked apart.
+            if (const auto board = optional_bytes(api, id, device_board_name_amd);
+                device.vendor_id == 0x1002 && !board.empty()) {
+                const std::string name(reinterpret_cast<const char*>(board.data()),
+                                       static_cast<std::size_t>(std::find(board.begin(), board.end(), 0) - board.begin()));
+                if (!name.empty()) device.name = name;
+            }
             devices_.push_back(std::move(device));
         }
     }
