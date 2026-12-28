@@ -283,7 +283,7 @@ Buffer Queue::buffer(std::size_t bytes) const {
     return Buffer(own<&Api::clReleaseMemObject>(buffer, api), bytes);
 }
 
-Program Queue::build(std::string_view source) const {
+Program Queue::build(std::string_view source, const char* options) const {
     if (source.empty()) {
         throw std::runtime_error("OpenCL kernel source is empty");
     }
@@ -294,7 +294,7 @@ Program Queue::build(std::string_view source) const {
     const auto raw = api->clCreateProgramWithSource(context_.get(), 1, &text, &bytes, &status);
     check(status, "clCreateProgramWithSource");
     auto program = own<&Api::clReleaseProgram>(raw, api);
-    status = api->clBuildProgram(program.get(), 1, &device_, "-cl-std=CL1.2", nullptr, nullptr);
+    status = api->clBuildProgram(program.get(), 1, &device_, options, nullptr, nullptr);
     if (status != success) {
         throw std::runtime_error("clBuildProgram failed (OpenCL error " + std::to_string(status) + ")\n" +
                                  build_log(*api, program.get(), device_));

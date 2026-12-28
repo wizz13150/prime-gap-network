@@ -44,44 +44,158 @@ static inline PgnNumber pgn_sub(PgnNumber a, PgnNumber b) {
     return a;
 }
 
-static inline PgnNumber pgn_half(PgnNumber a) {
-    return pgn_number((a.word[0] >> 1) | (a.word[1] << 31),
-                      (a.word[1] >> 1) | (a.word[2] << 31), a.word[2] >> 1);
-}
+#ifndef PGN_RADIX
+#define PGN_RADIX 32
+#endif
+#if PGN_RADIX == 24
+#define PGN_MASK 0x00ffffffu
+#elif PGN_RADIX == 32
+#define PGN_MASK 0xffffffffu
+#else
+#error Unsupported Montgomery radix
+#endif
 
-static inline PgnNumber pgn_mod_add(PgnNumber a, PgnNumber b, PgnNumber n) {
-    // Both operands are below n, so their sum fits well inside 96 bits.
-    const PgnNumber sum = pgn_add(a, b);
-    return pgn_at_least(sum, n) ? pgn_sub(sum, n) : sum;
-}
-
-static inline void pgn_mul_add(uint *t, PgnNumber a, uint b) {
-    uint carry = 0;
-    for (uint j = 0; j < 3; ++j) {
-        const uint lo = a.word[j] * b;
-        const uint sum = lo + t[j];
-        t[j] = sum + carry;
-        carry = mul_hi(a.word[j], b) + (sum < lo) + (t[j] < sum);
-    }
-    const uint next = t[3] + carry;
-    t[4] += next < carry;
-    t[3] = next;
-}
-
-static inline PgnNumber pgn_mont_mul(PgnNumber a, PgnNumber b, PgnNumber n, uint inverse) {
-    PGN_SQUARE_COUNT();
-    uint t[5] = {0, 0, 0, 0, 0};
+static inline PgnNumber pgn_reduce(PgnNumber a, PgnNumber n) {
+    PgnNumber difference;
+    uint borrow = 0u;
     for (uint i = 0; i < 3; ++i) {
-        pgn_mul_add(t, a, b.word[i]);
-        pgn_mul_add(t, n, t[0] * inverse);
-        for (uint j = 0; j < 4; ++j)
-            t[j] = t[j + 1];
-        t[4] = 0;
+        const uint word = a.word[i] - n.word[i];
+        difference.word[i] = (word - borrow) & PGN_MASK;
+        borrow = (a.word[i] < n.word[i]) | (word < borrow);
     }
-    // Montgomery reduction leaves a value below 2n.
-    const PgnNumber result = pgn_number(t[0], t[1], t[2]);
-    return pgn_at_least(result, n) ? pgn_sub(result, n) : result;
+    return borrow ? a : difference;
 }
+
+static inline PgnNumber pgn_double(PgnNumber a, PgnNumber n) {
+    return pgn_reduce(pgn_number((a.word[0] << 1) & PGN_MASK,
+                                 ((a.word[1] << 1) | (a.word[0] >> (PGN_RADIX - 1))) & PGN_MASK,
+                                 (a.word[2] << 1) | (a.word[1] >> (PGN_RADIX - 1))), n);
+}
+
+#if PGN_RADIX == 24
+static inline ulong pgn_mul24(uint a, uint b) {
+    return (ulong)(a & PGN_MASK) * (ulong)(b & PGN_MASK);
+}
+
+static inline uint pgn_inverse_product(uint a, uint b) {
+    return (a * b) & PGN_MASK;
+}
+
+static inline PgnNumber pgn_square(PgnNumber a, PgnNumber n, uint inverse) {
+    PGN_SQUARE_COUNT();
+    const uint x = a.word[0], y = a.word[1], z = a.word[2];
+    const uint l = n.word[0], m = n.word[1], h = n.word[2];
+    // Each column fits in 51 bits. Carry only when cancelling or storing a limb.
+    ulong col = pgn_mul24(x, x);
+    const uint q0 = pgn_inverse_product((uint)col, inverse);
+    col = ((col + pgn_mul24(q0, l)) >> 24) + (pgn_mul24(x, y) << 1) + pgn_mul24(q0, m);
+    const uint q1 = pgn_inverse_product((uint)col, inverse);
+    col = ((col + pgn_mul24(q1, l)) >> 24) + (pgn_mul24(x, z) << 1) + pgn_mul24(y, y) +
+          pgn_mul24(q0, h) + pgn_mul24(q1, m);
+    const uint q2 = pgn_inverse_product((uint)col, inverse);
+    col = ((col + pgn_mul24(q2, l)) >> 24) + (pgn_mul24(y, z) << 1) +
+          pgn_mul24(q1, h) + pgn_mul24(q2, m);
+    const uint lo = (uint)col & PGN_MASK;
+    col = (col >> 24) + pgn_mul24(z, z) + pgn_mul24(q2, h);
+    return pgn_reduce(pgn_number(lo, (uint)col & PGN_MASK, (uint)(col >> 24)), n);
+}
+#else
+static inline void pgn_mul_add(uint *t, PgnNumber a, uint b) {
+    uint carry = 0u;
+    for (uint j = 0; j < 3; ++j) {
+        const ulong sum = (ulong)a.word[j] * b + t[j] + carry;
+        t[j] = (uint)sum;
+        carry = (uint)(sum >> 32);
+    }
+    t[3] += carry;
+}
+
+static inline PgnNumber pgn_square(PgnNumber a, PgnNumber n, uint inverse) {
+    PGN_SQUARE_COUNT();
+    uint t[4] = {0, 0, 0, 0};
+    for (uint i = 0; i < 3; ++i) {
+        pgn_mul_add(t, a, a.word[i]);
+        pgn_mul_add(t, n, t[0] * inverse);
+        for (uint j = 0; j < 3; ++j)
+            t[j] = t[j + 1];
+        t[3] = 0;
+    }
+    return pgn_reduce(pgn_number(t[0], t[1], t[2]), n);
+}
+#endif
+
+static inline PgnNumber pgn_radix_number(PgnNumber n) {
+#if PGN_RADIX == 24
+    return pgn_number(n.word[0] & PGN_MASK, ((n.word[0] >> 24) | (n.word[1] << 8)) & PGN_MASK,
+                      (n.word[1] >> 16) | (n.word[2] << 16));
+#else
+    return n;
+#endif
+}
+
+static inline PgnNumber pgn_radix_bit(uint bit) {
+    PgnNumber result = {{0u, 0u, 0u}};
+    result.word[bit / PGN_RADIX] = 1u << (bit % PGN_RADIX);
+    return result;
+}
+
+static inline PgnNumber pgn_power_two(PgnNumber n, uint top, uint exponent) {
+    PgnNumber result = pgn_radix_bit(top);
+    for (uint bit = top; bit < exponent; ++bit)
+        result = pgn_double(result, n);
+    return result;
+}
+
+static inline uint pgn_bit_length(PgnNumber n) {
+    for (int i = 2; i >= 0; --i) {
+        if (n.word[i])
+            return (uint)i * 32u + 32u - clz(n.word[i]);
+    }
+    return 0u;
+}
+
+static inline uint pgn_bit(PgnNumber n, uint bit) {
+    return (n.word[bit / 32u] >> (bit % 32u)) & 1u;
+}
+
+static inline int pgn_euler(PgnNumber raw) {
+    const uint top = pgn_bit_length(raw) - 1u;
+    const PgnNumber n = pgn_radix_number(raw);
+    uint inverse = 1u;
+    for (uint i = 0; i < 5; ++i)
+        inverse *= 2u - n.word[0] * inverse;
+    inverse = 0u - inverse;
+    // For odd n, the exponent is n >> 1. Its leading window denotes a power
+    // of two below n. Encoding it costs shifts but no Montgomery squares.
+    uint next = top;
+    uint prefix = 0u;
+    while (next && 2u * prefix + pgn_bit(raw, next) <= top) {
+        prefix = 2u * prefix + pgn_bit(raw, next);
+        --next;
+    }
+    const PgnNumber one = pgn_power_two(n, top, 3u * PGN_RADIX);
+    PgnNumber value = one;
+    for (uint i = 0; i < prefix; ++i)
+        value = pgn_double(value, n);
+    while (next) {
+        value = pgn_square(value, n, inverse);
+        if (pgn_bit(raw, next--))
+            value = pgn_double(value, n);
+    }
+    if (((raw.word[0] >> 1u) ^ (raw.word[0] >> 2u)) & 1u) {
+        for (uint i = 0, borrow = 0; i < 3; ++i) {
+            const uint sum = n.word[i] - one.word[i];
+            const uint next_borrow = (n.word[i] < one.word[i]) | (sum < borrow);
+            if (value.word[i] != ((sum - borrow) & PGN_MASK))
+                return 0;
+            borrow = next_borrow;
+        }
+        return 1;
+    }
+    return pgn_equal(value, one);
+}
+
+#undef PGN_MASK
 
 __constant uchar pgn_wheel[] = {
     1, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97, 101, 103,
@@ -121,7 +235,7 @@ __constant uint pgn_pattern_offset[] = {0, 7293, 8604, 11301, 15852};
 
 enum {
     PGN_TILE_WORDS = 4095, PGN_TILE_SPAN = 573300, PGN_SEGMENT_SPAN = 860160,
-    PGN_SMALL_LIMIT = 47, PGN_MEDIUM_LIMIT = 8191, PGN_SIEVE_LIMIT = 65521,
+    PGN_SMALL_LIMIT = 47, PGN_SIEVE_LIMIT = 80000,
     PGN_PATTERN_WORDS = 21915
 };
 
@@ -139,11 +253,15 @@ static inline uint pgn_mod(uint value, uint p, uint reciprocal) {
 }
 
 static inline uint pgn_root(PgnNumber origin, uint p, uint reciprocal) {
-    uint rem = 0u;
-    for (int i = 2; i >= 0; --i) {
-        rem = pgn_mod((rem << 16) | (origin.word[i] >> 16), p, reciprocal);
-        rem = pgn_mod((rem << 16) | (origin.word[i] & 65535u), p, reciprocal);
-    }
+    // At depth 80000 a 16-bit step can overflow a 32-bit dividend.
+    const uint lo = origin.word[0], mid = origin.word[1], hi = origin.word[2];
+    uint rem = pgn_mod(hi >> 26, p, reciprocal);
+    rem = pgn_mod((rem << 15) | ((hi >> 11) & 32767u), p, reciprocal);
+    rem = pgn_mod((rem << 15) | (((hi << 4) | (mid >> 28)) & 32767u), p, reciprocal);
+    rem = pgn_mod((rem << 15) | ((mid >> 13) & 32767u), p, reciprocal);
+    rem = pgn_mod((rem << 15) | (((mid << 2) | (lo >> 30)) & 32767u), p, reciprocal);
+    rem = pgn_mod((rem << 15) | ((lo >> 15) & 32767u), p, reciprocal);
+    rem = pgn_mod((rem << 15) | (lo & 32767u), p, reciprocal);
     return rem;
 }
 
@@ -210,7 +328,8 @@ static inline void pgn_store(__local const uint *tile, uint lane, uint lanes,
 
 __kernel void pgn_sieve(uint lo, uint mid, uint hi, uint span,
                         __global const uint *primes, uint medium_count,
-                        __global const uint *patterns, __global uint *bitmap, __local uint *tile) {
+                        __global const uint *patterns, __global uint *bitmap, ulong word_offset,
+                        __local uint *tile) {
     const uint lanes = (uint)get_local_size(0);
     const uint group = (uint)get_group_id(0);
     const uint offset = group * PGN_TILE_SPAN;
@@ -222,7 +341,7 @@ __kernel void pgn_sieve(uint lo, uint mid, uint hi, uint span,
     PGN_BARRIER();
     PGN_PHASE(pgn_medium(tile, lane, lanes, origin, length, primes, medium_count));
     PGN_BARRIER();
-    PGN_PHASE(pgn_store(tile, lane, lanes, words, bitmap + group * PGN_TILE_WORDS));
+    PGN_PHASE(pgn_store(tile, lane, lanes, words, bitmap + word_offset + group * PGN_TILE_WORDS));
 }
 
 static inline void pgn_large_segment(uint lane, uint lanes, uint offset, uint length,
@@ -247,300 +366,186 @@ static inline void pgn_large_segment(uint lane, uint lanes, uint offset, uint le
 
 __kernel void pgn_large(uint lo, uint mid, uint hi, uint span,
                         __global const uint *primes, uint medium_count, uint prime_count,
-                        __global uint *bitmap) {
+                        __global uint *bitmap, ulong word_offset) {
     const uint lanes = (uint)get_local_size(0);
     const uint offset = (uint)get_group_id(0) * PGN_SEGMENT_SPAN;
     const uint left = span - offset;
     const uint length = left < PGN_SEGMENT_SPAN ? left : PGN_SEGMENT_SPAN;
     const PgnNumber origin = pgn_add(pgn_number(lo, mid, hi), pgn_number(offset, 0u, 0u));
     PGN_PHASE(pgn_large_segment(lane, lanes, offset, length, origin, primes,
-                                medium_count, prime_count, bitmap));
+                                medium_count, prime_count, bitmap + word_offset));
 }
 
 #undef PGN_PHASE
 #undef PGN_BARRIER
 
-__constant uint pgn_bases[] = {2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37};
+__constant uchar pgn_class30[] = {1, 7, 11, 13, 17, 19, 23, 29};
+__constant ulong pgn_no_position = (ulong)-1;
+enum { PGN_INIT, PGN_BACK, PGN_FORWARD, PGN_DONE, PGN_JOBS_PER_LANE = 4 };
 
-typedef struct {
-    uint first, last;
-    uint tests, extra, jumps, rows;
-} PgnSlice;
-
-typedef struct {
-    uint tests, extra, jumps;
-} PgnWalkCounts;
-
-typedef struct {
-    uint tests, extra, jumps, rows, offset;
-} PgnLink;
-
-enum { PGN_SLICE_SPAN = 14700, PGN_LINK_WIDTH = 32 };
-#define PGN_NO_POSITION 0xffffffffu
-__constant ulong pgn_no_tail = (ulong)-1;
-
-static inline uint pgn_bit_length(PgnNumber n) {
-    for (int i = 2; i >= 0; --i) {
-        if (n.word[i])
-            return (uint)i * 32u + 32u - clz(n.word[i]);
-    }
-    return 0u;
+static inline ulong pgn_class_count(ulong stop) {
+    ulong count = stop / 30u * 8u;
+    const uint rest = (uint)(stop % 30u);
+    for (uint i = 0; i < 8; ++i)
+        count += pgn_class30[i] < rest;
+    return count;
 }
 
-static inline PgnNumber pgn_scale(uint base, PgnNumber value, PgnNumber n) {
-    if (base == 2u)
-        return pgn_mod_add(value, value, n);
-    PgnNumber result = value;
-    for (int bit = 30 - (int)clz(base); bit >= 0; --bit) {
-        result = pgn_mod_add(result, result, n);
-        if ((base >> bit) & 1u)
-            result = pgn_mod_add(result, value, n);
-    }
-    return result;
+static inline ulong pgn_class_value(ulong slot) {
+    return slot / 8u * 30u + pgn_class30[slot % 8u];
 }
 
-static inline PgnNumber pgn_power(PgnNumber n, PgnNumber d, uint bits, uint inverse,
-                             PgnNumber one, uint base) {
-    PgnNumber value = pgn_scale(base, one, n);
-    for (uint i = bits - 1u; i != 0u;) {
-        --i;
-        value = pgn_mont_mul(value, value, n, inverse);
-        if ((d.word[i / 32u] >> (i % 32u)) & 1u)
-            value = pgn_scale(base, value, n);
-    }
-    return value;
+static inline ulong pgn_walk_value(ulong slot) {
+    return slot / 48u * 210u + pgn_wheel[slot % 48u];
 }
 
-static inline uint pgn_base2(PgnNumber n, PgnNumber d, uint shifts, uint bits, uint inverse,
-                             PgnNumber one, PgnNumber minus_one) {
-    PgnNumber value = pgn_power(n, d, bits, inverse, one, 2u);
-    uint strong = pgn_equal(value, one);
-    for (uint i = 1u; i < shifts; ++i) {
-        if (pgn_equal(value, one))
-            break;
-        if (pgn_equal(value, minus_one)) {
-            strong = 1u;
-            value = one;
-            break;
-        }
-        value = pgn_mont_mul(value, value, n, inverse);
-    }
-    strong |= pgn_equal(value, minus_one);
-    const uint negative = ((n.word[0] >> 1u) ^ (n.word[0] >> 2u)) & 1u;
-    const uint euler = pgn_equal(value, negative ? minus_one : one);
-    return euler | (strong << 1u);
-}
-
-static inline int pgn_strong(PgnNumber n, PgnNumber d, uint shifts, uint bits, uint inverse,
-                             PgnNumber one, PgnNumber minus_one, uint base) {
-    PgnNumber value = pgn_power(n, d, bits, inverse, one, base);
-    if (pgn_equal(value, one) || pgn_equal(value, minus_one))
-        return 1;
-    for (uint i = 1u; i < shifts; ++i) {
-        value = pgn_mont_mul(value, value, n, inverse);
-        if (pgn_equal(value, minus_one))
-            return 1;
-        if (pgn_equal(value, one))
-            break;
-    }
-    return 0;
-}
-
-static inline int pgn_prime(PgnNumber n, PgnWalkCounts *counts) {
-    const PgnNumber one = pgn_number(1u, 0u, 0u);
-    uint inverse = 1u;
-    for (uint i = 0; i < 5u; ++i)
-        inverse *= 2u - n.word[0] * inverse;
-    inverse = 0u - inverse;
-    PgnNumber d = pgn_sub(n, one);
-    uint shifts = 0u;
-    while ((d.word[0] & 1u) == 0u) {
-        d = pgn_half(d);
-        ++shifts;
-    }
-    const uint bits = pgn_bit_length(d);
-    const uint top = bits + shifts - 1u;
-    PgnNumber mont_one = pgn_number(0u, 0u, 0u);
-    mont_one.word[top / 32u] = 1u << (top % 32u);
-    for (uint i = top; i < 96u; ++i)
-        mont_one = pgn_mod_add(mont_one, mont_one, n);
-    const PgnNumber minus_one = pgn_sub(n, mont_one);
-    ++counts->tests;
-    if (pgn_base2(n, d, shifts, bits, inverse, mont_one, minus_one) != 3u)
-        return 0;
-    for (uint i = 1u; i < sizeof(pgn_bases) / sizeof(pgn_bases[0]); ++i) {
-        ++counts->extra;
-        if (!pgn_strong(n, d, shifts, bits, inverse, mont_one, minus_one, pgn_bases[i]))
-            return 0;
-    }
-    return 1;
-}
-
-static inline uint pgn_lower_slot(uint value) {
-    const uint first = value / 210u * 48u;
-    uint lo = first, hi = first + 48u;
+static inline ulong pgn_lower_slot(ulong value) {
+    const ulong first = value / 210u * 48u;
+    const uint rest = (uint)(value % 210u);
+    uint lo = 0u, hi = 48u;
     while (lo < hi) {
         const uint mid = lo + (hi - lo) / 2u;
-        if (pgn_value(mid) < value)
+        if (pgn_wheel[mid] < rest)
             lo = mid + 1u;
         else
             hi = mid;
     }
-    return lo;
+    return first + lo;
 }
 
-static inline uint pgn_low_bit(uint word) {
-    return 31u - clz(word & (0u - word));
-}
-
-static inline uint pgn_next(__global const uint *bitmap, uint lo, uint hi) {
+static inline ulong pgn_next(__global const uint *bitmap, ulong lo, ulong hi) {
     if (lo >= hi)
-        return PGN_NO_POSITION;
-    uint index = lo / 32u;
-    const uint last = (hi - 1u) / 32u;
+        return pgn_no_position;
+    ulong index = lo / 32u;
+    const ulong last = (hi - 1u) / 32u;
     uint live = ~bitmap[index] & (0xffffffffu << (lo % 32u));
     while (!live && index < last)
         live = ~bitmap[++index];
     if (!live)
-        return PGN_NO_POSITION;
-    const uint slot = index * 32u + pgn_low_bit(live);
-    return slot < hi ? slot : PGN_NO_POSITION;
+        return pgn_no_position;
+    const ulong slot = index * 32u + 31u - clz(live & (0u - live));
+    return slot < hi ? slot : pgn_no_position;
 }
 
-static inline uint pgn_prev(__global const uint *bitmap, uint lo, uint hi) {
+static inline ulong pgn_prev(__global const uint *bitmap, ulong lo, ulong hi) {
     if (lo >= hi)
-        return PGN_NO_POSITION;
-    uint index = (hi - 1u) / 32u;
-    const uint first = lo / 32u;
+        return pgn_no_position;
+    ulong index = (hi - 1u) / 32u;
+    const ulong first = lo / 32u;
     uint live = ~bitmap[index] & (0xffffffffu >> (31u - (hi - 1u) % 32u));
     while (!live && index > first)
         live = ~bitmap[--index];
     if (!live)
-        return PGN_NO_POSITION;
-    const uint slot = index * 32u + 31u - clz(live);
-    return slot >= lo ? slot : PGN_NO_POSITION;
+        return pgn_no_position;
+    const ulong slot = index * 32u + 31u - clz(live);
+    return slot >= lo ? slot : pgn_no_position;
 }
 
-static inline uint pgn_find_prime(__global const uint *bitmap, PgnNumber origin,
-                                  uint lo, uint hi, uint backward, PgnWalkCounts *counts) {
-    uint slot = backward ? pgn_prev(bitmap, lo, hi) : pgn_next(bitmap, lo, hi);
-    while (slot != PGN_NO_POSITION) {
-        const uint number = pgn_value(slot);
-        if (pgn_prime(pgn_add(origin, pgn_number(number, 0u, 0u)), counts))
+typedef struct {
+    ulong class_origin, slots, search_end;
+    uint threshold, jobs;
+} PgnWalk;
+
+typedef struct {
+    ulong owner_end, anchor, cursor, forward;
+    uint phase, tests, jumps;
+} PgnJob;
+
+static inline PgnJob pgn_job(PgnWalk walk, uint id) {
+    const ulong per_job = walk.slots / walk.jobs;
+    const ulong lo = pgn_class_value(per_job * id) + walk.class_origin;
+    const ulong hi = pgn_class_value(id + 1u == walk.jobs ? walk.slots : per_job * (id + 1u)) +
+                     walk.class_origin;
+    const PgnJob job = {hi, 0u, pgn_lower_slot(lo), 0u, PGN_INIT, 0u, 0u};
+    return job;
+}
+
+static inline ulong pgn_request(__global const uint *bitmap, PgnWalk walk, PgnJob *job) {
+    if (job->phase == PGN_BACK) {
+        const ulong slot = pgn_prev(bitmap, job->anchor + 1u, job->cursor);
+        if (slot != pgn_no_position) {
+            job->cursor = slot;
             return slot;
-        slot = backward ? pgn_prev(bitmap, lo, slot) : pgn_next(bitmap, slot + 1u, hi);
+        }
+        job->phase = PGN_FORWARD;
+        job->cursor = job->forward;
     }
-    return PGN_NO_POSITION;
+    if (job->phase != PGN_DONE) {
+        const ulong slot = pgn_next(bitmap, job->cursor, walk.search_end);
+        if (slot != pgn_no_position) {
+            job->cursor = slot + 1u;
+            return slot;
+        }
+        job->phase = PGN_DONE;
+    }
+    return pgn_no_position;
 }
 
-static inline void pgn_record(__global ulong *rows, uint row, ulong lower, ulong upper) {
-    rows[2u * row] = lower;
-    rows[2u * row + 1u] = upper;
+static inline ulong pgn_accept(PgnWalk walk, PgnJob *job, ulong candidate) {
+    const ulong value = pgn_walk_value(candidate);
+    const ulong gap_start = job->phase == PGN_FORWARD ? pgn_walk_value(job->anchor) : pgn_no_position;
+    job->jumps += job->phase != PGN_INIT;
+    job->anchor = candidate;
+    const ulong target = pgn_class_count(value - walk.class_origin + walk.threshold) - 1u;
+    if (value >= job->owner_end || target >= walk.slots) {
+        job->phase = PGN_DONE;
+    } else {
+        const ulong last = pgn_class_value(target) + walk.class_origin;
+        job->forward = pgn_lower_slot(last);
+        job->cursor = pgn_lower_slot(last + 1u);
+        job->phase = PGN_BACK;
+    }
+    if (gap_start != pgn_no_position && (uint)(value - gap_start) >= walk.threshold)
+        return gap_start;
+    return pgn_no_position;
 }
 
-__kernel void pgn_walk(uint lo, uint mid, uint hi, uint begin, uint end, uint slice_span,
-                       uint threshold, ulong offset, uint first_slice, uint end_slice,
-                       __global const uint *bitmap, __global PgnSlice *slices,
-                       uint stride, __global ulong *scratch) {
-    const uint id = first_slice + (uint)get_global_id(0);
-    if (id >= end_slice)
-        return;
-    __global ulong *rows = scratch + 2u * id * stride;
-    rows[0] = pgn_no_tail;
-    uint row_count = 0u;
-    const uint lower = begin + id * slice_span;
-    const uint remaining = end - lower;
-    const uint upper = lower + (remaining < slice_span ? remaining : slice_span);
-    const uint stop = pgn_lower_slot(upper);
+static inline ulong pgn_test_candidate(PgnNumber origin, PgnWalk walk, PgnJob *job, ulong slot) {
+    const ulong value = pgn_walk_value(slot);
+    ++job->tests;
+    if (pgn_euler(pgn_add(origin, pgn_number((uint)value, (uint)(value >> 32), 0u))))
+        return pgn_accept(walk, job, slot);
+    return pgn_no_position;
+}
+
+#ifndef PGN_OPENCL_CPU
+__kernel void pgn_walk(uint lo, uint mid, uint hi, ulong class_origin, ulong slots,
+                       ulong search_end, uint threshold, uint jobs, uint first_group,
+                       uint capacity, __global const uint *bitmap, __global ulong *rows,
+                       __global uint *stats, __local uint *next) {
     const PgnNumber origin = pgn_number(lo, mid, hi);
-    PgnWalkCounts work = {0u, 0u, 0u};
-    uint p = pgn_find_prime(bitmap, origin, pgn_lower_slot(lower), stop, 0u, &work);
-    const uint first = p == PGN_NO_POSITION ? PGN_NO_POSITION : pgn_value(p);
-    uint last = first;
-    while (p != PGN_NO_POSITION) {
-        const uint available = upper - last;
-        const uint limit = available > threshold ? pgn_lower_slot(last + threshold) : stop;
-        uint q = pgn_find_prime(bitmap, origin, p + 1u, limit, 1u, &work);
-        if (q != PGN_NO_POSITION) {
-            ++work.jumps;
-        } else {
-            q = pgn_find_prime(bitmap, origin, limit, stop, 0u, &work);
-            if (q != PGN_NO_POSITION)
-                pgn_record(rows, ++row_count, offset + last, offset + pgn_value(q));
+    const PgnWalk walk = {class_origin, slots, search_end, threshold, jobs};
+    const uint lanes = (uint)get_local_size(0), lane = (uint)get_local_id(0);
+    const uint begin = (first_group + (uint)get_group_id(0)) * (lanes * PGN_JOBS_PER_LANE);
+    const uint end = min(jobs, begin + lanes * PGN_JOBS_PER_LANE);
+    if (!lane)
+        *next = begin + lanes;
+    barrier(CLK_LOCAL_MEM_FENCE);
+    uint id = begin + lane;
+    PgnJob job;
+    if (id < end)
+        job = pgn_job(walk, id);
+    while (id < end) {
+        ulong slot = pgn_request(bitmap, walk, &job);
+        while (slot == pgn_no_position) {
+            atomic_add(stats, job.tests);
+            atomic_add(stats + 1, job.jumps);
+            id = atomic_inc(next);
+            if (id >= end)
+                break;
+            job = pgn_job(walk, id);
+            slot = pgn_request(bitmap, walk, &job);
         }
-        p = q;
-        if (p != PGN_NO_POSITION)
-            last = pgn_value(p);
-    }
-    const PgnSlice summary = {first, last, work.tests, work.extra, work.jumps, row_count};
-    slices[id] = summary;
-}
-
-__kernel void pgn_links(uint size, uint threshold, ulong offset, __global const PgnSlice *slices,
-                        __global const ulong *tail, uint stride, __global ulong *scratch,
-                        __global PgnLink *partials) {
-    const uint id = (uint)get_global_id(0);
-    const uint begin = id * PGN_LINK_WIDTH;
-    if (begin >= size)
-        return;
-    uint previous = begin;
-    while (previous && slices[previous - 1u].last == PGN_NO_POSITION)
-        --previous;
-    ulong last = previous ? offset + slices[previous - 1u].last : *tail;
-    PgnLink sum = {0u, 0u, 0u, 0u, 0u};
-    for (uint i = begin; i < size && i - begin < PGN_LINK_WIDTH; ++i) {
-        const PgnSlice part = slices[i];
-        sum.tests += part.tests;
-        sum.extra += part.extra;
-        sum.jumps += part.jumps;
-        sum.rows += part.rows;
-        if (part.first == PGN_NO_POSITION)
-            continue;
-        const ulong first = offset + part.first;
-        if (last != pgn_no_tail && first - last >= threshold) {
-            pgn_record(scratch, i * stride, last, first);
-            ++sum.rows;
+        if (id < end) {
+            const ulong lower = pgn_test_candidate(origin, walk, &job, slot);
+            if (lower != pgn_no_position) {
+                const uint index = atomic_inc(stats + 2);
+                if (index < capacity) {
+                    rows[2u * index] = lower;
+                    rows[2u * index + 1u] = lower + (uint)(pgn_walk_value(slot) - lower);
+                }
+            }
         }
-        last = offset + part.last;
-    }
-    partials[id] = sum;
-}
-
-__kernel void pgn_commit(uint size, uint links, ulong offset, __global const PgnSlice *slices,
-                         __global PgnLink *partials, __global ulong *tail, __global ulong *stats) {
-    uint end = size;
-    while (end && slices[end - 1u].last == PGN_NO_POSITION)
-        --end;
-    if (end)
-        *tail = offset + slices[end - 1u].last;
-    ulong tests = 0u, extra = 0u, jumps = 0u;
-    uint rows = 0u;
-    for (uint i = 0u; i < links; ++i) {
-        const PgnLink part = partials[i];
-        tests += part.tests;
-        extra += part.extra;
-        jumps += part.jumps;
-        partials[i].offset = rows;
-        rows += part.rows;
-    }
-    stats[0] = tests;
-    stats[1] = extra;
-    stats[2] = jumps;
-    stats[3] = rows;
-}
-
-__kernel void pgn_pack(uint size, uint stride, __global const PgnSlice *slices,
-                       __global const PgnLink *partials, __global const ulong *scratch,
-                       uint capacity, __global const ulong *stats, __global ulong *gaps) {
-    const uint id = (uint)get_global_id(0);
-    const uint begin = id * PGN_LINK_WIDTH;
-    if (begin >= size || stats[3] > capacity)
-        return;
-    uint output = partials[id].offset;
-    for (uint i = begin; i < size && i - begin < PGN_LINK_WIDTH; ++i) {
-        __global const ulong *rows = scratch + 2u * i * stride;
-        const uint first = rows[0] == pgn_no_tail ? 1u : 0u;
-        for (uint row = first; row <= slices[i].rows; ++row)
-            pgn_record(gaps, output++, rows[2u * row], rows[2u * row + 1u]);
     }
 }
+#endif

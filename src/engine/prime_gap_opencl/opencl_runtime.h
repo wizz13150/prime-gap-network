@@ -110,7 +110,7 @@ public:
     Queue(const Runtime& runtime, const Device& device);
 
     Buffer buffer(std::size_t bytes) const;
-    Program build(std::string_view source) const;
+    Program build(std::string_view source, const char* options) const;
     void write(const Buffer& buffer, const void* data, std::size_t bytes, std::size_t offset = 0) const;
     void read(const Buffer& buffer, void* data, std::size_t bytes, std::size_t offset = 0) const;
     double dispatch(const Kernel& kernel, std::size_t global, std::size_t local) const;
