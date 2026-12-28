@@ -3,6 +3,7 @@
 #include "mining/benchmark_cpu_runner.h"
 #include "mining/benchmark_workload.h"
 #include "ui/benchmark_cpu_page.h"
+#include "ui/tab_pages.h"
 #include <QApplication>
 #include <QEventLoop>
 #include <QFile>
@@ -60,6 +61,7 @@ int main(int argc,char** argv){
     for(int pass=0;pass<2;++pass){
         QTabWidget host;
         auto* tabs=&host;
+        auto* tabPages=pgn::ui::tabPages(tabs);
         /* TAB */
         host.resize(1320,880);
         host.show();

@@ -72,7 +72,7 @@ def benchmark_source():
     return ((HERE/'incident_benchmark_view.cpp').read_text(encoding='utf-8')
             .replace('/* TRANSPORT */',part(test,'using namespace pgn::mining::bench;', 'int main(int argc,'))
             .replace('/* VIEW */',engine.replace(call,'createBenchmarkCpuPage(root_,fixtureTransport,{},cpuScroll)'))
-            .replace('/* TAB */',part(main,'auto* benchmark=pgn::ui::createBenchmarkView(root);','// Removed inherited navigation')))
+            .replace('/* TAB */',part(main,'auto* benchmark=pgn::ui::createBenchmarkView(root,tabPages);','// Removed inherited navigation')))
 
 
 @lru_cache(maxsize=1)
