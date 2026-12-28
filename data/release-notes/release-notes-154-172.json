@@ -7,9 +7,11 @@
    "Graphics cards · GeForce RTX 20 and GTX 16 can mine, with a program of their own.",
    "Graphics cards · Radeon, Intel Arc and GeForce GTX 10 can mine through OpenCL, which comes with the driver of the card.",
    "Graphics cards · Before its first ticket, a card of these new families searches ranges whose gaps are known. It mines only once it has found every one of them, and Horizon keeps the result.",
-   "Terminal · pgn cards, pgn start and pgn stop work with every card, whatever its maker."
+   "Downloads · Horizon now comes as three separate downloads: PGN Horizon with its window, PGN CLI for a terminal, PGN headless for a server.",
+   "Downloads · PGN CLI and PGN headless have their own files for Windows, Ubuntu 24.04 and Debian 13, and update themselves."
   ],
   "improved": [
+   "Downloads · Horizon with its window no longer contains the pgn command, and removes the one that Beta 153 added. To keep using it, download PGN CLI: it uses the same wallet and the same node.",
    "Mining (tab 01) · A card that cannot mine says why: too little memory, a missing driver, or a check it did not pass.",
    "Your computers · The cards of all makers appear on your linked computers, once these run this Beta too."
   ],

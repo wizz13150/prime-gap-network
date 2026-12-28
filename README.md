@@ -44,15 +44,17 @@ The [wiki](https://github.com/wizz13150/prime-gap-network/wiki) explains every s
 
 Get the latest version from the [releases page](https://github.com/wizz13150/prime-gap-network/releases):
 
-| System | File |
-| --- | --- |
-| Windows, 64-bit | `PGN-Horizon-<version>-Windows-x64.zip` |
-| Ubuntu 24.04, 64-bit | `PGN-Horizon-<version>-Ubuntu24.04-x64.tar.gz` |
-| Debian 13, 64-bit, without a window | the Ubuntu file |
+| 64-bit system | PGN Horizon, with its window | PGN CLI, in a terminal | PGN headless, for a server |
+| --- | --- | --- | --- |
+| Windows | `PGN-Horizon-<version>-Windows-x64.zip` | `PGN-CLI-<version>-Windows-x64.zip` | `PGN-Headless-<version>-Windows-x64.zip` |
+| Ubuntu 24.04 | `PGN-Horizon-<version>-Ubuntu24.04-x64.tar.gz` | `PGN-CLI-<version>-Ubuntu24.04-x64.tar.gz` | `PGN-Headless-<version>-Ubuntu24.04-x64.tar.gz` |
+| Debian 13 | not available | `PGN-CLI-<version>-Debian13-x64.tar.gz` | `PGN-Headless-<version>-Debian13-x64.tar.gz` |
 
-`PGN-Horizon-<version>-SHA256SUMS.txt` holds the checksums. The files named `components` are for the built-in updater: do not download them by hand.
+- **PGN Horizon** is the full application: mining, wallet, block explorer and views of the results.
+- **PGN CLI** mines and runs a node from a terminal. [`pgn`](https://github.com/wizz13150/prime-gap-network/wiki/PGN-CLI) shows a live screen with a menu.
+- **PGN headless** does the same on a computer without a screen, and can start with it. [`pgn-headless`](https://github.com/wizz13150/prime-gap-network/wiki/PGN-Headless) gives the orders.
 
-Horizon also runs without a window, on a server for example: the `pgn` command starts it, follows it and closes it from a terminal. See [Horizon from a terminal](https://github.com/wizz13150/prime-gap-network/wiki/Command-Line).
+`PGN-Horizon-<version>-SHA256SUMS.txt` holds the checksums of all of them. The files named `components` are for the built-in updater: do not download them by hand.
 
 The wiki guides you through the [installation and the first start](https://github.com/wizz13150/prime-gap-network/wiki/Getting-Started). The [tester guide](docs/TESTING.md) adds what to check and how to report a problem.
 
