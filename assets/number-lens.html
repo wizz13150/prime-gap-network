@@ -6173,7 +6173,7 @@ show(location.hash.slice(1));
     const zs = rows.map(c => ({z: numOf((c[3].match(/([\d.]+) σ/) || [])[1]), zone: (c[3].split("·")[1] || "").trim(), p: numOf(c[1])})), far = zs.reduce((x, y) => y.z > x.z ? y : x), loud = zs.filter(x => x.zone && x.zone !== "ordinary").length, small = Math.min(...zs.map(x => x.p));
     return {tone: loud ? "check" : "chance", text: loud ? n0(loud) + " of " + n0(zs.length) + " results of this session differ from chance after the correction" : "Nothing differs from chance: " + n0(zs.length) + " results, the largest difference is " + far.z.toFixed(1) + "\u00a0σ once corrected", sub: "Each result alone looks further away; corrected together for the number of looks (Holm), they agree with chance again. The more views you open, the more looks there are to correct.", facts: [[n0(zs.length), "Results compared"], [far.z.toFixed(1) + " σ", "Furthest, corrected"], ["p = " + small.toPrecision(2), "Smallest p, before the correction"]]}; };
   FROM_CARDS["disclosure-span-v2"] = pane => { const all = allCards(pane), t = all.find(([, b]) => b === "Tickets"), bl = all.find(([, b]) => b === "Blocks"), won = all.find(([, b]) => /^Tickets that won a block/.test(b)), per = all.find(([, b]) => /^Tickets per block/.test(b)); if (!t || !bl || !won || !per) return null;
-    return {tone: "note", text: t[0] + " tickets were revealed over " + bl[0] + " blocks, " + per[0] + " per block; " + won[0] + " of them won a block", sub: "Each dot is a ticket: its place on the number line across, the block that revealed it upwards. A gold ring marks a ticket that won its block.", facts: [t, bl, won]}; };
+    return {tone: "note", text: t[0] + " tickets were revealed over " + bl[0] + " blocks, " + per[0] + " per block; " + won[0] + " of them won a block", sub: "Each dot is a ticket: its place on the number line across, the block that revealed it upwards. A gold dot marks a ticket that won its block.", facts: [t, bl, won]}; };
   FROM_CARDS["residue-flows"] = pane => { const all = allCards(pane), gaps = all.find(([, b]) => b === "Published gaps"), paths = all.find(([, b]) => /^Different paths/.test(b)), classes = all.find(([, b]) => /^Classes a prime can take/.test(b)), common = all.find(([, b]) => /^Most common path/.test(b)); if (!gaps || !paths || !common) return null;
     const count = (common[1].match(/(\d+) gaps/) || [])[1];
     return {tone: "note", text: "The most common path is " + common[0] + ": " + count + " of " + gaps[0] + " gaps follow it", sub: "From the residue of the first prime, through the gap, to the residue of the next prime. " + paths[0] + " different paths are taken among the " + (classes ? classes[0] : "allowed") + " classes a prime can take; arithmetic forbids the others.", facts: [gaps, paths, common].map(([x, y]) => [x, y.length > 40 ? y.slice(0, 38) + "…" : y])}; };
@@ -6415,6 +6415,7 @@ show(location.hash.slice(1));
     for (const v of marks(d.x[0], d.x[1], Math.max(3, Math.round(o.w / 120)), o.xWhole, o.xlog)) s += '<path d="M' + X(v).toFixed(1) + " " + bottom + 'v5" stroke="' + C.line + '"/><text class="axis" x="' + X(v).toFixed(1) + '" y="' + (bottom + 18) + '" text-anchor="' + (X(v) > o.w - RIGHT - 24 ? "end" : "middle") + '">' + esc(label(v, o.xf)) + "</text>";
     s += '<path d="M' + L + " " + TOP + "V" + bottom + "H" + (o.w - RIGHT) + '" fill="none" stroke="' + C.line + '"/>';
     s += '<text class="axis strong" x="' + (o.w - RIGHT) + '" y="' + (o.h - 6) + '" text-anchor="end">' + esc(o.xl) + '</text><text class="axis strong" x="' + L + '" y="' + (o.h - 6) + '">↑ ' + esc(o.yl) + "</text>";
+    fine = crowd(o.pts, X, Y);
     s += '<g clip-path="url(#clip-' + id + ')">' + o.draw(X, Y, d) + (o.chance && chanceOn(id) ? o.chance.draw(X, Y, d) : "") + pinned(o, X, Y) + '</g>' + notes(o, X, Y, d) + '<path class="cross" d="" fill="none" stroke="#f8f2d6" stroke-opacity=".35" stroke-dasharray="3 4" visibility="hidden"/><circle class="ring" r="7" fill="none" stroke="#f8f2d6" stroke-width="1.6" visibility="hidden"/>';
     svg.innerHTML = s;
     const whole = d.x[0] <= o.x[0] && d.x[1] >= o.x[1] && d.y[0] <= o.y[0] && d.y[1] >= o.y[1], head = svg.closest("[data-plate]");
@@ -6446,8 +6447,9 @@ show(location.hash.slice(1));
     let s = "";
     const ringed = {gold: [], mine: []};
     for (const g of within(o.pts, X)) if (g.gap && inside(X(g.x), Y(g.y))) { if (mine(g.gap)) ringed.mine.push(g); else if (g.gap.gold) ringed.gold.push(g); }
+    // In a crowd the gold dot says it alone, and the ring of your own gaps closes on its dot.
     for (const [who, r, color, width] of [["gold", 7.5, C.gold, 1.8], ["mine", 9, C.mine, 2.6]])
-      if (ringed[who].length) s += '<path d="' + circles(places(ringed[who], X, Y, 0), o.small ? 3.4 : r) + '" fill="none" stroke="' + color + '" stroke-width="' + (o.small ? 1 : width) + '"/>';
+      if (ringed[who].length && (o.small || fine > .6 || who === "mine")) s += '<path d="' + circles(places(ringed[who], X, Y, 0), o.small ? 3.4 : fine > .6 ? sized(r) : sized(4.2) + 1) + '" fill="none" stroke="' + color + '" stroke-width="' + (o.small ? 1 : Math.max(.8, width * fine).toFixed(1)) + '"/>';
     for (const ln of o.lines || []) {
       if (ln.y !== undefined) { const y = Y(ln.y); if (y < TOP + 8 || y > bottom) continue; s += '<path d="M' + L + " " + y.toFixed(1) + "H" + right + '" stroke="' + ln.color + '" stroke-width="1.6" stroke-dasharray="7 5"/>' + tag(right - 6, y - 7, ln.text, ln.color, "end"); }
       else { const x = X(ln.x); if (x < L + 8 || x > right) continue; s += '<path d="M' + x.toFixed(1) + " " + TOP + "V" + bottom + '" stroke="' + ln.color + '" stroke-width="1.6" stroke-dasharray="7 5"/>' + tag(x + 7, TOP + 16 + (ln.row || 0) * 17, ln.text, ln.color); }
@@ -6706,7 +6708,22 @@ show(location.hash.slice(1));
     return out.join("");
   };
   const circles = (at, r) => at.map(([x, y]) => "M" + (x - r).toFixed(1) + " " + y.toFixed(1) + "a" + r + " " + r + " 0 1 0 " + 2 * r + " 0a" + r + " " + r + " 0 1 0 " + -2 * r + " 0").join("");
-  const dots = (list, X, Y, r, color, opacity = 1) => '<path d="' + circles(places(list, X, Y, r), r) + '" fill="' + color + '" fill-opacity="' + opacity + '"/>';
+  // Dots as large as the room allows: full size while they stand apart, down to a third where thousands share the same place
+  // (Robert, 28 Dec 2026). Measured on what the window shows, so a closer look makes them grow again.
+  let fine = 1;
+  const crowd = (list, X, Y) => {
+    const cell = 12, seen = new Set();
+    let count = 0;
+    for (const p of within(list, X)) {
+      const x = X(p.x), y = Y(p.y);
+      if (x < X.from || x > X.to || y < Y.from || y > Y.to) continue;
+      count++;
+      seen.add(Math.floor(x / cell) * 4096 + Math.floor(y / cell));
+    }
+    return count ? Math.max(.34, Math.min(1, Math.sqrt(3 * seen.size / count))) : 1;
+  };
+  const sized = r => Math.round(Math.max(Math.min(r, 1.1), r * fine) * 100) / 100;
+  const dots = (list, X, Y, full, color, opacity = 1, r = sized(full)) => '<path d="' + circles(places(list, X, Y, r), r) + '" fill="' + color + '" fill-opacity="' + opacity + '"/>';
   // Bars of a chart, [left, width, top, bottom, colour] in pixels, in the order they are painted. Much narrower than a pixel, they
   // blend into one another: what they give in each column of pixels is worked out here, and drawn as one bar per colour.
   const bars = (list, X) => {

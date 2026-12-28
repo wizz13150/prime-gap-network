@@ -39,14 +39,14 @@ void verify(QWidget* view,std::optional<double> target,const QString& end,bool m
     auto data=packet(target,end,mixed);if(current)data.insert("target_merit",*current);pgn::ui::presentMiningTicketData(view,data);for(int i=0;i<3;++i)QApplication::processEvents();
     auto* gaps=view->findChild<QTableWidget*>("pgn-results-gap-statistics");
     auto* bands=view->findChild<QTableWidget*>("pgn-results-merit-statistics");
-    require(gaps&&bands,"missing real statistics tables");require(gaps->rowCount()==6,"cumulative thresholds missing");
-    for(int row=1;row<gaps->rowCount();++row){
+    require(gaps&&bands,"missing real statistics tables");require(gaps->rowCount()==5,"cumulative thresholds missing");
+    for(int row=0;row<gaps->rowCount();++row){
         require(gaps->item(row,0)&&gaps->item(row,1),"partial gap row");
         require(gaps->item(row,0)->foreground()==gaps->item(row,1)->foreground(),"gap label/count colors differ");
         const auto color=gaps->item(row,0)->foreground().color();
         require(gaps->item(row,1)->text()!="0","fixture lost a cumulative count");
-        if(target&&row>=2)require(color==QColor(medals[row-2]),"cumulative tier color incorrect");
-        else if(mixed&&current&&row>=2)require(color==QColor(medals[row-2]),"a session of several targets lost its colors");
+        if(target&&row>=1)require(color==QColor(medals[row-1]),"cumulative tier color incorrect");
+        else if(mixed&&current&&row>=1)require(color==QColor(medals[row-1]),"a session of several targets lost its colors");
         else require(!isMedal(color),"unknown/ordinary cumulative threshold inferred a medal");
     }
     const double t=target.value_or(29.0);const int first=int(std::floor(t))-5,last=int(std::ceil(t))-1;

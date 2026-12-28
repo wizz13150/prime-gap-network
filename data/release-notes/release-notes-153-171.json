@@ -10,6 +10,8 @@
   ],
   "improved": [
    "Mining (tab 01) · A card asked to stop while it still waits for its first work stops at once. A ticket already started is always finished.",
+   "Number Lens (tab 03) · The dots of a crowded graph get smaller, so each ticket and each gap can be seen. Zoom in and they grow again.",
+   "Mining (tab 01) · The Gap size table no longer opens with a line that repeated the next one.",
    "Diagnostics · Each cause of a waiting report has its own words: a paid report, a report that waits for its audit and a refused rosette are told apart.",
    "Diagnostics · The log says whether Horizon runs with its window or without."
   ],

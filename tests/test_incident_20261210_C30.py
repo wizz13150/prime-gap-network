@@ -85,7 +85,7 @@ int main(int argc, char **argv)
     view.presentStatistics(data, {{100, 500}, {200, 1}, {300, 0}}, false, 28., true);
     auto *merit = view.meritStatistics_;
     auto *gaps = view.gapStatistics_;
-    REQUIRE(merit->rowCount() == 3 && gaps->rowCount() == 4);
+    REQUIRE(merit->rowCount() == 3 && gaps->rowCount() == 3);
     REQUIRE(merit->item(2, 0)->text() == "≥ target");
     REQUIRE(merit->item(2, 1)->foreground().color() == QColor("#ffd700"));
     auto correct = [](QTableWidget *table, int row, qint64 count, qint64 maximum) {
@@ -100,11 +100,10 @@ int main(int argc, char **argv)
             && std::abs(widthFor(share.toDouble()) - 500 * expected) <= 1.;
     };
     REQUIRE(correct(merit, 0, 500, 500) && correct(merit, 1, 0, 500) && correct(merit, 2, 1, 500));
-    REQUIRE(correct(gaps, 0, 501, 501) && correct(gaps, 1, 500, 501));
-    REQUIRE(correct(gaps, 2, 1, 501) && correct(gaps, 3, 0, 501));
+    REQUIRE(correct(gaps, 0, 500, 500) && correct(gaps, 1, 1, 500) && correct(gaps, 2, 0, 500));
     view.presentStatistics({}, {}, false, 28., true);
-    REQUIRE(merit->rowCount() == 1 && gaps->rowCount() == 1);
-    REQUIRE(correct(merit, 0, 0, 0) && correct(gaps, 0, 0, 0));
+    REQUIRE(merit->rowCount() == 1 && gaps->rowCount() == 0);
+    REQUIRE(correct(merit, 0, 0, 0));
     QStringList labels;
     for (auto *label : view.findChildren<QLabel*>()) labels << label->text();
     REQUIRE(labels.contains("GAP SIZE · cumulative · log bars"));
