@@ -25,8 +25,8 @@ The native audit-ledger reader now reconstructs its authenticated range schedule
 - CPU auditing currently supports the 68-bit test area. Broader CPU coverage, OpenCL, final monetary rules, Gold-only currency-chain behavior, authority consensus/failover and large-network stress qualification remain open.
 - Automatic recovery of an orphaned audit event onto a new parent still needs complete qualification. Pending evidence must be retained rather than claimed as accepted.
 - The RTX 3070 Ti and additional physical GPU configurations need tester feedback. Unsupported hardware must be reported explicitly rather than silently using an unqualified whole-range implementation.
-- The RTX 20 and GTX 16 image compiles, but it has not run on such a card yet. Horizon refuses these cards until one has given the reference answers.
-- Horizon without a window passed its checks on Ubuntu 24.04 with simulated cards. A real card mining on a computer without a screen, Debian 13, and Windows without a window still need a real run.
+- The programs for RTX 20 and GTX 16, and for Radeon, Arc and GTX 10, gave the exact reference answers on an RTX 3090. They have not run on such a card yet: each card has to find every known gap of a check before its first ticket.
+- PGN CLI and PGN headless passed their checks with simulated cards. A real card mining with them still needs a real run.
 - Public profile-name registration, the requested leaderboard and several other UI/product roadmap items remain in development. A locally saved profile name is not proof of an on-chain identity registration.
 
 ## Artifact identities

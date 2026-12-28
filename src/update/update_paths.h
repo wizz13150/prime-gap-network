@@ -8,7 +8,7 @@
 #include <optional>
 namespace pgn::update {
 inline bool validUpdateEdition(const QJsonValue& edition){
- return edition.isUndefined()||edition=="cli"||edition=="headless"||edition=="cli-debian13"||edition=="headless-debian13";
+ return edition.isUndefined()||edition=="cli"||edition=="headless";
 }
 // Short directory locators keep Windows runtime/library paths usable. The
 // complete network/root/manifest digests remain verified in their receipts.

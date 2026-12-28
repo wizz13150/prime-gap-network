@@ -154,7 +154,7 @@ int main(int argc,char** argv){
    const auto prefix=home+"/fixture-update-scope/updates";
    const auto genesisPath="/"+testGenesis.left(20);
    require(readScope()==prefix+genesisPath,"Graphical update scope changed");
-   for(const auto& edition:{QStringLiteral("cli"),QStringLiteral("headless"),QStringLiteral("cli-debian13"),QStringLiteral("headless-debian13")}){
+   for(const auto& edition:{QStringLiteral("cli"),QStringLiteral("headless")}){
     auto variant=deployment;
     variant.insert("edition",edition);
     writeDeployment(variant);

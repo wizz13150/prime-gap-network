@@ -49,7 +49,7 @@ MAX_TARGET = 512 * 1024 * 1024
 SPACE_RESERVE = 16 * 1024 * 1024
 MARKER = b'PGN_AUTHENTICATED_UPDATE_CACHE_V1\n'
 NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,180}\Z')
-COMPONENT_ARCHIVE = re.compile(r'components(?:-linux-x86_64)?(?:-(?:cli|headless)(?:-debian13)?)?-[0-9]+\.zip\Z')
+COMPONENT_ARCHIVE = re.compile(r'components(?:-linux-x86_64)?(?:-(?:cli|headless))?-[0-9]+\.zip\Z')
 
 
 def digest(data):

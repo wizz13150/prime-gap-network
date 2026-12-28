@@ -6,7 +6,7 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / 'assets/audit3d'
 SCENE = ASSETS / 'audit_network_scene.mjs'
-LINUX = ROOT / 'src/ui/audit3d/audit_linux_surface.h'
+LINUX = ROOT / 'src/ui/web/audit_surface.cpp'
 
 
 def code(path, start, end):

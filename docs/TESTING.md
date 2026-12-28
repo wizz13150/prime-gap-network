@@ -4,10 +4,10 @@ This guide is for the Gold testnet. Its coins, tPGN, have no value.
 
 ## 1. Before you start
 
-To mine, you need an NVIDIA card and its driver:
+To mine, you need Windows, Ubuntu 24.04 or Debian 13, 64-bit, a graphics card and its driver:
 
-- Windows, 64-bit, Ubuntu 24.04, 64-bit, or Debian 13, 64-bit (without a window only): RTX 30, RTX 40 or RTX 50 series.
-- RTX 40 support is not yet confirmed by a tester: tell us if it works for you.
+- GeForce RTX 50, 40, 30 and 20, GTX 16, and the GTX 10 from the 1070; Radeon RX 9000, 7000 and 6000; Intel Arc. The [list](https://github.com/wizz13150/prime-gap-network/wiki/System-Requirements#graphics-cards) names each model.
+- Only RTX 30 and RTX 50 cards are confirmed by testers. With any other, tell us if it works for you.
 
 Without such a card, you can still run a Full Node.
 
@@ -20,16 +20,16 @@ Download the latest version from the [releases page](https://github.com/wizz1315
 1. Extract the whole `PGN-Horizon-<version>-Windows-x64.zip`.
 2. Run `PGN-Horizon\PGN-Horizon.exe`.
 
-**Ubuntu 24.04**
+**Ubuntu 24.04 and Debian 13**
 
 ```sh
 sudo apt install ca-certificates qt6-qpa-plugins libqt6webenginewidgets6 libqt6webenginecore6-bin libsecret-1-0
-tar -xzf PGN-Horizon-<version>-Ubuntu24.04-x64.tar.gz
+tar -xzf PGN-Horizon-<version>-Linux-x64.tar.gz
 cd PGN-Horizon
 ./launch-horizon.sh
 ```
 
-Start Horizon from your normal account, not with `sudo`. In Light Miner mode, Horizon keeps its signing key in the Secret Service of your desktop (for example GNOME Keyring). Opened with `pgn open --no-window` on a computer without an open keyring, it keeps the key in a file that only your account can read.
+Start Horizon from your normal account, not with `sudo`. In Light Miner mode, Horizon keeps its signing key in the Secret Service of your desktop (for example GNOME Keyring). PGN CLI and PGN headless, on a computer without an open keyring, keep the key in a file that only your account can read.
 
 ## 3. First start
 

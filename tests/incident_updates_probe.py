@@ -100,15 +100,16 @@ def aux_source():
 
 
 def surface_source():
-    header = 'ui/audit3d/audit_linux_surface.h'
+    interface = 'ui/web/pages.h'
+    surface = 'ui/web/audit_surface.cpp'
     view = 'ui/audit_animation_view.cpp'
     template = (HERE / 'incident_updates_surface.cpp').read_text('utf-8')
     parts = {
-        'signals': region(header, 'std::function<void()> onReady', 'void start(const QString& assets'),
-        'dispatch': region(header, 'void fail(const QString& error)', 'AuditPage* page_'),
-        'console': region(header, 'constexpr auto prefix = "pgn-audit:";', '\n    }', 'void javaScriptConsoleMessage('),
-        'timer': region(header, 'QTimer::singleShot(20000, this,', '\n    }'),
-        'connect': region(view, 'impl_->surface->onReady=[this]', '#else'),
+        'signals': region(interface, 'std::function<void()> onReady', 'virtual QWidget* widget()'),
+        'dispatch': region(surface, 'void fail(const QString& error)', 'AuditPage* page_'),
+        'console': region(surface, 'constexpr auto prefix = "pgn-audit:";', '\n    }', 'void javaScriptConsoleMessage('),
+        'timer': region(surface, 'QTimer::singleShot(20000, this,', '\n    }'),
+        'connect': region(view, 'impl_->surface->onReady=[this]', '\n }else'),
         'height': region(view, 'd.reset=false;d.last=view;', 'const auto rows=auditAnimationRows(view);'),
         'success': region(view, 'guard->setProperty("pgn_audit_animation_global_jobs"', 'guard->setProperty("pgn_audit_animation_live_jobs"'),
     }

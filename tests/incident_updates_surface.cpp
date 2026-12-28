@@ -23,7 +23,7 @@ struct Surface : QObject {
  //@signals
  //@dispatch
  void dispatch(QString text){
-    const QString source="file:///network-animation.html";
+    const QString source="pgn-audit://assets/network-animation.html";
     const QUrl entry_(source);
     std::function<void(QJsonObject)> message=[this](QJsonObject packet){observe(packet);};
     //@console

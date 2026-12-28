@@ -73,8 +73,8 @@ def readings():
 
 def social_source():
     app = (SRC/'app/main.cpp').read_text(encoding='utf-8')
-    begin = app.index('auto* top=new QFrame;top->setObjectName("horizonCoinNavigation")')
-    tabs = app[begin:app.index('auto* homeFeed=',begin)]  # the feed of Home has its own test
+    begin = app.index('auto* top=new QFrame(shell);top->setObjectName("horizonCoinNavigation")')
+    tabs = 'QWidget* shell=nullptr;\n' + app[begin:app.index('auto* homeFeed=',begin)]  # the feed of Home has its own test
     begin = app.index('auto* pgn=new MiningStatusButton(',begin)
     tabs += app[begin:app.index('\n',app.index('auto* walletButton=',begin))]
     begin = app.index('walletButton->setFixedHeight(33);topBox->addWidget(walletButton);')

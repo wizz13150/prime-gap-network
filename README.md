@@ -47,8 +47,7 @@ Get the latest version from the [releases page](https://github.com/wizz13150/pri
 | 64-bit system | PGN Horizon, with its window | PGN CLI, in a terminal | PGN headless, for a server |
 | --- | --- | --- | --- |
 | Windows | `PGN-Horizon-<version>-Windows-x64.zip` | `PGN-CLI-<version>-Windows-x64.zip` | `PGN-Headless-<version>-Windows-x64.zip` |
-| Ubuntu 24.04 | `PGN-Horizon-<version>-Ubuntu24.04-x64.tar.gz` | `PGN-CLI-<version>-Ubuntu24.04-x64.tar.gz` | `PGN-Headless-<version>-Ubuntu24.04-x64.tar.gz` |
-| Debian 13 | not available | `PGN-CLI-<version>-Debian13-x64.tar.gz` | `PGN-Headless-<version>-Debian13-x64.tar.gz` |
+| Ubuntu 24.04 and Debian 13 | `PGN-Horizon-<version>-Linux-x64.tar.gz` | `PGN-CLI-<version>-Linux-x64.tar.gz` | `PGN-Headless-<version>-Linux-x64.tar.gz` |
 
 - **PGN Horizon** is the full application: mining, wallet, block explorer and views of the results.
 - **PGN CLI** mines and runs a node from a terminal. [`pgn`](https://github.com/wizz13150/prime-gap-network/wiki/PGN-CLI) shows a live screen with a menu.

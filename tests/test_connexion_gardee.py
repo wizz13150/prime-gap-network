@@ -179,9 +179,7 @@ class KeptConnections(unittest.TestCase):
 class MinerKeepsItsConnection(unittest.TestCase):
 
     def client(self):
-        client = lwc.LightWorkClient.__new__(lwc.LightWorkClient)
-        client._tls_lock, client._kept_connections = threading.Lock(), {}
-        return client
+        return lwc.LightWorkClient("https://door.invalid", "aa" * 32, "bb" * 32)
 
     def test_a_kept_connection_is_used_again_with_the_same_context(self):
         client, context, other = self.client(), object(), object()

@@ -286,18 +286,23 @@ class Rtx40Pins(unittest.TestCase):
             self.assertNotIn(value, PUBLISHED.values())
 
     def test_builder_makes_sm86_code_in_a_separate_file(self):
+        if not (ROOT / 'src/engine/prime_gap_native/canonical-orders.bin').is_file():
+            self.skipTest("The authenticated CUDA source requires canonical-orders.bin")
         with tempfile.TemporaryDirectory() as work:
             proof = Path(work) / 'proof'
             proof.mkdir()
             (proof / 'manifest.json').write_text('{"libraries":[]}')
-            plan = json.loads(subprocess.run(
-                [sys.executable, '-I', str(ROOT / 'tools/build_native_cuda.py'), '--output', str(Path(work) / 'out'),
-                 '--proof-runtime', str(proof), '--architectures', '86', '89', '75', '--dry-run'],
-                capture_output=True, text=True, timeout=30, check=True).stdout)
-            ampere_test, = json.loads(subprocess.run(
-                [sys.executable, '-I', str(ROOT / 'tools/build_native_cuda.py'), '--output', str(Path(work) / 'out'),
-                 '--proof-runtime', str(proof), '--turing-test-sm86', '--dry-run'],
-                capture_output=True, text=True, timeout=30, check=True).stdout)['outputs']
+
+            def dry_run(*targets):
+                result = subprocess.run(
+                    [sys.executable, '-I', '-B', '-X', 'utf8', str(ROOT / 'tools/build_native_cuda.py'),
+                     '--output', str(Path(work) / 'out'), '--proof-runtime', str(proof), *targets, '--dry-run'],
+                    capture_output=True, encoding='utf-8', timeout=30)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return json.loads(result.stdout)
+
+            plan = dry_run('--architectures', '86', '89', '75')
+            ampere_test, = dry_run('--turing-test-sm86')['outputs']
         published, rtx40, turing = plan['outputs']
         old, ada = published['command'], rtx40['command']
         self.assertEqual(Path(ada[-1]).name, 'prime-gap-worker-sm89-k64' + SUFFIX)

@@ -65,7 +65,10 @@ class Durations(unittest.TestCase):
         with TemporaryDirectory(prefix="d16-rpc-") as tmp:
             directory = Path(tmp)
             rules = (CORE / "pgn/gold_chain_rules.h").read_text(encoding="utf-8")
-            (directory / "d16_rules.inc").write_text(rules[rules.index("namespace pgn::core {"):], encoding="utf-8")
+            (directory / "d16_rules.inc").write_text(
+                '#include <consensus/consensus.h>\n' + rules[rules.index("namespace pgn::core {"):],
+                encoding="utf-8",
+            )
             lease = (CORE / "pgn/ticket_request.h").read_text(encoding="utf-8")
             line, = [s for s in lease.splitlines()
                      if s.startswith("inline constexpr uint32_t NativeTimedTicketLeaseSeconds")]
