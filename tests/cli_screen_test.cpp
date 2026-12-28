@@ -51,6 +51,17 @@ static void keys()
 
 static void sheets()
 {
+    // Open does what Enter does: the line chosen, or nothing where no line is drawn.
+    const QVector<screen::Choice> lines{{"a", "First", ""}, {"b", "Second", ""}};
+    const auto opens = [&](int width, int height, const QVector<screen::Choice>& items) {
+        screen::View view;
+        view.page = "menu", view.line = 1;
+        for (const auto& place : screen::choices(example(1), view, "Menu", items, {}, width, height).places())
+            if (place.y == height - 2 && place.key.startsWith("line:")) return place.key;
+        return QString{};
+    };
+    require(opens(120, 40, lines) == "line:1" && opens(120, 40, {}).isEmpty(), "Open is the line chosen");
+
     // A ticket whose measures stopped shows no share done, never 0 %.
     auto silent = example(1);
     auto rows = silent["cards"].toArray();

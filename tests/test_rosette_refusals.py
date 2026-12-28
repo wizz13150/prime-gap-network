@@ -214,6 +214,47 @@ class Refusals(RosetteFlow):
         self.assertFalse(list(late.parent.glob("*rosettes-delivered-*")))
         self.assertEqual(self.sent, [r.script_of(refused)], "a new worker keeps the hour of a refused proof")
 
+    def test_a_late_archive_marked_by_an_older_beta_is_built_and_offered_again(self):
+        # Beta 144 to 152 wrote "kept" and dropped the proof as soon as the node took a part of it.
+        rules = replace(worker.rules_for(self.client.genesis), ticket_rosettes_from=1, ticket_unique_from=1, report_audits_from=1)
+        self.client.status = lambda: dict(ready=True, head_hash=self.core.head, head_height=self.core.height)
+        late = self.archive.with_name(self.archive.name.replace(".settled", ".superseded-" + "a" * 64))
+        self.archive.rename(late)
+        self.prepared.unlink()
+        miner = self.new_worker()
+        with patch.object(worker, "rules_for", return_value=rules):
+            self.passes(4, miner)
+            self.assertEqual(self.sent, [], "nothing says that this archive has a proof left")
+            miner._rosette_mark(late, worker.read_state(late), "kept").write_bytes(b"")
+            miner = self.new_worker()
+            next(miner._ticket_scan, None)
+        self.assertEqual([due[0] for due in miner._rosettes_due.values()], [late])
+        self.assertTrue(miner._rosette_path(late).is_file())
+
+    def test_a_refusal_that_comes_back_after_the_archive_keeps_its_hour(self):
+        claim, = self.claims(1)
+        now = [1_798_000_000.0]
+        with patch.object(worker, "monotonic", lambda: now[0]), patch.object(worker, "time", lambda: now[0]):
+            miner = self.observe_payment()
+            self.prepared.replace(miner._rosette_path(self.path))
+            miner._early_rosettes(*next(miner._active()))
+
+            def settled_meanwhile(head, script):
+                self.sent.append(script)
+                self.advance_payment_depth()
+                self.assertEqual(list(miner._inspect(self.core.head, rebind=False)), [])
+                self.client.stage_rosette_claims = lambda head, script: self.sent.append(script) or False
+                return False
+            self.client.stage_rosette_claims = settled_meanwhile
+            self.passes(1, miner)
+            self.assertTrue(self.archive.is_file())
+            now[0] += 60
+            self.passes(4)
+            self.assertEqual(len(self.sent), 1, "archived during its offer, the same hour")
+            now[0] += worker.ROSETTES_AGAIN_SECONDS
+            self.passes(4)
+            self.assertEqual(len(self.sent), 2)
+
     def test_a_refused_proof_is_offered_again_at_its_own_hour_not_at_the_next_scan(self):
         self.won_a_block()
         refused, = self.claims(1)

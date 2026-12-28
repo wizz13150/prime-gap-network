@@ -444,7 +444,7 @@ class CompactGoldRosettes:
         except ValueError:
             raise InvalidScope("Expected a canonical Gold rosette claim output") from None
         head = self.gateway._ready_head(payload["head_hash"], "Gold rosette claims")
-        tip, requests, processed, small = head["head_hash"], None, (), 0
+        tip, batch, processed = head["head_hash"], None, ()
         try:
             rows = self._checked(tip, payload["claims"])
         except InvalidScope:
@@ -452,13 +452,19 @@ class CompactGoldRosettes:
             # Its audit may already be in a block, one claim of it refused for another reason: judged now.
             rows, processed, small = self._judge(tip, self._audited(tip, requests))
             self._see_target(tip)
+            batch = {key for key, _ in rosette_entries(payload["claims"])}
         self.gateway._ready_head(tip, "Gold rosette claims")
         self._keep(tip, rows, processed)
-        # A near miss no block pays is not refused: its owner would send the others again one by one.
-        early = 0 if requests is None else self._waiting_for(requests) + small
-        if requests is not None and not rows and not early:
-            raise InvalidScope("Rosette claim rejected at the selected Gold tip")
-        return {"schema": "PGN_LIGHT_ROSETTE_CLAIMS_V1", **head, "verified": len(rows), "early": early,
+        verified, early = len(rows), 0
+        if batch is not None:
+            # Claims of the same reports that waited here were judged too: the answer is about this batch alone, for its
+            # owner drops it once all of it is kept. A near miss no block pays is not refused: its owner would send the
+            # others again one by one.
+            verified = len(batch & {key for _, key, _, _ in rows})
+            early = len(batch & (small | self._waiting(requests)))
+            if not verified and not early:
+                raise InvalidScope("Rosette claim rejected at the selected Gold tip")
+        return {"schema": "PGN_LIGHT_ROSETTE_CLAIMS_V1", **head, "verified": verified, "early": early,
                 "combined_rosettes_retained": True}
 
     def _keep(self, head, rows, processed=()):
@@ -653,11 +659,11 @@ class CompactGoldRosettes:
                 entries.append(wire)
         return entries
 
-    def _waiting_for(self, requests):
+    def _waiting(self, requests):
         with closing(sqlite3.connect(self.database)) as db:
-            return db.execute(f"""SELECT COUNT(*) FROM compact_gold_rosette_early WHERE genesis=?
-                                  AND request IN ({",".join("?" * len(requests))})""",
-                              (self.gateway.genesis, *requests)).fetchone()[0]
+            return {_key_or_none(wire) for wire, in db.execute(
+                f"""SELECT entry FROM compact_gold_rosette_early WHERE genesis=?
+                    AND request IN ({",".join("?" * len(requests))})""", (self.gateway.genesis, *requests))}
 
     def _audited(self, head, requests):
         """The requests whose audit a block of this branch carries, each with the height of the block that took its
@@ -707,12 +713,12 @@ class CompactGoldRosettes:
             self._seen = head, self._target_q16(head)
 
     def _judge(self, head, audited):
-        """Core's verdict at this head on the early claims of these audited reports: (verified rows, judged wires, how
-        many are too small). A miner hands over every near miss a target may still pay (_offer_rosettes); those the
+        """Core's verdict at this head on the early claims of these audited reports: (verified rows, judged wires, the
+        keys of those too small). A miner hands over every near miss a target may still pay (_offer_rosettes); those the
         target of the block that took the report does not pay stop here. Nothing is written here. A batch never exceeds
         the native limit nor holds two claims of one near miss; one claim refused leaves the others through (_qualified).
         """
-        genesis, rows, processed, small, targets = self.gateway.genesis, [], [], 0, {None: None}
+        genesis, rows, processed, small, targets = self.gateway.genesis, [], [], set(), {None: None}
         for request, (height, started) in audited.items():
             if started is None and height not in targets:
                 targets[height] = self._target_q16(self.gateway._call("getblockhash", [height]))
@@ -729,7 +735,7 @@ class CompactGoldRosettes:
                     continue
                 keys.add(key)
                 if target and _below_window(wire, target):
-                    small += 1
+                    small.add(key)
                     continue
                 try:
                     rosette_batch((k, w) for _, k, w in chunk + [(None, key, wire)])

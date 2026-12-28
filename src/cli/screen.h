@@ -318,9 +318,10 @@ inline Sheet board(const QJsonObject& state, const View& view, int width, int he
 struct Choice { QString key, label, hint; };
 struct Line { QString text; const char* style{ink::Plain}; };
 
-inline QVector<Button> listButtons(bool back, bool open)
+// `open`: the line that Enter opens, when the page shows it.
+inline QVector<Button> listButtons(bool back, const QString& open = {})
 {
-    return {{QStringLiteral("Back"), QStringLiteral("Esc"), QStringLiteral("back"), back}, {QStringLiteral("Open"), QStringLiteral("Enter"), QStringLiteral("open"), open},
+    return {{QStringLiteral("Back"), QStringLiteral("Esc"), QStringLiteral("back"), back}, {QStringLiteral("Open"), QStringLiteral("Enter"), open, !open.isEmpty()},
             {QStringLiteral("Leave"), QStringLiteral("Q"), QStringLiteral("leave")}};
 }
 
@@ -331,6 +332,7 @@ inline Sheet choices(const QJsonObject& state, const View& view, const QString& 
     header(sheet, title, state, view);
     const int bottom = height - 3;
     int y = 3;
+    QString open;
     if (!told.isEmpty()) {
         const int size = items.isEmpty() ? bottom - y : std::clamp(int(told.size()) + 2, 3, std::max(3, bottom - y - 2 * int(items.size()) - 2));
         sheet.box(0, y, width, size);
@@ -349,9 +351,10 @@ inline Sheet choices(const QJsonObject& state, const View& view, const QString& 
             sheet.put(7, place.y, items.at(i).label, chosen ? ink::Chosen : ink::Strong, width - 10);
             sheet.put(7, place.y + 1, items.at(i).hint, chosen ? ink::ChosenHint : ink::Quiet, width - 10);
             sheet.press(place);
+            if (i == view.line) open = place.key;
         }
     }
-    footer(sheet, listButtons(!state.isEmpty() || (view.page != "closed" && view.page != "opening"), !items.isEmpty()), view);
+    footer(sheet, listButtons(!state.isEmpty() || (view.page != "closed" && view.page != "opening"), open), view);
     return sheet;
 }
 

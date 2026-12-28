@@ -347,11 +347,13 @@ private:
                     return screen::choices(state_, view_, one.title, one.items, one.told, width, height); }();
         switch_ = orderFor(cards().at(view_.card).toObject());
         places_ = sheet.places();
+        drawn_ = size;
         console_.paint(sheet.lines());
     }
 
     void hear(const Event& event)
     {
+        if (console_.size() != drawn_) places_.clear(); // the page is drawn again at the new size first
         const auto at = [this](int x, int y) { for (const auto& place : places_) if (place.holds(x, y)) return place.key; return QString{}; };
         if (event.kind == Event::Move) {
             const bool changed = at(view_.mouseX, view_.mouseY) != at(event.x, event.y);
@@ -445,6 +447,7 @@ private:
     QTimer paint_, clock_;
     screen::View view_{QStringLiteral("opening")};
     QVector<screen::Place> places_;
+    QSize drawn_;
     QVector<screen::Choice> items_; // of the page drawn last
     QString switch_;                // the order of the card chosen on the board, as drawn last
     QJsonObject state_, links_, corpus_, update_;

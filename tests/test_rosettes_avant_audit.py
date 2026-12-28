@@ -69,7 +69,7 @@ class OwnerNeverComesBack(early.EarlyRosettes):
         miner.autonomous = Mock()
         miner.take_gold_batch = miner.compute = Mock(side_effect=AssertionError("a waiting card takes no audit"))
         self.idle(miner)  # its one look, too early: the node has not received the report
-        self.assertEqual((len(self.sent), self.queue._waiting_for([early.data.REQUEST])), (1, 0))
+        self.assertEqual((len(self.sent), self.queue._waiting([early.data.REQUEST])), (1, set()))
         self.node_receives_the_report()
         self.core.mine(audited=7)
         client = SimpleNamespace(genesis=early.data.CHAIN, wait_head_move=lambda seen, wait: False, status=lambda: {
@@ -134,7 +134,7 @@ class OwnerNeverComesBack(early.EarlyRosettes):
         self.sent.clear()
         self.idle(miner)
         self.assertEqual((len(self.sent), self.carried()), (1, 0))
-        self.assertEqual(self.queue._waiting_for([early.data.REQUEST]), 0)
+        self.assertEqual(self.queue._waiting([early.data.REQUEST]), set())
 
     def test_the_settlement_offers_the_same_proof_once_more_and_nothing_is_paid_twice(self):
         miner = self.new_miner()
@@ -312,6 +312,21 @@ class Node(r.Case):
     def new_head(self, head):
         self.queue.gateway.tip = head
         self.queue.sweep(head)
+
+    def test_the_answer_counts_the_claims_of_the_batch_alone(self):
+        """C waited here for the audit of the same ticket: judged with A and B, it is no part of their batch."""
+        a, b, c = self.claims(1, 2, 3)
+        for claim in (b, c):
+            claim.request = a.request
+            claim.entry = a.entry[:32] + (claim.n + 10).to_bytes(4, "little") + claim.entry[36:]
+            claim.key = r.claim_wire_key(claim.entry)
+            self.core.claims[claim.entry] = claim
+        self.assertEqual(self.stage(c)["early"], 1)
+        self.core.audited.add(a.request)
+        self.core.refused.add(b.gap)
+        answer = self.stage(a, b)
+        self.assertEqual((answer["verified"], answer["early"]), (1, 0), "B is not held: its owner must know it")
+        self.assertEqual(sorted(self.queued()), sorted([a.gap, c.gap]))
 
     def test_kept_before_the_audit_queued_after_it(self):
         a, = self.claims(1)

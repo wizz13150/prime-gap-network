@@ -249,6 +249,12 @@ void retainedLightTelemetry() {
     check(desk.present(sample,hashB)&&!desk.observation().value("sample_stale").toBool()&&
           desk.observation().value("positions")=="620"&&desk.observation().value("speed_rate").toDouble()==6000,
           "fresh local telemetry restores progress and rate");
+    desk.stop();
+    desk.start();
+    sample.insert("positions","250");
+    check(desk.present(sample,hashB)&&desk.observation().value("positions")=="250","a ticket resumed from its last save tells the progress measured now");
+    sample.insert("positions","200");
+    check(desk.present(sample,hashB)&&desk.observation().value("positions")=="250","within one run, progress never goes back");
 }
 
 QJsonObject elapsed(const QJsonArray& input) {

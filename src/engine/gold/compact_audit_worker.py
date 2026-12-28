@@ -807,11 +807,12 @@ class CompactAuditHandoff:
         seen = 0
         for page in self._archive_pages(root / "compact-audits", ""):
             for path in (root / "compact-audits" / name for _, name in page):
-                if path.suffix.startswith(".settled"):
+                settled = path.suffix.startswith(".settled")
+                if settled or path.suffix.startswith(_LATE_ARCHIVES):
                     try:
                         archived = self._archived_report(root, path, rosettes=True)
-                        if archived is not None and (self._won_no_gold(archived[1])
-                                                     or self._rosette_mark(*archived[:2], "kept").exists()):
+                        if archived is not None and (self._rosette_mark(*archived[:2], "kept").exists()
+                                                     or settled and self._won_no_gold(archived[1])):
                             self._late_rosettes(*archived)
                     except (KeyError, OSError, TypeError, ValueError, RecursionError) as error:
                         self._attention("Retained rosette needs attention", error)
@@ -1100,7 +1101,13 @@ class CompactAuditHandoff:
             detailed = self.cycle.outbox.root / "tickets" / hash_text(state["ticket"]) / "network-report.json"
             self._offer_rosettes(path, state, report, self.cycle._ready_head(), detailed)
         except RosetteClaimsDeclined:
-            self._rest_refused(prepared)
+            with self._files:
+                if not prepared.is_file():
+                    # Its report was set aside during the offer: the proof is under the name of the archive now.
+                    prepared = next((self._rosette_path(kept) for kept, sealed, other, _ in self._rosettes_due.values()
+                                     if other.request == report.request
+                                     and sealed["report_root"] == state["report_root"]), prepared)
+                self._rest_refused(prepared)
             if self._offered_early(path):
                 return  # The report still has its active proof; the next hourly turn can use it.
             self._save_rosette_turn(prepared)

@@ -42,6 +42,7 @@ public:
         active_ = true;
         auditFrame_ = {};
         epoch_ = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        resumed_ = true;
         atRest();
     }
     void stop() { active_ = false; auditFrame_ = {}; atRest(); }
@@ -82,7 +83,8 @@ public:
                     wallet::atlasInteger(data.value("positions_total")) == width)) {
                 const auto done = wallet::atlasInteger(positions);
                 const auto earlier = frame_.value("positions");
-                if (done <= width && (!earlier.isString() || done >= wallet::atlasInteger(earlier))) {
+                if (done <= width && (resumed_ || !earlier.isString() || done >= wallet::atlasInteger(earlier))) {
+                    resumed_ = false; // a ticket goes on from its last save, which can be behind what was shown
                     frame_.insert("positions", positions);
                     frame_.insert("positions_total", QString::fromStdString(width.str()));
                     if (phase == "computing") observeRate(data.value("sample_unix_ms").toInteger(-1), positions.toString());
@@ -277,6 +279,7 @@ private:
             frame_.remove(key);
     }
     QString epoch_;
+    bool resumed_{};
     void resetSample() { sampleAge_.invalidate(); sampleTime_ = 0; samplePositions_ = 0; }
     void notify() { if (changed) changed(); }
 
