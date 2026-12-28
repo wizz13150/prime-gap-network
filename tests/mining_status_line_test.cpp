@@ -136,10 +136,10 @@ static const Case cases[] = {
     {"Paused", "", "gpu_unavailable", "No compatible GPU", "No compatible GPU"},
     // The check of a new card before its first ticket.
     {"Paused", "", "gpu_unavailable", "GPU qualification at 148782895792664862720: GPU gaps differ from the 3090 reference (expected 36, got 35)", "This card gave a wrong result · it cannot mine"},
-    {"Paused", "", "gpu_unavailable", "GPU qualification exceeded 240 seconds", "This card is too slow to finish a ticket in time"},
-    {"Paused", "", "gpu_unavailable", "GPU qualification measured 310.000 s for 9,953,586,708,480 positions. The estimated ticket time is 7786.2 s and the deadline is 7200.0 s.", "This card is too slow to finish a ticket in time"},
+    {"Paused", "", "gpu_unavailable", "GPU qualification exceeded 330 seconds", "This card is too slow to finish a ticket in time"},
+    {"Paused", "", "gpu_unavailable", "GPU qualification measured 310.000 s for 9,888,000,000,000 positions. The estimated ticket time is 7837.8 s and the deadline is 7200.0 s.", "This card is too slow to finish a ticket in time"},
     {"Paused", "", "gpu_unavailable", "Insufficient GPU memory for the smallest OpenCL profile (k8)", "Not enough free memory on this card"},
-    {"Paused", "", "gpu_unavailable", "OpenCL requires 16 KiB of local memory and 128 work-items per group", "This card cannot run the mining program"},
+    {"Paused", "", "gpu_unavailable", "OpenCL requires 16 KiB of local memory and 256 work-items per group", "This card cannot run the mining program"},
     {"Paused", "", "gpu_unavailable", "GPU qualification could not run the selected program: exit code 1", "The check of this card could not finish"},
     {"Paused", "", "gpu_unavailable", "Configured GPU not detected", "Configured GPU not detected"},
     {"Paused", "", "gpu_unavailable", "WIZZ GPU not detected", "WIZZ GPU not detected"},

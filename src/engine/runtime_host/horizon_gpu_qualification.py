@@ -13,7 +13,8 @@ from pgn_session import SessionControllerLock, atomic_bytes
 
 
 TICKET_POSITIONS = 250_000_000_000_000
-SUITE_TIMEOUT_SECONDS = 240
+# A card that needs the whole two hours of a ticket takes 290 seconds for the reference ranges.
+SUITE_TIMEOUT_SECONDS = 330
 SOURCE_SHA256 = "beeb0a7949cfc30af299c359e609e7ac972543c61cd073d0f545df7c3380a500"
 FIXTURE_SHA256 = "56b0f1dd1da6d5f83023558e7b1a524f7957939f775fbd6732faa31731546ced"
 GAP_MIN = 976

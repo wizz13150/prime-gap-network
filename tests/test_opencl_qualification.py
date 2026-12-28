@@ -169,7 +169,7 @@ class QualificationTests(unittest.TestCase):
             self.assertAlmostEqual(timeout, gpu.SUITE_TIMEOUT_SECONDS)
             raise subprocess.TimeoutExpired("fixture", timeout)
 
-        with self.assertRaisesRegex(gpu.QualificationError, "240 seconds"):
+        with self.assertRaisesRegex(gpu.QualificationError, "330 seconds"):
             self.qualify(driver="timed-out", run=timed_out)
         self.qualify(driver="timed-out")
 

@@ -50,7 +50,7 @@ constexpr uint32_t sieveLimit = pgn_cpu::PGN_SIEVE_LIMIT;
 constexpr uint32_t tileWords = pgn_cpu::PGN_TILE_WORDS;
 constexpr uint32_t tileSpan = pgn_cpu::PGN_TILE_SPAN;
 constexpr uint32_t irisTiles = 128, cardTiles = 2048; // one card holds hundreds of groups at once
-constexpr uint32_t cardSieveLanes = 128;               // fastest of 64, 128 and 256 on an RTX 3090
+constexpr uint32_t cardSieveLanes = 256;               // fastest of 64, 128 and 256 on an RTX 3090
 constexpr uint32_t gapCapacity = 4095;
 constexpr uint32_t defaultAuditSm = 82;
 constexpr uint64_t fixtureLimit = 1048576;

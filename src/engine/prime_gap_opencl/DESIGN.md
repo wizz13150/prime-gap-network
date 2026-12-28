@@ -215,7 +215,7 @@ python -B tests/opencl_sol47_replay.py
 
 ## Discrete-card schedule, measured on an RTX 3090
 
-All cards other than Iris Xe now share one schedule. The sieve submits up to 2,048 tiles, the walk is always resumable with up to 2,048 groups and 512 candidate tests per dispatch, and the expanded sieve marks every prime through 80,000 in local tiles by groups of 128 lanes. The measured time still bounds each dispatch, with a 12 ms target.
+All cards other than Iris Xe now share one schedule. The sieve submits up to 2,048 tiles, the walk is always resumable with up to 2,048 groups and 512 candidate tests per dispatch, and the expanded sieve marks every prime through 80,000 in local tiles by groups of 256 lanes. Their marks step through bitmap slots directly instead of converting each multiple. The measured time still bounds each dispatch, with a 12 ms target.
 
 The former limits left the card idle. A walk group owned a whole slice, so one group alone exceeded the 24 ms target in the 16- to 64-block profiles and the batch never grew. The sieve sent 128 tiles, about 1 ms of work.
 
@@ -225,9 +225,12 @@ The measurements used the OpenCL driver 610.88 at 1,500/5,001 MHz, threshold 976
 |---|---:|---:|---:|---:|
 | Wide dispatches, local cutoff 20,000, 64 lanes | 3,404.9 ms | 468.2 ms | 4,500.0 ms | 11.5 ms |
 | Expanded sieve through 80,000, 128 lanes | 968.7 ms | 468.1 ms | 1,926.8 ms | 11.5 ms |
-| Expanded sieve, 256 lanes, 1,500,000,000,000 integers | 6,209.9 ms | 2,519.1 ms | 9,504.5 ms | 11.5 ms |
+| Direct slots, 256 lanes, 257,698,037,760 integers | | | 1,652.5 ms | 11.5 ms |
+| Expanded sieve, 128 lanes, 1,500,000,000,000 integers | 5,637.7 ms | 2,518.7 ms | 8,912.4 ms | 11.5 ms |
+| Direct slots, 256 lanes, 1,500,000,000,000 integers | 3,966.6 ms | 2,519.3 ms | 7,240.2 ms | 11.5 ms |
+| The same with a double tile, 9,953,586,708,480 integers | 26,296.6 ms | 16,442.3 ms | 45,342.7 ms | 11.5 ms |
 
-The former schedule needed 35 seconds for 64,424,509,440 integers. The last row is 157.8 billion integers per second, or 26.4 minutes for a 250-trillion-integer ticket. With the cutoff at 20,000 the worker matched all 37 reference gaps in the 8- and 64-block profiles. The expanded sieve remains to be run on that full reference. No Radeon, Arc or Pascal card has run this schedule.
+The former schedule needed 35 seconds for 64,424,509,440 integers. The last row is 219.5 billion integers per second, or 19.0 minutes for a 250-trillion-integer ticket, and it reproduced all 36 reference gaps of that range. A tile of 1,146,600 integers saved nothing on 1,500 billion integers (7,237.6 ms), so the tile keeps its 16 KiB. With 64 lanes the same work took 11,337.1 ms. With the cutoff at 20,000 the worker matched all 37 reference gaps in the 8- and 64-block profiles. Direct slots change nothing measurable on Iris Xe, which therefore shares them. No Radeon, Arc or Pascal card has run this schedule.
 
 ## Reproduction
 

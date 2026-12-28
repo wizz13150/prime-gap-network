@@ -418,7 +418,7 @@ static inline void pgn_mark_local(__local uint *tile, uint span, __global const 
     const uint p = row[0];
     uint phase = 0u;
     uint value = pgn_first_from_residue(rem, row, &phase);
-    if (expanded && p < 4096u) {
+    if (expanded) {
         // A wheel step is affine in the quotient of p by 210.
         const uint whole = (p / 210u) * PGN_WHEEL_SIZE;
         const uint limit = span / 210u * PGN_WHEEL_SIZE;
