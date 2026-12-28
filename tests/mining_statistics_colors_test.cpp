@@ -39,14 +39,14 @@ void verify(QWidget* view,std::optional<double> target,const QString& end,bool m
     auto data=packet(target,end,mixed);if(current)data.insert("target_merit",*current);pgn::ui::presentMiningTicketData(view,data);for(int i=0;i<3;++i)QApplication::processEvents();
     auto* gaps=view->findChild<QTableWidget*>("pgn-results-gap-statistics");
     auto* bands=view->findChild<QTableWidget*>("pgn-results-merit-statistics");
-    require(gaps&&bands,"missing real statistics tables");require(gaps->rowCount()==5,"cumulative thresholds missing");
-    for(int row=0;row<gaps->rowCount();++row){
+    require(gaps&&bands,"missing real statistics tables");require(gaps->rowCount()==6,"cumulative thresholds missing");
+    for(int row=1;row<gaps->rowCount();++row){
         require(gaps->item(row,0)&&gaps->item(row,1),"partial gap row");
         require(gaps->item(row,0)->foreground()==gaps->item(row,1)->foreground(),"gap label/count colors differ");
         const auto color=gaps->item(row,0)->foreground().color();
         require(gaps->item(row,1)->text()!="0","fixture lost a cumulative count");
-        if(target&&row>=1)require(color==QColor(medals[row-1]),"cumulative tier color incorrect");
-        else if(mixed&&current&&row>=1)require(color==QColor(medals[row-1]),"a session of several targets lost its colors");
+        if(target&&row>=2)require(color==QColor(medals[row-2]),"cumulative tier color incorrect");
+        else if(mixed&&current&&row>=2)require(color==QColor(medals[row-2]),"a session of several targets lost its colors");
         else require(!isMedal(color),"unknown/ordinary cumulative threshold inferred a medal");
     }
     const double t=target.value_or(29.0);const int first=int(std::floor(t))-5,last=int(std::ceil(t))-1;
@@ -84,16 +84,16 @@ void verify(QWidget* view,std::optional<double> target,const QString& end,bool m
     }
     // Painted proof on one partial bar: tinted inside the bar, untouched past its end.
     if(target&&!mixed&&view->width()>=1920){
-        const int row=0;const double bar=gaps->item(row,1)->data(Qt::UserRole+3).toDouble();
+        const int row=1;const double bar=gaps->item(row,1)->data(Qt::UserRole+3).toDouble();
         require(bar>.3&&bar<.9,"fixture has no partial bar");
         const auto cell=gaps->visualItemRect(gaps->item(row,0));const auto image=gaps->viewport()->grab().toImage();
         const int y=cell.top()+4,inside=cell.left()+2,outside=cell.left()+int(cell.width()*bar)+6;
         require(outside<cell.right(),"fixture bar fills its room");
         const auto tinted=image.pixelColor(inside,y),bare=image.pixelColor(outside,y);
         require(tinted!=bare&&tinted.green()>bare.green()+10,"the bar is not painted behind its label");
-        const auto tier=gaps->item(1,1)->foreground().color();const auto tierCell=gaps->visualItemRect(gaps->item(1,0));
+        const auto tier=gaps->item(2,1)->foreground().color();const auto tierCell=gaps->visualItemRect(gaps->item(2,0));
         // A bar is quiet under its label and takes its full color where it ends.
-        const double tierBar=gaps->item(1,1)->data(Qt::UserRole+3).toDouble();
+        const double tierBar=gaps->item(2,1)->data(Qt::UserRole+3).toDouble();
         const auto tierPixel=image.pixelColor(tierCell.left()+int(tierCell.width()*tierBar)-5,tierCell.top()+4);
         require(tier==QColor(medals[0])&&tierPixel.red()>tierPixel.green()+15,"a tier line's bar does not take the tier color");
     }

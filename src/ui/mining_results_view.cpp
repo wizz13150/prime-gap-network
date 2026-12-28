@@ -279,6 +279,10 @@ class MiningResultsView final:public QWidget {
                 if(column==1){item->setTextAlignment(Qt::AlignRight|Qt::AlignVCenter);item->setData(StatisticCountRole,n);item->setData(StatisticAverageRole,usual?QVariant(*usual):QVariant{});}
             }
         };
+        // The total has its own line only where no other line tells it: tickets of several minimum gaps share the larger
+        // thresholds alone, and nothing is counted before the first ticket (Robert, 28 Dec 2026).
+        if(direct?cumulative.isEmpty()||cumulative.first()!=data.points:data.gapSizes.isEmpty())
+            stat(gapStatistics_,"Larger gaps",data.points,QColor(),QString(),average.count("count_total"));
         if(direct){
             bool ok=false;const double end=end_.toDouble(&ok);const bool tiered=shown&&ok&&end>1;
             for(auto it=cumulative.cbegin();it!=cumulative.cend();++it)
