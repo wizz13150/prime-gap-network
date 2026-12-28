@@ -20,7 +20,10 @@ import time
 
 from pgn_artifact_lease import ArtifactLease
 from pgn_exact_prefix import certify
-from pgn_native_contract import TURING_ARCHITECTURE, fields, file_sha, module_metadata, piece_fields
+from pgn_native_contract import (
+    OPENCL_ARCHITECTURE, TURING_ARCHITECTURE, fields, file_sha,
+    module_metadata, opencl_identity, piece_fields,
+)
 from pgn_owned import create_owned, run_checked
 from pgn_plan import choose_plan, query_plan
 from pgn_prime_proof import PrimeProof
@@ -33,10 +36,10 @@ from pgn_threshold_policy import at_position, verify_pin
 from pgn_work_pieces import next_piece
 from pgn_index import SessionIndexWalBudgetExceeded
 
-from horizon_engine_capabilities import IMAGES, opencl_refusal, qualified_workers
+from horizon_engine_capabilities import IMAGES, qualified_workers
 
 ENGINE_HOST_VERSION = "2026.11.24.114"
-GPU_ARCHITECTURES = (TURING_ARCHITECTURE, 86, 89, 120)
+GPU_ARCHITECTURES = (OPENCL_ARCHITECTURE, TURING_ARCHITECTURE, 86, 89, 120)
 
 GAP = re.compile(r"\bGAP merit=([0-9.eE+\-]+) gap=(\d+) lower=(\d+) upper=(\d+)")
 # Durable search progress at most once per interval; any other journal event
@@ -44,6 +47,55 @@ GAP = re.compile(r"\bGAP merit=([0-9.eE+\-]+) gap=(\d+) lower=(\d+) upper=(\d+)"
 PROGRESS_PERSIST_SECONDS = 5.0
 STATUS_FILE_SECONDS = 1.0
 COUNTERS = re.compile(r"\[pgn-counters\].*?\bpositions=(\d+)\b.*?\btests=(\d+)\b")
+
+
+def bind_opencl_device(command, gpu_uuid, driver, profile):
+    command = list(command)
+    command[command.index("--device") + 1] = gpu_uuid
+    return command + ["--driver-version", driver, "--profile-k", str(profile)]
+
+
+def qualify_worker(gpu_uuid, worker, driver):
+    """Run the same finite reference comparison through the owned native launcher."""
+    from io import BytesIO
+    from tempfile import TemporaryDirectory
+    from horizon_gpu_qualification import MAX_OUTPUT, qualify
+    from pgn_owned import horizon_home
+
+    metadata = module_metadata(worker)
+    image = metadata["image_sha256"]
+    profile = metadata["profile_k"]
+    opencl = metadata["build_arch"] == OPENCL_ARCHITECTURE
+    environment = dict(os.environ)
+    if not opencl:
+        environment["CUDA_VISIBLE_DEVICES"] = gpu_uuid
+    directory = horizon_home() / "gpu-qualification"
+
+    def run(start, length, gap, timeout):
+        command = [str(worker), "--engine", "walk", "--start", str(start), "--length", str(length),
+                   "--gap-min", str(gap), "--emit-min-gap", str(gap), "--device", "0", "--no-records"]
+        if opencl:
+            command = bind_opencl_device(command, gpu_uuid, driver, profile)
+        output = BytesIO()
+        try:
+            with TemporaryDirectory(prefix="run-", dir=directory) as folder:
+                code, _ = run_checked(command, environment, gpu_uuid, folder, output,
+                                      timeout=timeout, maximum_output_bytes=MAX_OUTPUT)
+        except OSError as error:
+            raise InterruptedError(f"GPU qualification could not start: {error}") from error
+        except RuntimeError as error:
+            if str(error) in ("Another PGN compute owner holds this GPU lease",
+                              "Previous trusted GPU owner has not closed; no second launch"):
+                raise InterruptedError(str(error)) from error
+            raise
+        if code:
+            detail = output.getvalue()[-512:].decode("utf-8", "replace").strip()
+            raise RuntimeError(f"GPU program exited with code {code}. {detail}")
+        if file_sha(worker) != image:
+            raise InterruptedError("GPU program changed during qualification")
+        return output.getvalue()
+
+    return qualify(directory, gpu_uuid, driver, image, profile, run)
 
 
 def canonical(value):
@@ -203,11 +255,19 @@ class EngineService:
 
     def __init__(self, bundle, state_root, gpu_uuid, architecture, observer=emit, *, complement=None):
         self.bundle = Path(bundle).resolve(strict=True)
+        self.gpu_uuid, self.architecture = gpu_uuid, architecture
+        opencl = architecture == OPENCL_ARCHITECTURE
+        if opencl:
+            if complement is not None or not opencl_identity(gpu_uuid):
+                raise ValueError("An exact OpenCL device identity is required")
+            from horizon_hardware_probe import opencl_profile_for_gpu
+            with ArtifactLease():
+                self.opencl_profile, self.opencl_worker, self.opencl_driver = opencl_profile_for_gpu(
+                    self.bundle, gpu_uuid)
+        elif not re.fullmatch(r"GPU-[0-9a-fA-F-]{36}", gpu_uuid):
+            raise ValueError("Actual GPU UUID required")
         self.root = state_path(state_root)
         self.root.mkdir(parents=True, exist_ok=True)
-        if not re.fullmatch(r"GPU-[0-9a-fA-F-]{36}", gpu_uuid):
-            raise ValueError("Actual GPU UUID required")
-        self.gpu_uuid, self.architecture = gpu_uuid, architecture
         if architecture == TURING_ARCHITECTURE:
             if complement is not None:
                 raise ValueError("No qualified scientific source for Turing cards")
@@ -217,7 +277,9 @@ class EngineService:
         self.complement = complement
         self.scientific_raw_report_provisional = getattr(complement, 'requires_preseal', False)
         self.observer = observer
-        self.environment = dict(os.environ, CUDA_VISIBLE_DEVICES=gpu_uuid)
+        self.environment = dict(os.environ)
+        if not opencl:
+            self.environment["CUDA_VISIBLE_DEVICES"] = gpu_uuid
         self.manager = Manager(SimpleNamespace(), self.root, gpu_uuid, create_owned)
         self.proof = PrimeProof(self.bundle)
         if getattr(complement, 'requires_preseal', False):
@@ -246,9 +308,55 @@ class EngineService:
     def workers(self):
         if getattr(self, 'complement', None) is not None:
             return self.complement.workers()
+        if self.architecture == OPENCL_ARCHITECTURE:
+            return qualified_workers(self.bundle, self.architecture, max_profile_k=self.opencl_profile)
         if self.architecture == TURING_ARCHITECTURE:
-            return qualified_workers(self.bundle, self.architecture, max_profile_k=self.turing_max_profile_k)
+            candidates = qualified_workers(self.bundle, self.architecture, max_profile_k=self.turing_max_profile_k)
+            return candidates[:1] if getattr(self, "device_qualification", None) is not None else candidates
         return qualified_workers(self.bundle,self.architecture)
+
+    def qualify_device(self, deadline_seconds=None):
+        architecture = getattr(self, "architecture", None)
+        if architecture not in (OPENCL_ARCHITECTURE, TURING_ARCHITECTURE):
+            return None
+        from horizon_hardware_probe import opencl_profile_for_gpu, turing_driver_for_gpu
+
+        qualification = getattr(self, "device_qualification", None)
+        if qualification is None:
+            encoded = os.environ.get("PGN_HORIZON_GPU_PREFLIGHT")
+            preflight = json.loads(encoded) if encoded else None
+            if encoded and (not isinstance(preflight, dict) or preflight.get("gpu") != self.gpu_uuid
+                            or preflight.get("architecture") != architecture):
+                raise ValueError("Selected GPU differs from the preflight result")
+            if preflight is not None and architecture == TURING_ARCHITECTURE:
+                from pgn_native_contract import TURING_PROFILES
+                profile = preflight.get("profile_k")
+                if type(profile) is not int or profile not in TURING_PROFILES or profile > self.turing_max_profile_k:
+                    raise ValueError("The preflight GPU profile no longer fits in free memory")
+                self.turing_max_profile_k = profile
+            profile, worker = self.workers()[0]
+            if architecture == OPENCL_ARCHITECTURE:
+                driver = self.opencl_driver
+            else:
+                driver = turing_driver_for_gpu(self.gpu_uuid)
+            image = file_sha(worker)
+            if preflight is not None and (preflight.get("profile_k"), preflight.get("driver_version"),
+                                          preflight.get("image_sha256")) != (profile, driver, image):
+                raise ValueError("GPU profile, driver or program changed after preflight")
+            qualification = qualify_worker(self.gpu_uuid, worker, driver)
+            self.qualified_device_binding = profile, worker, driver, image
+            self.device_qualification = qualification
+        else:
+            if architecture == OPENCL_ARCHITECTURE:
+                profile, worker, driver = opencl_profile_for_gpu(self.bundle, self.gpu_uuid)
+            else:
+                profile, worker = self.workers()[0]
+                driver = turing_driver_for_gpu(self.gpu_uuid)
+            if (profile, worker, driver, file_sha(worker)) != self.qualified_device_binding:
+                raise ValueError("GPU profile, driver or program changed after qualification")
+        if deadline_seconds is not None:
+            qualification.require_deadline(deadline_seconds)
+        return qualification
 
     def require_report_finalization(self):
         # Called before MiningFlow starts its GPU queue. The configuration is
@@ -405,12 +513,21 @@ class EngineService:
             retain(folder,cfg,audit,part,final)
         self.archives.offer(folder)
 
+    def opencl_command(self, command):
+        if Path(command[0]) != self.opencl_worker:
+            raise ValueError("OpenCL command differs from the admitted profile")
+        return bind_opencl_device(command, self.gpu_uuid, self.opencl_driver, self.opencl_profile)
+
     def native_plan(self, command):
+        if getattr(self, 'architecture', None) == OPENCL_ARCHITECTURE:
+            return self.opencl_command(command)
         if getattr(self, 'complement', None) is not None:
             command = self.complement.plan(command)
         return command
 
     def native_command(self, command, native_positions):
+        if getattr(self, 'architecture', None) == OPENCL_ARCHITECTURE:
+            return self.opencl_command(command)
         return (self.complement.launch(command, native_positions)
                 if getattr(self, 'complement', None) is not None else command)
 
@@ -478,6 +595,8 @@ class EngineService:
         self.observer(payload)
 
     def diagnostic(self, worker, store):
+        if getattr(self, 'architecture', None) in (OPENCL_ARCHITECTURE, TURING_ARCHITECTURE):
+            return
         image = file_sha(worker)
         if image in self.checked:
             return
@@ -497,6 +616,7 @@ class EngineService:
         return self.run_ticket(ticket, maximum_piece, should_yield=should_yield)
 
     def run_ticket(self, ticket, maximum_piece=64 * 10**12, *, should_yield=None):
+        self.qualify_device()
         configuration = ticket_configuration(ticket)
         register = getattr(self, 'register_preparation', None)
         if callable(register):
@@ -790,23 +910,32 @@ class EngineService:
 
 
 def check_admission(argv):
-    parser = argparse.ArgumentParser(description="Check card admission without starting a worker.")
+    from gold_chain_rules import ONE_HOUR
+
+    parser = argparse.ArgumentParser(description="Check admission for the selected GPU.")
     parser.add_argument("--bundle", type=Path, required=True)
     parser.add_argument("--gpu", required=True)
     parser.add_argument("--architecture", type=int, required=True)
+    parser.add_argument("--deadline-seconds", type=int, default=ONE_HOUR)
     args = parser.parse_args(argv)
     try:
-        if args.gpu.startswith("OPENCL-"):
-            raise ValueError(opencl_refusal(args.bundle))
-        if args.architecture != TURING_ARCHITECTURE or not re.fullmatch(r"GPU-[0-9a-fA-F-]{36}", args.gpu):
-            raise ValueError("A locally selected Turing GPU is required")
-        from horizon_hardware_probe import turing_profile_for_gpu
+        from horizon_hardware_probe import opencl_profile_for_gpu, turing_driver_for_gpu, turing_profile_for_gpu
         with ArtifactLease():
-            turing_profile_for_gpu(args.bundle, args.gpu)
+            if args.architecture == OPENCL_ARCHITECTURE:
+                profile, worker, driver = opencl_profile_for_gpu(args.bundle, args.gpu)
+            elif args.architecture == TURING_ARCHITECTURE and re.fullmatch(r"GPU-[0-9a-fA-F-]{36}", args.gpu):
+                profile = turing_profile_for_gpu(args.bundle, args.gpu)
+                _, worker = qualified_workers(args.bundle, args.architecture, max_profile_k=profile)[0]
+                driver = turing_driver_for_gpu(args.gpu)
+            else:
+                raise ValueError("A locally selected Turing or OpenCL GPU is required")
+            qualify_worker(args.gpu, worker, driver).require_deadline(args.deadline_seconds)
+            binding = dict(gpu=args.gpu, architecture=args.architecture, profile_k=profile,
+                           driver_version=driver, image_sha256=file_sha(worker))
     except (OSError, ValueError, RuntimeError) as error:
         emit(dict(type="error", phase="FAILED", message=str(error)[:8192], network_accepted=False))
         return 1
-    emit(dict(type="installation", verified=True))
+    emit(dict(type="installation", verified=True, gpu_preflight=binding))
     return 0
 
 
@@ -897,6 +1026,7 @@ def main():
                       scope="Installed component integrity; no GPU kernel or network acceptance tested",
                       application="PGN Horizon", standalone_product_required=False))
             return 0
+        service.qualify_device()
         stream = [args.job.read_text(encoding="utf8")] if args.job else sys.stdin
         for line in stream:
             if len(line) > 262144:

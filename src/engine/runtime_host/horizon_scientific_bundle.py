@@ -7,7 +7,7 @@ import os
 import sys
 
 from horizon_scientific_identity import TABLE_SHA, PRODUCER_SHA
-from pgn_native_contract import file_sha
+from pgn_native_contract import OPENCL_ARCHITECTURE, file_sha
 
 DESCRIPTOR='network/scientific-source.json'
 
@@ -141,10 +141,11 @@ def _warn_unprotected(bundle):
 
 
 def create_engine(bundle,state_root,gpu_uuid,architecture,observer,*,required=False,stopping=None):
-    if isinstance(gpu_uuid, str) and gpu_uuid.startswith("OPENCL-"):
-        from horizon_engine_capabilities import opencl_refusal
-        raise ValueError(opencl_refusal(bundle))
     from horizon_engine_host import EngineService
+    if architecture == OPENCL_ARCHITECTURE:
+        if required:
+            raise UnsupportedScientificArchitecture("No qualified scientific source for OpenCL cards")
+        return EngineService(bundle,state_root,gpu_uuid,architecture,observer=observer)
     specification=load(bundle,architecture,required=required)
     if specification is None:
         # Task PS: without the scoped source, no pseudoprime list is removed from the sieve. A

@@ -11,7 +11,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
-from time import monotonic, sleep
+from time import monotonic, sleep, time
 from traceback import extract_tb
 
 from autonomous_native import autonomous_auditor, autonomous_reports
@@ -27,7 +27,7 @@ from light_audit_handoff import LightAuditHandoff
 from light_work_client import (LightWorkClient, WorkConnectionError, WorkHeadChanged, WorkNotAssigned,
                                WorkServiceUnavailable, work_service_reason)
 from light_wallet_worker import Wallet, run_wallet
-from pgn_native_contract import TURING_ARCHITECTURE
+from pgn_native_contract import OPENCL_ARCHITECTURE, TURING_ARCHITECTURE, opencl_identity
 from pgn_session import SessionControllerBusy, SessionControllerLock, atomic_bytes
 from ticket_intent import early_ticket_challenge
 
@@ -36,13 +36,17 @@ def program(path):
     return path.with_suffix(".exe") if os.name == "nt" else path
 
 
-def engine_admission_refusal(engine, bundle, gpu, architecture):
+def engine_admission_refusal(engine, bundle, gpu, architecture, *, deadline_seconds=None, preflight=None):
+    from horizon_gpu_qualification import SUITE_TIMEOUT_SECONDS
+
     unavailable = "The engine admission check could not be completed"
     command = [engine, "--check-admission", "--bundle", bundle,
                "--gpu", gpu, "--architecture", str(architecture)]
+    if deadline_seconds is not None:
+        command.extend(["--deadline-seconds", str(deadline_seconds)])
     try:
         result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                stderr=subprocess.DEVNULL, timeout=30,
+                                stderr=subprocess.DEVNULL, timeout=SUITE_TIMEOUT_SECONDS + 30,
                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         event = json.loads(result.stdout)
     except (OSError, ValueError, subprocess.SubprocessError):
@@ -51,8 +55,14 @@ def engine_admission_refusal(engine, bundle, gpu, architecture):
         message = event.get("message")
         if result.returncode != 0 and event.get("type") == "error" and isinstance(message, str) and message:
             return message
-        if (architecture == TURING_ARCHITECTURE and result.returncode == 0
+        if (architecture in (OPENCL_ARCHITECTURE, TURING_ARCHITECTURE) and result.returncode == 0
                 and event.get("type") == "installation" and event.get("verified") is True):
+            if preflight is not None:
+                binding = event.get("gpu_preflight")
+                if (not isinstance(binding, dict) or binding.get("gpu") != gpu
+                        or binding.get("architecture") != architecture):
+                    return unavailable
+                preflight.update(binding)
             return None
     return unavailable
 
@@ -290,13 +300,18 @@ def main():
             architecture = int(os.environ.get("PGN_HORIZON_LIGHT_LOCAL_ARCH", "0"))
         if type(architecture) is not int or not isinstance(gpu, str):
             raise ValueError("A locally selected native GPU is required")
-        opencl = architecture == 0 and gpu.startswith("OPENCL-")
+        opencl = architecture == OPENCL_ARCHITECTURE and opencl_identity(gpu)
         cuda = architecture in (TURING_ARCHITECTURE, 86, 89, 120) and re.fullmatch(r"GPU-[0-9a-fA-F-]{36}", gpu)
         if not (opencl or cuda):
             raise ValueError("A locally selected native GPU is required")
         engine = program(args.bundle / "network" / "horizon-engine-host")
+        gpu_preflight = {}
         if opencl or architecture == TURING_ARCHITECTURE:
-            refusal = engine_admission_refusal(engine, args.bundle, gpu, architecture)
+            from gold_chain_rules import reserved_seconds
+
+            refusal = engine_admission_refusal(
+                engine, args.bundle, gpu, architecture,
+                deadline_seconds=reserved_seconds(args.genesis, int(time())), preflight=gpu_preflight)
             if refusal:
                 status(f"Light Miner needs attention · {refusal}")
                 return 1
@@ -404,6 +419,8 @@ def main():
         continuous = settings.get("kind") == "planned_ticket" and settings.get("continuous") is True
         # The front end already reads live progress from the owned ticket status.
         engine_environment = dict(os.environ, PGN_ENGINE_QUIET_PROGRESS="1")
+        if gpu_preflight:
+            engine_environment["PGN_HORIZON_GPU_PREFLIGHT"] = json.dumps(gpu_preflight, separators=(",", ":"))
 
         def run_jobs(jobs, message, *, ticket=False, hour_ends=None, taken=None):
             nonlocal engine_pipe

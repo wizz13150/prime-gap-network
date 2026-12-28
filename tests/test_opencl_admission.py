@@ -22,7 +22,8 @@ import horizon_engine_host as host
 import horizon_hardware_probe as hardware
 import horizon_local_runtime as runtime
 import horizon_scientific_bundle as scientific
-from horizon_engine_capabilities import opencl_probe_path
+from horizon_engine_capabilities import opencl_memory_profile, opencl_probe_path, qualified_workers
+from pgn_native_contract import OPENCL_IMAGES, bind_plan, module_metadata, opencl_file_id
 
 
 UUID = "abcdef01-2345-6789-abcd-ef0123456789"
@@ -47,6 +48,127 @@ def inventory(*rows):
 
 
 class OpenClAdmissionTests(unittest.TestCase):
+    def test_selects_largest_profile_with_local_and_global_limits(self):
+        facts = dict(memory_total_bytes=2 << 30, max_allocation_bytes=1 << 30,
+                     local_memory_bytes=48 << 10, max_work_group_size=1024)
+        self.assertEqual(opencl_memory_profile(facts), 32)
+        with self.assertRaisesRegex(ValueError, "smallest"):
+            opencl_memory_profile(dict(facts, max_allocation_bytes=1 << 27))
+        with self.assertRaisesRegex(ValueError, "local memory"):
+            opencl_memory_profile(dict(facts, local_memory_bytes=8192))
+        self.assertEqual(opencl_file_id(INTEL), "OPENCL-PCI-0000-03-00-0")
+
+    def test_opencl_image_plan_and_command_bind_selected_profile(self):
+        program = opencl_probe_path(ROOT)
+        image = "AB" * 32
+        source = "CD" * 32
+        platform = "windows" if os.name == "nt" else "linux"
+        with patch.dict(OPENCL_IMAGES[platform], {image: source}, clear=True), \
+             patch("pgn_native_contract.file_digest", return_value=image):
+            [(profile, binary)] = qualified_workers(ROOT, 0, max_profile_k=32)
+            self.assertEqual(binary, program.with_name(f"{program.stem}-k32{program.suffix}"))
+            metadata = module_metadata(binary)
+        self.assertEqual((metadata["build_arch"], profile), (0, 32))
+        start = 150_000_000_000_000_000_000
+        plan = dict(optimized_domain_schema="SCOUT_WORD_DOMAINS_V1", optimized_high_begin=4,
+                    optimized_high_end=128, word_tail_clipping=True, minimum_gap_floor=30,
+                    bounded_scan=True, schema="pgn-memory-plan-1", gap_runtime_schema="PGN_NATIVE_GAP_RUNTIME_V1",
+                    gap_min=976, start=str(start), length="2048", profile_k=32, build_arch=0,
+                    range_valid=True, fits=True)
+        self.assertEqual(bind_plan(plan, metadata, image, start, 2048, 976)["worker_source_sha256"], source)
+        with self.assertRaises(ValueError):
+            bind_plan(dict(plan, optimized_high_end=1 << 31), metadata, image, start, 2048, 976)
+        service = host.EngineService.__new__(host.EngineService)
+        service.architecture = 0
+        service.gpu_uuid, service.opencl_worker = INTEL, binary
+        service.opencl_driver, service.opencl_profile = "driver build", 32
+        command = [str(binary), "--device", "0"]
+        expected = [str(binary), "--device", INTEL, "--driver-version", "driver build", "--profile-k", "32"]
+        self.assertEqual(service.native_plan(command), expected)
+        self.assertEqual(service.native_command(command, 0), expected)
+        self.assertEqual(command[-1], "0")
+
+    def test_qualified_light_profile_passes_opencl_preflight(self):
+        with patch.object(hardware, "opencl_profile_for_gpu", return_value=(8, ROOT, "fixture")) as qualify, \
+             patch.object(host, "qualify_worker") as check, patch.object(host, "file_sha", return_value="AB" * 32), \
+             patch.object(host, "emit") as output:
+            self.assertEqual(host.check_admission(["--bundle", str(ROOT), "--gpu", AMD,
+                                                   "--architecture", "0"]), 0)
+        qualify.assert_called_once_with(ROOT, AMD)
+        check.assert_called_once_with(AMD, ROOT, "fixture")
+        check.return_value.require_deadline.assert_called_once_with(3600)
+        binding = dict(gpu=AMD, architecture=0, profile_k=8, driver_version="fixture", image_sha256="AB" * 32)
+        event = dict(type="installation", verified=True, gpu_preflight=binding)
+        output.assert_called_once_with(event)
+        good = SimpleNamespace(returncode=0, stdout=json.dumps(event).encode())
+        parsed = {}
+        with patch.object(worker.subprocess, "run", return_value=good):
+            self.assertIsNone(worker.engine_admission_refusal(ROOT, ROOT, AMD, 0, preflight=parsed))
+        self.assertEqual(parsed, binding)
+
+    def test_slow_card_is_refused_by_exact_profile_before_light_client(self):
+        from horizon_gpu_qualification import Qualification
+        args = ["light-worker", "--bundle", str(ROOT), "--state-root", str(ROOT), "--genesis", "fixture"]
+
+        def run_host(command, **options):
+            output = io.StringIO()
+            with patch.object(sys, "argv", list(map(str, command))), redirect_stdout(output):
+                code = host.main()
+            return subprocess.CompletedProcess(command, code, output.getvalue().encode())
+
+        with patch.object(sys, "argv", args), \
+             patch.dict(os.environ, {"PGN_HORIZON_LIGHT_PROFILE": "fixture",
+                                     "PGN_HORIZON_LIGHT_ORIGIN": "fixture"}, clear=True), \
+             patch.object(worker, "read_object", return_value=dict(
+                 schema="PGN_PRIVATE_LIGHT_WORKER_PROFILE_V1", gpu=AMD, architecture=0)), \
+             patch.object(worker.subprocess, "run", side_effect=run_host), \
+             patch.object(hardware, "opencl_profile_for_gpu", return_value=(8, ROOT, "fixture")), \
+             patch.object(host, "qualify_worker", return_value=Qualification(100, 1.0)), \
+             patch.object(worker, "LightWorkClient") as client, patch.object(worker, "status") as status:
+            self.assertEqual(worker.main(), 1)
+        client.assert_not_called()
+        self.assertIn("3600", status.call_args.args[0])
+        self.assertIn("2500000000000", status.call_args.args[0])
+
+    def test_direct_ticket_rejects_an_unqualified_card_before_binding_a_ticket(self):
+        service = host.EngineService.__new__(host.EngineService)
+        service.architecture = 0
+        service.gpu_uuid, service.opencl_worker, service.opencl_driver = AMD, ROOT, "fixture"
+        service.workers = Mock(return_value=[(16, ROOT)])
+        with patch.object(host, "qualify_worker", side_effect=RuntimeError("Reference gap differs")) as check, \
+             patch.object(host, "file_sha", return_value="AB" * 32), \
+             patch.object(host, "ticket_configuration") as bind:
+            with self.assertRaisesRegex(RuntimeError, "Reference gap differs"):
+                service.run_ticket({})
+        check.assert_called_once_with(AMD, ROOT, "fixture")
+        bind.assert_not_called()
+
+    def test_changed_program_is_not_requalified_inside_a_live_controller(self):
+        service = host.EngineService.__new__(host.EngineService)
+        service.architecture = 75
+        service.gpu_uuid = TURING
+        service.workers = Mock(return_value=[(16, ROOT)])
+        with patch.object(hardware, "turing_driver_for_gpu", return_value="fixture"), \
+             patch.object(host, "qualify_worker") as check, \
+             patch.object(host, "file_sha", side_effect=("AB" * 32, "CD" * 32)):
+            self.assertIs(service.qualify_device(), check.return_value)
+            with self.assertRaisesRegex(ValueError, "changed after qualification"):
+                service.qualify_device()
+        check.assert_called_once_with(TURING, ROOT, "fixture")
+
+    def test_light_preflight_uses_the_chain_reservation_duration(self):
+        from gold_chain_rules import TWO_HOURS_FROM
+        genesis, changed_at = next(iter(TWO_HOURS_FROM.items()))
+        args = ["light-worker", "--bundle", str(ROOT), "--state-root", str(ROOT), "--genesis", genesis]
+        with patch.object(sys, "argv", args), patch.object(worker, "time", return_value=changed_at), \
+             patch.dict(os.environ, {"PGN_HORIZON_LIGHT_PROFILE": "fixture"}, clear=True), \
+             patch.object(worker, "read_object", return_value=dict(
+                 schema="PGN_PRIVATE_LIGHT_WORKER_PROFILE_V1", gpu=AMD, architecture=0)), \
+             patch.object(worker, "engine_admission_refusal", return_value="fixture") as preflight, \
+             patch.object(worker, "status"):
+            self.assertEqual(worker.main(), 1)
+        self.assertEqual(preflight.call_args.kwargs["deadline_seconds"], 7200)
+
     def test_bundled_probe_lists_only_discrete_amd_and_intel(self):
         executable = opencl_probe_path(ROOT)
         payload = inventory(
@@ -191,7 +313,8 @@ class OpenClAdmissionTests(unittest.TestCase):
                 for operation in forbidden:
                     operation.assert_not_called()
                 self.assertEqual(launch.call_args.args[0], [engine, "--check-admission", "--bundle", ROOT,
-                                                            "--gpu", gpu, "--architecture", str(architecture)])
+                                                            "--gpu", gpu, "--architecture", str(architecture),
+                                                            "--deadline-seconds", "3600"])
                 status.assert_called_once_with(f"Light Miner needs attention \u00b7 {expected}")
                 if architecture == 75:
                     turing.assert_called_once_with(ROOT, TURING)
@@ -200,12 +323,19 @@ class OpenClAdmissionTests(unittest.TestCase):
 
     def test_turing_admission_can_succeed_without_constructing_engine(self):
         with patch.object(hardware, "turing_profile_for_gpu", return_value=16) as qualify, \
+             patch.object(hardware, "turing_driver_for_gpu", return_value="fixture"), \
+             patch.object(host, "qualified_workers", return_value=[(16, ROOT)]), \
+             patch.object(host, "qualify_worker") as check, patch.object(host, "file_sha", return_value="AB" * 32), \
              patch.object(host, "EngineService") as service, patch.object(host, "emit") as output:
             self.assertEqual(host.check_admission(["--bundle", str(ROOT), "--gpu", TURING,
                                                    "--architecture", "75"]), 0)
         qualify.assert_called_once_with(ROOT, TURING)
+        check.assert_called_once_with(TURING, ROOT, "fixture")
+        check.return_value.require_deadline.assert_called_once_with(3600)
         service.assert_not_called()
-        output.assert_called_once_with(dict(type="installation", verified=True))
+        output.assert_called_once_with(dict(type="installation", verified=True,
+            gpu_preflight=dict(gpu=TURING, architecture=75, profile_k=16, driver_version="fixture",
+                               image_sha256="AB" * 32)))
 
     def test_legacy_light_profiles_bypass_preflight(self):
         args = ["light-worker", "--bundle", str(ROOT), "--state-root", str(ROOT), "--genesis", "fixture"]

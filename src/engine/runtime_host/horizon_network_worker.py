@@ -460,6 +460,22 @@ class NetworkWorker:
                 break
         return None
 
+    def check_device_request_deadline(self, request, state):
+        qualify = getattr(self, "device_qualification", None)
+        if qualify is None:
+            return
+        seconds = request.get("lease_seconds")
+        if (request.get("schema") != "PGN_TICKET_REQUEST_RPC_V2"
+                or request.get("deadline_clock") != "median_chain_time"
+                or type(request.get("request_body_version")) is not int or request["request_body_version"] != 2
+                or type(seconds) is not int or not 0 < seconds < (1 << 32)):
+            raise RuntimeError("The GPU ticket time cannot be compared to this request's chain-height deadline")
+        width = state.get("ticket_width")
+        if (type(width) is not str or not 1 <= len(width) <= 20 or not width.isascii()
+                or not width.isdecimal() or width[0] == "0" or int(width) >= 1 << 64):
+            raise RuntimeError("The GPU ticket time requires a valid ticket width from Core")
+        qualify().require_deadline(seconds, positions=int(width))
+
     def assign(self, recover_only=False):
         duty=None
         journal = self.root / "controller.json"
@@ -516,14 +532,17 @@ class NetworkWorker:
                 saved=json.loads(journal.read_bytes())
         if saved.get("stage") == "REQUEST_SIGNED":
             request = saved["request"]
+            self.check_device_request_deadline(request, state)
             self.sequence = int(saved["sequence"])
         else:
             miner = self.address()
             from horizon_native_work_duty import gate
             duty=gate(self.rpc,miner,self.args.genesis)
             request = self.rpc.call("getpgnticketrequest", [miner, self.args.reward])
+            self.check_device_request_deadline(request, state)
             signature = self.rpc.call("signmessage", [miner, request["challenge"]], wallet=True)
             request = self.rpc.call("getpgnticketrequest", signed_request_parameters(request, miner, self.args.reward, signature))
+            self.check_device_request_deadline(request, state)
             self.sequence += 1
             save(journal, dict(stage="REQUEST_SIGNED", sequence=self.sequence, request=request))
         state = self.request_state(request["request_id"])
@@ -646,6 +665,14 @@ class NetworkWorker:
             if getattr(self.args,"wait_for_network_sync",False)and not wait_for_network(self):
                 self.source.close()
                 return
+            qualify = getattr(self.source, "qualify_device", None)
+            if qualify is not None:
+                try:
+                    if qualify() is not None:
+                        self.device_qualification = qualify
+                except Exception:
+                    self.source.close()
+                    raise
             from horizon_mining_flow import MiningFlow
             self.startup_phase("opening_normal_cycle")
             flow = MiningFlow(self)

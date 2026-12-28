@@ -17,6 +17,7 @@ import hashlib
 import threading
 
 from pgn_artifact_lease import program_file
+from pgn_native_contract import opencl_file_id, opencl_identity
 
 
 def horizon_home():
@@ -108,7 +109,8 @@ def image_hash(path):
 
 class GpuLease:
     def __init__(self, uuid, registry_root=None):
-        if not re.fullmatch(r"[A-Za-z0-9-]{1,100}", uuid):
+        self.name = opencl_file_id(uuid) if opencl_identity(uuid) else uuid
+        if not re.fullmatch(r"[A-Za-z0-9-]{1,100}", self.name):
             raise ValueError("Invalid GPU lease identity")
         self.uuid = uuid
         self.handle = None
@@ -116,13 +118,13 @@ class GpuLease:
         self.record = None
         root = Path(registry_root) if registry_root else horizon_home() / "leases"
         root.mkdir(parents=True, exist_ok=True)
-        self.registry = root / (uuid + ".json")
-        self.lock_path = root / (uuid + ".lock")
+        self.registry = root / (self.name + ".json")
+        self.lock_path = root / (self.name + ".lock")
 
     def acquire(self, *, previous_timeout=90):
         if os.name == "nt":
             self.k, self.T = _kernel()
-            self.handle = _check(self.k.CreateMutexW(None, False, "Global\\PGN68-GPU-" + self.uuid))
+            self.handle = _check(self.k.CreateMutexW(None, False, "Global\\PGN68-GPU-" + self.name))
             result = self.k.WaitForSingleObject(self.handle, 0)
             if result not in (0, 128):
                 self.k.CloseHandle(self.handle)

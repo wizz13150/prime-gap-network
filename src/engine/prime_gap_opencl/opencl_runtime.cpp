@@ -59,6 +59,8 @@ constexpr ClUInt device_uuid_khr = 0x106a;
 constexpr ClUInt device_pci_bus_info_khr = 0x410f;
 constexpr ClUInt device_topology_amd = 0x4037;
 constexpr ClUInt device_board_name_amd = 0x4038;
+constexpr ClUInt device_compute_capability_major_nv = 0x4000;
+constexpr ClUInt device_compute_capability_minor_nv = 0x4001;
 constexpr std::intptr_t context_platform = 0x1084;
 constexpr ClUInt program_build_log = 0x1183;
 constexpr ClUInt profiling_command_start = 0x1282;
@@ -209,6 +211,17 @@ std::vector<unsigned char> optional_bytes(const Api& api, ClDevice device, ClUIn
     return value;
 }
 
+std::string compute_capability_nv(const Api& api, ClDevice device) {
+    const auto major = optional_bytes(api, device, device_compute_capability_major_nv);
+    const auto minor = optional_bytes(api, device, device_compute_capability_minor_nv);
+    if (major.size() != sizeof(ClUInt) || minor.size() != sizeof(ClUInt))
+        return {};
+    ClUInt major_value, minor_value;
+    std::memcpy(&major_value, major.data(), sizeof(major_value));
+    std::memcpy(&minor_value, minor.data(), sizeof(minor_value));
+    return std::to_string(major_value) + "." + std::to_string(minor_value);
+}
+
 std::string uuid_text(const std::vector<unsigned char>& bytes) {
     if (bytes.size() != 16 || std::all_of(bytes.begin(), bytes.end(), [](unsigned char one) { return one == 0; })) {
         return {};
@@ -313,6 +326,8 @@ Runtime::Runtime() : api_(std::make_shared<Api>()) {
                                       item_sizes.data(), nullptr), "clGetDeviceInfo");
             device.max_work_group_size = std::min(device.max_work_group_size, item_sizes.front());
             device.vendor_id = device_value<ClUInt>(api, id, device_vendor_id);
+            if (device.vendor_id == 0x10de)
+                device.compute_capability = compute_capability_nv(api, id);
             const auto unified = optional_bytes(api, id, device_host_unified_memory);
             device.discrete = unified.size() == sizeof(ClUInt) &&
                 std::all_of(unified.begin(), unified.end(), [](unsigned char one) { return one == 0; });

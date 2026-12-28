@@ -3,7 +3,8 @@ import os
 import re
 from pathlib import Path
 from pgn_native_contract import (
-    file_sha, module_metadata, ADA_ARCHITECTURE, ADA_IMAGES, ADA_PROFILES,
+    module_metadata, ADA_ARCHITECTURE, ADA_IMAGES, ADA_PROFILES,
+    OPENCL_ARCHITECTURE, OPENCL_IMAGES, OPENCL_PROFILES, PROTOCOL, opencl_image,
     TURING_ARCHITECTURE, TURING_IMAGES, TURING_PROFILES, TURING_PROOF_MANIFESTS,
     TURING_SOURCE_MANIFEST,
 )
@@ -18,22 +19,27 @@ IMAGES = {
 IMAGES.update({(platform, ADA_ARCHITECTURE): image for platform, image in ADA_IMAGES.items() if image})
 
 
-OPENCL_IMAGES = frozenset()
-
-
 def opencl_probe_path(bundle):
     suffix = ".exe" if os.name == "nt" else ""
     return Path(bundle) / "bin" / f"prime-gap-worker-opencl{suffix}"
 
 
-def opencl_refusal(bundle):
-    if OPENCL_IMAGES and bundle is not None:
-        try:
-            if file_sha(opencl_probe_path(bundle)) in OPENCL_IMAGES:
-                return "OpenCL mining is not enabled in this version."
-        except (OSError, ValueError):
-            pass
-    return "No qualified OpenCL engine is available for this card."
+def opencl_memory_profile(device):
+    try:
+        total, allocation, local, lanes = (device[key] for key in
+            ("memory_total_bytes", "max_allocation_bytes", "local_memory_bytes", "max_work_group_size"))
+    except KeyError:
+        raise ValueError("OpenCL GPU memory and work-group limits could not be measured") from None
+    if any(type(size) is not int or size <= 0 for size in (total, allocation, local, lanes)):
+        raise ValueError("OpenCL GPU memory and work-group limits could not be measured")
+    if local < 16 * 1024 or lanes < 64:
+        raise ValueError("OpenCL requires 16 KiB of local memory and 64 work-items per group")
+    for profile in OPENCL_PROFILES:
+        # Descriptor bitmap, one halo block, alignment, and memory for other clients.
+        bitmap = (((profile + 1) * (30 << 25) + 838) // 420) * 12
+        if bitmap <= allocation and bitmap + (520 << 20) <= total:
+            return profile
+    raise ValueError("Insufficient GPU memory for the smallest OpenCL profile (k8)")
 
 
 def turing_release_image(platform):
@@ -56,8 +62,14 @@ def qualified_presentation_identity(configuration, identity):
     if (type(identity.get('worker_sha256'))is str
             and identity['worker_sha256'] in set(IMAGES.values())):
         return True
+    image = identity.get("worker_sha256")
+    platform = "windows" if os.name == "nt" else "linux"
+    if (isinstance(image, str) and (source := OPENCL_IMAGES[platform].get(image))
+            and identity.get("worker_source_sha256") == source
+            and type(identity.get("profile_k")) is int and identity["profile_k"] in OPENCL_PROFILES
+            and identity.get("native_protocol") == PROTOCOL):
+        return True
     from horizon_scientific_identity import qualified_complement_pair,TABLE_SHA
-    from pgn_native_contract import PROTOCOL
     feed = configuration.get('complement_feed_sha256')
     try:
         a,b=int(configuration['start']),int(configuration['end'])
@@ -78,6 +90,16 @@ def qualified_presentation_identity(configuration, identity):
 
 def qualified_workers(bundle, architecture, *, max_profile_k=None):
     platform = "windows" if os.name == "nt" else "linux"
+    if architecture == OPENCL_ARCHITECTURE:
+        if type(max_profile_k) is not int or max_profile_k not in OPENCL_PROFILES:
+            raise ValueError("An explicit OpenCL memory profile is required")
+        probe = opencl_probe_path(bundle)
+        image, source = opencl_image(probe)
+        worker = probe.with_name(f"{probe.stem}-k{max_profile_k}{probe.suffix}")
+        metadata = module_metadata(worker)
+        if (metadata["image_sha256"], metadata["source_manifest_sha256"]) != (image, source):
+            raise ValueError("The OpenCL profile and inventory image differ")
+        return [(max_profile_k, worker)]
     ada = architecture == ADA_ARCHITECTURE
     turing = architecture == TURING_ARCHITECTURE
     expected = turing_release_image(platform) if turing else IMAGES.get((platform, architecture))

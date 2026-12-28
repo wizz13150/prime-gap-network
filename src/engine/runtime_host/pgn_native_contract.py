@@ -219,6 +219,36 @@ ADA_PROOF_MANIFESTS = {
     "linux": "493948691171CBAEA3FAA7F3D9E156BA41F3CBDA7B2E768EB7AB0AA60C46B8E0",
 }
 
+OPENCL_ARCHITECTURE = 0
+OPENCL_PROFILES = (64, 32, 16, 8)
+OPENCL_HIGH_WORD_END = 128
+# Image SHA-256 -> source manifest SHA-256, per platform.
+OPENCL_IMAGES = {"windows": {}, "linux": {}}
+OPENCL_DEVICE_ID = re.compile(
+    r"OPENCL-(?:UUID-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+    r"|PCI-[0-9a-f]{4}:[0-9a-f]{2}:[01][0-9a-f]\.[0-7])"
+)
+
+
+def opencl_identity(value):
+    return isinstance(value, str) and OPENCL_DEVICE_ID.fullmatch(value) is not None
+
+
+def opencl_file_id(value):
+    if not opencl_identity(value):
+        raise ValueError("An exact OpenCL device identity is required")
+    return value.replace(":", "-").replace(".", "-")
+
+
+def opencl_image(worker):
+    images = OPENCL_IMAGES["windows" if os.name == "nt" else "linux"]
+    if images:
+        image = file_digest(worker, release_artifact=True)
+        if image in images:
+            return image, _digest(images[image])
+    raise ValueError("No qualified OpenCL engine is available for this card.")
+
+
 TURING_ARCHITECTURE = 75
 TURING_PROFILES = (64, 32, 16, 8)
 TURING_IMAGES = {"windows": "", "linux": ""}
@@ -269,6 +299,13 @@ def ada_metadata(worker):
 
 def module_metadata(worker):
     worker = Path(worker).resolve()
+    opencl = re.fullmatch(r"prime-gap-worker-opencl-k(8|16|32|64)(?:\.exe)?", worker.name)
+    if opencl:
+        image, source = opencl_image(worker)
+        return dict(schema=MODULE_SCHEMA, gap_runtime_schema=PROTOCOL,
+                    resident_job_schema="SCOUT_RESIDENT_JOB_V1",
+                    image_sha256=image, source_manifest_sha256=source,
+                    profile_k=int(opencl[1]), build_arch=OPENCL_ARCHITECTURE)
     m = dedicated_metadata(worker)
     allowed_build_arches = (86, 120) if m is None else (m["build_arch"],)
     if m is None:
@@ -325,10 +362,12 @@ def module_metadata(worker):
 def bind_plan(raw, metadata, observed_sha, start, length, gap, pin=None):
     gap = int(gap)
     admitted_range(start, int(start) + int(length))
+    opencl = metadata["build_arch"] == OPENCL_ARCHITECTURE
+    high_word_end = OPENCL_HIGH_WORD_END if opencl else 1 << 31
     if (
         raw.get("optimized_domain_schema") != "SCOUT_WORD_DOMAINS_V1"
         or raw.get("optimized_high_begin") != 4
-        or raw.get("optimized_high_end") != 1 << 31
+        or raw.get("optimized_high_end") != high_word_end
         or raw.get("word_tail_clipping") is not True
         or raw.get("minimum_gap_floor") != 30
         or raw.get("bounded_scan") is not True
@@ -353,6 +392,10 @@ def bind_plan(raw, metadata, observed_sha, start, length, gap, pin=None):
         raw.get("build_arch", 0)
     ) != int(metadata["build_arch"]):
         raise ValueError("Native plan/image profile or architecture mismatch")
+    if opencl and (type(raw.get("build_arch")) is not int or type(raw.get("profile_k")) is not int
+                   or (raw.get("range_valid") is True
+                       and int(start) + int(length) > OPENCL_HIGH_WORD_END << 64)):
+        raise ValueError("OpenCL plan differs from its admitted domain or profile")
     if observed_sha != metadata["image_sha256"]:
         raise ValueError("Native image changed around plan execution")
     if type(raw.get("range_valid")) is not bool or type(raw.get("fits")) is not bool:

@@ -2,6 +2,9 @@
 #include "opencl_kernel_source.h"
 #include "../../../tests/opencl_cpu_compat.h"
 #include "../prime_gap_native/memory_plan.h"
+#include "../prime_gap_native/portable_platform.h"
+#include "../prime_gap_native/resident_protocol.h"
+#include "../prime_gap_native/scout_version.h"
 
 #define __host__
 #define __device__
@@ -16,7 +19,9 @@
 #include <charconv>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstdint>
+#include <cstring>
 #include <iomanip>
 #include <iostream>
 #include <optional>
@@ -25,6 +30,10 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#ifdef __linux__
+#include <csignal>
+#include <sys/prctl.h>
+#endif
 
 namespace {
 using namespace pgn_opencl;
@@ -40,6 +49,8 @@ constexpr uint32_t localSieveLimit = 20000;
 constexpr uint32_t defaultAuditSm = 82;
 constexpr uint64_t fixtureLimit = 1048576;
 constexpr size_t lanes = 64;
+constexpr uint32_t highWordEnd = 128;
+constexpr uint64_t localMemoryRequired = 16u * 1024u;
 
 uint64_t low64(Number n) {
     return (uint64_t(n.word[1]) << 32) | n.word[0];
@@ -81,6 +92,19 @@ std::string decimal(Number n) {
     } while (n.word[0] || n.word[1] || n.word[2]);
     std::reverse(result.begin(), result.end());
     return result;
+}
+
+struct NativeJob {
+    bool plan = false;
+    std::string stopFile, stateFile, logFile, driver;
+    double stateEvery = 30.0;
+};
+
+struct StopRequested {};
+
+void checkStop(const std::string &path) {
+    if (pgn_platform::exists(path))
+        throw StopRequested{};
 }
 
 uint64_t parseU64(std::string_view text) {
@@ -236,14 +260,14 @@ void acceptDescriptor(const Range &range, const Batch &batch, std::vector<Gap> &
         const auto upper = withOffset(batch.origin, row[1]);
         if (row[0] >= row[1] || lower.word[2] != upper.word[2] ||
             !cpuPrime(lower) || !cpuPrime(upper))
-            throw std::runtime_error("CUDA descriptor proof rejected a candidate endpoint");
+            throw std::runtime_error("Descriptor proof rejected a candidate endpoint");
         for (auto low = low64(lower) + 2u; low < low64(upper); low += 2u) {
             if ((low % 3u + lower.word[2] % 3u) % 3u == 0 ||
                 (low % 5u + lower.word[2] % 5u) % 5u == 0)
                 continue;
             const auto inner = pgn_cpu::pgn_number(uint32_t(low), uint32_t(low >> 32), lower.word[2]);
             if (pgn_cpu::pgn_euler(inner) && pgn_mr96::screen13(low, lower.word[2]) != 0)
-                throw std::runtime_error("CUDA descriptor proof rejected a candidate interior");
+                throw std::runtime_error("Descriptor proof rejected a candidate interior");
         }
     }
     std::sort(rows.begin(), rows.end());
@@ -408,6 +432,7 @@ class GpuScan {
     size_t local, sieveWidth;
     bool irisXe, trace, guard, forceParts, traceLanes;
     uint32_t fixedGroups, queueDepth, sieveDivisor;
+    std::string stopFile;
     uint64_t previousEnd = 0;
     Queue queue;
     Program program;
@@ -456,6 +481,7 @@ class GpuScan {
         std::vector<Pending> pending;
         pending.reserve(queueDepth);
         for (uint32_t offset = 0, dispatch = 0; offset < units;) {
+            checkStop(stopFile);
             const auto start = Clock::now();
             const uint32_t ceiling = std::min(budget, ceilDiv(units, groupSpan));
             const uint32_t depth = fixed || batch.settled || batch.limit >= ceiling ? queueDepth : 1u;
@@ -607,6 +633,7 @@ class GpuScan {
             uint32_t resume = 0;
             double longest = 0;
             do {
+                checkStop(stopFile);
                 Progress partial{};
                 upload(progress, partial.data(), progressBytes);
                 part.scalar(15, resume);
@@ -635,7 +662,7 @@ class GpuScan {
 
 public:
     GpuScan(const Runtime &runtime, const Device &device, size_t words, uint32_t sieveLocal,
-            const GpuOptions &config)
+            const GpuOptions &config, std::string stop = {})
         : tables(sieveLocal, isIrisXe(device)),
           local(device.vendor.find("Intel") != std::string::npos ? 32u : lanes),
           sieveWidth(tables.expanded ? 64u : local),
@@ -644,6 +671,7 @@ public:
           traceLanes(irisXe && config.traceLanes),
           fixedGroups(config.fixedGroups), queueDepth(config.queueDepth ? config.queueDepth : (irisXe ? 4u : 1u)),
           sieveDivisor(irisXe && !tables.expanded ? 5u : 1u),
+          stopFile(std::move(stop)),
           queue(runtime, device),
           program(queue.build(openclKernelSource,
                               kernelOptions(device, irisXe, config, sieveDivisor, tables.expanded).c_str())),
@@ -657,7 +685,7 @@ public:
           tailState(queue.buffer(sizeof(pgn_cpu::PgnJob))),
           sieveBatch{128u * sieveDivisor, 12}, largeBatch{128u, 12},
           walkBatch{irisXe ? 128u : 8192u, 24} {
-        if (device.local_mem_bytes < 16u * 1024u || device.max_work_group_size < std::max(local, sieveWidth))
+        if (device.local_mem_bytes < localMemoryRequired || device.max_work_group_size < std::max(local, sieveWidth))
             throw std::runtime_error("OpenCL requires 16 KiB of local memory and a full work group");
         upload(primeTable, tables.primes.data(), tables.primes.size() * sizeof(uint32_t));
         upload(patternTable, tables.patterns.data(), tables.patterns.size() * sizeof(uint32_t));
@@ -665,7 +693,7 @@ public:
         sieve.scalar(5, tables.medium);
         sieve.buffer(6, patternTable);
         sieve.buffer(7, bitmap);
-        sieve.local(9, sieveDivisor == 1 ? 16u * 1024u : tileWords / sieveDivisor * sizeof(uint32_t));
+        sieve.local(9, sieveDivisor == 1 ? localMemoryRequired : tileWords / sieveDivisor * sizeof(uint32_t));
         if (tables.expanded) {
             const uint64_t span = uint64_t(words / 3u) * 420u;
             const size_t count = ((span >> 32) + 1u) * tables.primeCount();
@@ -762,6 +790,7 @@ public:
             setWalk(walkTail, b.origin, geometry);
             uint32_t resume = 0, previousTests = 0;
             do {
+                checkStop(stopFile);
                 walkTail.scalar(8, resume);
                 const auto start = Clock::now();
                 const double ms = record(queue.enqueue(walkTail, 1, 1).wait(), 1, 1, timing.walk, "tail");
@@ -802,7 +831,7 @@ struct Plan {
 };
 
 Plan makePlan(const Range &range, bool cpu, uint32_t cut, uint32_t auditSm, uint32_t descriptorBlocks) {
-    if (range.start.word[2] >= 128u)
+    if (range.start.word[2] >= highWordEnd)
         throw std::runtime_error("Range starts at or above 2^71");
     const auto native = pgn_release_plan::range(low64(range.start), range.start.word[2],
                                                 range.length, descriptorBlocks);
@@ -818,20 +847,26 @@ Plan makePlan(const Range &range, bool cpu, uint32_t cut, uint32_t auditSm, uint
 }
 
 template <typename Scanner>
+double scanDescriptor(Scanner &scanner, const Range &range, const Plan &plan, uint32_t threshold,
+                      uint64_t first, Result &out, bool prefetch) {
+    const auto batch = plan.batch(range, first);
+    const uint64_t nextBlock = first + plan.descriptorBlocks;
+    const auto next = prefetch && nextBlock < plan.blocks
+                        ? std::optional{plan.batch(range, nextBlock)} : std::nullopt;
+    const uint32_t owners = plan.auditSm ? plan.auditSm * 1024u
+                            : uint32_t(std::max<uint64_t>(1u, batch.requestedEnd / 14700u));
+    auto rows = scanner.scan(batch, batch.geometry(threshold, owners), range.length, out,
+                             next ? &*next : nullptr);
+    const auto start = Clock::now();
+    acceptDescriptor(range, batch, rows, out);
+    return elapsedMs(start);
+}
+
+template <typename Scanner>
 double scanRange(Scanner &scanner, const Range &range, const Plan &plan, uint32_t threshold, Result &out) {
     double proof = 0;
-    for (uint64_t first = 0; first < plan.blocks; first += plan.descriptorBlocks) {
-        const auto batch = plan.batch(range, first);
-        const uint64_t nextBlock = first + plan.descriptorBlocks;
-        const auto next = nextBlock < plan.blocks ? std::optional{plan.batch(range, nextBlock)} : std::nullopt;
-        const uint32_t owners = plan.auditSm ? plan.auditSm * 1024u
-                                : uint32_t(std::max<uint64_t>(1u, batch.requestedEnd / 14700u));
-        auto rows = scanner.scan(batch, batch.geometry(threshold, owners), range.length, out,
-                                 next ? &*next : nullptr);
-        const auto start = Clock::now();
-        acceptDescriptor(range, batch, rows, out);
-        proof += elapsedMs(start);
-    }
+    for (uint64_t first = 0; first < plan.blocks; first += plan.descriptorBlocks)
+        proof += scanDescriptor(scanner, range, plan, threshold, first, out, true);
     return proof;
 }
 
@@ -877,8 +912,8 @@ void printResult(const Range &range, uint32_t threshold, uint32_t emit,
     std::cout << "]}\n";
 }
 
-void printCudaGaps(const Range &range, uint32_t emit, const Result &result) {
-    std::cout << std::fixed << std::setprecision(4);
+void printCudaGaps(const Range &range, uint32_t emit, const Result &result, std::ostream &output = std::cout) {
+    output << std::fixed << std::setprecision(4);
     for (const auto &gap : result.gaps) {
         const uint64_t length = gap[1] - gap[0];
         if (length < emit)
@@ -886,7 +921,7 @@ void printCudaGaps(const Range &range, uint32_t emit, const Result &result) {
         const auto lower = withOffset(range.start, gap[0]);
         const auto upper = withOffset(range.start, gap[1]);
         const double magnitude = std::ldexp(double(lower.word[2]), 64) + double(low64(lower));
-        std::cout << "[phase0-gpu] GAP merit=" << double(length) / std::log(magnitude)
+        output << "[phase0-gpu] GAP merit=" << double(length) / std::log(magnitude)
                   << " gap=" << length << " lower=" << decimal(lower)
                   << " upper=" << decimal(upper)
                   << " verified=1 proof=EXACT_ENDPOINTS_EULER_COMPOSITE record=off table=unknown\n";
@@ -944,6 +979,171 @@ std::string jsonText(std::string_view text) {
     return quoted + '"';
 }
 
+size_t bitmapWords(const Range &range, const Plan &plan) {
+    return size_t((plan.batch(range, 0).searchEnd + 838u) / 420u * 3u);
+}
+
+struct NativeMemory {
+    uint64_t bitmap = 0, results = 0, other = 0, free = 0, total = 0, maxLength = 0;
+    const char *reason = "insufficient_free_device_memory";
+
+    uint64_t allocation() const { return bitmap + results + other; }
+    bool fits() const { return std::strcmp(reason, "ok") == 0; }
+};
+
+NativeMemory nativeMemory(const Device &device, const Range &range, const Plan &plan,
+                          uint32_t sieveLocal, const GpuOptions &gpu) {
+    const bool iris = isIrisXe(device);
+    const Tables tables(sieveLocal, iris);
+    const uint64_t words = bitmapWords(range, plan);
+    const uint64_t tableBytes = (tables.primes.size() + tables.patterns.size()) * sizeof(uint32_t);
+    const uint64_t seedBytes = tables.expanded
+        ? (((words / 3u * 420u) >> 32) + 1u) * tables.primeCount() * sizeof(uint32_t) : 0;
+    const uint64_t statsBytes = sizeof(DeviceStats) + (gpu.trace ? walkCounterCount *
+        ceilDiv(1024u * 1024u, device.vendor.find("Intel") != std::string::npos ? 32u : lanes) *
+        sizeof(uint32_t) : 0);
+    const uint64_t partBytes = (iris || gpu.partWalk)
+        ? plan.auditSm * 1024u * sizeof(pgn_cpu::PgnJob) : 0;
+    NativeMemory memory{words * sizeof(uint32_t), gapCapacity * sizeof(Gap),
+        tableBytes + seedBytes + statsBytes + partBytes + sizeof(pgn_cpu::PgnJob) +
+            (partBytes ? 5u * sizeof(uint32_t) : 0),
+        device.global_mem_bytes, device.global_mem_bytes};
+    if (device.local_mem_bytes < localMemoryRequired ||
+        device.max_work_group_size < (device.vendor.find("Intel") != std::string::npos &&
+                                     !tables.expanded ? 32u : lanes)) {
+        memory.reason = "insufficient_opencl_local_resources";
+    } else if (std::max({memory.bitmap, memory.results, tableBytes, seedBytes, statsBytes, partBytes}) >
+               device.max_alloc_bytes) {
+        memory.reason = "insufficient_opencl_max_allocation";
+    } else if (memory.allocation() + pgn_release_plan::Margin <= memory.total) {
+        memory.reason = "ok";
+        const uint64_t unlimited = pgn_release_plan::MaxBlocks * plan.block - plan.remainder;
+        const uint64_t tail = UINT64_MAX - low64(range.start);
+        memory.maxLength = tail < unlimited ? tail + 1 : unlimited;
+        // A short final descriptor does not establish that a full descriptor fits.
+        if (plan.blocks <= plan.descriptorBlocks)
+            memory.maxLength = std::min(memory.maxLength, range.length);
+    }
+    return memory;
+}
+
+void printPlan(const Range &range, uint32_t threshold, uint32_t profile,
+               const pgn_release_plan::Range &native, const NativeMemory &memory) {
+    const char *reason = native.valid ? memory.reason : native.reason;
+    std::cout << "{\"schema\":\"pgn-memory-plan-1\",\"gap_runtime_schema\":\"PGN_NATIVE_GAP_RUNTIME_V1\""
+              << ",\"optimized_domain_schema\":\"SCOUT_WORD_DOMAINS_V1\",\"optimized_high_begin\":4"
+              << ",\"optimized_high_end\":" << highWordEnd
+              << ",\"word_tail_clipping\":true,\"minimum_gap_floor\":30,\"bounded_scan\":true"
+              << ",\"gap_min\":" << threshold << ",\"arithmetic_backend\":\"opencl\""
+              << ",\"profile_k\":" << profile << ",\"build_arch\":0"
+              << ",\"range_valid\":" << (native.valid ? "true" : "false")
+              << ",\"fits\":" << (native.valid && memory.fits() ? "true" : "false")
+              << ",\"reason\":" << jsonText(reason)
+              << ",\"start\":" << jsonText(decimal(range.start))
+              << ",\"length\":" << jsonText(std::to_string(range.length))
+              << ",\"high_word\":" << range.start.word[2] << ",\"base_low\":" << native.base
+              << ",\"floor_remainder\":" << native.remainder << ",\"blocks\":" << native.blocks
+              << ",\"descriptor_count\":" << native.count
+              << ",\"bitmap_bytes\":" << memory.bitmap << ",\"result_bytes\":" << memory.results
+              << ",\"proofs_bytes\":0,\"descriptor_bytes\":0,\"other_device_bytes\":" << memory.other
+              << ",\"device_allocation_bytes\":" << memory.allocation()
+              << ",\"margin_bytes\":" << pgn_release_plan::Margin
+              << ",\"required_device_bytes\":" << memory.allocation() + pgn_release_plan::Margin
+              << ",\"free_device_bytes\":" << memory.free << ",\"total_device_bytes\":" << memory.total
+              << ",\"mapped_host_bytes\":0,\"max_descriptor_count_fit\":"
+              << (memory.maxLength ? (memory.maxLength + native.remainder - 1) /
+                  (profile * pgn_release_plan::BlockNumbers) + 1 : 0)
+              << ",\"max_length_fit\":" << memory.maxLength << "}\n";
+}
+
+struct Checkpoint {
+    char magic[8];
+    uint64_t low, high, length, positions, tests, gaps, batches;
+};
+static_assert(sizeof(Checkpoint) == 64, "PGNS_GAP32 exact byte contract");
+
+Checkpoint readCheckpoint(const Range &range, uint32_t gap, const std::string &path) {
+    Checkpoint saved{{'P', 'G', 'N', 'S', char(gap), char(gap >> 8), char(gap >> 16), char(gap >> 24)},
+                     low64(range.start), range.start.word[2], range.length, 0, 0, 0, 0};
+    if (!pgn_platform::exists(path))
+        return saved;
+    std::ifstream input(std::filesystem::u8path(path), std::ios::binary);
+    Checkpoint prior{};
+    if (!input.read(reinterpret_cast<char *>(&prior), sizeof(prior)) ||
+        input.peek() != std::char_traits<char>::eof() || std::memcmp(prior.magic, saved.magic, 8) ||
+        prior.low != saved.low || prior.high != saved.high || prior.length != saved.length ||
+        prior.positions >= saved.length)
+        throw std::invalid_argument("Checkpoint identity incompatible; preserved, no restart");
+    return prior;
+}
+
+bool publishCheckpoint(const std::string &path, const Checkpoint &checkpoint) {
+    const auto result = pgn_checkpoint::publish(path, &checkpoint, sizeof(checkpoint));
+    pgn_checkpoint::report(result);
+    return result.ok;
+}
+
+template <typename Scanner>
+int searchCheckpointed(Scanner &scanner, const Range &range, const Plan &plan, const NativeJob &job,
+                       Checkpoint saved, uint32_t threshold, uint32_t emit) {
+    std::ofstream log;
+    if (!job.logFile.empty()) {
+        log.open(std::filesystem::u8path(job.logFile), std::ios::binary | std::ios::app);
+        if (!log)
+            throw std::runtime_error("Cannot open gap log");
+    }
+    const auto started = Clock::now();
+    auto lastSaved = started;
+    const uint64_t resumed = saved.positions;
+    uint64_t emitted = 0;
+    try {
+        for (uint64_t first = 0; first < plan.blocks; first += plan.descriptorBlocks) {
+            checkStop(job.stopFile);
+            Result result;
+            scanDescriptor(scanner, range, plan, threshold, first, result, false);
+            std::ostringstream lines;
+            printCudaGaps(range, emit, result, lines);
+            const auto payload = lines.str();
+            if (log.is_open() && !(log << payload << std::flush))
+                throw std::runtime_error("Cannot write gap log");
+            std::cout << payload;
+            emitted += std::count_if(result.gaps.begin(), result.gaps.end(), [emit](const Gap &gap) {
+                return gap[1] - gap[0] >= emit;
+            });
+            saved.tests += result.tests;
+            saved.gaps += result.gaps.size();
+            ++saved.batches;
+            saved.positions = resumed + std::min(range.length,
+                (first + plan.descriptorBlocks) * plan.block - plan.remainder);
+            std::cout << "[pgn-counters] time_ns=" << pgn_platform::observedNs()
+                      << " positions=" << saved.positions << " gaps=" << saved.gaps
+                      << " tests=" << saved.tests << " batches=" << saved.batches
+                      << " processed_gaps=" << saved.gaps << " emitted_gaps=" << emitted << '\n';
+            const auto now = Clock::now();
+            if (saved.positions < saved.length && now - lastSaved > std::chrono::duration<double>(job.stateEvery)) {
+                if (!publishCheckpoint(job.stateFile, saved))
+                    return 5;
+                lastSaved = now;
+            }
+        }
+    } catch (const StopRequested &) {
+        if (!publishCheckpoint(job.stateFile, saved))
+            return 5;
+        std::cout << "[phase0-gpu] stopped positions=" << saved.positions
+                  << " checkpoint=" << job.stateFile << '\n';
+        return 0;
+    }
+    if (saved.positions != saved.length)
+        return 7;
+    const auto archived = pgn_checkpoint::archive(job.stateFile);
+    pgn_checkpoint::report(archived);
+    if (!archived.ok)
+        return 5;
+    std::cout << "[phase0-gpu] gaps reported=" << saved.gaps
+              << " verification_failures=0 records_new=0\n[phase0-gpu] --- end ---\n";
+    return 0;
+}
+
 // What Horizon reads to name the cards: horizon_hardware_probe.parse_opencl_inventory.
 void listJson(const std::vector<Device> &devices) {
     std::cout << "{\"schema\":\"PGN_OPENCL_HARDWARE_V1\",\"devices\":[";
@@ -953,7 +1153,12 @@ void listJson(const std::vector<Device> &devices) {
         std::cout << (i ? "," : "") << "{\"vendor_id\":" << device.vendor_id << ",\"name\":" << jsonText(device.name)
                   << ",\"driver_version\":" << jsonText(device.driver) << ",\"discrete\":"
                   << (device.discrete ? "true" : "false") << ",\"uuid\":" << orNull(device.uuid)
-                  << ",\"pci_bus\":" << orNull(device.pci_bus) << '}';
+                  << ",\"pci_bus\":" << orNull(device.pci_bus)
+                  << ",\"compute_capability\":" << orNull(device.compute_capability)
+                  << ",\"memory_total_bytes\":" << device.global_mem_bytes
+                  << ",\"max_allocation_bytes\":" << device.max_alloc_bytes
+                  << ",\"local_memory_bytes\":" << device.local_mem_bytes
+                  << ",\"max_work_group_size\":" << device.max_work_group_size << '}';
     }
     std::cout << "]}\n";
 }
@@ -967,6 +1172,7 @@ void usage() {
                  "  --trace-lanes (resumed walk on Iris Xe)\n"
                  "  --queue-depth <1..4>\n"
                  "  --count-bitmap | --walk-parts\n"
+                 "  [--plan] --start <decimal> --length <decimal> --profile-k <8|16|32|64>\n"
                  "  --self-test --range <start> <length> [--fixture-cut <integers>] [--radix <24|32>]\n";
 }
 
@@ -979,6 +1185,10 @@ int run(int argc, char **argv) {
     uint32_t radix = 0;
     std::optional<uint32_t> emit;
     std::optional<Range> requested;
+    std::optional<Number> nativeStart;
+    std::optional<uint64_t> nativeLength;
+    NativeJob native;
+    bool nativeMode = false;
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg = argv[i];
         const auto next = [&]() -> std::string_view {
@@ -989,6 +1199,51 @@ int run(int argc, char **argv) {
         if (arg == "--help" || arg == "-h") {
             usage();
             return 0;
+        } else if (arg == "--version") {
+            std::cout << "prime-gap-worker-opencl " SCOUT_VERSION "\n";
+            return 0;
+        } else if (arg == "--capabilities") {
+            std::cout << "{\"schema\":\"pgn-engine-module-1\",\"id\":\"opencl-continuous-source-v1\","
+                         "\"protocol\":\"phase0-source-1\",\"memory_plan\":true,"
+                         "\"gap_min_dynamic\":true,\"checkpoint_schema\":\"PGNS_GAP32_64B\","
+                         "\"resident_schema\":\"SCOUT_RESIDENT_JOB_V1\"}\n";
+            return 0;
+        } else if (arg == "--plan") {
+            nativeMode = native.plan = true;
+        } else if (arg == "--start") {
+            nativeMode = true;
+            nativeStart = parseNumber(next());
+        } else if (arg == "--length") {
+            nativeMode = true;
+            nativeLength = parseU64(next());
+        } else if (arg == "--state" || arg == "--log" || arg == "--stop-file") {
+            nativeMode = true;
+            auto &path = arg == "--state" ? native.stateFile : arg == "--log" ? native.logFile : native.stopFile;
+            path = next();
+        } else if (arg == "--state-every" || arg == "--progress") {
+            const std::string interval(next());
+            size_t consumed = 0;
+            const double seconds = std::stod(interval, &consumed);
+            if (consumed != interval.size() || !std::isfinite(seconds) || seconds <= 0)
+                throw std::invalid_argument("Invalid interval");
+            if (arg == "--state-every")
+                native.stateEvery = seconds;
+        } else if (arg == "--engine") {
+            if (next() != "walk")
+                throw std::invalid_argument("Unsupported engine");
+        } else if (arg == "--no-records") {
+            continue;
+        } else if (arg == "--driver-version") {
+            native.driver = next();
+#ifdef __linux__
+        } else if (arg == "--owner-pid") {
+            const auto pid = parseU64(next());
+            if (pid != 0 && (pid <= 1 || pid > INT32_MAX ||
+                std::signal(SIGTERM, SIG_DFL) == SIG_ERR ||
+                ::prctl(PR_SET_PDEATHSIG, SIGTERM, 0UL, 0UL, 0UL) != 0 ||
+                uint64_t(::getppid()) != pid))
+                throw std::invalid_argument("Invalid private owner PID; no GPU touched");
+#endif
         } else if (arg == "--list") {
             list = true;
         } else if (arg == "--list-json") {
@@ -1032,7 +1287,7 @@ int run(int argc, char **argv) {
             if (!count || count > 1024)
                 throw std::runtime_error("CUDA SM count is outside the profile limits");
             auditSm = uint32_t(count);
-        } else if (arg == "--descriptor-blocks") {
+        } else if (arg == "--descriptor-blocks" || arg == "--profile-k") {
             const auto count = parseU64(next());
             if (count != 8 && count != 16 && count != 32 && count != 64)
                 throw std::runtime_error("Invalid CUDA descriptor block count");
@@ -1057,7 +1312,30 @@ int run(int argc, char **argv) {
             else
                 emit = uint32_t(minimum);
         } else {
-            throw std::runtime_error("Unknown option: " + std::string(arg));
+            throw std::invalid_argument("Unknown option: " + std::string(arg));
+        }
+    }
+
+    if (nativeMode) {
+        if (cpu || list || requested || !nativeStart || !nativeLength)
+            throw std::invalid_argument("Invalid decimal source interval");
+        if (native.plan && (!native.stopFile.empty() || !native.stateFile.empty() || !native.logFile.empty()))
+            throw std::invalid_argument("--plan cannot mutate or use search checkpoint/log/stop files.");
+        if (!native.plan && !native.stopFile.empty() && native.stateFile.empty())
+            throw std::invalid_argument("--stop-file requires --state");
+        requested = Range{*nativeStart, *nativeLength};
+        auto interval = pgn_release_plan::range(low64(*nativeStart), nativeStart->word[2],
+                                                *nativeLength, descriptorBlocks);
+        if (nativeStart->word[2] >= highWordEnd) {
+            interval.valid = false;
+            interval.reason = "unsupported_high_word";
+        }
+        if (!interval.valid) {
+            if (native.plan)
+                printPlan(*requested, threshold, descriptorBlocks, interval, {});
+            else
+                std::cerr << "Invalid source interval: " << interval.reason << '\n';
+            return 1;
         }
     }
 
@@ -1126,25 +1404,54 @@ int run(int argc, char **argv) {
     const Runtime runtime;
     const auto &devices = runtime.devices();
     const Device *selected = nullptr;
-    if (!deviceSelector.empty() && deviceSelector.find_first_not_of("0123456789") == std::string_view::npos) {
+    if (!nativeMode && !deviceSelector.empty() &&
+        deviceSelector.find_first_not_of("0123456789") == std::string_view::npos) {
         const auto index = parseU64(deviceSelector);
         if (index < devices.size())
             selected = &devices[size_t(index)];
     } else {
-        const auto found = std::find_if(devices.begin(), devices.end(), [deviceSelector](const Device &device) {
-            return device.name == deviceSelector ||
-                   (!device.uuid.empty() && "OPENCL-UUID-" + device.uuid == deviceSelector) ||
-                   (!device.pci_bus.empty() && "OPENCL-PCI-" + device.pci_bus == deviceSelector);
-        });
-        if (found != devices.end())
-            selected = &*found;
+        for (const auto &device : devices) {
+            const bool identified = (!device.uuid.empty() && "OPENCL-UUID-" + device.uuid == deviceSelector) ||
+                                    (!device.pci_bus.empty() && "OPENCL-PCI-" + device.pci_bus == deviceSelector);
+            if (!(identified || (!nativeMode && device.name == deviceSelector)) ||
+                (!native.driver.empty() && device.driver != native.driver))
+                continue;
+            if (selected)
+                throw std::invalid_argument("Requested OpenCL GPU identity is ambiguous");
+            selected = &device;
+        }
     }
-    if (!selected)
-        throw std::runtime_error("Requested OpenCL GPU was not found");
-    const auto maxWords = size_t((plan.batch(range, 0).searchEnd + 838u) / 420u * 3u);
+    if (!selected || (nativeMode && (native.driver.empty() || !selected->discrete)))
+        throw std::invalid_argument("Requested OpenCL GPU or pinned driver was not found");
     if (!sieveLocal)
         sieveLocal = isIrisXe(*selected) ? sieveLimit : localSieveLimit;
-    GpuScan scanner(runtime, *selected, maxWords, sieveLocal, gpu);
+    if (nativeMode) {
+        const auto interval = pgn_release_plan::range(low64(range.start), range.start.word[2],
+                                                       range.length, descriptorBlocks);
+        if (native.plan) {
+            printPlan(range, threshold, descriptorBlocks, interval,
+                      nativeMemory(*selected, range, plan, sieveLocal, gpu));
+            return 0;
+        }
+        const auto saved = readCheckpoint(range, threshold, native.stateFile);
+        const Range remaining{withOffset(range.start, saved.positions), range.length - saved.positions};
+        const auto tail = makePlan(remaining, false, 0, plan.auditSm, descriptorBlocks);
+        const auto memory = nativeMemory(*selected, remaining, tail, sieveLocal, gpu);
+        if (!memory.fits()) {
+            std::cerr << "OpenCL memory admission refused: " << memory.reason << '\n';
+            return 2;
+        }
+        if (pgn_platform::exists(native.stopFile)) {
+            if (!publishCheckpoint(native.stateFile, saved))
+                return 5;
+            std::cout << "[phase0-gpu] stopped positions=" << saved.positions
+                      << " checkpoint=" << native.stateFile << '\n';
+            return 0;
+        }
+        GpuScan scanner(runtime, *selected, bitmapWords(remaining, tail), sieveLocal, gpu, native.stopFile);
+        return searchCheckpointed(scanner, remaining, tail, native, saved, threshold, emitThreshold);
+    }
+    GpuScan scanner(runtime, *selected, bitmapWords(range, plan), sieveLocal, gpu);
     auto &timing = scanner.times();
     timing.proof = scanRange(scanner, range, plan, threshold, result);
     if (time) {
@@ -1155,13 +1462,84 @@ int run(int argc, char **argv) {
     }
     return 0;
 }
+
+int guardedRun(int argc, char **argv) {
+    try {
+        return run(argc, argv);
+    } catch (const std::invalid_argument &error) {
+        std::cerr << "prime-gap-worker-opencl: " << error.what() << '\n';
+        return 1;
+    } catch (const std::exception &error) {
+        std::cerr << "prime-gap-worker-opencl: " << error.what() << '\n';
+        return 8;
+    }
+}
+
+int ownerMain(int argc, char **argv) {
+    std::string directory, nonce;
+    std::vector<std::string> arguments;
+    for (int i = 0; i < argc; ++i) {
+        const std::string option = argv[i];
+        if (i && (option == "--resident-directory" || option == "--resident-nonce")) {
+            if (++i == argc)
+                throw std::runtime_error("Missing resident option");
+            (option == "--resident-directory" ? directory : nonce) = argv[i];
+        } else {
+            arguments.push_back(option);
+        }
+    }
+    if (directory.empty()) {
+        if (!nonce.empty())
+            throw std::runtime_error("Resident nonce without directory");
+        return guardedRun(argc, argv);
+    }
+    const auto folder = std::filesystem::u8path(directory);
+    if (!scout_resident::valid_nonce(nonce) || !std::filesystem::is_directory(folder))
+        throw std::runtime_error("Invalid resident owner directory/nonce");
+    for (uint64_t sequence = 0;; ++sequence) {
+        std::string stop;
+        std::vector<char *> command;
+        for (size_t i = 0; i < arguments.size(); ++i) {
+            if (arguments[i] == "--stop-file" && i + 1 < arguments.size())
+                stop = arguments[i + 1];
+            command.push_back(arguments[i].data());
+        }
+        command.push_back(nullptr);
+        const auto started = Clock::now();
+        const int code = guardedRun(int(arguments.size()), command.data());
+        const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - started);
+        std::cout.flush();
+        scout_resident::result(folder, sequence, nonce, code, uint64_t(elapsed.count()), 0);
+        if (code)
+            return code;
+        const auto request = scout_resident::frame_path(folder, sequence + 1, ".args");
+        for (;;) {
+            if (std::filesystem::exists(folder / "shutdown") || pgn_platform::exists(stop))
+                return 0;
+            if (std::filesystem::exists(request))
+                break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        auto next = scout_resident::read_request(request);
+        for (const auto &argument : next.args) {
+            if (argument == "--resident-directory" || argument == "--resident-nonce" ||
+                argument == "--self-test" || argument == "--fermat-diagnostic")
+                throw std::runtime_error("Unsupported command in resident search owner");
+        }
+        nonce = std::move(next.nonce);
+        arguments.resize(1);
+        for (auto &argument : next.args)
+            arguments.push_back(std::move(argument));
+    }
+}
 } // namespace
 
 int main(int argc, char **argv) {
+    std::cout << std::unitbuf;
     try {
-        return run(argc, argv);
+        return ownerMain(argc, argv);
     } catch (const std::exception &error) {
         std::cerr << "prime-gap-worker-opencl: " << error.what() << '\n';
-        return 1;
+        return 8;
     }
 }

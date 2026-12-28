@@ -2,10 +2,12 @@
 from pathlib import Path
 import argparse,hashlib,json,os,re,sys
 from horizon_core_rpc import CoreRpc,CoreRpcError
-from horizon_engine_capabilities import opencl_refusal,qualified_workers,ADA_ARCHITECTURE
+from horizon_engine_capabilities import qualified_workers,ADA_ARCHITECTURE
 from horizon_scientific_bundle import DESCRIPTOR,qualified_bundle_workers,UnsupportedScientificArchitecture
-from horizon_hardware_probe import probe
-from pgn_native_contract import TURING_ARCHITECTURE,TURING_PROFILES
+from horizon_hardware_probe import probe,qualified_opencl_device
+from pgn_native_contract import (
+ OPENCL_ARCHITECTURE,TURING_ARCHITECTURE,TURING_PROFILES,opencl_file_id,opencl_identity,
+)
 
 def owned_address(rpc,label):
  try:known=rpc.call('getaddressesbylabel',[label],wallet=True)
@@ -97,35 +99,41 @@ def prepare(bundle,state_root,connection,hardware,*,rpc=None,module_checker=qual
    mining_started=False,allocation_requested=False,audit_identity=dict(address=address,genesis=genesis,wallet=wallet))
  for device in devices:
   identity=device.get('id');capability=device.get('compute_capability')
-  if device.get('backend')=='opencl':
-   if not isinstance(identity,str)or not identity.startswith('OPENCL-')or identity in seen:raise ValueError('Unique actual GPU identity required')
-   seen.add(identity)
-   unsupported.append(dict(id=identity,name=device['name'],reason=opencl_refusal(bundle)));continue
-  arch=TURING_ARCHITECTURE if capability=='7.5' else device.get('implementation_architecture')
-  if not isinstance(identity,str)or not re.fullmatch(r'GPU-[0-9a-fA-F-]{36}',identity)or identity in seen:raise ValueError('Unique actual GPU identity required')
+  opencl=device.get('backend')=='opencl'
+  valid=opencl_identity(identity) if opencl else (
+   isinstance(identity,str) and re.fullmatch(r'GPU-[0-9a-fA-F-]{36}',identity))
+  if not valid or identity in seen:raise ValueError('Unique actual GPU identity required')
   seen.add(identity)
-  if arch is None:unsupported.append(dict(id=identity,reason='No qualified optimized image for this compute capability'));continue
-  if type(arch)is not int:raise ValueError('Qualified implementation architecture required')
-  max_profile=memory_refusal=None
-  if arch==TURING_ARCHITECTURE:
-   if capability!='7.5':
-    unsupported.append(dict(id=identity,reason='The Turing engine requires CUDA compute capability 7.5'));continue
-   max_profile,memory_refusal=turing_memory_profile(device)
-  checker=qualified_bundle_workers if module_checker is qualified_workers and(bundle/DESCRIPTOR).exists()else module_checker
-  try:
-   if memory_refusal:raise ValueError(memory_refusal)
-   # The launch checks every image up to the same ceiling.
-   checker(bundle,arch,**({'max_profile_k':max_profile}if arch==TURING_ARCHITECTURE else{}))
-  except UnsupportedScientificArchitecture as error:
-   unsupported.append(dict(id=identity,reason=str(error)));continue
-  except (OSError,ValueError) as error:
-   if arch not in (ADA_ARCHITECTURE,TURING_ARCHITECTURE):raise
-   unsupported.append(dict(id=identity,reason=str(error)));continue
+  max_profile=None
+  if opencl:
+   arch=OPENCL_ARCHITECTURE
+   try:max_profile,_=qualified_opencl_device(bundle,device)
+   except (OSError,ValueError,RuntimeError) as error:
+    unsupported.append(dict(id=identity,name=device['name'],reason=str(error)));continue
+  else:
+   arch=TURING_ARCHITECTURE if capability=='7.5' else device.get('implementation_architecture')
+   if arch is None:unsupported.append(dict(id=identity,reason='No qualified optimized image for this compute capability'));continue
+   if type(arch)is not int:raise ValueError('Qualified implementation architecture required')
+   memory_refusal=None
+   if arch==TURING_ARCHITECTURE:
+    if capability!='7.5':
+     unsupported.append(dict(id=identity,reason='The Turing engine requires CUDA compute capability 7.5'));continue
+    max_profile,memory_refusal=turing_memory_profile(device)
+   checker=qualified_bundle_workers if module_checker is qualified_workers and(bundle/DESCRIPTOR).exists()else module_checker
+   try:
+    if memory_refusal:raise ValueError(memory_refusal)
+    # The launch checks every image up to the same ceiling.
+    checker(bundle,arch,**({'max_profile_k':max_profile}if arch==TURING_ARCHITECTURE else{}))
+   except UnsupportedScientificArchitecture as error:
+    unsupported.append(dict(id=identity,reason=str(error)));continue
+   except (OSError,ValueError) as error:
+    if arch not in (ADA_ARCHITECTURE,TURING_ARCHITECTURE):raise
+    unsupported.append(dict(id=identity,reason=str(error)));continue
   address=registered or owned_address(rpc,'Horizon mining '+identity)
   # A network reset or wallet switch must never reopen an older ticket under
   # a different signer/genesis. Existing folders are retained, never retagged.
   binding=hashlib.sha256((genesis+'\0'+wallet+'\0'+address+'\0'+identity).encode()).hexdigest()
-  folder=state_root/'gpu'/identity/binding
+  folder=state_root/'gpu'/(opencl_file_id(identity) if opencl else identity)/binding
   network=['--network','--bundle',str(bundle),'--state-root',str(folder),'--gpu',identity,'--architecture',str(arch),'--rpc-port',str(port),'--cookie',cookie,'--genesis',genesis,'--wallet',wallet,'--miner',address,'--reward',address,'--pilot-coordination','--wait-for-network-sync','--bootstrap-height',str(checkpoint['height']),'--bootstrap-hash',checkpoint['hash']]
   if(bundle/DESCRIPTOR).exists():network.append('--require-scientific-source')
   profiles.append(dict(schema='PGN_LOCAL_WORKER_STREAM_V1',program=str(program),arguments=['--observe','--state-root',str(folder)],network_arguments=network,gpu_uuid=identity,device_name=device.get('name',identity),compute_capability=device.get('compute_capability'),implementation_architecture=arch,local=True,miner_address=address,reward_address=address,wait_for_network_sync=True))

@@ -150,6 +150,7 @@ class MiningFlow:
         allocator.audits = worker.audits
         allocator.state_lock = threading.RLock()
         allocator.network_lock = worker.network_lock
+        allocator.device_qualification = getattr(worker, "device_qualification", None)
         self.allocator = allocator
         from horizon_reassignment_queue import ReassignmentQueue
         self.reassignments = ReassignmentQueue(self)

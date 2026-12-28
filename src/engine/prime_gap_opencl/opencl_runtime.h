@@ -41,6 +41,7 @@ struct Device {
     std::string vendor;
     std::string driver;
     std::string version;
+    std::string compute_capability;
     std::uint64_t local_mem_bytes;
     std::uint64_t max_alloc_bytes;
     std::uint64_t global_mem_bytes;

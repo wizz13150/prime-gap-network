@@ -134,7 +134,15 @@ def _bindings(store, root, token, identity, final, transport=None):
         or int(value("--emit-min-gap")) != identity["emit_min_gap"]
     ):
         return False
-    if value("--engine") != "walk" or value("--device") != "0":
+    if value("--engine") != "walk":
+        return False
+    device = store.meta.get("device", {}).get("uuid")
+    from pgn_native_contract import opencl_identity
+    if opencl_identity(device):
+        if (value("--device") != device or int(value("--profile-k")) != identity["profile_k"]
+                or not value("--driver-version")):
+            return False
+    elif value("--device") != "0":
         return False
     if (
         Path(value("--state")).resolve() != store.folder / "native-checkpoint.bin"
