@@ -95,7 +95,7 @@ inline QString miningProblemRead(const QString& reason,bool offline)
   {"GPU gaps differ|outside the reference range|^This card gave","This card gave a wrong result · it cannot mine"},
   {"estimated ticket time|qualification exceeded|^This card is too slow","This card is too slow to finish a ticket in time"},
   {"Insufficient (free )?GPU memory|^Not enough free memory","Not enough free memory on this card"},
-  {"OpenCL requires|^No qualified OpenCL|^This card cannot run","This card cannot run the mining program"},
+  {"OpenCL requires|no qualified|limits could not be measured|^This card cannot run","This card cannot run the mining program"},
   {"GPU qualification|Native GPU|^The check of this card","The check of this card could not finish"},
   {"NVIDIA driver utility not found|NVIDIA driver not found","NVIDIA driver not found"},
   {"NVIDIA hardware query failed|nvidia.*(fail|timed out|communicate|lost|not responding)|unknown error.*cuda|CUDA_ERROR","NVIDIA driver not responding"},

@@ -58,17 +58,29 @@ The wiki guides you through the [installation and the first start](https://githu
 
 ## Graphics cards
 
-| NVIDIA card | Windows | Ubuntu 24.04 |
+On Windows and on Linux, with the driver of the maker:
+
+| Cards | Program | State |
 | --- | --- | --- |
-| RTX 30 series | Yes | Yes |
-| RTX 40 series | Yes, not yet confirmed by a tester | Yes, not yet confirmed by a tester |
-| RTX 50 series | Yes | Yes |
+| **GeForce RTX 50**: all models from the 5050 to the 5090 | CUDA | Confirmed on real cards |
+| **GeForce RTX 40**: all models from the 4060 to the 4090 | CUDA | Not yet confirmed by a tester |
+| **GeForce RTX 30**: all models from the 3050 to the 3090 Ti | CUDA | Confirmed on real cards |
+| **GeForce RTX 20**: 2060, 2060 Super, 2070, 2070 Super, 2080, 2080 Super, 2080 Ti | CUDA | New in Beta 154, not yet confirmed by a tester |
+| **GeForce GTX 16**: 1650, 1650 Super, 1660, 1660 Super, 1660 Ti | CUDA | New in Beta 154, not yet confirmed by a tester |
+| **GeForce GTX 10**: 1070, 1070 Ti, 1080, 1080 Ti | OpenCL | New in Beta 154, not yet confirmed by a tester |
+| **Radeon RX 9000**: 9060 XT, 9070 GRE, 9070, 9070 XT | OpenCL | New in Beta 154, not yet confirmed by a tester |
+| **Radeon RX 7000**: 7700 XT, 7800 XT, 7900 GRE, 7900 XT, 7900 XTX | OpenCL | New in Beta 154, not yet confirmed by a tester |
+| **Radeon RX 6000**: 6700 XT, 6750 XT, 6800, 6800 XT, 6900 XT, 6950 XT | OpenCL | New in Beta 154, not yet confirmed by a tester |
+| **Intel Arc**: A580, A750, A770, B570, B580 | OpenCL | New in Beta 154, not yet confirmed by a tester |
+| **Workstation cards**: RTX A2000 to A6000, RTX 2000 to 6000 Ada, RTX PRO 2000 to 6000 Blackwell | CUDA | Not yet confirmed by a tester |
+
+A card new in Beta 154 first searches ranges whose gaps are known. It mines only if it finds every one of them, and fast enough for a ticket to end within its two hours.
 
 ## Known limits
 
 - **No mining on the processor.** Mining needs one of the graphics cards above. A computer without one can still run a Full Node.
 - **One Horizon for each computer that mines.** Install it on each of them. **Your computers**, in the profile menu, then links them. Each computer decides, card by card, whether the others may see it, start it, or stop it after its ticket.
-- AMD and Intel cards, and NVIDIA cards older than the RTX 30 series, are not supported.
+- **No mining on older cards.** GeForce GTX 1060 and below, GTX 900, Radeon RX 5600 XT and below, and the graphics built into a processor are not supported.
 
 ## Prime Gap Scout
 
