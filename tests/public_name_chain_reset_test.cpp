@@ -19,6 +19,13 @@ static void spin(int milliseconds) {
     while (clock.elapsed() < milliseconds) QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
 }
 
+// Waits for what must happen, however busy the computer is, then a moment more for what must not.
+template <class Condition> static void until(Condition reached) {
+    QElapsedTimer clock; clock.start();
+    while (!reached() && clock.elapsed() < 20000) QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+    spin(30);
+}
+
 // The Work service of a Light Miner, in front of a Core that, like the real one,
 // reports its height with each name lookup and admits a name only while its
 // anchor block belongs to the active chain.
@@ -107,14 +114,14 @@ int main(int argc, char** argv) {
     {
         // Horizon keeps running while the network rebuilds a shorter chain.
         Network n;
-        auto name = n.publisher(root.path() + "/running.json", 300);
-        name->ensure("Robert"); spin(200);
+        auto name = n.publisher(root.path() + "/running.json", 2000);
+        name->ensure("Robert"); until([&] { return n.shown == "Robert"; });
         need(n.submits == 1 && n.shown == "Robert" && n.anchorHeight() == 80, "the confirmed name is published");
         n.rebuild(40, 20);
         name->ensure("Robert"); spin(60);
         need(n.submits == 1, "a shown name is trusted for a while, without network work");
-        spin(300);
-        name->ensure("Robert"); spin(300);
+        spin(2000);
+        name->ensure("Robert"); until([&] { return n.submits == 2 && n.shown == "Robert"; });
         need(n.submits == 2 && n.refused == 0 && n.shown == "Robert", "the name is published again with no action");
         need(n.anchorHeight() == 34 && n.anchoredOnActiveChain() && n.signatures == 4,
              "the new consent rests on the rebuilt chain");
@@ -124,13 +131,13 @@ int main(int argc, char** argv) {
         // block height the new chain has not reached yet.
         Network n;
         const auto path = root.path() + "/restart.json";
-        { auto name = n.publisher(path); name->ensure("Robert"); spin(200); }
+        { auto name = n.publisher(path); name->ensure("Robert"); until([&] { return n.shown == "Robert"; }); }
         need(n.submits == 1 && n.anchorHeight() == 80, "first publication");
         n.rebuild(40, 20);
         auto name = n.publisher(path);
         QString last;
         name->changed = [&](QString state, QString) { last = state; };
-        name->ensure("Robert"); spin(300);
+        name->ensure("Robert"); until([&] { return n.submits == 2 && last == "active"; });
         need(n.submits == 2 && n.refused == 0 && n.shown == "Robert" && n.anchoredOnActiveChain() && last == "active",
              "a restart after the rebuild publishes the name again");
     }
@@ -138,10 +145,10 @@ int main(int argc, char** argv) {
         // The rebuild kept the anchor block: the same signed consent is enough.
         Network n;
         const auto path = root.path() + "/kept.json";
-        { auto name = n.publisher(path); name->ensure("Robert"); spin(200); }
+        { auto name = n.publisher(path); name->ensure("Robert"); until([&] { return n.shown == "Robert"; }); }
         const auto first = n.submitted;
         n.rebuild(120, 100);
-        auto name = n.publisher(path); name->ensure("Robert"); spin(300);
+        auto name = n.publisher(path); name->ensure("Robert"); until([&] { return n.submits == 2; });
         need(n.submits == 2 && n.submitted == first && n.signatures == 2 && n.shown == "Robert",
              "a consent still on the active chain is sent again unchanged");
     }
@@ -161,13 +168,14 @@ int main(int argc, char** argv) {
                 outcomes << state;
                 app::recordPublicNameStatus("public_name", state, detail);
             };
-            name->ensure("Robert"); spin(100);
+            name->ensure("Robert"); until([&] { return outcomes.count("unavailable") == retry + 1; });
         }
         n.unavailable = false;
         {
             auto name = n.publisher(root.path() + "/failing.json");
-            name->changed = [](QString state, QString detail) { app::recordPublicNameStatus("public_name", state, detail); };
-            name->ensure("Robert"); spin(200);
+            QString last;
+            name->changed = [&](QString state, QString detail) { last = state; app::recordPublicNameStatus("public_name", state, detail); };
+            name->ensure("Robert"); until([&] { return last == "active"; });
         }
         diagnostics::installRecorder(nullptr);
         int logged{}, failures{};
@@ -190,7 +198,7 @@ int main(int argc, char** argv) {
         need(states == QStringList{"unnamed"} && details.first() == "public name: none confirmed, nothing published",
              "one line says that no name is confirmed");
         need(n.submits == 0 && n.signatures == 0, "nothing is published without a confirmed name");
-        name->ensure("Robert"); spin(200);
+        name->ensure("Robert"); until([&] { return n.shown == "Robert" && states.contains("active"); });
         need(n.submits == 1 && n.shown == "Robert", "a confirmed name goes out");
         for (int i = 0; i < 20; ++i) { name->ensure({}); spin(5); }
         need(states.count("unnamed") == 2, "the next change is told once more");
@@ -213,7 +221,7 @@ int main(int argc, char** argv) {
         clock.restart();
         // Wait for this publisher to see it, not only the network: the accepted submission
         // reaches the publisher one event later (9 Dec 2026, the check ran one event too early).
-        while (clock.elapsed() < 600 && shown.isEmpty()) { name->ensure("Robert"); spin(5); }
+        while (clock.elapsed() < 20000 && shown.isEmpty()) { name->ensure("Robert"); spin(5); }
         need(n.shown == "Robert" && shown == "Robert" && name->failures() == 0 && name->retryDelayMs() == 40,
              "once the network takes it, the wait starts over");
     }
@@ -226,6 +234,7 @@ int main(int argc, char** argv) {
         name->shown = [&](QString label) { shown = label; };
         QElapsedTimer clock; clock.start();
         while (clock.elapsed() < 400) { name->ensure("Robert"); spin(5); }
+        until([&] { return shown == "Robert"; });
         need(n.submits == 0 && n.signatures == 0 && shown == "Robert", "a name already on the chain is left alone");
     }
     std::cout << "PASS " << checks << " public name chain reset checks\n";

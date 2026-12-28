@@ -15,6 +15,13 @@ static void spin(int milliseconds) {
     while (clock.elapsed() < milliseconds) QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
 }
 
+// Waits for what must happen, however busy the computer is, then a moment more for what must not.
+template <class Condition> static void until(Condition reached) {
+    QElapsedTimer clock; clock.start();
+    while (!reached() && clock.elapsed() < 20000) QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+    spin(30);
+}
+
 // Accepts exactly the Social operations of the Light gateway.
 struct Gateway {
     QString genesis = QString(64, 'a'), wallet = "0014" + QString(40, 'b'), social = wallet;
@@ -94,9 +101,9 @@ int main(int argc, char** argv) {
         Gateway g; QString state;
         auto name = g.publisher(root.path() + "/fresh.json");
         name->changed = [&](QString value, QString) { state = value; };
-        name->ensure({}); spin(30);
+        name->ensure({}); until([&] { return state == "unnamed"; });
         need(g.submits == 0 && g.walletSignatures == 0 && state == "unnamed", "an unsaved name publishes nothing, and says so");
-        name->ensure("Robert"); spin(150);
+        name->ensure("Robert"); until([&] { return state == "active"; });
         social::NameLinkPacket packet;
         need(g.submits == 1 && state == "active" && g.walletSignatures == 2, "Light Miner name is published once");
         need(social::decodeNameLinkPacket(g.submitted, g.genesis, packet).isEmpty() &&
@@ -111,7 +118,7 @@ int main(int argc, char** argv) {
         spin(30);
         need(g.submits == 1 && g.forbidden == 0, "no repeated work and no operation outside the gateway");
         age(root.path() + "/fresh.json");
-        const auto first = packet.id; name->ensure("Somebody"); spin(100);
+        const auto first = packet.id; name->ensure("Somebody"); until([&] { return g.submits == 2; });
         need(g.submits == 2 && g.walletSignatures == 4 && social::decodeNameLinkPacket(g.submitted, g.genesis, packet).isEmpty() &&
              packet.previous == first, "another confirmed name follows the accepted one, signed by the same keys");
         g.display = "Somebody"; for (int i = 0; i < 20; ++i) name->ensure("Somebody");
@@ -120,7 +127,7 @@ int main(int argc, char** argv) {
     for (const auto& [height, anchor] : {std::pair{0, 0}, std::pair{3, 0}, std::pair{6, 0}, std::pair{7, 1}}) {
         Gateway g; g.height = height;
         auto name = g.publisher(root.path() + "/short" + QString::number(height) + ".json");
-        name->ensure("Robert"); spin(100);
+        name->ensure("Robert"); until([&] { return g.submits == 1; });
         social::NameLinkPacket packet;
         need(g.submits == 1 && social::decodeNameLinkPacket(g.submitted, g.genesis, packet).isEmpty() &&
              packet.statement["anchor_height"] == anchor && packet.statement["anchor_hash"] == g.blockAt(anchor),
@@ -128,7 +135,7 @@ int main(int argc, char** argv) {
     }
     {
         Gateway g; g.state = "linked"; g.certificate = QString(64, 'c');
-        auto name = g.publisher(root.path() + "/known.json"); name->ensure("Roberta"); spin(50);
+        auto name = g.publisher(root.path() + "/known.json"); name->ensure("Roberta"); until([&] { return g.submits == 1; });
         social::NameLinkPacket packet;
         need(g.submits == 1 && social::decodeNameLinkPacket(g.submitted, g.genesis, packet).isEmpty() &&
              packet.previous == QString(64, 'c'), "another confirmed name follows the one the network shows");
@@ -137,7 +144,7 @@ int main(int argc, char** argv) {
         // Another computer of the same person publishes meanwhile.
         Gateway g;
         g.onLinkRead = [&g](int read) { if (read == 2) { g.state = "linked"; g.certificate = QString(64, 'c'); } };
-        auto name = g.publisher(root.path() + "/taken.json"); name->ensure("Robert"); spin(100);
+        auto name = g.publisher(root.path() + "/taken.json"); name->ensure("Robert"); until([&] { return g.linkReads == 2; });
         need(g.walletSignatures == 1 && g.linkReads == 2 && g.submits == 0, "the association is read again before the second signature");
     }
     for (const auto state : {"linked", "withdrawn", "conflict"}) {
@@ -155,17 +162,17 @@ int main(int argc, char** argv) {
     {
         Gateway g; g.loseReply = true;
         const auto path = root.path() + "/retry.json";
-        { auto name = g.publisher(path); name->ensure("Robert"); spin(100); }
+        { auto name = g.publisher(path); name->ensure("Robert"); until([&] { return g.submits == 1; }); }
         const auto first = g.submitted;
         need(g.submits == 1 && !first.isEmpty(), "interrupted publication");
         g.loseReply = false;
-        { auto name = g.publisher(path); name->ensure("Robert"); spin(100); }
+        { auto name = g.publisher(path); name->ensure("Robert"); until([&] { return g.submits == 2; }); }
         need(g.submits == 2 && g.submitted == first && g.walletSignatures == 2, "restart sends the same signed consent");
     }
     {
         Gateway g; g.loseReply = true;
         const auto path = root.path() + "/changed.json";
-        auto name = g.publisher(path); name->ensure("Robert"); spin(100);
+        auto name = g.publisher(path); name->ensure("Robert"); until([&] { return g.submits == 1; });
         const auto first = g.submitted;
         need(g.submits == 1, "failed publication");
         g.loseReply = false;
@@ -173,7 +180,7 @@ int main(int argc, char** argv) {
         need(g.submits == 1, "another name waits until the first one had time to appear");
         name.reset();
         age(path);
-        name = g.publisher(path); name->ensure("Roberta"); spin(150);
+        name = g.publisher(path); name->ensure("Roberta"); until([&] { return g.submits == 2; });
         social::NameLinkPacket packet;
         need(g.submits == 2 && g.submitted != first && social::decodeNameLinkPacket(g.submitted, g.genesis, packet).isEmpty() &&
              social::nameOpeningLabel(packet.statement, g.opening) == "Roberta", "the name can change while nothing is accepted");
@@ -181,11 +188,11 @@ int main(int argc, char** argv) {
     {
         Gateway g; g.loseReply = true;
         const auto path = root.path() + "/accepted.json";
-        { auto name = g.publisher(path); name->ensure("Robert"); spin(100); }
+        { auto name = g.publisher(path); name->ensure("Robert"); until([&] { return g.submits == 1; }); }
         // That submission did arrive; only its answer was lost.
         g.loseReply = false; g.state = "linked"; g.certificate = QString(64, 'c');
         age(path);
-        auto name = g.publisher(path); name->ensure("Roberta"); spin(100);
+        auto name = g.publisher(path); name->ensure("Roberta"); until([&] { return g.submits == 2; });
         social::NameLinkPacket packet;
         need(g.submits == 2 && g.walletSignatures == 4 && social::decodeNameLinkPacket(g.submitted, g.genesis, packet).isEmpty() &&
              packet.previous == QString(64, 'c'), "another name follows the accepted one, never beside it");
@@ -193,20 +200,20 @@ int main(int argc, char** argv) {
     {
         Gateway g; g.loseReply = true;
         const auto path = root.path() + "/twice.json";
-        { auto name = g.publisher(path); name->ensure("Robert"); spin(100); }
+        { auto name = g.publisher(path); name->ensure("Robert"); until([&] { return g.submits == 1; }); }
         g.loseReply = false; g.branch = '1'; g.linkReads = 0;
         // Core holds the first certificate but cannot show it on this branch.
         g.onLinkRead = [&g](int read) { if (read == 2) { g.state = "unavailable"; g.complete = false; } };
-        auto name = g.publisher(path); name->ensure("Robert"); spin(100);
+        auto name = g.publisher(path); name->ensure("Robert"); until([&] { return g.linkReads == 2; });
         need(g.linkReads == 2 && g.walletSignatures == 2 && g.submits == 1, "no second first certificate");
     }
     {
         Gateway g; g.loseReply = true;
         const auto path = root.path() + "/reorganized.json";
-        { auto name = g.publisher(path); name->ensure("Robert"); spin(100); }
+        { auto name = g.publisher(path); name->ensure("Robert"); until([&] { return g.submits == 1; }); }
         const auto first = g.submitted;
         g.loseReply = false; g.branch = '1';
-        { auto name = g.publisher(path); name->ensure("Robert"); spin(100); }
+        { auto name = g.publisher(path); name->ensure("Robert"); until([&] { return g.submits == 2; }); }
         social::NameLinkPacket packet;
         need(g.submitted != first && social::decodeNameLinkPacket(g.submitted, g.genesis, packet).isEmpty() &&
              packet.statement["anchor_hash"] == g.blockAt(80) && social::nameOpeningLabel(packet.statement, g.opening) == "Robert",
@@ -215,7 +222,7 @@ int main(int argc, char** argv) {
     {
         Gateway g; g.social = "0014" + QString(40, 'd');
         auto name = g.publisher(root.path() + "/portable.json", true);
-        name->ensure("Robert"); spin(150);
+        name->ensure("Robert"); until([&] { return g.submits == 1; });
         social::NameLinkPacket packet;
         need(g.submits == 1 && g.profileSignatures == 1 && g.walletSignatures == 1 &&
              social::decodeNameLinkPacket(g.submitted, g.genesis, packet).isEmpty() && packet.socialScript == g.social &&

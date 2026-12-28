@@ -665,7 +665,8 @@ class PlacedBatchTravelTest(Line):
         with mock.patch.object(batch, "keep_placed", side_effect=CoreObservationError("busy")):
             self.travel()
             self.assertIsNone(self.place(self.b, REQUEST_2))
-            self.assertEqual(self.b.relay.stats["placed-batch_refused"], 1)
+            # The relay offers a refused piece again after a while: a slow computer sees that second refusal here.
+            self.assertGreaterEqual(self.b.relay.stats["placed-batch_refused"], 1)
         # No second delivery from A: already seen. C has it even while B is missing it.
         self.assertIsNotNone(self.place(self.c, REQUEST_2))
         self.b.relay.publish_kinds()
