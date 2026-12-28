@@ -254,7 +254,10 @@ def opencl_identity_from_file_id(value):
 def opencl_image(worker):
     images = OPENCL_IMAGES["windows" if os.name == "nt" else "linux"]
     if images:
-        image = file_digest(worker, release_artifact=True)
+        try:
+            image = file_digest(worker, release_artifact=True)
+        except FileNotFoundError:
+            image = None
         if image in images:
             return image, _digest(images[image])
     raise ValueError("No qualified OpenCL engine is available for this card.")
