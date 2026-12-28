@@ -32,13 +32,18 @@ COMPONENT_PREFIX = {'ui': '', 'core': 'Core/', 'gpu': 'EngineRuntime/',
 
 def validate_update_deployment(root, declared_paths, context, abi):
     """The delivered UI must be able to invoke its own authenticated updater."""
-    helper = 'UpdateRuntime/horizon-updater'+('.exe' if context['platform']=='windows-x86_64' else '')
-    if helper not in declared_paths:
+    helper = stage.updater_helper(context['platform'])
+    descriptor = stage.DEPLOYMENT_DESCRIPTOR
+    edition = stage.edition_of(context)
+    if descriptor not in declared_paths:
+        stage.require(helper not in declared_paths,
+                      'Update helper is declared without its deployment.json')
+        stage.require(edition is None or primary_programs(context['platform'])['ui'] not in declared_paths,
+                      'UI update requires its deployment.json')
         return
-    descriptor = 'UpdateRuntime/deployment.json'
-    stage.require(descriptor in declared_paths,
-                  'Update helper is declared without its deployment.json')
-    value = stage._json(stage._read_plain(root / descriptor, 8192))
+    stage.require(helper in declared_paths, 'Update deployment is declared without its helper')
+    value = stage._json(stage._read_plain(root / descriptor, stage.MAX_DEPLOYMENT_DESCRIPTOR))
+    stage.require_edition(value, context)
     stage.require(value.get('schema') == 'PGN_UPDATE_DEPLOYMENT_V1'
                   and value.get('network') == context['network']
                   and value.get('genesis_hash') == context['genesis_hash']

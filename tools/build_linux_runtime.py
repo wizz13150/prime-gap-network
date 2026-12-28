@@ -7,6 +7,7 @@ The archive's old Core, UI and profiles are never used.
 """
 from pathlib import Path,PurePosixPath
 import argparse,hashlib,json,os,platform,re,shutil,subprocess,sys,sysconfig,tarfile,tempfile,urllib.request
+from stage_component_bundle import DEPLOYMENT_DESCRIPTOR, EDITIONS, edition_of
 
 ROOT=Path(__file__).resolve().parents[1]
 GENESIS='2a3185e952adac47d6b3859f89ebf5972bfa12ff62a5944f1d61659e2ae1d62b'
@@ -138,12 +139,20 @@ def copy_tree(source,target):
     shutil.copytree(source,target,symlinks=False,dirs_exist_ok=True)
 
 
-def assemble(output,inputs,app,core,host,updater,cpu,light):
+def assemble(output,inputs,app,core,host,updater,cpu,light,*,edition=None):
     if output.exists():raise ValueError('Use a new output directory; existing runtime is retained')
+    context=dict(network='testnet',genesis_hash=GENESIS,platform='linux-x86_64',compatibility_set=ABI)
+    pages=app/'libpgn-pages.so'
+    if edition is not None:
+        context['edition']=edition
+        edition_of(context)
+        if os.path.lexists(pages):
+            raise ValueError('libpgn-pages.so is only allowed in the graphical runtime')
     output.mkdir(parents=True)
     shutil.copy2(app/'PGN-Horizon',output/'PGN-Horizon')
     shutil.copy2(app/'pgn',output/'pgn')
-    shutil.copy2(app/'libpgn-pages.so',output/'libpgn-pages.so')
+    if edition is None:
+        shutil.copy2(pages,output/pages.name)
     shutil.copy2(app/'pgn-gap-evidence',output/'pgn-native-gap-evidence')
     assets=app/'assets/audit-animation.rcc'
     if assets.exists():
@@ -171,9 +180,12 @@ def assemble(output,inputs,app,core,host,updater,cpu,light):
         shutil.copy2(descriptor,output/'EngineRuntime'/name)
     write=lambda p,v:p.write_text(json.dumps(v,sort_keys=True,separators=(',',':'))+'\n',encoding='utf-8')
     helper=output/'UpdateRuntime/horizon-updater'
-    write(output/'UpdateRuntime/deployment.json',dict(schema='PGN_UPDATE_DEPLOYMENT_V1',network='testnet',
+    deployment=dict(schema='PGN_UPDATE_DEPLOYMENT_V1',network='testnet',
         genesis_hash=GENESIS,compatibility_set=ABI,abi=ABI,helper='UpdateRuntime/horizon-updater',
-        sha256=sha(helper),owned_update_protocol=1))
+        sha256=sha(helper),owned_update_protocol=1)
+    if edition is not None:
+        deployment['edition']=edition
+    write(output/DEPLOYMENT_DESCRIPTOR,deployment)
     launcher=output/'launch-horizon.sh'
     launcher.write_text(r'''#!/bin/sh
 set -eu
@@ -186,7 +198,6 @@ exec "$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/PGN-Horizon" "$@"
     (output/'README.txt').write_text('PGN Horizon testnet. Run ./launch-horizon.sh. Qt 6 runtime packages must be installed.\nThe Wallet management page opens when no wallet is configured.\nMining never requires diagnostic recording or manual admission.\n',encoding='utf-8')
     from build_component_bundle import validate_update_deployment,validate_network_bootstrap
     write_inventory(output,VERSIONS)
-    context=dict(network='testnet',genesis_hash=GENESIS,platform='linux-x86_64',compatibility_set=ABI)
     declared={p.relative_to(output).as_posix()for p in output.rglob('*')if p.is_file()}
     validate_update_deployment(output,declared,context,ABI);validate_network_bootstrap(output,declared,context)
     from horizon_component_install import inventory
@@ -222,6 +233,7 @@ def main():
     parser.add_argument('--output',type=Path,required=True);parser.add_argument('--work-dir',type=Path,default=ROOT/'build/linux-runtime-work')
     parser.add_argument('--jobs',type=int,default=2);parser.add_argument('--assemble-only',action='store_true')
     parser.add_argument('--gpu-images',type=Path,help='Directory of already qualified GPU images')
+    parser.add_argument('--edition',choices=EDITIONS,help='Edition of the runtime being packaged')
     components=('app','core','host','updater','cpu','light')
     for name in components:parser.add_argument('--'+name+'-build',type=Path)
     args=parser.parse_args()
@@ -240,7 +252,7 @@ def main():
     output.parent.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.horizon-linux-build-',dir=output.parent)as folder:
         staged=Path(folder)/'runtime'
-        value,files,digest,total=assemble(staged,inputs,*paths)
+        value,files,digest,total=assemble(staged,inputs,*paths,edition=args.edition)
         if output.exists():raise ValueError('Output appeared while building; existing runtime is retained')
         staged.rename(output)
     print(json.dumps(dict(schema='PGN_LINUX_RUNTIME_BUILD_V1',PASS=True,inventory_sha256=digest,files=len(files),bytes=total,

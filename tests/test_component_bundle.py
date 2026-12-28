@@ -65,11 +65,31 @@ class ComponentBundleTests(unittest.TestCase):
    builder.build(self.code,self.context,self.root/'bundle.zip',2,'1.0','qa.1')
   self.assertFalse((self.root/'bundle.zip').exists())
  def test_deployment_survives_actual_archive(self):
-  _,value=self.deployment();(self.code/'UpdateRuntime/deployment.json').write_text(json.dumps(value))
-  self.manifest(['PGN-Horizon.exe',self.marker,'UpdateRuntime/horizon-updater.exe','UpdateRuntime/deployment.json'])
-  builder.build(self.code,self.context,self.root/'bundle.zip',2,'1.0','qa.1',ui_release=self.evidence('1.0'))
-  with zipfile.ZipFile(self.root/'bundle.zip')as z:
-   self.assertEqual(json.loads(z.read('payload/ui/UpdateRuntime/deployment.json')),value)
+  _,value=self.deployment()
+  context=json.loads(self.context.read_bytes())
+  for edition in (None, 'cli', 'headless'):
+   with self.subTest(edition=edition):
+    fields={} if edition is None else dict(edition=edition)
+    raw=json.dumps(dict(value,**fields)).encode()
+    (self.code/stage.DEPLOYMENT_DESCRIPTOR).write_bytes(raw)
+    self.context.write_text(json.dumps(dict(context,**fields)))
+    self.manifest(['PGN-Horizon.exe',self.marker,'UpdateRuntime/horizon-updater.exe',stage.DEPLOYMENT_DESCRIPTOR])
+    bundle=self.root/f'bundle-{edition}.zip'
+    builder.build(self.code,self.context,bundle,2,'1.0','qa.1',ui_release=self.evidence('1.0'))
+    with zipfile.ZipFile(bundle)as z:
+     self.assertEqual(z.read(stage.UI_DEPLOYMENT_PATH),raw)
+ def test_deployment_requires_the_exact_context_edition(self):
+  _,value=self.deployment()
+  context=json.loads(self.context.read_bytes())
+  paths={'UpdateRuntime/horizon-updater.exe',stage.DEPLOYMENT_DESCRIPTOR}
+  for fields in (dict(edition='cli'),dict(edition='headless'),dict(edition='window'),dict(edition=''),dict(edition=None)):
+   with self.subTest(fields=fields):
+    (self.code/stage.DEPLOYMENT_DESCRIPTOR).write_text(json.dumps(dict(value,**fields)))
+    with self.assertRaisesRegex(stage.StageError,'edition'):
+     builder.validate_update_deployment(self.code,paths,context,'qa.1')
+  (self.code/stage.DEPLOYMENT_DESCRIPTOR).write_text(json.dumps(value))
+  with self.assertRaisesRegex(stage.StageError,'expected cli, found window'):
+   builder.validate_update_deployment(self.code,paths,dict(context,edition='cli'),'qa.1')
  def test_deployment_must_bind_actual_helper_and_network(self):
   helper,value=self.deployment();context=json.loads(self.context.read_bytes())
   for field,replacement in [('sha256','0'*64),('genesis_hash','6'*64),('abi','other.1'),('network','main')]:

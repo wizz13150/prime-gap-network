@@ -35,6 +35,10 @@ MAX_RATIO = 200
 CHUNK = 1024 * 1024
 MARKER = b'PGN_COMPONENT_STAGE_CACHE_V1\n'
 IDS = {'ui', 'core', 'cpu', 'gpu'}
+EDITIONS = ('cli', 'headless')
+DEPLOYMENT_DESCRIPTOR = 'UpdateRuntime/deployment.json'
+UI_DEPLOYMENT_PATH = 'payload/ui/' + DEPLOYMENT_DESCRIPTOR
+MAX_DEPLOYMENT_DESCRIPTOR = 8192
 _GPU_WORKER_ROOT = 'payload/gpu/EngineRuntime/'
 # One file per card family: its profile is read from the name or the options it is started with.
 _GPU_WORKERS = {
@@ -52,7 +56,7 @@ CODE_SUFFIXES = {'.exe', '.dll', '.pyd', '.so', '.dylib', '.py', '.pyz', '.qml',
                  '.rcc', '.qm', '.svg', '.png', '.ico', '.ttf', '.otf'}
 IMMUTABLE_RESOURCES = {
     'ui': {'data/reference/prime-gap-records.json', 'LIMITS.txt', 'README.txt', 'TESTING.txt', 'launch-horizon.sh',
-           'UpdateRuntime/deployment.json', 'UpdateRuntime/_internal/codex-rejected-cas.pem'},
+           DEPLOYMENT_DESCRIPTOR, 'UpdateRuntime/_internal/codex-rejected-cas.pem'},
     'core': {'Core/core-template.json'},
     'gpu': {'EngineRuntime/bin/canonical-orders.bin',
             'EngineRuntime/light/gateway.json',
@@ -197,9 +201,31 @@ def read_context(path):
     return context_from_bytes(_read_plain(path, MAX_MANIFEST))
 
 
+def edition_of(value):
+    require(type(value) is dict, 'Update edition requires a JSON object')
+    if 'edition' not in value:
+        return None
+    edition = value['edition']
+    require(edition in EDITIONS, 'Invalid update edition (expected cli or headless)')
+    return edition
+
+
+def require_edition(deployment, context):
+    actual, expected = edition_of(deployment), edition_of(context)
+    require(actual == expected,
+            f'Update deployment edition mismatch: expected {expected or "window"}, found {actual or "window"}')
+
+
+def updater_helper(platform):
+    return 'UpdateRuntime/horizon-updater' + ('.exe' if platform == 'windows-x86_64' else '')
+
+
 def context_from_bytes(raw):
     context = _json(raw)
-    _keys(context, 'schema network genesis_hash platform compatibility_set minimum_sequence installed protected_roots')
+    fields = 'schema network genesis_hash platform compatibility_set minimum_sequence installed protected_roots'
+    if edition_of(context) is not None:
+        fields += ' edition'
+    _keys(context, fields)
     require(context['schema'] == 'PGN_COMPONENT_STAGE_CONTEXT_V1', 'Wrong context schema')
     require(context['network'] in ('testnet', 'main') and DIGEST.fullmatch(context['genesis_hash']), 'Invalid chain context')
     require(context['platform'] in ('windows-x86_64', 'linux-x86_64'), 'Unsupported platform')
@@ -516,6 +542,21 @@ def _plan(manifest, components, files, chosen, selected, archive_sha256, manifes
     }
 
 
+def ui_deployment_entry(files, context):
+    entry = files.get(UI_DEPLOYMENT_PATH)
+    if entry is None:
+        require(edition_of(context) is None and 'payload/ui/' + updater_helper(context['platform']) not in files,
+                'UI update requires its deployment.json')
+    else:
+        require(entry['bytes'] <= MAX_DEPLOYMENT_DESCRIPTOR, 'Oversized UI update deployment')
+    return entry
+
+
+def require_ui_deployment(raw, entry, context):
+    require(len(raw) == entry['bytes'] and sha(raw) == entry['sha256'], 'UI update deployment fingerprint differs')
+    require_edition(_json(raw), context)
+
+
 def stage_bundle(archive_path, expected_sha256, context, context_sha256, cache_path, selected, cancelled=lambda: False,progress=None,*,verified_catalog=None):
     require(DIGEST.fullmatch(expected_sha256) and DIGEST.fullmatch(context_sha256), 'Explicit archive/context SHA256 required')
     source = _plain_chain(archive_path)
@@ -536,6 +577,12 @@ def stage_bundle(archive_path, expected_sha256, context, context_sha256, cache_p
                             'Signed catalogue and downloaded bundle describe different components')
                 manifest, components, files, chosen = _manifest(raw, context, selected)
                 require(set(indexed) == set(files) | {'component-bundle.json'}, 'Archive/manifest file inventory mismatch')
+                if 'ui' in chosen:
+                    deployment = ui_deployment_entry(files, context)
+                    if deployment is not None:
+                        info = indexed[UI_DEPLOYMENT_PATH]
+                        require(info.file_size == deployment['bytes'], 'UI update deployment size differs')
+                        require_ui_deployment(archive.read(info), deployment, context)
                 final = cache / sha(raw)[:20]
                 require(not final.exists(), 'This stage already exists; existing stages are never overwritten')
                 chosen_files = {f['path'] for c in chosen for f in components[c]['files']}
@@ -646,6 +693,11 @@ def verify_stage(stage_path, expected_manifest_sha256, context, context_sha256):
                     with path.open('rb') as stream:
                         require(path.stat().st_size == files[relative]['bytes'] and hashlib.file_digest(stream, 'sha256').hexdigest() == files[relative]['sha256'], 'Staged payload changed')
         require(found == expected | {'component-bundle.json', 'plan.json'}, 'Unexpected/missing staged files')
+        if 'ui' in chosen:
+            deployment = ui_deployment_entry(files, context)
+            if deployment is not None:
+                descriptor = _read_plain(folder / UI_DEPLOYMENT_PATH, MAX_DEPLOYMENT_DESCRIPTOR)
+                require_ui_deployment(descriptor, deployment, context)
         for component in chosen:
             _primary_format(folder / components[component]['primary'], context['platform'])
         _cache_bytes(cache)
