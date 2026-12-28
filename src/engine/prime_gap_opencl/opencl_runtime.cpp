@@ -18,8 +18,6 @@
 #define PGN_CL_CALL
 #endif
 
-struct _cl_event;
-
 namespace pgn_opencl {
 namespace detail {
 
@@ -147,6 +145,7 @@ struct Api {
     PGN_CL_FUNCTION(ClInt, clEnqueueNDRangeKernel,
                     (ClQueue, ClKernel, ClUInt, const std::size_t*, const std::size_t*,
                      const std::size_t*, ClUInt, const ClEvent*, ClEvent*));
+    PGN_CL_FUNCTION(ClInt, clFlush, (ClQueue));
     PGN_CL_FUNCTION(ClInt, clWaitForEvents, (ClUInt, const ClEvent*));
     PGN_CL_FUNCTION(ClInt, clGetEventProfilingInfo,
                     (ClEvent, ClUInt, std::size_t, void*, std::size_t*));
@@ -346,7 +345,7 @@ void Queue::read(const Buffer& buffer, void* data, std::size_t bytes, std::size_
     }
 }
 
-double Queue::dispatch(const Kernel& kernel, std::size_t global, std::size_t local) const {
+Event Queue::enqueue(const Kernel& kernel, std::size_t global, std::size_t local) const {
     if (global == 0 || local == 0 || global % local != 0) {
         throw std::runtime_error("Invalid OpenCL work-group geometry");
     }
@@ -354,18 +353,27 @@ double Queue::dispatch(const Kernel& kernel, std::size_t global, std::size_t loc
     ClEvent raw = nullptr;
     check(api->clEnqueueNDRangeKernel(queue_.get(), kernel.kernel_.get(), 1, nullptr, &global, &local,
                                       0, nullptr, &raw), "clEnqueueNDRangeKernel");
-    const auto event = own<&Api::clReleaseEvent>(raw, api);
+    return Event(own<&Api::clReleaseEvent>(raw, api));
+}
+
+void Queue::flush() const {
+    const auto& api = queue_.get_deleter().api;
+    check(api->clFlush(queue_.get()), "clFlush");
+}
+
+EventProfile Event::wait() const {
+    const auto& api = event_.get_deleter().api;
+    const auto raw = event_.get();
     check(api->clWaitForEvents(1, &raw), "clWaitForEvents");
-    ClULong start = 0;
-    ClULong end = 0;
-    check(api->clGetEventProfilingInfo(event.get(), profiling_command_start, sizeof(start), &start, nullptr),
+    EventProfile profile{};
+    check(api->clGetEventProfilingInfo(raw, profiling_command_start, sizeof(profile.start), &profile.start, nullptr),
           "clGetEventProfilingInfo(start)");
-    check(api->clGetEventProfilingInfo(event.get(), profiling_command_end, sizeof(end), &end, nullptr),
+    check(api->clGetEventProfilingInfo(raw, profiling_command_end, sizeof(profile.end), &profile.end, nullptr),
           "clGetEventProfilingInfo(end)");
-    if (end < start) {
+    if (profile.end < profile.start) {
         throw std::runtime_error("OpenCL event timestamps are out of order");
     }
-    return static_cast<double>(end - start) / 1'000'000.0;
+    return profile;
 }
 
 } // namespace pgn_opencl

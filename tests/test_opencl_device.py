@@ -38,7 +38,8 @@ def run_worker(command, gpu=False, cache_dir=None):
     return result
 
 
-def compare(worker, device, start, length, threshold, audit_sm, expected, cache_dir, check_counts=False):
+def compare(worker, device, start, length, threshold, audit_sm, expected, cache_dir,
+            check_counts=False, walk_parts=False):
     common = [str(worker), "--range", str(start), str(length), "--gap-min", str(threshold),
               "--emit-min-gap", str(threshold), "--audit-sm", str(audit_sm), "--descriptor-blocks", "8"]
     cpu = run_worker(common + ["--self-test"])
@@ -47,7 +48,10 @@ def compare(worker, device, start, length, threshold, audit_sm, expected, cache_
     if expected is not None and reference != expected:
         raise AssertionError(f"CPU did not return the known gap: {reference}")
 
-    gpu = run_worker(common + ["--device", device, "--time"], gpu=True, cache_dir=cache_dir)
+    gpu_options = ["--device", device, "--time", "--guard-dispatch"]
+    if walk_parts:
+        gpu_options.append("--walk-parts")
+    gpu = run_worker(common + gpu_options, gpu=True, cache_dir=cache_dir)
     timing = GPU_TIMING.search(gpu.stderr)
     if timing is None or int(timing[1]) == 0:
         raise RuntimeError(f"Missing GPU event timing: {gpu.stderr.strip()}")
@@ -78,6 +82,7 @@ def main():
     parser.add_argument("--audit-sm", type=int, default=1)
     parser.add_argument("--cache-dir", type=Path, help="Existing directory for the Intel compiler cache")
     parser.add_argument("--known-gap", action="store_true", help="Also exercise an unclipped physical block")
+    parser.add_argument("--walk-parts", action="store_true", help="Force the resumable walk on the fixtures")
     args = parser.parse_args()
     worker = args.worker.resolve(strict=True)
     cache_dir = args.cache_dir.resolve(strict=True) if args.cache_dir is not None else None
@@ -96,13 +101,14 @@ def main():
 
     for start, length, threshold, expected in cases:
         try:
-            compare(worker, args.device, start, length, threshold, args.audit_sm, expected, cache_dir)
+            compare(worker, args.device, start, length, threshold, args.audit_sm, expected, cache_dir,
+                    walk_parts=args.walk_parts)
         except (AssertionError, OSError, RuntimeError, subprocess.TimeoutExpired) as error:
             parser.exit(1, f"{start} + {length}: {error}\n")
     try:
         # 82 SMs on this clipped range leave a large remainder in the last logical job.
         compare(worker, args.device, (9 << 64) - 2 * RANGE_LENGTH - 1, RANGE_LENGTH, 300, 82,
-                None, cache_dir, check_counts=True)
+                None, cache_dir, check_counts=True, walk_parts=args.walk_parts)
     except (AssertionError, OSError, RuntimeError, subprocess.TimeoutExpired) as error:
         parser.exit(1, f"Resumed tail: {error}\n")
     print("Ordered gap lists matched on all 10 full-size CPU/OpenCL cases.")

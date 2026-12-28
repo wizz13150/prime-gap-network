@@ -233,8 +233,12 @@ __constant uint pgn_period_inverse[] = {1557, 257, 259, 242, 1535};
 __constant uint pgn_period_reciprocal[] = {1766749, 9828300, 4777494, 2831224, 2125169};
 __constant uint pgn_pattern_offset[] = {0, 7293, 8604, 11301, 15852};
 
+#ifndef PGN_TILE_DIVISOR
+#define PGN_TILE_DIVISOR 1
+#endif
 enum {
-    PGN_TILE_WORDS = 4095, PGN_TILE_SPAN = 573300, PGN_SEGMENT_SPAN = 860160,
+    PGN_TILE_WORDS = 4095 / PGN_TILE_DIVISOR, PGN_TILE_SPAN = 573300 / PGN_TILE_DIVISOR,
+    PGN_SEGMENT_SPAN = 860160,
     PGN_SMALL_LIMIT = 47, PGN_SIEVE_LIMIT = 80000,
     PGN_PATTERN_WORDS = 21915
 };
@@ -430,28 +434,37 @@ static inline ulong pgn_lower_slot(ulong value) {
     return first + lo;
 }
 
-static inline ulong pgn_next(__global const uint *bitmap, ulong lo, ulong hi) {
+static inline uint pgn_live_word(__global const uint *bitmap, ulong index, uint *reads) {
+#ifdef PGN_COUNT_BITMAP
+    ++*reads;
+#else
+    (void)reads;
+#endif
+    return ~bitmap[index];
+}
+
+static inline ulong pgn_next(__global const uint *bitmap, ulong lo, ulong hi, uint *reads) {
     if (lo >= hi)
         return pgn_no_position;
     ulong index = lo / 32u;
     const ulong last = (hi - 1u) / 32u;
-    uint live = ~bitmap[index] & (0xffffffffu << (lo % 32u));
+    uint live = pgn_live_word(bitmap, index, reads) & (0xffffffffu << (lo % 32u));
     while (!live && index < last)
-        live = ~bitmap[++index];
+        live = pgn_live_word(bitmap, ++index, reads);
     if (!live)
         return pgn_no_position;
     const ulong slot = index * 32u + 31u - clz(live & (0u - live));
     return slot < hi ? slot : pgn_no_position;
 }
 
-static inline ulong pgn_prev(__global const uint *bitmap, ulong lo, ulong hi) {
+static inline ulong pgn_prev(__global const uint *bitmap, ulong lo, ulong hi, uint *reads) {
     if (lo >= hi)
         return pgn_no_position;
     ulong index = (hi - 1u) / 32u;
     const ulong first = lo / 32u;
-    uint live = ~bitmap[index] & (0xffffffffu >> (31u - (hi - 1u) % 32u));
+    uint live = pgn_live_word(bitmap, index, reads) & (0xffffffffu >> (31u - (hi - 1u) % 32u));
     while (!live && index > first)
-        live = ~bitmap[--index];
+        live = pgn_live_word(bitmap, --index, reads);
     if (!live)
         return pgn_no_position;
     const ulong slot = index * 32u + 31u - clz(live);
@@ -465,7 +478,7 @@ typedef struct {
 
 typedef struct {
     ulong owner_end, anchor, cursor, forward;
-    uint phase, tests, jumps;
+    uint phase, tests, jumps, bitmap_reads;
 } PgnJob;
 
 static inline PgnJob pgn_job(PgnWalk walk, uint id) {
@@ -473,13 +486,13 @@ static inline PgnJob pgn_job(PgnWalk walk, uint id) {
     const ulong lo = pgn_class_value(per_job * id) + walk.class_origin;
     const ulong hi = pgn_class_value(id + 1u == walk.jobs ? walk.slots : per_job * (id + 1u)) +
                      walk.class_origin;
-    const PgnJob job = {hi, 0u, pgn_lower_slot(lo), 0u, PGN_INIT, 0u, 0u};
+    const PgnJob job = {hi, 0u, pgn_lower_slot(lo), 0u, PGN_INIT, 0u, 0u, 0u};
     return job;
 }
 
 static inline ulong pgn_request(__global const uint *bitmap, PgnWalk walk, PgnJob *job) {
     if (job->phase == PGN_BACK) {
-        const ulong slot = pgn_prev(bitmap, job->anchor + 1u, job->cursor);
+        const ulong slot = pgn_prev(bitmap, job->anchor + 1u, job->cursor, &job->bitmap_reads);
         if (slot != pgn_no_position) {
             job->cursor = slot;
             return slot;
@@ -488,7 +501,7 @@ static inline ulong pgn_request(__global const uint *bitmap, PgnWalk walk, PgnJo
         job->cursor = job->forward;
     }
     if (job->phase != PGN_DONE) {
-        const ulong slot = pgn_next(bitmap, job->cursor, walk.search_end);
+        const ulong slot = pgn_next(bitmap, job->cursor, walk.search_end, &job->bitmap_reads);
         if (slot != pgn_no_position) {
             job->cursor = slot + 1u;
             return slot;
@@ -537,6 +550,18 @@ static inline void pgn_emit_gap(__global ulong *rows, __global uint *stats, uint
     }
 }
 
+static inline void pgn_test_part(PgnNumber origin, PgnWalk walk, PgnJob *job, uint budget,
+                                 __global const uint *bitmap, __global ulong *rows,
+                                 __global uint *stats, uint capacity) {
+    for (uint i = 0u; i < budget && job->phase != PGN_DONE; ++i) {
+        const ulong slot = pgn_request(bitmap, walk, job);
+        if (slot == pgn_no_position)
+            break;
+        const ulong lower = pgn_test_candidate(origin, walk, job, slot);
+        pgn_emit_gap(rows, stats, capacity, lower, slot);
+    }
+}
+
 #ifdef PGN_IRIS_XE
 __attribute__((intel_reqd_sub_group_size(8)))
 #endif
@@ -544,7 +569,7 @@ __kernel void pgn_walk(uint lo, uint mid, uint hi, ulong class_origin, ulong slo
                        ulong search_end, uint threshold, uint jobs, uint first_group,
                        uint capacity, __global const uint *bitmap, __global ulong *rows,
                        __global uint *stats, __local uint *next, uint jobs_per_lane,
-                       uint active_jobs) {
+                       uint active_jobs, uint counts) {
     const PgnNumber origin = pgn_number(lo, mid, hi);
     const PgnWalk walk = {class_origin, slots, search_end, threshold, jobs};
     const uint lanes = (uint)get_local_size(0), lane = (uint)get_local_id(0);
@@ -561,8 +586,11 @@ __kernel void pgn_walk(uint lo, uint mid, uint hi, ulong class_origin, ulong slo
     while (id < end) {
         ulong slot = pgn_request(bitmap, walk, &job);
         while (slot == pgn_no_position) {
-            atomic_add(stats, job.tests);
-            atomic_add(stats + 1, job.jumps);
+            atomic_add(stats + counts, job.tests);
+            atomic_add(stats + counts + 1, job.jumps);
+#ifdef PGN_COUNT_BITMAP
+            atomic_add(stats + counts + 2, job.bitmap_reads);
+#endif
             id = atomic_inc(next);
             if (id >= end)
                 break;
@@ -583,19 +611,64 @@ __kernel void pgn_walk_tail(uint lo, uint mid, uint hi, ulong class_origin, ulon
     const PgnNumber origin = pgn_number(lo, mid, hi);
     const PgnWalk walk = {class_origin, slots, search_end, threshold, jobs};
     PgnJob job = resume ? *state : pgn_job(walk, jobs - 1u);
-    for (uint i = 0u; i < 64u && job.phase != PGN_DONE; ++i) {
-        const ulong slot = pgn_request(bitmap, walk, &job);
-        if (slot == pgn_no_position)
-            break;
-        const ulong lower = pgn_test_candidate(origin, walk, &job, slot);
-        pgn_emit_gap(rows, stats, capacity, lower, slot);
-    }
+    const uint prior_tests = job.tests, prior_jumps = job.jumps;
+#ifdef PGN_COUNT_BITMAP
+    const uint prior_reads = job.bitmap_reads;
+#endif
+    pgn_test_part(origin, walk, &job, 64u, bitmap, rows, stats, capacity);
     stats[3] = job.phase != PGN_DONE;
-    if (job.phase == PGN_DONE) {
-        stats[0] += job.tests;
-        stats[1] += job.jumps;
-    } else {
+    stats[0] += job.tests - prior_tests;
+    stats[1] += job.jumps - prior_jumps;
+#ifdef PGN_COUNT_BITMAP
+    stats[4] += job.bitmap_reads - prior_reads;
+#endif
+    if (job.phase != PGN_DONE)
         *state = job;
+}
+
+#ifdef PGN_PART_WALK
+#ifdef PGN_IRIS_XE
+__attribute__((intel_reqd_sub_group_size(8)))
+#endif
+__kernel void pgn_walk_part(uint lo, uint mid, uint hi, ulong class_origin, ulong slots,
+                            ulong search_end, uint threshold, uint jobs, uint first_group,
+                            uint capacity, __global const uint *bitmap, __global ulong *rows,
+                            __global uint *stats, __global PgnJob *states, uint active_jobs,
+                            uint resume, uint budget, __global uint *progress) {
+    const uint lanes = (uint)get_local_size(0), lane = (uint)get_local_id(0);
+    const uint id = (first_group + (uint)get_group_id(0)) * lanes + lane;
+    uint4 counts = (uint4)(0u);
+    if (id < active_jobs) {
+        const PgnNumber origin = pgn_number(lo, mid, hi);
+        const PgnWalk walk = {class_origin, slots, search_end, threshold, jobs};
+        PgnJob job = resume ? states[id] : pgn_job(walk, id);
+        const uint prior_tests = job.tests, prior_jumps = job.jumps;
+#ifdef PGN_COUNT_BITMAP
+        const uint prior_reads = job.bitmap_reads;
+#endif
+        pgn_test_part(origin, walk, &job, budget, bitmap, rows, stats, capacity);
+        states[id] = job;
+        counts = (uint4)(job.tests - prior_tests, job.jumps - prior_jumps, 0u, job.phase != PGN_DONE);
+#ifdef PGN_COUNT_BITMAP
+        counts.z = job.bitmap_reads - prior_reads;
+#endif
+    }
+
+    __local uint4 totals[64];
+    totals[lane] = counts;
+    for (uint stride = lanes / 2u; stride; stride /= 2u) {
+        barrier(CLK_LOCAL_MEM_FENCE);
+        if (lane < stride)
+            totals[lane] += totals[lane + stride];
+    }
+    if (!lane) {
+        atomic_add(progress, totals[0].x);
+        atomic_add(progress + 1, totals[0].y);
+#ifdef PGN_COUNT_BITMAP
+        atomic_add(progress + 2, totals[0].z);
+#endif
+        atomic_or(progress + 3, totals[0].w != 0u);
     }
 }
+#endif
 #endif

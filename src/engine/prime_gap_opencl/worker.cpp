@@ -20,6 +20,7 @@
 #include <iomanip>
 #include <iostream>
 #include <optional>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -153,11 +154,12 @@ struct Tables {
 };
 
 using Gap = std::array<uint64_t, 2>;
-using DeviceStats = std::array<uint32_t, 4>;
+using DeviceStats = std::array<uint32_t, 5>;
+constexpr uint32_t walkCounterCount = 3;
 struct Result {
     std::vector<uint32_t> sieve, primes;
     std::vector<Gap> gaps;
-    uint64_t tests = 0, jumps = 0;
+    uint64_t tests = 0, jumps = 0, bitmapReads = 0;
     uint64_t localMarks = 0, globalMarks = 0, squares = 0, patternLoads = 0;
 };
 
@@ -279,7 +281,16 @@ struct KernelTiming {
     double total = 0, longest = 0;
 };
 
+struct DispatchTrace {
+    const char *name;
+    size_t groups, lanes;
+    double ms, idle;
+    uint32_t tests = 0;
+};
+
 struct Timing {
+    std::vector<DispatchTrace> trace;
+    uint64_t sieveSpan = 0;
     double table = 0, transfer = 0, proof = 0;
     KernelTiming local, large, walk;
     double longest = 0, launchOverhead = 0;
@@ -290,16 +301,20 @@ struct DispatchBatch {
     uint32_t ceiling;
     double targetMs;
     uint32_t limit = 1;
+    bool settled = false;
 
     uint32_t take(uint32_t remaining) const { return std::min(limit, remaining); }
 
     void update(uint32_t groups, double ms, bool full, double maxGrowth) {
+        const uint32_t previous = limit;
         if (ms > targetMs + 3) {
             limit = std::max(1u, uint32_t(groups * (targetMs / ms)));
         } else if (groups == limit && full && (ms < targetMs - 2 || groups == 1)) {
             const double growth = std::min(maxGrowth, targetMs / std::max(1.0, ms));
             limit = std::min(ceiling, std::max(groups + 1u, uint32_t(groups * growth)));
         }
+        if (full && groups == previous)
+            settled = limit == previous;
     }
 };
 
@@ -307,40 +322,100 @@ double elapsedMs(Clock::time_point start) {
     return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
 }
 
-const char *kernelOptions(const Device &device, bool irisXe) {
+struct GpuOptions {
+    bool trace = false, guard = false, countBitmap = false, partWalk = false;
+    uint32_t fixedGroups = 0, queueDepth = 0;
+};
+
+std::string kernelOptions(const Device &device, bool irisXe, const GpuOptions &config,
+                          uint32_t sieveDivisor) {
+    const bool amd = device.vendor.find("Advanced Micro Devices") != std::string::npos ||
+                     device.vendor.find("AMD") != std::string::npos;
+    std::string options = amd ? "-cl-std=CL1.2 -DPGN_RADIX=24" : "-cl-std=CL1.2 -DPGN_RADIX=32";
     if (irisXe)
-        return "-cl-std=CL1.2 -DPGN_RADIX=32 -DPGN_IRIS_XE=1";
-    if (device.vendor.find("Advanced Micro Devices") != std::string::npos ||
-        device.vendor.find("AMD") != std::string::npos)
-        return "-cl-std=CL1.2 -DPGN_RADIX=24";
-    return "-cl-std=CL1.2 -DPGN_RADIX=32";
+        options += " -DPGN_IRIS_XE=1";
+    if (config.countBitmap)
+        options += " -DPGN_COUNT_BITMAP=1";
+    if (sieveDivisor != 1)
+        options += " -DPGN_TILE_DIVISOR=" + std::to_string(sieveDivisor);
+    if (irisXe || config.partWalk)
+        options += " -DPGN_PART_WALK=1";
+    return options;
 }
 
 class GpuScan {
     Tables tables;
     size_t local;
-    bool irisXe;
+    bool irisXe, trace, guard, forceParts;
+    uint32_t fixedGroups, queueDepth, sieveDivisor;
+    uint64_t previousEnd = 0;
     Queue queue;
     Program program;
     Kernel sieve, large, walk, walkTail;
+    std::optional<Kernel> walkPart;
     Buffer primeTable, patternTable, bitmap, rows, stats, tailState;
     Timing timing;
     DispatchBatch sieveBatch, largeBatch, walkBatch;
 
-    double launch(const Kernel &kernel, size_t groups, size_t width, KernelTiming &stage) {
-        const auto start = Clock::now();
-        const double ms = queue.dispatch(kernel, groups * width, width);
+    double record(EventProfile event, size_t groups, size_t width, KernelTiming &stage,
+                  const char *name) {
+        const double ms = event.milliseconds();
+        if (guard && ms >= 50.0)
+            throw std::runtime_error(std::string(name) + " dispatch reached 50 ms: " + std::to_string(ms));
+        if (trace) {
+            const double idle = previousEnd && event.start >= previousEnd
+                                ? double(event.start - previousEnd) / 1'000'000.0 : 0.0;
+            timing.trace.push_back({name, groups, groups * width, ms, idle});
+            previousEnd = event.end;
+        }
         stage.total += ms;
         stage.longest = std::max(stage.longest, ms);
         timing.longest = std::max(timing.longest, ms);
-        timing.launchOverhead += std::max(0.0, elapsedMs(start) - ms);
         ++timing.launches;
         return ms;
     }
 
-    void upload(const Buffer &target, const void *data, size_t bytes) {
+    template <typename Prepare>
+    void dispatchStage(const Kernel &kernel, KernelTiming &stage, const char *name,
+                       DispatchBatch &batch, uint32_t units, uint32_t groupSpan, uint32_t budget,
+                       uint32_t fixed, double growth, Prepare prepare) {
+        struct Pending {
+            Event event;
+            uint32_t groups;
+            bool full;
+        };
+        std::vector<Pending> pending;
+        pending.reserve(queueDepth);
+        for (uint32_t offset = 0, dispatch = 0; offset < units;) {
+            const auto start = Clock::now();
+            const uint32_t ceiling = std::min(budget, ceilDiv(units, groupSpan));
+            const uint32_t depth = fixed || batch.settled || batch.limit >= ceiling ? queueDepth : 1u;
+            for (uint32_t i = 0; i < depth && offset < units; ++i) {
+                const uint32_t remaining = units - offset;
+                const uint32_t available = ceilDiv(remaining, groupSpan);
+                const uint32_t groups = fixed ? std::min(fixed, available)
+                                              : batch.take(std::min(budget, available));
+                const bool full = prepare(offset, groups, remaining, dispatch++);
+                pending.push_back({queue.enqueue(kernel, groups * local, local), groups, full});
+                offset += groups * groupSpan;
+            }
+            if (pending.size() > 1)
+                queue.flush();
+            double elapsed = 0.0;
+            for (auto &entry : pending) {
+                const double ms = record(entry.event.wait(), entry.groups, local, stage, name);
+                if (!fixed)
+                    batch.update(entry.groups, ms, entry.full, growth);
+                elapsed += ms;
+            }
+            timing.launchOverhead += std::max(0.0, elapsedMs(start) - elapsed);
+            pending.clear();
+        }
+    }
+
+    void upload(const Buffer &target, const void *data, size_t bytes, size_t offset = 0) {
         const auto start = Clock::now();
-        queue.write(target, data, bytes);
+        queue.write(target, data, bytes, offset);
         timing.table += elapsedMs(start);
         timing.sent += bytes;
     }
@@ -367,34 +442,94 @@ class GpuScan {
     }
 
     void sieveStage(const Kernel &kernel, const Batch &batch, uint64_t cursor, uint32_t span,
-                    uint32_t groupSpan, DispatchBatch &dispatch, KernelTiming &timing) {
-        for (uint32_t offset = 0; offset < span;) {
-            const uint32_t remaining = span - offset;
-            const uint32_t groups = dispatch.take(ceilDiv(remaining, groupSpan));
+                    uint32_t groupSpan, DispatchBatch &dispatch, KernelTiming &timing, const char *name) {
+        dispatchStage(kernel, timing, name, dispatch, span, groupSpan, dispatch.ceiling, 0, 8.0,
+                      [&](uint32_t offset, uint32_t groups, uint32_t remaining, uint32_t) {
             const uint32_t covered = groups * groupSpan;
             const uint64_t start = cursor + offset;
             setOrigin(kernel, withOffset(batch.origin, start));
             kernel.scalar(3, std::min(remaining, covered));
             kernel.scalar(8, start / 420u * 3u);
-            const double ms = launch(kernel, groups, local, timing);
-            dispatch.update(groups, ms, covered <= remaining, 8.0);
-            offset += covered;
+            return covered <= remaining;
+        });
+    }
+
+    std::vector<Gap> collectRows(Result &out) {
+        DeviceStats counters{};
+        download(stats, counters.data(), sizeof(counters));
+        if (counters[2] > gapCapacity)
+            throw std::runtime_error("CUDA descriptor result capacity exceeded");
+        std::vector<Gap> result(counters[2]);
+        if (!result.empty())
+            download(rows, result.data(), result.size() * sizeof(Gap));
+        out.tests += counters[0];
+        out.jumps += counters[1];
+        out.bitmapReads += counters[4];
+        return result;
+    }
+
+    std::vector<Gap> scanParts(const Batch &b, const pgn_cpu::PgnWalk &geometry, Result &out) {
+        auto &part = *walkPart;
+        const auto states = queue.buffer(size_t(geometry.jobs) * sizeof(pgn_cpu::PgnJob));
+        using Progress = std::array<uint32_t, 4>;
+        const auto progress = queue.buffer(sizeof(Progress));
+        const DeviceStats counters{};
+        upload(stats, counters.data(), sizeof(counters));
+        setWalk(part, b.origin, geometry);
+        part.buffer(13, states);
+        part.scalar(14, geometry.jobs);
+        part.scalar(16, 32u);
+        part.buffer(17, progress);
+        const uint32_t count = ceilDiv(geometry.jobs, uint32_t(local));
+        DispatchBatch window{512u, 22};
+        for (uint32_t first = 0; first < count;) {
+            const uint32_t groups = window.take(count - first);
+            part.scalar(8, first);
+            uint32_t resume = 0;
+            double longest = 0;
+            do {
+                Progress partial{};
+                upload(progress, partial.data(), sizeof(partial));
+                part.scalar(15, resume);
+                const auto start = Clock::now();
+                const double ms = record(queue.enqueue(part, local * groups, local).wait(),
+                                         groups, local, timing.walk, "walk");
+                timing.launchOverhead += std::max(0.0, elapsedMs(start) - ms);
+                longest = std::max(longest, ms);
+                download(progress, partial.data(), sizeof(partial));
+                if (trace)
+                    timing.trace.back().tests = partial[0];
+                out.tests += partial[0];
+                out.jumps += partial[1];
+                out.bitmapReads += partial[2];
+                resume = partial[3];
+            } while (resume);
+            first += groups;
+            window.update(groups, longest, first < count, 4.0);
         }
+        return collectRows(out);
     }
 
 public:
-    GpuScan(const Runtime &runtime, const Device &device, size_t words, uint32_t sieveLocal)
+    GpuScan(const Runtime &runtime, const Device &device, size_t words, uint32_t sieveLocal,
+            const GpuOptions &config)
         : tables(sieveLocal), local(device.vendor.find("Intel") != std::string::npos ? 32u : lanes),
           irisXe(local == 32u && device.name.find("Iris(R) Xe Graphics") != std::string::npos),
+          trace(config.trace), guard(config.guard || trace || config.partWalk), forceParts(config.partWalk),
+          fixedGroups(config.fixedGroups), queueDepth(config.queueDepth ? config.queueDepth : (irisXe ? 4u : 1u)),
+          sieveDivisor(irisXe ? 5u : 1u),
           queue(runtime, device),
-          program(queue.build(openclKernelSource, kernelOptions(device, irisXe))),
+          program(queue.build(openclKernelSource, kernelOptions(device, irisXe, config, sieveDivisor).c_str())),
           sieve(program.kernel("pgn_sieve")), large(program.kernel("pgn_large")),
           walk(program.kernel("pgn_walk")), walkTail(program.kernel("pgn_walk_tail")),
           primeTable(queue.buffer(tables.primes.size() * sizeof(uint32_t))),
           patternTable(queue.buffer(tables.patterns.size() * sizeof(uint32_t))),
           bitmap(queue.buffer(words * sizeof(uint32_t))), rows(queue.buffer(gapCapacity * sizeof(Gap))),
-          stats(queue.buffer(sizeof(DeviceStats))), tailState(queue.buffer(sizeof(pgn_cpu::PgnJob))),
-          sieveBatch{128u, 12}, largeBatch{128u, 12}, walkBatch{irisXe ? 64u : 8192u, 24} {
+          stats(queue.buffer(sizeof(DeviceStats) + (trace ? walkCounterCount *
+                             ceilDiv(1024u * 1024u, local) * sizeof(uint32_t) : 0))),
+          tailState(queue.buffer(sizeof(pgn_cpu::PgnJob))),
+          sieveBatch{128u * sieveDivisor, 12}, largeBatch{128u, 12},
+          walkBatch{irisXe ? 128u : 8192u, 24} {
         if (device.local_mem_bytes < 16u * 1024u || device.max_work_group_size < local)
             throw std::runtime_error("OpenCL requires 16 KiB of local memory and a full work group");
         upload(primeTable, tables.primes.data(), tables.primes.size() * sizeof(uint32_t));
@@ -403,7 +538,7 @@ public:
         sieve.scalar(5, tables.medium);
         sieve.buffer(6, patternTable);
         sieve.buffer(7, bitmap);
-        sieve.local(9, 16u * 1024u);
+        sieve.local(9, sieveDivisor == 1 ? 16u * 1024u : tileWords / sieveDivisor * sizeof(uint32_t));
         large.buffer(4, primeTable);
         large.scalar(5, tables.medium);
         large.scalar(6, tables.primeCount());
@@ -418,17 +553,30 @@ public:
         walkTail.buffer(11, rows);
         walkTail.buffer(12, stats);
         walkTail.buffer(13, tailState);
+        if (irisXe || forceParts) {
+            walkPart.emplace(program.kernel("pgn_walk_part"));
+            walkPart->scalar(9, gapCapacity);
+            walkPart->buffer(10, bitmap);
+            walkPart->buffer(11, rows);
+            walkPart->buffer(12, stats);
+        }
     }
 
     std::vector<Gap> scan(const Batch &b, pgn_cpu::PgnWalk geometry, uint64_t, Result &out) {
+        const uint64_t slotsPerJob = geometry.jobs ? geometry.slots / geometry.jobs + 1u : 0;
+        if (fixedGroups && slotsPerJob > 512u)
+            throw std::runtime_error("Fixed groups require at most 512 class-30 slots per job");
+        timing.sieveSpan += b.span();
         for (uint64_t cursor = 0; cursor < b.span(); cursor += sieveChunk) {
             const uint32_t span = uint32_t(std::min<uint64_t>(sieveChunk, b.span() - cursor));
-            sieveStage(sieve, b, cursor, span, tileSpan, sieveBatch, timing.local);
+            sieveStage(sieve, b, cursor, span, tileSpan / sieveDivisor, sieveBatch, timing.local, "local");
             if (tables.medium < tables.primeCount())
-                sieveStage(large, b, cursor, span, pgn_cpu::PGN_SEGMENT_SPAN, largeBatch, timing.large);
+                sieveStage(large, b, cursor, span, pgn_cpu::PGN_SEGMENT_SPAN, largeBatch, timing.large, "large");
         }
         if (!geometry.jobs)
             return {};
+        if (walkPart && !fixedGroups && (forceParts || slotsPerJob > 8192u))
+            return scanParts(b, geometry, out);
         DeviceStats counters{};
         upload(stats, counters.data(), sizeof(counters));
         setWalk(walk, b.origin, geometry);
@@ -437,41 +585,57 @@ public:
         const uint32_t activeJobs = geometry.jobs - splitTail;
         walk.scalar(15, activeJobs);
         // Spread long audit slices over more groups without changing their boundaries.
-        const uint64_t slotsPerJob = geometry.slots / geometry.jobs + 1u;
-        const uint32_t jobsPerLane = irisXe && slotsPerJob > 2048u
+        const uint32_t jobsPerLane = fixedGroups || (irisXe && slotsPerJob > 2048u)
                                       ? 1u : pgn_cpu::PGN_JOBS_PER_LANE;
         walk.scalar(14, jobsPerLane);
         const uint32_t jobsPerGroup = uint32_t(local * jobsPerLane);
         const uint32_t groups = ceilDiv(activeJobs, jobsPerGroup);
         // Bound the estimated work even when adding groups initially costs little.
         const uint32_t groupBudget = irisXe
-            ? uint32_t(std::max<uint64_t>(1u, 16'800'000u / (slotsPerJob * jobsPerGroup)))
+            ? uint32_t(std::max<uint64_t>(1u, 67'200'000u / (slotsPerJob * jobsPerGroup)))
             : groups;
-        for (uint32_t first = 0; first < groups;) {
-            const uint32_t step = walkBatch.take(std::min(groupBudget, groups - first));
+        std::vector<uint32_t> dispatchCounts(trace ? walkCounterCount * groups : 0);
+        if (trace)
+            upload(stats, dispatchCounts.data(), dispatchCounts.size() * sizeof(uint32_t), sizeof(counters));
+        const size_t firstTrace = timing.trace.size();
+        uint32_t dispatches = 0;
+        dispatchStage(walk, timing.walk, "walk", walkBatch, groups, 1, groupBudget, fixedGroups, 2.0,
+                      [&](uint32_t first, uint32_t step, uint32_t, uint32_t index) {
             walk.scalar(8, first);
-            const double ms = launch(walk, step, local, timing.walk);
-            first += step;
-            walkBatch.update(step, ms, first * jobsPerGroup <= activeJobs, 2.0);
+            walk.scalar(16, trace ? uint32_t(counters.size()) + walkCounterCount * index : 0u);
+            dispatches = index + 1u;
+            return (first + step) * jobsPerGroup <= activeJobs;
+        });
+        if (trace) {
+            download(stats, dispatchCounts.data(), walkCounterCount * dispatches * sizeof(uint32_t),
+                     sizeof(counters));
+            for (uint32_t i = 0; i < dispatches; ++i) {
+                const uint32_t offset = walkCounterCount * i;
+                timing.trace[firstTrace + i].tests = dispatchCounts[offset];
+                out.tests += dispatchCounts[offset];
+                out.jumps += dispatchCounts[offset + 1];
+                out.bitmapReads += dispatchCounts[offset + 2];
+            }
         }
         if (splitTail) {
             setWalk(walkTail, b.origin, geometry);
-            uint32_t resume = 0;
+            uint32_t resume = 0, previousTests = 0;
             do {
                 walkTail.scalar(8, resume);
-                launch(walkTail, 1, 1, timing.walk);
-                download(stats, &resume, sizeof(resume), 3 * sizeof(resume));
+                const auto start = Clock::now();
+                const double ms = record(queue.enqueue(walkTail, 1, 1).wait(), 1, 1, timing.walk, "tail");
+                timing.launchOverhead += std::max(0.0, elapsedMs(start) - ms);
+                if (trace) {
+                    download(stats, counters.data(), sizeof(counters));
+                    resume = counters[3];
+                    timing.trace.back().tests = counters[0] - previousTests;
+                    previousTests = counters[0];
+                } else {
+                    download(stats, &resume, sizeof(resume), 3 * sizeof(resume));
+                }
             } while (resume);
         }
-        download(stats, counters.data(), sizeof(counters));
-        if (counters[2] > gapCapacity)
-            throw std::runtime_error("CUDA descriptor result capacity exceeded");
-        std::vector<Gap> result(counters[2]);
-        if (!result.empty())
-            download(rows, result.data(), result.size() * sizeof(Gap));
-        out.tests += counters[0];
-        out.jumps += counters[1];
-        return result;
+        return collectRows(out);
     }
 
     Timing &times() { return timing; }
@@ -605,6 +769,18 @@ void printTime(const Timing &time, double wall, uint64_t count, const Result &re
               << time.large.longest << " ms, walk " << time.walk.longest << " ms\n"
               << "Base-2 walk tests " << result.tests << ", jumps " << result.jumps
               << ", qualifying gaps " << result.gaps.size() << '\n';
+    std::cerr << "Physical sieve span " << time.sieveSpan << " integers\n";
+    if (result.bitmapReads && result.tests)
+        std::cerr << "Bitmap loads " << result.bitmapReads << ", "
+                  << double(result.bitmapReads) / double(result.tests) << " words per test\n";
+    if (!time.trace.empty()) {
+        std::ostringstream trace;
+        trace << "stage,groups,lanes,ms,idle_ms,tests\n" << std::fixed << std::setprecision(6);
+        for (const auto &row : time.trace)
+            trace << row.name << ',' << row.groups << ',' << row.lanes << ',' << row.ms
+                  << ',' << row.idle << ',' << row.tests << '\n';
+        std::cerr << trace.str();
+    }
 }
 
 void usage() {
@@ -612,11 +788,15 @@ void usage() {
                  "  --device <index or exact name> --gap-min <n> --emit-min-gap <n> --time\n"
                  "  --audit-sm <CUDA SM count> --descriptor-blocks <8|16|32|64>\n"
                  "  --sieve-local-limit <n>\n"
+                 "  --guard-dispatch | --trace-dispatch [--walk-groups <1..256>]\n"
+                 "  --queue-depth <1..4>\n"
+                 "  --count-bitmap | --walk-parts\n"
                  "  --self-test --range <start> <length> [--fixture-cut <integers>] [--radix <24|32>]\n";
 }
 
 int run(int argc, char **argv) {
     bool list = false, cpu = false, time = false;
+    GpuOptions gpu;
     std::string_view deviceSelector = "0";
     uint32_t threshold = 960;
     uint32_t fixtureCut = 0, auditSm = 0, descriptorBlocks = 64, sieveLocal = localSieveLimit;
@@ -639,6 +819,24 @@ int run(int argc, char **argv) {
             cpu = true;
         } else if (arg == "--time") {
             time = true;
+        } else if (arg == "--trace-dispatch") {
+            gpu.trace = time = true;
+        } else if (arg == "--guard-dispatch") {
+            gpu.guard = true;
+        } else if (arg == "--queue-depth") {
+            const auto depth = parseU64(next());
+            if (!depth || depth > 4)
+                throw std::runtime_error("Queue depth must be between 1 and 4");
+            gpu.queueDepth = uint32_t(depth);
+        } else if (arg == "--count-bitmap") {
+            gpu.countBitmap = gpu.trace = time = true;
+        } else if (arg == "--walk-parts") {
+            gpu.partWalk = true;
+        } else if (arg == "--walk-groups") {
+            const auto groups = parseU64(next());
+            if (!groups || groups > 256)
+                throw std::runtime_error("Fixed walk groups must be between 1 and 256");
+            gpu.fixedGroups = uint32_t(groups);
         } else if (arg == "--device") {
             deviceSelector = next();
         } else if (arg == "--range") {
@@ -683,6 +881,10 @@ int run(int argc, char **argv) {
         }
     }
 
+    if ((list || cpu) && (gpu.trace || gpu.guard || gpu.fixedGroups || gpu.queueDepth || gpu.partWalk))
+        throw std::runtime_error("Dispatch options require a GPU search range");
+    if (gpu.fixedGroups && !gpu.trace)
+        throw std::runtime_error("Fixed walk groups require --trace-dispatch");
     if (list) {
         if (cpu || requested)
             throw std::runtime_error("Use --list on its own");
@@ -752,7 +954,7 @@ int run(int argc, char **argv) {
     if (!selected)
         throw std::runtime_error("Requested OpenCL GPU was not found");
     const auto maxWords = size_t((plan.batch(range, 0).searchEnd + 838u) / 420u * 3u);
-    GpuScan scanner(runtime, *selected, maxWords, sieveLocal);
+    GpuScan scanner(runtime, *selected, maxWords, sieveLocal, gpu);
     auto &timing = scanner.times();
     timing.proof = scanRange(scanner, range, plan, threshold, result);
     if (time) {

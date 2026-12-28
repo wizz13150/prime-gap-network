@@ -57,8 +57,9 @@ __kernel void probe_atomics(__global uint *out, uint rounds, uint layout,
 __kernel void probe_bitmap(__global uint *out, uint rounds, __global const uint *bitmap) {
     const uint id = (uint)get_global_id(0);
     ulong slot = (ulong)(probe_mix(id) % 2097152u);
+    uint reads = 0u;
     for (uint i = 0; i < rounds; ++i)
-        slot = pgn_next(bitmap, (slot + 1u) % 2097152u, 2097152u) % 2097152u;
+        slot = pgn_next(bitmap, (slot + 1u) % 2097152u, 2097152u, &reads) % 2097152u;
     out[id] = (uint)slot;
 }
 
