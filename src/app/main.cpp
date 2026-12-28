@@ -686,7 +686,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   existing.write(noWindow||startupArguments.contains("--start-minimized")?"running\n":"activate\n");existing.flush();if(existing.bytesToWrite())existing.waitForBytesWritten(1000);
   if(!noWindow&&existing.waitForReadyRead(1500)&&existing.readAll()==pgn::app::HorizonCommands::WithoutWindow){
    startupWindow.finish({});
-   QMessageBox::information(nullptr,"PGN Horizon","PGN CLI or PGN headless is already running on this computer, with the same wallet and the same cards.\n\nClose it first, with pgn quit or pgn-headless quit, then open Horizon again.");
+   QMessageBox::information(nullptr,"PGN Horizon","PGN CLI or PGN headless is already running\nIt uses the wallet and the cards of this computer.\nClose it with pgn quit or pgn-headless quit, then open Horizon again.");
   }
   return 0;
  }
