@@ -35,7 +35,9 @@ class LinuxRuntimeBuilderTests(unittest.TestCase):
                 path.parent.mkdir(parents=True,exist_ok=True)
                 path.write_bytes(data)
             (runtime/'components.json').write_text('{"old":"inventory"}',encoding='utf-8')
-            manifest=builder.write_inventory(runtime,versions)
+            # The published GPU images are the subject of the last test: this one only follows the versions.
+            with patch('gpu_release_images.qualified_gpu_files',return_value={}):
+                manifest=builder.write_inventory(runtime,versions)
             self.assertEqual(json.loads((runtime/'components.json').read_text()),manifest)
             self.assertEqual(manifest['release_version'],versions['ui'])
             self.assertEqual({x['id']:x['version']for x in manifest['components']},versions)
