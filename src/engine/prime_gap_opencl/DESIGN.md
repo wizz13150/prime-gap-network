@@ -6,7 +6,7 @@ The OpenCL worker returns the same kind of result as the CUDA auditor: a canonic
 
 - **Geometry.** The worker reuses CUDA's range plan. Each physical block covers 30 × 2^25 integers. Descriptors own consecutive blocks and may scan one block of right halo. The last descriptor follows the CUDA tail-clipping rule. The requested part is divided into consecutive class-30 slot slices in the same proportions as CUDA. A slice can find an upper endpoint past its own end. The lower endpoint determines ownership and both endpoints must lie in the requested range. Set `--audit-sm` to the CUDA auditor's actual SM count. It defaults to 82 for the RTX 3090 on GPU runs. Set `--descriptor-blocks` to the same descriptor size as the auditor. Its default is 64. [CUDA range plan](../prime_gap_native/memory_plan.h) · [OpenCL planner](worker.cpp)
 - **Search.** Each slice starts with its first Euler–Jacobi-positive candidate. At anchor (a), the sieve walk looks backwards for the farthest positive candidate below (a+G). If none is found after (a), it scans forward from the threshold boundary. A positive point below the threshold is enough to authorize a jump. The search applies no further primality tests to anchors. [OpenCL walk](kernels.cl) · [CUDA walk](../prime_gap_native/candidate_walk.cuh)
-- **Proof and refusal.** Before ownership, range clipping or the emission filter, the host checks all raw rows of a descriptor. It uses the native `prime12` endpoint verifier, which executes the 13-base screen. Each odd interior value surviving the same 3/5 checks must either fail Euler–Jacobi or have a compositeness witness from the native screen. The worker exits with an error before publishing gaps if a row fails. An error in the host buffer capacity or a timed dispatch at or above 100 ms also aborts the run. [OpenCL proof](worker.cpp) · [Native primality helpers](../prime_gap_native/pgn_mr96.cuh) · [Deterministic bound for the first 12 bases](https://arxiv.org/abs/1509.00864)
+- **Proof and refusal.** Before ownership, range clipping or the emission filter, the host checks all raw rows of a descriptor. It uses the native `prime12` endpoint verifier, which executes the 13-base screen. Each odd interior value surviving the same 3/5 checks must either fail Euler–Jacobi or have a compositeness witness from the native screen. Invalid rows, result capacity overruns and OpenCL errors abort the run. Completed dispatch timings feed the next batch size. [OpenCL proof](worker.cpp) · [Native primality helpers](../prime_gap_native/pgn_mr96.cuh) · [Deterministic bound for the first 12 bases](https://arxiv.org/abs/1509.00864)
 
 ### Known split and ticket frequency
 
@@ -48,7 +48,7 @@ For a prime (p), moving its marks from global to local changes estimated work pe
 
 The sieve bitmap stays on the device for a descriptor. Each work-group owns up to four unchanged logical jobs per lane. When a lane finishes a job, it claims the next unstarted one from the work-group's local counter. It does not merge or subdivide CUDA's logical slices. In a CPU scheduling replay using the candidate-test counts from a 16-million-integer CUDA fixture, static lane fill rose from **68.204% to 85.620%** at width 32 and from **64.541% to 84.977%** at width 64. This is the fraction of occupied candidate-test slots. It models neither hardware occupancy nor contention for the local counter. The OpenCL work-group size is 32 for Intel and 64 elsewhere. [CPU scheduling fixture](../../../tests/test_opencl_cuda_parity.cpp) · [OpenCL queue](kernels.cl)
 
-The host times device dispatches and adjusts the number of walk groups per dispatch. It downloads counters and result pairs, verifies them before output, and records host and device stage timings. Only external runs on the target boards can validate throughput, lane refill benefit, register pressure and the 100 ms dispatch condition. [Worker profiling](worker.cpp)
+The host starts each of the three stages with one group, then targets 12 ms for either sieve stage and 24 ms for the walk. An earlier 12 ms walk target left the opening one-group dispatches at about 13–14 ms, so the grid never grew on a billion-integer run. The controller preserves the original 128-tile sieve chunks, both bitmap alignments and the walk's logical jobs. The sieve stages are capped at 128 groups per dispatch. On Iris Xe, the walk is capped at 64 groups and separately budgets 16.8 million class-30 slots, with a minimum of one group. When a typical Iris Xe job spans over 2,048 class-30 slots, the physical group takes one job per lane. When the last CUDA job absorbs a remainder above 8,192 slots, its existing cursor and anchor are preserved across dispatches of at most 64 candidate tests. The worker reports the maximum for each stage. One group can contain variable work, and OpenCL exposes completed event timings without a dispatch deadline. [Worker profiling](worker.cpp) · [Khronos event profiling](https://registry.khronos.org/OpenCL/specs/unified/refpages/man/html/clGetEventProfilingInfo.html)
 
 ## Operation counts and card projections
 
@@ -65,20 +65,46 @@ On 1,000,000 integers from 150034613206400186773, with threshold 960 and the CPU
 
 The 250-trillion-integer ticket needs 277.78 G integers/s for 15 minutes or 138.89 G integers/s for 30 minutes. Use vector lane-clocks and sustained integer-kernel assumptions in the projections. The published FP32 dual-issue or INT8 matrix headline rates do not describe this carry-heavy calculation. [RX 6700 XT](https://www.amd.com/en/products/graphics/desktops/radeon/6000-series/amd-radeon-rx-6700-xt.html) · [RX 6800 XT](https://www.amd.com/en/products/graphics/desktops/radeon/6000-series/amd-radeon-rx-6800-xt.html) · [RX 7800 XT](https://www.amd.com/en/products/graphics/desktops/radeon/7000-series/amd-radeon-rx-7800-xt.html) · [RX 7900 XTX](https://www.amd.com/en/products/graphics/desktops/radeon/7000-series/amd-radeon-rx-7900xtx.html) · [RX 9060 XT](https://www.amd.com/en/products/graphics/desktops/radeon/9000-series/amd-radeon-rx-9060xt.html?specs=1) · [RX 9070 XT](https://www.amd.com/en/products/graphics/desktops/radeon/9000-series/amd-radeon-rx-9070XT.html)
 
-Each scenario divides sustained lane-clocks per second by `squares per integer × slots per square + other slots per integer`. From low to high the square densities are 0.20, 0.18 and 0.165, and the allowances for the sieve, walk outside the square, setup, transfers and proof are 8, 5 and 3 equivalent slots per integer. These are aggregate assumptions. Radeon uses 64 lanes per CU, clocks at 85% of game, game and boost, and utilization of 40%, 65% and 85%. The square costs are 136/123/115 on RDNA 2 and 132/119/111 on RDNA 3/4. Intel uses its ADD-scale rates above, utilization of 25%, 45% and 65%, and square costs of 160/144/128. Driver compilation, hardware scheduling, launch behavior and memory traffic can put measured results outside these scenarios.
+### Iris Xe measurements
 
-| Card | CU or vector engines | Game/base and boost GHz used for the scale | Low | Central | High | Central minutes |
-|---|---:|---:|---:|---:|---:|---:|
-| RX 6700 XT | 40 | 2.424 / 2.581 | 60 | 149 | 256 | 28.0 |
-| RX 6800 XT | 72 | 2.015 / 2.250 | 90 | 222 | 401 | 18.7 |
-| RX 7800 XT | 60 | 2.124 / 2.430 | 81 | 201 | 372 | 20.8 |
-| RX 7900 XTX | 96 | 2.300 / 2.500 | 140 | 348 | 612 | 12.0 |
-| RX 9060 XT | 32 | 2.530 / 3.130 | 51 | 127 | 256 | 32.7 |
-| RX 9070 XT | 64 | 2.400 / 2.970 | 97 | 242 | 485 | 17.2 |
-| Arc A770 | 512 | 2.100 | 54 | 125 | 232 | 33.3 |
-| Arc B580 | 160 | 2.670 | 43 | 100 | 184 | 41.9 |
+The tested Iris Xe reports 80 compute units. WDDM attributed the OpenCL probe's activity to engine 0 and returned 1,250 MHz in all five samples during a sustained Euler–Jacobi sequence. This gives a reference capacity of 0.8 trillion lane-clocks/s. The initial benchmark requested 1,006,632,960 integers from 150034613206400186773, at threshold 960. Alignment and CUDA padding brought the physical sieve span to 2,013,266,220 integers. The local sieve, large sieve and walk used 272.782, 44.324 and 369.524 ms out of 803.950 ms wall. The wall rate was 1.252 billion requested integers/s and the local sieve handled 7.380 billion physical integers/s. The walk performed 2,832,998 tests at exactly 60 squares each. That is about 1,739 reference lane-clocks per square for the full walk. [WDDM engine frequency](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmthk/ns-d3dkmthk-_d3dkmt_node_perfdata)
 
-Rates are in billions of integers per second. Only the RX 7900 XTX is inside 15 minutes centrally. The RX 6700 XT, 6800 XT, 7800 XT and 9070 XT take 15–30 minutes centrally. The RX 9060 XT and the two Arc cards take more than 30 minutes centrally and cross that threshold only in the high scenario. The RX 6700 XT, RX 9060 XT and both Arc cards miss 15 minutes in all three scenarios. Every card is inside 30 minutes in the high scenario.
+The original driver build reported SIMD32/32/16 for local sieve, large sieve and walk. The final Iris Xe build reported SIMD16/32/8, with SIMD8 for the resumed tail. All queried kernels reported zero spill bytes. A 16 KiB instrumented probe observed 40 simultaneously active groups. The allocation allows up to eight groups per 128 KiB Xe-LP dual subslice before other limits. The probe's residency does not establish production residency. [Intel thread mapping](https://www.intel.com/content/www/us/en/docs/oneapi/optimization-guide-gpu/2024-1/thread-mapping.html) · [Intel shared local memory](https://www.intel.com/content/www/us/en/docs/oneapi/optimization-guide-gpu/2024-2/shared-local-memory.html) · [IGC compiler diagnostics](https://github.com/intel/intel-graphics-compiler/blob/master/documentation/shader_dumps_instruction.md) · [Intel OpenCL spill query](https://registry.khronos.org/OpenCL/extensions/intel/cl_intel_required_subgroup_size.html) · [AMD occupancy](https://gpuopen.com/learn/occupancy-explained/)
+
+The right column uses the extra device time from 96 to 384 groups, multiplied by the reference capacity and divided by the extra operations. The two samples bracket the observed repeat variation. At 384 groups, the earlier 24-bit and 32-bit probes achieved 3.42 and 3.46 billion squares/s. [GPU probes](../../../tests/test_opencl_profile.py)
+
+| Isolated operation | Original issue model, lane-clocks | Effective lane-clocks, 32-bit probe |
+|---|---:|---:|
+| Montgomery square | 128–158 | 118–129 |
+| Random Euler–Jacobi test | 7,680–9,638 for its 60–61 squares, plus initialization and doubling | 11,635–12,671 |
+| Prime root reduction | 40 | 32–39 |
+| Local atomic, contiguous or strided distinct words | 12 for the whole mark | about 22 |
+| Local atomics, one shared word | no contention term | 141–156 |
+| Candidate bitmap lookup | no separate term | 146–161 |
+
+The first full tile contains 117,105 local marks at cutoff 20,000, including 2,473 by prime 53. A CPU replay assigned 2,832 to 5,255 marks per lane, with 68.6% active mark slots in SIMD32. Its 16-bank address model reported 51.5% excess same-bank requests and 2.6% excess same-word requests. These are replay counts. The hardware probe with disjoint words had similar timings for both tested strides. It slowed by more than sixfold on a single shared word. The Iris Xe build shares the four densest marking loops over 420-aligned slices, preserving the union of bits, and selects SIMD8 for the walk without changing logical jobs. Other devices use their original subgroup selection and marking schedule. The host dispatch controller applies to every device.
+
+The final release worker on the initial range used 228.251 ms for the local sieve, 46.838 ms for the large sieve, and 255.315 ms for the walk, with 697.988 ms wall and 8.262 ms as the longest of 121 dispatches. The wall rate rose from 1.252 to 1.442 billion requested integers/s (+15.2%). The full walk fell to about 1,202 reference lane-clocks per square. Its 2,832,998 tests and 1,142,636 jumps remained identical, and it returned the 1,220 gap from 150034613206400187773 to 150034613206400188993. Before the tail was made resumable, a single work-group could still exceed 50 ms because the last logical job covered 73,728 class-30 slots. Dividing the remaining physical group count could not shorten that job.
+
+On an 8,000,000,000-integer request from the same start, the release worker finished in 4.441 s including startup (4,343.943 ms worker wall, 1.842 billion requested integers/s). The longest of 377 dispatches was 22.905 ms. The local and large sieves peaked at 8.682 and 2.219 ms respectively. The worker returned the same gap and reported 20,483,798 tests and 8,786,016 jumps. With the same final dispatch policy, the instrumented sweep across 1.007, 2.013, 4.026, 6.040 and 8.000 billion requested integers measured at most 23.185 ms. Earlier experimental schedules reached 74.723, 54.792 and 50.165 ms. Each affected measurement series stopped.
+
+### Ticket projections calibrated to the wall measurement
+
+Scenario A transfers the measured 697.988 ms release wall time in proportion to each card's nominal ADD lane-clock capacity, using 64 lanes per Radeon CU and the Intel capacities above. Scenario B prices one physical sieve pass plus one halo per 64 blocks, keeps the measured walk time per requested integer, omits the wall residual and uses boost for Radeon. Its Iris Xe reference cost is 255.315 + (228.251 + 46.838) × (1,006,632,960 / 2,013,266,220) × 65/64 = 395.009 ms. The Iris Xe reference uses 1,250 MHz in both scenarios. Equal useful work per reference lane-clock across cards is an assumption. Register pressure, sustained clocks, memory system and driver code can move actual results outside either scenario. [AMD RDNA performance guide](https://gpuopen.com/learn/rdna-performance-guide/)
+
+| Card | A, G integers/s | B, G integers/s | Ticket hours, B–A |
+|---|---:|---:|---:|
+| Iris Xe, 80 EU | 1.44 | 2.55 | 27.25–48.15 |
+| RX 6700 XT | 11.19 | 21.05 | 3.30–6.21 |
+| RX 6800 XT | 16.74 | 33.03 | 2.10–4.15 |
+| RX 7800 XT | 14.70 | 29.72 | 2.34–4.72 |
+| RX 7900 XTX | 25.47 | 48.93 | 1.42–2.73 |
+| RX 9060 XT | 9.34 | 20.42 | 3.40–7.43 |
+| RX 9070 XT | 17.72 | 38.75 | 1.79–3.92 |
+| Arc A770 | 15.51 | 27.40 | 2.53–4.48 |
+| Arc B580 | 12.32 | 21.77 | 3.19–5.64 |
+
+Every card misses both ticket targets in these scenarios. No board other than the Iris Xe was timed for this model.
 
 ## Reproduction
 
@@ -95,7 +121,9 @@ clang++ -std=c++17 -O2 -Itests/opencl_cuda_compat tests/test_opencl_cuda_parity.
 tests/opencl_build/opencl_cuda_parity
 ```
 
-The arithmetic oracle checked 7,000 squares and 1,400 Euler–Jacobi evaluations over 700 moduli in both radices. The Python oracle passed 21 worker fixtures per radix. The C++ worker passed Clang syntax checking with warnings treated as errors, and both OpenCL variants passed offline syntax checking. The external `verif.sh` redirects output to `/tmp`, which maps into AppData on this machine. The checks here used the standalone target and direct compiler invocations inside the permitted worktree.
+The arithmetic oracle checked 7,000 squares and 1,400 Euler–Jacobi evaluations over 700 moduli in both radices. The Python oracle passed 21 worker fixtures per radix. The C++ worker passed Clang syntax checking with warnings treated as errors, and both OpenCL radices plus the Iris Xe variant passed offline syntax checking. The external `verif.sh` redirects output to `/tmp`, which maps into AppData on this machine. The checks used the standalone target and direct compiler invocations inside the permitted worktree.
+
+On the authorized Iris Xe, `tests/test_opencl_device.py` stages two small cases before comparing ten complete ordered gap lists against the CPU. The final release build matched 257 gaps over those ten 1,048,576-integer ranges. `--known-gap` adds the full physical sieve for a 4,097-integer request containing the gap of 1,220. A separate range exercises the resumed tail and matches 23 ordered gaps and both walk counters. The longest dispatch across the suite was 9.924 ms. The harness stops the series after a reported 50 ms event or a process timeout, and pauses for two seconds after each GPU process. Its optional `--cache-dir` points the Intel compiler cache at an existing worktree directory. [Device parity test](../../../tests/test_opencl_device.py) · [Intel compiler cache](https://github.com/intel/compute-runtime/blob/master/programmers-guide/COMPILER_CACHE.md)
 
 Replay the square compilation offline with Clang 22.1.8. Vary `gfx1030`, `gfx1100`, `gfx1201` and `PGN_RADIX=24` or `32` to reproduce the comparison.
 
@@ -103,7 +131,7 @@ Replay the square compilation offline with Clang 22.1.8. Vary `gfx1030`, `gfx110
 clang --target=amdgcn-amd-amdhsa -mcpu=gfx1030 -nogpulib -x cl -cl-std=CL1.2 -Xclang -finclude-default-header -DPGN_RADIX=24 -O3 -S tests/opencl_square_probe.cl -o -
 ```
 
-On an authorized target board, the benchmark below prints timings and the canonical `GAP` pairs. Set the two audit geometry flags to the CUDA reference configuration. Sweep the physical sieve split with `--sieve-local-limit` on the same interval and compare total time. The SOL-39 checks executed CPU logic and offline compilation only. They did not launch a kernel on the Intel Iris Xe or establish target-card speed. [OpenCL profiling semantics](https://registry.khronos.org/OpenCL/specs/unified/html/OpenCL_API.html)
+On an authorized target board, the benchmark below prints timings and the canonical `GAP` pairs. Set the two audit geometry flags to the CUDA reference configuration. Sweep the physical sieve split with `--sieve-local-limit` on the same interval and compare total time. SOL-41 adds Iris Xe hardware measurements. The Radeon and Arc rows still require target-card measurements. [OpenCL profiling semantics](https://registry.khronos.org/OpenCL/specs/unified/html/OpenCL_API.html)
 
 ```sh
 tests/opencl_build/prime-gap-worker-opencl --device "AMD Radeon RX 7900 XTX" --audit-sm 82 --descriptor-blocks 64 --range 150034613206400186773 2006550000 --gap-min 960 --time

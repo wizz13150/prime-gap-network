@@ -293,23 +293,40 @@ static inline void pgn_pattern_words(__local uint *tile, uint lane, uint lanes,
     }
 }
 
+static inline void pgn_mark_local(__local uint *tile, PgnNumber origin, uint span,
+                                  __global const uint *row) {
+    const uint p = row[0];
+    uint phase = 0u;
+    uint value = pgn_first_mark(origin, row, &phase);
+    while (value < span) {
+        const uint slot = pgn_slot(value);
+        atomic_or(tile + slot / 32u, 1u << (slot % 32u));
+#ifdef PGN_OPENCL_CPU
+        ++pgn_local_marks;
+#endif
+        value += p * pgn_step[phase];
+        phase = phase == 47u ? 0u : phase + 1u;
+    }
+}
+
 static inline void pgn_medium(__local uint *tile, uint lane, uint lanes, PgnNumber origin,
                               uint span, __global const uint *primes, uint medium_count) {
-    for (uint i = lane; i < medium_count; i += lanes) {
-        __global const uint *row = primes + 3u * i;
-        const uint p = row[0];
-        uint phase = 0u;
-        uint value = pgn_first_mark(origin, row, &phase);
-        while (value < span) {
-            const uint slot = pgn_slot(value);
-            atomic_or(tile + slot / 32u, 1u << (slot % 32u));
-#ifdef PGN_OPENCL_CPU
-            ++pgn_local_marks;
-#endif
-            value += p * pgn_step[phase];
-            phase = phase == 47u ? 0u : phase + 1u;
-        }
+    uint first = 0u;
+#ifdef PGN_IRIS_XE
+    // Share the four densest marking loops over 420-aligned slices.
+    first = min(medium_count, 4u);
+    const uint stripe_lanes = lanes / 4u;
+    const uint stripe_span = 420u * ((PGN_TILE_SPAN / 420u + stripe_lanes - 1u) / stripe_lanes);
+    const uint prime = lane / stripe_lanes;
+    const uint offset = (lane % stripe_lanes) * stripe_span;
+    if (prime < first && offset < span) {
+        const PgnNumber stripe = pgn_add(origin, pgn_number(offset, 0u, 0u));
+        pgn_mark_local(tile + offset / 420u * 3u, stripe, min(stripe_span, span - offset),
+                       primes + 3u * prime);
     }
+#endif
+    for (uint i = first + lane; i < medium_count; i += lanes)
+        pgn_mark_local(tile, origin, span, primes + 3u * i);
 }
 
 static inline void pgn_store(__local const uint *tile, uint lane, uint lanes,
@@ -509,15 +526,31 @@ static inline ulong pgn_test_candidate(PgnNumber origin, PgnWalk walk, PgnJob *j
 }
 
 #ifndef PGN_OPENCL_CPU
+static inline void pgn_emit_gap(__global ulong *rows, __global uint *stats, uint capacity,
+                                ulong lower, ulong slot) {
+    if (lower == pgn_no_position)
+        return;
+    const uint index = atomic_inc(stats + 2);
+    if (index < capacity) {
+        rows[2u * index] = lower;
+        rows[2u * index + 1u] = lower + (uint)(pgn_walk_value(slot) - lower);
+    }
+}
+
+#ifdef PGN_IRIS_XE
+__attribute__((intel_reqd_sub_group_size(8)))
+#endif
 __kernel void pgn_walk(uint lo, uint mid, uint hi, ulong class_origin, ulong slots,
                        ulong search_end, uint threshold, uint jobs, uint first_group,
                        uint capacity, __global const uint *bitmap, __global ulong *rows,
-                       __global uint *stats, __local uint *next) {
+                       __global uint *stats, __local uint *next, uint jobs_per_lane,
+                       uint active_jobs) {
     const PgnNumber origin = pgn_number(lo, mid, hi);
     const PgnWalk walk = {class_origin, slots, search_end, threshold, jobs};
     const uint lanes = (uint)get_local_size(0), lane = (uint)get_local_id(0);
-    const uint begin = (first_group + (uint)get_group_id(0)) * (lanes * PGN_JOBS_PER_LANE);
-    const uint end = min(jobs, begin + lanes * PGN_JOBS_PER_LANE);
+    const uint group_jobs = lanes * jobs_per_lane;
+    const uint begin = (first_group + (uint)get_group_id(0)) * group_jobs;
+    const uint end = min(active_jobs, begin + group_jobs);
     if (!lane)
         *next = begin + lanes;
     barrier(CLK_LOCAL_MEM_FENCE);
@@ -538,14 +571,31 @@ __kernel void pgn_walk(uint lo, uint mid, uint hi, ulong class_origin, ulong slo
         }
         if (id < end) {
             const ulong lower = pgn_test_candidate(origin, walk, &job, slot);
-            if (lower != pgn_no_position) {
-                const uint index = atomic_inc(stats + 2);
-                if (index < capacity) {
-                    rows[2u * index] = lower;
-                    rows[2u * index + 1u] = lower + (uint)(pgn_walk_value(slot) - lower);
-                }
-            }
+            pgn_emit_gap(rows, stats, capacity, lower, slot);
         }
+    }
+}
+
+__kernel void pgn_walk_tail(uint lo, uint mid, uint hi, ulong class_origin, ulong slots,
+                            ulong search_end, uint threshold, uint jobs, uint resume,
+                            uint capacity, __global const uint *bitmap, __global ulong *rows,
+                            __global uint *stats, __global PgnJob *state) {
+    const PgnNumber origin = pgn_number(lo, mid, hi);
+    const PgnWalk walk = {class_origin, slots, search_end, threshold, jobs};
+    PgnJob job = resume ? *state : pgn_job(walk, jobs - 1u);
+    for (uint i = 0u; i < 64u && job.phase != PGN_DONE; ++i) {
+        const ulong slot = pgn_request(bitmap, walk, &job);
+        if (slot == pgn_no_position)
+            break;
+        const ulong lower = pgn_test_candidate(origin, walk, &job, slot);
+        pgn_emit_gap(rows, stats, capacity, lower, slot);
+    }
+    stats[3] = job.phase != PGN_DONE;
+    if (job.phase == PGN_DONE) {
+        stats[0] += job.tests;
+        stats[1] += job.jumps;
+    } else {
+        *state = job;
     }
 }
 #endif

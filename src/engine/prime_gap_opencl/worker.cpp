@@ -39,7 +39,6 @@ constexpr uint32_t localSieveLimit = 20000;
 constexpr uint32_t defaultAuditSm = 82;
 constexpr uint64_t fixtureLimit = 1048576;
 constexpr size_t lanes = 64;
-constexpr double dispatchLimitMs = 100;
 
 uint64_t low64(Number n) {
     return (uint64_t(n.word[1]) << 32) | n.word[0];
@@ -154,7 +153,7 @@ struct Tables {
 };
 
 using Gap = std::array<uint64_t, 2>;
-using DeviceStats = std::array<uint32_t, 3>;
+using DeviceStats = std::array<uint32_t, 4>;
 struct Result {
     std::vector<uint32_t> sieve, primes;
     std::vector<Gap> gaps;
@@ -276,35 +275,67 @@ public:
     }
 };
 
+struct KernelTiming {
+    double total = 0, longest = 0;
+};
+
 struct Timing {
-    double table = 0, local = 0, large = 0, walk = 0, transfer = 0, proof = 0;
+    double table = 0, transfer = 0, proof = 0;
+    KernelTiming local, large, walk;
     double longest = 0, launchOverhead = 0;
     uint64_t sent = 0, received = 0, launches = 0;
+};
+
+struct DispatchBatch {
+    uint32_t ceiling;
+    double targetMs;
+    uint32_t limit = 1;
+
+    uint32_t take(uint32_t remaining) const { return std::min(limit, remaining); }
+
+    void update(uint32_t groups, double ms, bool full, double maxGrowth) {
+        if (ms > targetMs + 3) {
+            limit = std::max(1u, uint32_t(groups * (targetMs / ms)));
+        } else if (groups == limit && full && (ms < targetMs - 2 || groups == 1)) {
+            const double growth = std::min(maxGrowth, targetMs / std::max(1.0, ms));
+            limit = std::min(ceiling, std::max(groups + 1u, uint32_t(groups * growth)));
+        }
+    }
 };
 
 double elapsedMs(Clock::time_point start) {
     return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
 }
 
+const char *kernelOptions(const Device &device, bool irisXe) {
+    if (irisXe)
+        return "-cl-std=CL1.2 -DPGN_RADIX=32 -DPGN_IRIS_XE=1";
+    if (device.vendor.find("Advanced Micro Devices") != std::string::npos ||
+        device.vendor.find("AMD") != std::string::npos)
+        return "-cl-std=CL1.2 -DPGN_RADIX=24";
+    return "-cl-std=CL1.2 -DPGN_RADIX=32";
+}
+
 class GpuScan {
     Tables tables;
     size_t local;
+    bool irisXe;
     Queue queue;
     Program program;
-    Kernel sieve, large, walk;
-    Buffer primeTable, patternTable, bitmap, rows, stats;
+    Kernel sieve, large, walk, walkTail;
+    Buffer primeTable, patternTable, bitmap, rows, stats, tailState;
     Timing timing;
-    uint32_t walkLimit = 8;
+    DispatchBatch sieveBatch, largeBatch, walkBatch;
 
-    void launch(const Kernel &kernel, size_t groups, double &total) {
+    double launch(const Kernel &kernel, size_t groups, size_t width, KernelTiming &stage) {
         const auto start = Clock::now();
-        const double ms = queue.dispatch(kernel, groups * local, local);
-        total += ms;
+        const double ms = queue.dispatch(kernel, groups * width, width);
+        stage.total += ms;
+        stage.longest = std::max(stage.longest, ms);
         timing.longest = std::max(timing.longest, ms);
         timing.launchOverhead += std::max(0.0, elapsedMs(start) - ms);
         ++timing.launches;
-        if (ms >= dispatchLimitMs)
-            throw std::runtime_error("Kernel exceeded 100 ms (" + std::to_string(ms) + " ms)");
+        return ms;
     }
 
     void upload(const Buffer &target, const void *data, size_t bytes) {
@@ -314,33 +345,56 @@ class GpuScan {
         timing.sent += bytes;
     }
 
-    void download(const Buffer &source, void *data, size_t bytes) {
+    void download(const Buffer &source, void *data, size_t bytes, size_t offset = 0) {
         const auto start = Clock::now();
-        queue.read(source, data, bytes);
+        queue.read(source, data, bytes, offset);
         timing.transfer += elapsedMs(start);
         timing.received += bytes;
     }
 
-    static void setOrigin(Kernel &k, Number n) {
+    static void setOrigin(const Kernel &k, Number n) {
         for (unsigned i = 0; i < 3; ++i)
             k.scalar(i, n.word[i]);
+    }
+
+    static void setWalk(const Kernel &k, Number origin, const pgn_cpu::PgnWalk &geometry) {
+        setOrigin(k, origin);
+        k.scalar(3, geometry.class_origin);
+        k.scalar(4, geometry.slots);
+        k.scalar(5, geometry.search_end);
+        k.scalar(6, geometry.threshold);
+        k.scalar(7, geometry.jobs);
+    }
+
+    void sieveStage(const Kernel &kernel, const Batch &batch, uint64_t cursor, uint32_t span,
+                    uint32_t groupSpan, DispatchBatch &dispatch, KernelTiming &timing) {
+        for (uint32_t offset = 0; offset < span;) {
+            const uint32_t remaining = span - offset;
+            const uint32_t groups = dispatch.take(ceilDiv(remaining, groupSpan));
+            const uint32_t covered = groups * groupSpan;
+            const uint64_t start = cursor + offset;
+            setOrigin(kernel, withOffset(batch.origin, start));
+            kernel.scalar(3, std::min(remaining, covered));
+            kernel.scalar(8, start / 420u * 3u);
+            const double ms = launch(kernel, groups, local, timing);
+            dispatch.update(groups, ms, covered <= remaining, 8.0);
+            offset += covered;
+        }
     }
 
 public:
     GpuScan(const Runtime &runtime, const Device &device, size_t words, uint32_t sieveLocal)
         : tables(sieveLocal), local(device.vendor.find("Intel") != std::string::npos ? 32u : lanes),
+          irisXe(local == 32u && device.name.find("Iris(R) Xe Graphics") != std::string::npos),
           queue(runtime, device),
-          program(queue.build(openclKernelSource,
-                              device.vendor.find("Advanced Micro Devices") != std::string::npos ||
-                                      device.vendor.find("AMD") != std::string::npos
-                                  ? "-cl-std=CL1.2 -DPGN_RADIX=24"
-                                  : "-cl-std=CL1.2 -DPGN_RADIX=32")),
+          program(queue.build(openclKernelSource, kernelOptions(device, irisXe))),
           sieve(program.kernel("pgn_sieve")), large(program.kernel("pgn_large")),
-          walk(program.kernel("pgn_walk")),
+          walk(program.kernel("pgn_walk")), walkTail(program.kernel("pgn_walk_tail")),
           primeTable(queue.buffer(tables.primes.size() * sizeof(uint32_t))),
           patternTable(queue.buffer(tables.patterns.size() * sizeof(uint32_t))),
           bitmap(queue.buffer(words * sizeof(uint32_t))), rows(queue.buffer(gapCapacity * sizeof(Gap))),
-          stats(queue.buffer(sizeof(DeviceStats))) {
+          stats(queue.buffer(sizeof(DeviceStats))), tailState(queue.buffer(sizeof(pgn_cpu::PgnJob))),
+          sieveBatch{128u, 12}, largeBatch{128u, 12}, walkBatch{irisXe ? 64u : 8192u, 24} {
         if (device.local_mem_bytes < 16u * 1024u || device.max_work_group_size < local)
             throw std::runtime_error("OpenCL requires 16 KiB of local memory and a full work group");
         upload(primeTable, tables.primes.data(), tables.primes.size() * sizeof(uint32_t));
@@ -359,46 +413,55 @@ public:
         walk.buffer(11, rows);
         walk.buffer(12, stats);
         walk.local(13, sizeof(uint32_t));
+        walkTail.scalar(9, gapCapacity);
+        walkTail.buffer(10, bitmap);
+        walkTail.buffer(11, rows);
+        walkTail.buffer(12, stats);
+        walkTail.buffer(13, tailState);
     }
 
     std::vector<Gap> scan(const Batch &b, pgn_cpu::PgnWalk geometry, uint64_t, Result &out) {
         for (uint64_t cursor = 0; cursor < b.span(); cursor += sieveChunk) {
             const uint32_t span = uint32_t(std::min<uint64_t>(sieveChunk, b.span() - cursor));
-            const uint64_t words = cursor / 420u * 3u;
-            const auto origin = withOffset(b.origin, cursor);
-            setOrigin(sieve, origin);
-            sieve.scalar(3, span);
-            sieve.scalar(8, words);
-            launch(sieve, ceilDiv(span, tileSpan), timing.local);
-            if (tables.medium < tables.primeCount()) {
-                setOrigin(large, origin);
-                large.scalar(3, span);
-                large.scalar(8, words);
-                launch(large, ceilDiv(span, pgn_cpu::PGN_SEGMENT_SPAN), timing.large);
-            }
+            sieveStage(sieve, b, cursor, span, tileSpan, sieveBatch, timing.local);
+            if (tables.medium < tables.primeCount())
+                sieveStage(large, b, cursor, span, pgn_cpu::PGN_SEGMENT_SPAN, largeBatch, timing.large);
         }
         if (!geometry.jobs)
             return {};
         DeviceStats counters{};
         upload(stats, counters.data(), sizeof(counters));
-        setOrigin(walk, b.origin);
-        walk.scalar(3, geometry.class_origin);
-        walk.scalar(4, geometry.slots);
-        walk.scalar(5, geometry.search_end);
-        walk.scalar(6, geometry.threshold);
-        walk.scalar(7, geometry.jobs);
-        const uint32_t groups = ceilDiv(geometry.jobs, uint32_t(local * pgn_cpu::PGN_JOBS_PER_LANE));
+        setWalk(walk, b.origin, geometry);
+        // The last CUDA slice owns the division remainder.
+        const bool splitTail = geometry.slots % geometry.jobs > 8192u;
+        const uint32_t activeJobs = geometry.jobs - splitTail;
+        walk.scalar(15, activeJobs);
+        // Spread long audit slices over more groups without changing their boundaries.
+        const uint64_t slotsPerJob = geometry.slots / geometry.jobs + 1u;
+        const uint32_t jobsPerLane = irisXe && slotsPerJob > 2048u
+                                      ? 1u : pgn_cpu::PGN_JOBS_PER_LANE;
+        walk.scalar(14, jobsPerLane);
+        const uint32_t jobsPerGroup = uint32_t(local * jobsPerLane);
+        const uint32_t groups = ceilDiv(activeJobs, jobsPerGroup);
+        // Bound the estimated work even when adding groups initially costs little.
+        const uint32_t groupBudget = irisXe
+            ? uint32_t(std::max<uint64_t>(1u, 16'800'000u / (slotsPerJob * jobsPerGroup)))
+            : groups;
         for (uint32_t first = 0; first < groups;) {
-            const uint32_t step = std::min(walkLimit, groups - first);
+            const uint32_t step = walkBatch.take(std::min(groupBudget, groups - first));
             walk.scalar(8, first);
-            const double before = timing.walk;
-            launch(walk, step, timing.walk);
-            const double ms = timing.walk - before;
-            if (ms > 45)
-                walkLimit = std::max(1u, walkLimit / 2u);
-            else if (ms < 18 && step == walkLimit && walkLimit < 8192u)
-                walkLimit *= 2u;
+            const double ms = launch(walk, step, local, timing.walk);
             first += step;
+            walkBatch.update(step, ms, first * jobsPerGroup <= activeJobs, 2.0);
+        }
+        if (splitTail) {
+            setWalk(walkTail, b.origin, geometry);
+            uint32_t resume = 0;
+            do {
+                walkTail.scalar(8, resume);
+                launch(walkTail, 1, 1, timing.walk);
+                download(stats, &resume, sizeof(resume), 3 * sizeof(resume));
+            } while (resume);
         }
         download(stats, counters.data(), sizeof(counters));
         if (counters[2] > gapCapacity)
@@ -530,14 +593,16 @@ void printTime(const Timing &time, double wall, uint64_t count, const Result &re
     };
     std::cerr << std::fixed << std::setprecision(3);
     stage("Table upload", time.table, time.sent);
-    stage("Pattern and local sieve", time.local);
-    stage("Large-prime sieve", time.large);
-    stage("Prime walk", time.walk);
+    stage("Pattern and local sieve", time.local.total);
+    stage("Large-prime sieve", time.large.total);
+    stage("Prime walk", time.walk.total);
     stage("Result download", time.transfer, time.received);
     stage("CUDA descriptor proof", time.proof);
     stage("Wall", wall, time.sent + time.received);
     std::cerr << "Dispatches " << time.launches << ", longest " << time.longest << " ms"
               << ", host dispatch and wait overhead " << time.launchOverhead << " ms\n"
+              << "Longest by stage: local " << time.local.longest << " ms, large "
+              << time.large.longest << " ms, walk " << time.walk.longest << " ms\n"
               << "Base-2 walk tests " << result.tests << ", jumps " << result.jumps
               << ", qualifying gaps " << result.gaps.size() << '\n';
 }
