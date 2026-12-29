@@ -1,5 +1,20 @@
 [
  {
+  "version": "156",
+  "title": "PGN Horizon Beta 156 · Gold Testnet",
+  "date": "2026-12-29",
+  "added": [],
+  "improved": [],
+  "fixed": [
+   "Network · The green curve of the chart, the tickets computed each hour, now covers the whole history of the chain from its first ticket. It stopped after one week."
+  ],
+  "impact": {
+   "miner": "Mining and rewards do not change.",
+   "node": "Nothing changes.",
+   "light_miner": "Nothing changes."
+  }
+ },
+ {
   "version": "155",
   "title": "PGN Horizon Beta 155 · Gold Testnet",
   "date": "2026-12-29",
