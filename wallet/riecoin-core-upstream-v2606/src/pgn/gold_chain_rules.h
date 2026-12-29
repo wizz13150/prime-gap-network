@@ -329,10 +329,10 @@ inline constexpr int64_t FourCardsFrom551f12d3{1798110000};
 // The target of the start of a ticket judges all its gaps. 0: not delivered yet, the chain keeps its rules bit for bit.
 // The delivery sets the time here only: a node tells it to its miners (getpgngoldticketplan).
 inline constexpr int64_t TicketTargetFrom551f12d3{1798110000};
-// 36 confirmations instead of 100 before a mined coin is spent. 0: not delivered yet, the chain keeps its rules bit for
+// 36 confirmations instead of 100 before a mined coin is spent, from 30 Dec 2026, 17:00 UTC. 0 keeps the rules bit for
 // bit. The delivery sets the time here and in src/engine/gold/gold_chain_rules.py (SHORT_MATURITY_FROM), for the
 // wallets without a node; the others read it from theirs (getbalances, reward_confirmations).
-inline constexpr int64_t ShortMaturityFrom551f12d3{0};
+inline constexpr int64_t ShortMaturityFrom551f12d3{1798650000};
 constexpr int64_t ReservedSeconds(std::string_view genesis, int64_t start)
 {
     return TwoHoursFrom551f12d3 > 0 && start >= TwoHoursFrom551f12d3 &&
