@@ -137,7 +137,6 @@ protected:
                 reading.insert("revision", owner->identityRevision_);
                 owner->present(reading);
             }
-            if (owner->countsAsked_.value("view") == "own") owner->showCounts();
             owner->sendOwnTickets();
             owner->analyseMine();
         });
@@ -217,7 +216,6 @@ protected:
         else if (event == "refresh-own") readOwnExtremes();
         else if (event == "own-first" || event == "own-next") turnOwnPage(event == "own-next");
         else if (event == "refresh-declared") readDeclared();
-        else if (event == "gap-counts") askCounts(message);
         else if (event == "gap-tickets") askTickets();
         else if (event == "champions") analyseChampions(message.value("ln_x").toDouble(std::nan("")));
         else if (event == "rhythms-sieve") analyseSieveRhythms();
@@ -879,73 +877,30 @@ protected:
         counting_ = true;
         science::gap_counts::Places places{sources_.genesis, sources_.extraCorpusFile ? sources_.extraCorpusFile() : QString(),
                                            sources_.minerRoots, sources_.countsFile};
-        if (!counts_) present({{"channel", "gap-counts"}, {"status", "reading"}});
+        if (!counts_ && ticketsWanted_) present({{"channel", "gap-tickets"}, {"status", "reading"}});
         auto* watcher = new QFutureWatcher<GapCounts>(this);
         auto why = std::make_shared<QString>();
-        connect(watcher, &QFutureWatcherBase::progressValueChanged, this, [this, watcher](int done) {
-            if (!counts_ && done) present({{"channel", "gap-counts"}, {"status", "reading"}, {"read", done}, {"total", watcher->progressMaximum()}});
-        });
         connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, why] {
             watcher->deleteLater();
             counting_ = false;
             if (*countsStop_) return;
             if (watcher->future().resultCount()) counts_ = watcher->result();
             else if (!counts_) countsUnavailable(*why);
-            showCounts();
             sendTickets();
             if (std::exchange(countAgain_, false)) countGaps();
         });
         watcher->setFuture(QtConcurrent::run([places, why, snapshot = snapshot_, stop = countsStop_](QPromise<GapCounts>& promise) {
             try {
-                promise.addResult(std::make_shared<const science::gap_counts::Result>(science::gap_counts::count(places, snapshot, stop.get(), [&promise](qint64 done, qint64 total) {
-                    promise.setProgressRange(0, int(total));
-                    promise.setProgressValue(int(done));
-                })));
+                promise.addResult(std::make_shared<const science::gap_counts::Result>(science::gap_counts::count(places, snapshot, stop.get())));
             } catch (const std::exception& error) {
                 *why = QString::fromUtf8(error.what());
             }
         }));
     }
     void countsUnavailable(const QString& why) {
-        present({{"channel", "gap-counts"}, {"status", "unavailable"}, {"error", why.left(300)}});
         if (ticketsWanted_) present({{"channel", "gap-tickets"}, {"status", "unavailable"}, {"error", why.left(300)}});
     }
-    // One of the four views of these counts: one ticket, the tickets of this person, a range of tickets, the whole project.
-    // The page draws an answer only while it still shows the view it was made for, named by its key.
-    void askCounts(const QJsonObject& message) {
-        countsAsked_ = message;
-        showCounts();
-    }
-    void showCounts() {
-        using View = science::gap_counts::Choice::View;
-        if (!counts_) return;  // answered as soon as the lists are read
-        const auto key = countsAsked_.value("key").toString(), view = countsAsked_.value("view").toString();
-        science::gap_counts::Choice choice;
-        choice.view = view == "ticket" ? View::Ticket : view == "own" ? View::Own : view == "range" ? View::Range : View::Project;
-        choice.from = std::max<qint64>(0, countsAsked_.value("from").toInteger());
-        choice.to = std::max<qint64>(0, countsAsked_.value("to").toInteger());
-        if (choice.view == View::Own) {
-            if (!tickets_) {
-                present({{"channel", "gap-counts"}, {"status", "unavailable"}, {"key", key}, {"unknown_owner", true}});
-                return;
-            }
-            for (const auto& number : *tickets_) choice.mine.insert(number.toLongLong());
-        }
-        const int turn = ++countsTurn_;
-        auto* watcher = new QFutureWatcher<QJsonObject>(this);
-        connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, turn] {
-            watcher->deleteLater();
-            if (turn == countsTurn_ && watcher->future().resultCount()) present(watcher->result());
-        });
-        watcher->setFuture(QtConcurrent::run([counts = counts_, choice, key] {
-            auto packet = science::gap_counts::packet(science::gap_counts::select(*counts, choice), counts->corpusError);
-            packet.insert("key", key);
-            packet.insert("lists", counts->counted());
-            return packet;
-        }));
-    }
-
-    // The counts of each ticket, for a page that adds up its views itself. Sent once it asks, then only what is new: a page
+    // The counts of each ticket: the page adds up its views itself. Sent once it asks, then only what is new: a page
     // that asks again holds nothing any more. A sending cut short by a newer one is not counted as held.
     void askTickets() {
         ticketsWanted_ = true;
@@ -1395,8 +1350,6 @@ private:
     QTimer atlasTimer_, disclosuresTimer_, gapsTimer_;
     bool counting_{}, countAgain_{};  // the gaps of each size
     GapCounts counts_;
-    QJsonObject countsAsked_;  // the view of them on screen
-    int countsTurn_{};
     bool ticketsWanted_{};   // the page adds up the counts of each ticket itself
     GapCounts ticketsHeld_;  // those it holds
     int ticketsGeneration_{};

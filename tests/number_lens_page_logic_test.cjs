@@ -210,54 +210,122 @@ win.pgnLensChannel({channel: "published", source: "chain", status: "ready", gene
     bodies["pairs-min"] = undefined;
   }
 
-  // Gaps found for each size, in the four views Robert asked for (29 Dec 2026): how many tickets are counted out of how many exist,
-  // and partial data never passes for the whole.
+  // Gaps found for each length, in the four views Robert asked for (29 Dec 2026): the script of the page itself, fed with the packets
+  // of channels "gap-tickets" and "gap-tickets-own", which are written here from their description in src/science/gap_counts.h.
   {
-    const packet = {channel: "gap-counts", status: "ready", schema: "PGN_NUMBER_LENS_GAP_COUNTS_V1", key: "", tickets: 5744, from: 0, to: 0, audited: 5744, counted: 1334, corpus: 1330, own: 4, partial: 1, unusable: 0, lists: 1334, gaps: 12, sizes: [[980, 9], [982, 2], [1500, 1]]};
-    const box = {dataset: {}, remove() { box.innerHTML = ""; }}, seek = document.getElementById;
-    document.getElementById = id => id === "native-gap-counts" ? {querySelector: () => box} : seek(id);
-    const draw = () => { context.current = {view: ["gap-counts"]}; bodies["gap-counts-body"] = undefined; box.innerHTML = ""; win.pgnScienceShow("gap-counts"); const body = bodies["gap-counts-body"].innerHTML; return [/class="vb-head"[^>]*>([^<]*)</.exec(box.innerHTML)?.[1] || "", body]; };
-    const shown = p => { const taken = win.pgnLensChannel(p); return [...draw(), taken]; }, choose = values => { for (const [id, v] of Object.entries(values)) bodies[id] = Object.assign(element("input"), {value: String(v)}); };
-    check(/Reading the complete lists of the audited tickets: 300 of 5,744…/.test(shown({channel: "gap-counts", status: "reading", read: 300, total: 5744})[1]), "gap-counts: the count under way is not said");
-    let [head, view] = shown(packet);
-    check(head === "12 gaps found in 1,334 of 5,744 audited tickets", "gap-counts: a partial count reads " + head);
-    check(!/\ball\b|whole|network/i.test(head) && /<td>1,500<\/td><td>[^<]*<\/td><td>1<\/td>/.test(view) && /found 9 times/.test(view), "gap-counts: the table or the figures are wrong");
-    const bars = (svgs["gap-counts-project-log"]?.innerHTML.match(/fill="#(69efc5|7fb8ff)"/g) || []).length;
-    check(bars === 3, "gap-counts: " + bars + " bars for 3 sizes");
-    for (const bad of [{...packet, sizes: null}, {...packet, sizes: [[980, 0]]}, {...packet, sizes: [["x", 1]]}]) check(shown(bad)[2] === false && draw()[0] === head, "gap-counts: a damaged answer takes the place of the figures");
-    check(shown({...packet, counted: 5744})[0] === "12 gaps found in all 5,744 audited tickets", "gap-counts: a complete count does not say so");
-    // No list here: the gaps of the blocks are drawn, and named for what they are.
-    const nothing = {counted: 0, corpus: 0, own: 0, lists: 0, gaps: 0, sizes: []};
-    [head, view] = shown({...packet, ...nothing});
-    check(head === "0 of 5,744 audited tickets counted: only 400 published gaps are shown" && /Published gaps for each size/.test(view) && /This computer cannot read what this view needs/.test(view), "gap-counts: published gaps pass for a full count: " + head);
-    check(shown({channel: "gap-counts", status: "unavailable", error: "no answer"})[0] === "The audited tickets are not counted: only 400 published gaps are shown", "gap-counts: a failed count hides the published gaps");
+    const classes = () => { const set = new Set(); return {set, add: c => set.add(c), remove: c => set.delete(c), contains: c => set.has(c), toggle: (c, on = !set.has(c)) => (on ? set.add(c) : set.delete(c), on)}; };
+    const written = {}, bars = {}, part = (id, more = {}) => bodies["gp-" + id] = Object.assign(element("div"), {classList: classes(), setPointerCapture() {}, ...more});
+    const canvas = id => part(id, {getContext: () => (written[id] = [], bars[id] = 0, new Proxy({}, {get: (t, k) => k in t ? t[k] : k === "fillText" ? (text, x, y) => written[id].push([String(text), x, y]) : k === "roundRect" ? (x, y, w, h) => { bars[id] += h > 1; } : () => {}, set: (t, k, v) => (t[k] = v, true)}))});
+    const title = element("b"), words = element("span"), page = bodies["gap-page"] = Object.assign(element("div"), {classList: classes(), offsetParent: {}, querySelectorAll: () => [title, words], querySelector: sel => sel === "#gp-none b" ? title : sel === "#gp-none span" ? words : null});
+    for (const id of ["views", "form", "scale", "big", "say", "tip", "none", "prev", "next", "step", "zoom0", "plot", "strip"]) part(id);
+    canvas("c"); canvas("s");
+    title.textContent = "No complete gap list on this computer yet"; words.textContent = "The lists come from the tickets mined here.";
+    // Every frame asked for is drawn when the test says so.
+    const frames = [], kept = {frame: context.requestAnimationFrame, send: context.lensSend, all: document.querySelectorAll}, asked = []; let clock = 0, budget, endless = false;
+    document.querySelectorAll = () => [];
+    Object.assign(context, {requestAnimationFrame: f => frames.push(f), lensSend: event => event === "gap-tickets" && asked.push(event), atob, URLSearchParams, devicePixelRatio: 1});
+    const settle = () => { for (budget = 500; frames.length && budget; budget--) frames.shift()(clock += 100); if (!budget) { endless = true; frames.length = 0; } };
+    const source = scripts.filter(text => text.includes("window.pgnGapPage=")); check(source.length === 1, source.length + " script(s) draw the gaps of each length");
+    vm.runInContext(source[0], context, {filename: "gaps"});
+    context.current = {view: ["gap-counts"]};
+    const show = () => { win.pgnScienceShow("gap-counts"); settle(); };
 
-    // The other views: asked from Horizon, and an answer made for another view is never drawn as this one.
-    const one = {...packet, tickets: 1, from: 1064, to: 1064, audited: 1, counted: 1, corpus: 0, own: 1, partial: 0};
-    choose({"counts-view": "ticket", "counts-ticket": 1064});
-    check(/Counting…/.test(shown(packet)[1]), "gap-counts: the whole project is shown as one ticket");
-    check(shown({...one, key: "ticket|1064|0"})[0] === "12 gaps found in ticket 1,064 (1 of 1 ticket counted)", "gap-counts: one ticket reads " + draw()[0]);
-    check(/The complete list of ticket 1,064 is not on this computer, 0 of 1 ticket counted\. This computer cannot read what this view needs/.test(shown({...one, ...nothing, key: "ticket|1064|0"})[1]), "gap-counts: a ticket without its list is not said");
-    check(/Ticket 1,064 is not audited yet/.test(shown({...one, ...nothing, audited: 0, key: "ticket|1064|0"})[1]), "gap-counts: a ticket not audited is not said");
-    // Small counts: the lines of the logarithmic scale never bear the same number twice.
-    shown({...one, gaps: 4, sizes: [[980, 2], [982, 1], [990, 1]], key: "ticket|1064|0"});
-    const lines = [...(svgs["gap-counts-ticket-log"]?.innerHTML || "").matchAll(/text-anchor="end">([\d,]+)<\/text>/g)].map(m => m[1]);
-    check(lines.length > 1 && new Set(lines).size === lines.length, "gap-counts: the vertical scale reads " + lines);
-    choose({"counts-view": "own"});
-    check(shown({...packet, tickets: 2430, audited: 2427, counted: 900, key: "own|0|0"})[0] === "12 gaps found in 900 of your 2,427 audited tickets", "gap-counts: the own tickets read " + draw()[0]);
-    check(shown({...packet, tickets: 7, audited: 7, counted: 7, key: "own|0|0"})[0] === "12 gaps found in all 7 of your audited tickets", "gap-counts: all the own tickets read " + draw()[0]);
-    check(/does not know your mining address yet/.test(shown({channel: "gap-counts", status: "unavailable", key: "own|0|0", unknown_owner: true})[1]), "gap-counts: an unknown miner is not said");
-    choose({"counts-view": "range", "counts-from": 8001, "counts-to": 12000});
-    const range = {...packet, tickets: 4000, from: 8001, to: 12000, audited: 4000, counted: 25, key: "range|8001|12000"};
-    [head, view] = shown(range);
-    check(head === "12 gaps found in 25 of 4,000 tickets, 8,001 to 12,000" && !/not completed/.test(view), "gap-counts: a range reads " + head);
-    check(shown({...range, counted: 4000})[0] === "12 gaps found in all 4,000 tickets, 8,001 to 12,000", "gap-counts: a whole range reads " + draw()[0]);
-    [head, view] = shown({...range, audited: 3990, counted: 3990});
-    check(head === "12 gaps found in 3,990 of 4,000 tickets, 8,001 to 12,000" && /This range is not completed: 3,990 of its 4,000 tickets are audited/.test(view), "gap-counts: a range not completed passes for a completed one: " + head);
-    choose({"counts-from": 9, "counts-to": 4});
-    check(/The first ticket comes after the last one/.test(draw()[1]), "gap-counts: a range upside down is not said");
-    for (const id of ["counts-view", "counts-ticket", "counts-from", "counts-to"]) bodies[id] = undefined;
-    document.getElementById = seek; shown({...packet, ...nothing});
+    // One packet: whole numbers seven bits at a time, a ticket after the other, the numbers as steps.
+    const pack = (tickets, about = {}) => {
+      const bytes = [], owners = [...new Set(tickets.map(t => t.owner || "a"))], whole = v => { for (; v >= 128; v = Math.floor(v / 128)) bytes.push(v % 128 + 128); bytes.push(v); }; let last = 0;
+      for (const t of tickets) {
+        whole(0); whole(t.number - last); last = t.number; whole(owners.indexOf(t.owner || "a")); whole(t.sizes.length);
+        let before = 0; for (const [gap, times] of t.sizes) { whole((gap - before) / 2); whole(times); before = gap; }
+      }
+      return {channel: "gap-tickets", status: "ready", schema: "PGN_NUMBER_LENS_GAP_TICKETS_V1", generation: 1, page: 0, pages: 1, reset: true, origin: "148000000000000000000", width: "250000000000000", audited: 0, off_grid: 0, runs: [], owners,
+        counted: tickets.length, gaps: tickets.reduce((n, t) => n + t.sizes.reduce((m, [, times]) => m + times, 0), 0), data: btoa(String.fromCharCode(...bytes)), ...about};
+    };
+    const receive = (...packets) => { for (const p of packets) win.pgnLensChannel(p); settle(); };
+    const read = () => bodies["gp-big"].textContent + " " + bodies["gp-say"].textContent, none = () => page.classList.contains("none");
+    const press = (id, data) => { bodies["gp-" + id].onclick({target: {dataset: data}}); settle(); }, view = v => press("views", {v});
+    // The pop-up over the bar of a length: the drawing leaves 64 points on its left and 22 on its right, of 980.
+    const over = (gap, [low, high]) => { const n = (Math.max(high, low + 60) - low) / 2 + 1; bodies["gp-plot"].onpointermove({clientX: 64 + ((gap - low) / 2 + .5) * 894 / n, clientY: 150}); const tip = bodies["gp-tip"]; return tip.classList.contains("on") ? tip.innerHTML.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim() : null; };
+    const leave = () => bodies["gp-plot"].onpointerleave();
+
+    // Tickets 1 to 3 and 5 to 11 are audited, 4 is not.
+    const audited = {audited: 10, runs: [1, 3, 5, 7]};
+    // Nothing yet, no answer, no list: each one said, never a figure.
+    show(); show();
+    check(asked.length === 1, "gap-tickets: the page asks " + asked.length + " times");
+    check(none() && /^Reading the complete lists/.test(title.textContent) && read().trim() === "", "gap-tickets: the reading under way is not said: " + title.textContent);
+    receive({channel: "gap-tickets", status: "unavailable", error: "The node does not answer"});
+    check(none() && title.textContent === "The audited tickets could not be read" && words.textContent === "The node does not answer", "gap-tickets: a refusal is not said: " + title.textContent);
+    receive(pack([], audited), {channel: "gap-tickets-own", status: "unknown"});
+    check(none() && title.textContent === "No complete gap list on this computer yet" && read().trim() === "" && win.pgnGapPage.counted === 0 && win.pgnGapPage.verdict === null, "gap-tickets: no list at all reads " + title.textContent + read());
+
+    // Three tickets of ten: the four views against a count made here.
+    const a = {number: 2, owner: "a", sizes: [[980, 9], [982, 2], [1500, 1]]}, b = {number: 6, owner: "b", sizes: [[980, 1], [990, 200]]}, c = {number: 9, owner: "a", sizes: [[982, 1], [1320, 3]]}, d = {number: 11, owner: "c", sizes: [[980, 5], [1600, 1]]};
+    const ends = [980, 1500];
+    const total = (list, gap) => list.reduce((n, t) => n + t.sizes.reduce((m, [size, times]) => m + (gap === undefined || size === gap ? times : 0), 0), 0), n = v => v.toLocaleString("en-US");
+    receive(pack([a, b, c], {generation: 2, ...audited}));
+    check(!none() && read() === `${total([a, b, c])} gaps in 3 of 10 audited tickets` && win.pgnGapPage.counted === 3, "gap-tickets: the whole project reads " + read());
+    view("own"); check(read().endsWith("Your tickets are not known yet"), "gap-tickets: an unknown owner reads " + read());
+    receive({channel: "gap-tickets-own", status: "ready", audited: 4, counted: 2, gaps: total([a, c]), runs: [2, 1, 7, 3]});
+    check(read() === `${total([a, c])} gaps in 2 of your 4 audited tickets`, "gap-tickets: the tickets of this person read " + read());
+    // A click on the line of the tickets opens the nearest one.
+    bodies["gp-strip"].onpointerdown({offsetX: 14 + 8 / 10 * 952, pointerId: 1}); settle(); check(read() === `${total([c])} gaps in ticket 9 · from 148.002 × 10¹⁸`, "gap-tickets: one ticket reads " + read());
+    bodies["gp-prev"].onclick(); settle(); check(read().startsWith(`${total([b])} gaps in ticket 6 `), "gap-tickets: the ticket before reads " + read());
+    view("range"); check(read() === `${total([b, c])} gaps in 2 of the 7 audited tickets from 148.001 × 10¹⁸ to 148.002 × 10¹⁸`, "gap-tickets: the range proposed is not the longest completed one: " + read());
+    // The first handle to the first ticket: ticket 4 is not audited, and the range does not pass for a completed one.
+    bodies["gp-strip"].onpointerdown({offsetX: 14 + 4 / 10 * 952, pointerId: 1}); bodies["gp-strip"].onpointermove({offsetX: 14}); bodies["gp-strip"].onpointerup(); settle();
+    check(read() === `${total([a, b, c])} gaps in 3 of the 10 audited tickets from 148.000 × 10¹⁸ to 148.002 × 10¹⁸ · 1 not audited yet`, "gap-tickets: a range not completed reads " + read());
+
+    // The bars: once the movement is over, one for each length found in the view, none at the height it had before.
+    const flat = [];
+    for (const [v, list] of [["one", [b]], ["own", [a, c]], ["range", [a, b, c]], ["all", [a, b, c]]]) { view(v); const kinds = new Set(list.flatMap(t => t.sizes.map(([size]) => size))).size; if (bars.c !== kinds) flat.push(`${v}: ${bars.c} of ${kinds}`); }
+    check(!endless, "gap-tickets: the bars never finish rising: the page draws the same picture again at every frame");
+    check(!flat.length, "gap-tickets: bars standing once the movement is over: " + flat.join(", "));
+
+    // The pop-up at the bar: its length, its count in the view, and the same length in each view.
+    for (const [v, list] of [["all", [a, b, c]], ["own", [a, c]], ["one", [b]], ["range", [a, b, c]]]) for (const s of ["log", "lin"]) {
+      view(v); press("scale", {s});
+      for (const gap of [980, 982, 990, 1320, 1500]) {
+        const times = total(list, gap), want = new RegExp(`^Gap length ${n(gap)} .* ${n(times)} ${times === 1 ? "time" : "times"} Ticket 6 ${total([b], gap)} My tickets ${total([a, c], gap)} The range ${total([a, b, c], gap)} Whole project ${total([a, b, c], gap)}$`), tip = over(gap, ends);
+        check(want.test(tip), `gap-tickets, ${v}, ${s}: the pop-up at ${gap} reads ${tip}`);
+      }
+      leave(); check(!bodies["gp-tip"].classList.contains("on"), `gap-tickets, ${v}: the pop-up stays when the pointer has left`);
+      // The numbers of the vertical scale: whole, each once.
+      const marks = written.c.filter(([text, x]) => x === 54 && /^[\d,.]+$/.test(text)).map(([text]) => text);
+      check(marks.length > 1 && new Set(marks).size === marks.length && marks.every(m => /^[\d,]+$/.test(m)), `gap-tickets, ${v}, ${s}: the vertical scale reads ${marks}`);
+    }
+    view("all"); press("scale", {s: "log"});
+    check(win.pgnGapPage.verdict?.text === "Length 990 is the most frequent: 200 times. The longest is 1,500, found 1 time", "gap-tickets: the verdict reads " + win.pgnGapPage.verdict?.text);
+
+    // What is damaged never takes the place of the figures. A step that does not add up asks for everything again.
+    const before = read(), again = () => asked.splice(0).join();
+    again();
+    const whole = pack([a, b, c, d], {generation: 3, ...audited});
+    for (const bad of [{...whole, data: whole.data.slice(0, -4)}, {...whole, gaps: whole.gaps + 1}, {...whole, counted: 3}, {...whole, owners: []}]) { receive(bad); check(read() === before && again() === "", "gap-tickets: a damaged state is drawn: " + read()); }
+    receive(pack([d], {generation: 4, ...audited, reset: false, counted: 5, gaps: total([a, b, c, d])}));
+    check(read() === before && again() === "gap-tickets", "gap-tickets: a step that does not add up is drawn, or nothing is asked again");
+
+    // One ticket more, in two parts, the last one first: nothing changes before both are here.
+    const step = {generation: 5, ...audited, reset: false, pages: 2, counted: 4, gaps: total([a, b, c, d])};
+    receive(pack([d], {...step, page: 1})); check(read() === before, "gap-tickets: half of a state is drawn: " + read());
+    receive(pack([], {...step, page: 0})); check(read() === `${total([a, b, c, d])} gaps in 4 of 10 audited tickets` && again() === "", "gap-tickets: one ticket more reads " + read());
+    receive(pack([a], {generation: 4, ...audited})); check(read().startsWith(total([a, b, c, d]) + " gaps"), "gap-tickets: an older state takes the place of the last one");
+    // A ticket left the chain: its gaps leave every view, and nothing else does.
+    receive(pack([b, c, d], {generation: 6, audited: 9, runs: [1, 1, 3, 1, 5, 7]}), {channel: "gap-tickets-own", status: "ready", audited: 3, counted: 1, gaps: total([c]), runs: [7, 3]});
+    check(read() === `${total([b, c, d])} gaps in 3 of 9 audited tickets`, "gap-tickets: a ticket that left the chain stays: " + read());
+    view("own"); check(read() === `${total([c])} gaps in 1 of your 3 audited tickets`, "gap-tickets: a ticket that left the chain stays among those of this person: " + read());
+    view("range"); check(read().includes("in 3 of the 9 audited tickets") && read().endsWith("2 not audited yet"), "gap-tickets: the range after a ticket left reads " + read());
+    view("one"); check(/^201 gaps in ticket 6 /.test(read()), "gap-tickets: the ticket on screen changed when another one left: " + read());
+
+    // Landscape: the same counts, and the pop-up says how many of them stand in the row under the pointer.
+    const land = (what, list) => { try { press("form", {f: "1"}); settle(); check(read().startsWith(total(list) + " gaps"), `gap-tickets, landscape, ${what}: reads ${read()}`); } catch (error) { check(false, `gap-tickets, landscape, ${what}: ${error.message}`); frames.length = 0; } try { press("form", {f: "0"}); settle(); } catch { frames.length = 0; } };
+    view("all"); land("whole project", [b, c, d]); view("one"); land("one ticket", [b]); view("range"); land("range", [b, c, d]);
+    // Nobody known: the landscape of no ticket is drawn like the others.
+    receive({channel: "gap-tickets-own", status: "unknown"}); view("own"); land("no ticket", []);
+
+    // Every list gone: said again, no figure left.
+    view("all"); receive(pack([], {generation: 7, ...audited})); check(none() && read().trim() === "" && win.pgnGapPage.verdict === null, "gap-tickets: figures stay when no list is left: " + read());
+    receive(pack([a], {generation: 8, ...audited})); check(!none() && read() === "12 gaps in 1 of 10 audited tickets", "gap-tickets: the first list after none reads " + read());
+    Object.assign(context, {requestAnimationFrame: kept.frame, lensSend: kept.send}); document.querySelectorAll = kept.all;
   }
 
   // The common chart: window bar, chance model, exact window, kept window, detail, reset.

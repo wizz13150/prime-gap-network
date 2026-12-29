@@ -1,8 +1,8 @@
 // Gaps found for each size: every audited range counted once, from the extra corpus or from the miner's own lists, and
 // never from a list that is not whole. The corpus is written here with the schema of extra_corpus_store.py.
 //   pgn-gap-counts-test
-//   pgn-gap-counts-test <disclosures.json> <corpus-v1.sqlite3|-> <miner folder|-> <kept file|->   counts real files, prints the packet
-//   … tickets [script,script…]   prints the packets of the tickets instead, with those of these scripts as the own ones
+//   pgn-gap-counts-test <disclosures.json> <corpus-v1.sqlite3|-> <miner folder|-> <kept file|-> [script,script…]
+//       counts real files and prints the packets of the page, with the tickets of these scripts as the own ones
 #include "science/gap_counts.h"
 
 #include <QCoreApplication>
@@ -150,16 +150,19 @@ QString mine(const QString& root, const Ticket& ticket, const QString& policy = 
     return folder;
 }
 
-counts::Sizes expected(const std::vector<Ticket>& tickets)
+using Sizes = std::map<quint64, qint64>;
+Sizes expected(const std::vector<Ticket>& tickets)
 {
-    counts::Sizes sizes;
+    Sizes sizes;
     for (const auto& ticket : tickets)
         for (const auto& gap : ticket.gaps) ++sizes[gap.size];
     return sizes;
 }
 void same(const counts::Result& got, const std::vector<Ticket>& tickets, const std::string& what)
 {
-    require(got.sizes == expected(tickets), what + ": the counts differ");
+    Sizes sizes;
+    for (const auto& ticket : got.list) for (const auto& [gap, times] : ticket.sizes) sizes[gap] += times;
+    require(sizes == expected(tickets), what + ": the counts differ");
     require(got.counted() == qint64(tickets.size()), what + ": " + std::to_string(got.counted()) + " ranges counted, not " + std::to_string(tickets.size()));
     qint64 all = 0;
     for (const auto& ticket : tickets) all += qint64(ticket.gaps.size());
@@ -194,58 +197,6 @@ void ranges()
     require(counts::auditedRanges(bare).ranges[0].number == 2 && counts::auditedRanges(bare).ranges[1].number == 3, "the number of a ticket is not its place on the grid");
 }
 
-// The four views Robert asked for: one ticket, the miner's own tickets, a range of tickets, the whole project. Every one says
-// how many tickets it counts out of how many there are, and a range that is not completed does not pass for one.
-void views(const QString& folder)
-{
-    using View = counts::Choice::View;
-    std::vector<Ticket> all;
-    for (const int number : {3, 4, 5, 6, 9, 10, 20}) all.emplace_back(number);
-    const auto &t3 = all[0], &t4 = all[1], &t5 = all[2], &t9 = all[4];
-    counts::Places places{Genesis, folder + "/views.sqlite3", {}, folder + "/views.bin"};
-    {
-        Db db(places.corpusFile);
-        db.schema();
-        db.add(1, t3);
-        db.add(2, t4);
-        db.add(3, t5);
-        db.add(4, all[3], 40);  // ticket 6: not whole
-        db.add(5, t9);
-        db.add(6, all[5]);      // ticket 10: damaged
-        db.run("UPDATE centiles SET gaps=X'00' WHERE report=6 AND centile=0");
-    }
-    const auto check = [](const counts::Selection& got, const std::vector<Ticket>& tickets, qint64 asked, qint64 audited, const std::string& what) {
-        qint64 gaps = 0;
-        for (const auto& ticket : tickets) gaps += qint64(ticket.gaps.size());
-        require(got.sizes == expected(tickets) && got.gaps == gaps, what + ": the counts differ");
-        require(got.counted() == qint64(tickets.size()) && got.tickets == asked && got.audited == audited,
-                what + ": " + std::to_string(got.counted()) + " counted, " + std::to_string(got.audited) + " audited, " + std::to_string(got.tickets) + " tickets");
-    };
-    for (const bool again : {false, true}) {  // the second time from the kept file: the lists themselves are gone
-        if (again) places.corpusFile.clear();
-        const auto got = counts::count(places, chain(all));
-        check(got, {t3, t4, t5, t9}, 7, 7, "project");
-        check(counts::select(got, {View::Ticket, 4, 0, {}}), {t4}, 1, 1, "ticket");
-        check(counts::select(got, {View::Ticket, 7, 0, {}}), {}, 1, 0, "ticket not audited");
-        check(counts::select(got, {View::Ticket, 20, 0, {}}), {}, 1, 1, "ticket without a list");
-        require(counts::select(got, {View::Ticket, 0, 0, {}}).from == 9, "the ticket proposed is not the last one counted");
-        check(counts::select(got, {View::Own, 0, 0, {4, 9, 20, 21}}), {t4, t9}, 4, 3, "own tickets");
-        check(counts::select(got, {View::Own, 0, 0, {}}), {}, 0, 0, "nobody's tickets");
-        check(counts::select(got, {View::Range, 3, 5, {}}), {t3, t4, t5}, 3, 3, "completed range");
-        check(counts::select(got, {View::Range, 4, 9, {}}), {t4, t5, t9}, 6, 4, "range with holes");
-        check(counts::select(got, {View::Range, 9, 4, {}}), {}, 0, 0, "range upside down");
-        const auto proposed = counts::select(got, {View::Range, 0, 0, {}});
-        require(proposed.from == 3 && proposed.to == 6 && proposed.audited == proposed.tickets, "the range proposed is not the longest completed one");
-        if (!again) {
-            const auto part = counts::select(got, {View::Range, 3, 10, {}});
-            require(part.partial == 1 && part.unusable == 1 && part.audited == 6 && part.tickets == 8, "the lists left out are not told");
-            const auto packet = counts::packet(part);
-            require(packet["tickets"].toInteger() == 8 && packet["from"].toInteger() == 3 && packet["to"].toInteger() == 10 && packet["counted"].toInteger() == 4, "packet of a range");
-        }
-    }
-    require(counts::select(counts::count(places, chain({})), {View::Range, 0, 0, {}}).tickets == 0, "a range is proposed on an empty chain");
-}
-
 void corpus(const QString& folder)
 {
     const Ticket whole(1), twin(1, "twin"), partial(2), other(3), missing(4), second(5, "second"), first(5), stranger(6, "stranger"), shown(6);
@@ -269,8 +220,6 @@ void corpus(const QString& folder)
     auto got = counts::count(places, view);
     same(got, {whole, other, kept}, "corpus");
     require(got.audited == 6 && got.corpus == 3 && got.own == 0 && got.partial == 1 && got.unusable == 0, "corpus: the ranges are not told apart");
-    const auto packet = counts::packet(got);
-    require(packet["counted"].toInteger() == 3 && packet["audited"].toInteger() == 6 && packet["sizes"].toArray().size() == qsizetype(got.sizes.size()), "corpus: packet");
 
     // Without the chain nothing is audited, and nothing is counted.
     require(counts::count(places, chain({})).counted() == 0, "a list is counted without an audited range");
@@ -459,7 +408,6 @@ struct Page {
 
 void tickets(const QString& folder)
 {
-    using View = counts::Choice::View;
     // Numbers of the real grid: the first ticket starts at the origin.
     std::vector<Ticket> all;
     for (const int number : {1, 2, 3, 7, 8, 200}) all.emplace_back(number);
@@ -497,8 +445,6 @@ void tickets(const QString& folder)
     require(page.sent == 5 && !page.last["reset"].toBool(), "tickets: those the page holds are sent again");
     require(page.last["audited"].toInteger() == 6 && page.last["counted"].toInteger() == 5 && page.audited(1, 3) == 3 && page.audited(3, 7) == 2 &&
                 page.audited(4, 6) == 0 && page.audited(8, 500) == 2, "tickets: the audited ones of a range");
-    for (const auto& [from, to] : {std::pair<qint64, qint64>{1, 3}, {3, 7}, {4, 6}, {8, 500}})
-        require(page.audited(from, to) == counts::select(second, {View::Range, from, to, {}}).audited, "tickets: the page and the view of a range disagree");
 
     // One ticket only: a ticket audited without a list changes the numbers, and no list travels.
     page.receive(counts::ticketPackets(counts::count(places, view(five)), &second, 3));
@@ -551,7 +497,7 @@ void tickets(const QString& folder)
     // This person: numbers on several computers and addresses, one of them not audited yet; nobody is not the same as no ticket.
     const auto own = counts::ownPacket(second, QSet<qint64>{2, 3, 7, 200, 900});
     require(own["status"] == "ready" && own["audited"].toInteger() == 4 && own["counted"].toInteger() == 3 && own["runs"].toArray() == QJsonArray{2, 2, 7, 1, 200, 1} &&
-                own["gaps"].toInteger() == counts::select(second, {View::Own, 0, 0, {2, 3, 7, 200, 900}}).gaps, "tickets: those of this person");
+                own["gaps"].toInteger() == qint64(all[1].gaps.size() + all[2].gaps.size() + all[3].gaps.size()), "tickets: those of this person");
     require(counts::ownPacket(second, {})["status"] == "unknown" && counts::ownPacket(second, QSet<qint64>{})["status"] == "ready", "tickets: an unknown person");
     require(counts::runs({0, 5, 3, 0, 4, 4, 9}) == QJsonArray{3, 3, 9, 1} && counts::runs({}).isEmpty(), "tickets: runs of numbers");
 }
@@ -564,29 +510,25 @@ int real(int argc, char** argv)
     clock.start();
     const auto got = counts::count({view["genesis"].toString(), text(2), text(3).isEmpty() ? QStringList{} : QStringList{text(3)}, text(4)}, view);
     std::cerr << clock.elapsed() << " ms\n";
-    if (argc > 5) {
-        clock.restart();
-        const auto packets = counts::ticketPackets(got, nullptr, 1);
-        Page page;
-        page.receive(packets);
-        qsizetype size = 0;
-        for (const auto& packet : packets) {
-            const auto line = QJsonDocument(packet).toJson(QJsonDocument::Compact);
-            size += line.size();
-            std::cout << line.toStdString() << "\n";
-        }
-        std::optional<QSet<qint64>> mine;
-        if (argc > 6) {
-            mine.emplace();
-            const auto scripts = QString::fromLocal8Bit(argv[6]).split(',');
-            for (const auto& row : view["rows"].toArray())
-                if (scripts.contains(row.toObject()["owner"].toString())) mine->insert(row.toObject()["ticket_number"].toString().toLongLong());
-        }
-        std::cout << QJsonDocument(counts::ownPacket(got, mine)).toJson(QJsonDocument::Compact).toStdString() << "\n";
-        std::cerr << packets.size() << " parts, " << size << " bytes, " << clock.elapsed() << " ms, read back: " << page.held.size() << " tickets\n";
-        return 0;
+    clock.restart();
+    const auto packets = counts::ticketPackets(got, nullptr, 1);
+    Page page;
+    page.receive(packets);
+    qsizetype size = 0;
+    for (const auto& packet : packets) {
+        const auto line = QJsonDocument(packet).toJson(QJsonDocument::Compact);
+        size += line.size();
+        std::cout << line.toStdString() << "\n";
     }
-    std::cout << QJsonDocument(counts::packet(got)).toJson(QJsonDocument::Compact).toStdString() << "\n";
+    std::optional<QSet<qint64>> mine;
+    if (argc > 5) {
+        mine.emplace();
+        const auto scripts = QString::fromLocal8Bit(argv[5]).split(',');
+        for (const auto& row : view["rows"].toArray())
+            if (scripts.contains(row.toObject()["owner"].toString())) mine->insert(row.toObject()["ticket_number"].toString().toLongLong());
+    }
+    std::cout << QJsonDocument(counts::ownPacket(got, mine)).toJson(QJsonDocument::Compact).toStdString() << "\n";
+    std::cerr << packets.size() << " parts, " << size << " bytes, " << clock.elapsed() << " ms, read back: " << page.held.size() << " tickets\n";
     return 0;
 }
 }  // namespace
@@ -606,7 +548,6 @@ int main(int argc, char** argv)
         damaged(folder.path());
         own(folder.path());
         resume(folder.path());
-        views(folder.path());
         tickets(folder.path());
     } catch (const std::exception& error) {
         std::cerr << "FAILED: " << error.what() << "\n";

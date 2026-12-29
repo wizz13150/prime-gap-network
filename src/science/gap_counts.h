@@ -12,8 +12,8 @@
 // Nothing here is a prediction: these are counts. Nothing is written but the small file that keeps them between two starts.
 //
 // Robert, 29 Dec 2026: the counts of one ticket, of the miner's own tickets, of a completed range of tickets, and of the
-// whole project. count() reads the lists once and keeps the counts of each ticket; select() adds up those of one view, and
-// ticketPackets() hands the counts of every ticket to a page that adds them up itself.
+// whole project. count() reads the lists once and keeps the counts of each ticket; ticketPackets() hands them to the page,
+// which adds up the view on screen itself.
 //
 // No UI and no Core dependency. count() blocks (file reads): it belongs on a worker thread.
 
@@ -46,7 +46,6 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
-#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -57,7 +56,6 @@ namespace pgn::science::gap_counts {
 
 using Integer = boost::multiprecision::cpp_int;
 using Place = std::array<quint8, 16>;  // a prime as the corpus writes it, big endian: its order is the order of the bytes
-using Sizes = std::map<quint64, qint64>;
 using TicketSizes = std::vector<std::pair<quint16, quint32>>;  // of one ticket: size, times found, in the order of the sizes
 
 struct Report {
@@ -87,32 +85,22 @@ struct Ticket {
     bool counted() const { return list == List::Corpus || list == List::Own; }
 };
 
-// The tickets of one view, and what was counted in them.
-struct Selection {
-    qint64 tickets = 0;   // tickets the view asks for: for a range, those of the grid, audited or not
-    qint64 audited = 0;   // audited ranges among them, each once
+// What some tickets hold together.
+struct Totals {
+    qint64 audited = 0;   // audited ranges, each once
     qint64 corpus = 0;    // counted from the extra corpus
     qint64 own = 0;       // counted from the miner of this computer
     qint64 partial = 0;
     qint64 unusable = 0;
     qint64 gaps = 0;
-    Sizes sizes;
-    qint64 from = 0, to = 0;  // numbers of the first and the last ticket, for one ticket and for a range
     qint64 counted() const { return corpus + own; }
 };
 
-struct Result : Selection {  // the whole project
+struct Result : Totals {  // the whole project
     std::vector<Ticket> list;   // one per audited range, in the order of the number line
     QString origin, width;      // the grid of the chain; empty when the chain does not tell it
     QString corpusError;
     bool cancelled = false;
-};
-
-struct Choice {
-    enum class View { Ticket, Own, Range, Project };
-    View view = View::Project;
-    qint64 from = 0, to = 0;  // 0: the ticket or the range that select() proposes
-    QSet<qint64> mine;        // the tickets of this person on the chain, from every computer
 };
 
 struct Unusable : std::runtime_error {
@@ -524,66 +512,26 @@ inline Kept unkeep(const QString& path, const QString& genesis)
 }
 }  // namespace detail
 
-// The tickets of one view. A ticket whose list is not here is among the audited ones and gives no gap: the caller says how
-// many are counted out of how many. Fast enough for a click: it reads no file.
-inline Selection select(const Result& all, const Choice& choice)
+// Of all these tickets, or of those whose number is among `only`. A ticket whose list is not here is an audited one and
+// gives no gap.
+inline Totals add(const std::vector<Ticket>& tickets, const QSet<qint64>* only = nullptr)
 {
-    using View = Choice::View;
-    Selection out;
-    if (choice.view == View::Project) out.tickets = qint64(all.list.size());
-    if (choice.view == View::Own) out.tickets = choice.mine.size();
-    if (choice.view == View::Ticket) {
-        // Proposed: the last ticket counted here, or the last audited one.
-        qint64 audited = 0, counted = 0;
-        for (const auto& ticket : all.list) {
-            audited = std::max(audited, ticket.number);
-            if (ticket.counted()) counted = std::max(counted, ticket.number);
-        }
-        out.from = out.to = choice.from ? choice.from : counted ? counted : audited;
-        out.tickets = out.from > 0;
-    }
-    if (choice.view == View::Range) {
-        out.from = choice.from;
-        out.to = choice.to;
-        if (!out.from || !out.to) {  // proposed: the longest range whose tickets are all audited
-            std::vector<qint64> numbers;
-            for (const auto& ticket : all.list) if (ticket.number > 0) numbers.push_back(ticket.number);
-            std::sort(numbers.begin(), numbers.end());
-            numbers.erase(std::unique(numbers.begin(), numbers.end()), numbers.end());
-            qint64 first = 0, last = 0;
-            for (std::size_t i = 0, start = 0; i < numbers.size(); ++i) {
-                if (i && numbers[i] != numbers[i - 1] + 1) start = i;
-                if (!first || numbers[i] - numbers[start] > last - first) first = numbers[start], last = numbers[i];
-            }
-            if (!out.from) out.from = out.to && out.to < first ? out.to : first;
-            if (!out.to) out.to = std::max(out.from, last);
-        }
-        out.tickets = out.from > 0 && out.to >= out.from ? out.to - out.from + 1 : 0;
-    }
-    std::vector<qint64> times(0x10000, 0);
-    for (const auto& ticket : all.list) {
-        const bool here = choice.view == View::Project || (choice.view == View::Own ? choice.mine.contains(ticket.number) && ticket.number > 0
-                                                                                  : ticket.number > 0 && ticket.number >= out.from && ticket.number <= out.to);
-        if (!here) continue;
+    Totals out;
+    for (const auto& ticket : tickets) {
+        if (only && (ticket.number <= 0 || !only->contains(ticket.number))) continue;
         ++out.audited;
         out.partial += ticket.list == Ticket::List::Partial;
         out.unusable += ticket.list == Ticket::List::Unusable;
         out.corpus += ticket.list == Ticket::List::Corpus;
         out.own += ticket.list == Ticket::List::Own;
-        for (const auto& [gap, n] : ticket.sizes) {
-            times[gap] += n;
-            out.gaps += n;
-        }
+        for (const auto& [gap, times] : ticket.sizes) out.gaps += times;
     }
-    for (std::size_t gap = 0; gap < times.size(); ++gap)
-        if (times[gap]) out.sizes.emplace_hint(out.sizes.end(), gap, times[gap]);
     return out;
 }
 
 // Reads the list of every audited range whose whole list is on this computer. What an earlier count kept is not read again.
-// step(done, total) follows the ranges looked at; stop ends the count at the next range, and what was counted is kept.
-inline Result count(const Places& places, const QJsonObject& disclosures, const std::atomic_bool* stop = nullptr,
-                    const std::function<void(qint64 done, qint64 total)>& step = {})
+// stop ends the count at the next range, and what was counted is kept.
+inline Result count(const Places& places, const QJsonObject& disclosures, const std::atomic_bool* stop = nullptr)
 {
     using namespace detail;
     const auto audited = auditedRanges(disclosures);
@@ -626,17 +574,12 @@ inline Result count(const Places& places, const QJsonObject& disclosures, const 
         for (const auto& name : QDir(root + "/tickets").entryList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks)) folders[name].append(root);
 
     bool fresh = false;
-    QElapsedTimer saved, told;
+    QElapsedTimer saved;
     saved.start();
-    told.start();
     for (std::size_t i = 0; i < ranges.size(); ++i) {
         if (stop && stop->load()) {
             result.cancelled = true;
             break;
-        }
-        if (step && told.hasExpired(200)) {
-            step(qint64(i), qint64(ranges.size()));
-            told.restart();
         }
         if (result.list[i].counted() || (!corpus && folders.isEmpty())) continue;
         List list;
@@ -689,21 +632,8 @@ inline Result count(const Places& places, const QJsonObject& disclosures, const 
     if (fresh) keep(places.keptFile, places.genesis, kept);
     // Audited, but never read: counting them could count a gap twice.
     for (const auto number : audited.overlapping) result.list.push_back({number, Ticket::List::None, {}, {}, {}});
-    static_cast<Selection&>(result) = select(result, {});
+    static_cast<Totals&>(result) = add(result.list);
     return result;
-}
-
-// What the page draws: channel "gap-counts".
-inline QJsonObject packet(const Selection& result, const QString& corpusError = {})
-{
-    QJsonArray sizes;
-    for (const auto& [gap, count] : result.sizes) sizes.append(QJsonArray{qint64(gap), count});
-    QJsonObject out{{"channel", "gap-counts"}, {"status", "ready"}, {"schema", "PGN_NUMBER_LENS_GAP_COUNTS_V1"},
-                    {"tickets", result.tickets}, {"from", result.from}, {"to", result.to},
-                    {"audited", result.audited}, {"counted", result.counted()}, {"corpus", result.corpus}, {"own", result.own},
-                    {"partial", result.partial}, {"unusable", result.unusable}, {"gaps", result.gaps}, {"sizes", sizes}};
-    if (!corpusError.isEmpty()) out.insert("error", corpusError.left(300));
-    return out;
 }
 
 // Numbers as runs: first number, how many follow each other, and so on. Each number once; 0 is no number.
@@ -827,7 +757,7 @@ inline QJsonObject ownPacket(const Result& all, const std::optional<QSet<qint64>
 {
     QJsonObject out{{"channel", "gap-tickets-own"}, {"status", mine ? "ready" : "unknown"}};
     if (!mine) return out;
-    const auto own = select(all, {Choice::View::Own, 0, 0, *mine});
+    const auto own = add(all.list, &*mine);
     std::vector<qint64> numbers;
     for (const auto& ticket : all.list) if (mine->contains(ticket.number)) numbers.push_back(ticket.number);
     out.insert("audited", own.audited);

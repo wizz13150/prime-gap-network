@@ -6036,7 +6036,7 @@ show(location.hash.slice(1));
     extremes: "Largest gaps per range", merits: "Merits over time", residues: "Residues of large gaps", lengths: "Gap lengths",
     spacing: "Spacing of large gaps", rhythms: "Rhythms", shapes: "Shapes", glance: "Your gaps at a glance",
     published: "Published gaps", consecutive: "Gap after gap", champions: "Jumping champions", spirals: "Spirals", disclosures: "Revealed reports",
-    nulls: "Chance test", surprise: "Surprise board", lineup: "Line-up", "gap-counts": "Gaps found for each length",
+    nulls: "Chance test", surprise: "Surprise board", lineup: "Line-up",
   };
   const origins = {
     chain: "Gaps published in the blocks of the current chain.",
@@ -6069,7 +6069,7 @@ show(location.hash.slice(1));
   const count = p => {
     const parts = [];
     for (const [k, label] of [["tickets", "tickets"], ["tickets_used", "ranges used"], ["pairs", "pairs"], ["retained_pairs", "retained pairs"],
-      ["reports", "reports"], ["primes", "primes"], ["blocks", "blocks"], ["offered", "offered"], ["counted", "tickets counted"]])
+      ["reports", "reports"], ["primes", "primes"], ["blocks", "blocks"], ["offered", "offered"]])
       if (Number.isSafeInteger(p[k]) && p[k] >= 0) parts.push(fmt.format(p[k]) + " " + label);
     if (Number.isSafeInteger(p.height) || /^\d+$/.test(String(p.height ?? ""))) parts.push("height " + fmt.format(Number(p.height)));
     return parts.slice(0, 3).join(" · ") || "—";
@@ -6094,7 +6094,7 @@ show(location.hash.slice(1));
     if (!rows.length) { body.innerHTML = ""; return; }
     const html = rows.map(({packet: p, source, at}) => {
       const name = (names[p.channel] || p.channel) + (p.channel === "nulls" && source ? " · " + ({"two-orders": "Numerical and chain order", "matrix-live": "Distribution matrix", "disclosure-span": "Disclosure span", "fingerprint-live": "Recurrence fingerprint", delays: "Disclosure delays"}[source] || source) : "");
-      const origin = origins[source] || (p.channel === "champions" || p.channel === "lineup" ? "Computed on this computer by an exact sieve." : "") || (p.channel === "disclosures" ? "Revealed reports read from the current chain by this computer." : p.channel === "gap-counts" ? "The complete lists of audited tickets kept on this computer." :
+      const origin = origins[source] || (p.channel === "champions" || p.channel === "lineup" ? "Computed on this computer by an exact sieve." : "") || (p.channel === "disclosures" ? "Revealed reports read from the current chain by this computer." :
         p.channel === "nulls" || p.channel === "surprise" || p.channel === "lineup" ? "Computed on this computer from the data sets above." : "—");
       const status = p.status === "ready" ? "ready" : p.status === "unavailable" ? "unavailable" + (p.error ? ": " + p.error : "") :
         p.status === "too_few" ? "too few items" + (p.error ? ": " + p.error : "") : p.status;
@@ -6379,7 +6379,7 @@ show(location.hash.slice(1));
       '<span class="state">Showing everything</span><span class="hint">The wheel zooms · drag moves · Shift + drag zooms into a box · double-click shows everything</span></div>' +
       '<div class="viz-scroll medium"><svg data-chart="' + id + '" tabindex="0" viewBox="0 0 ' + charts[id].w + " " + charts[id].h + '" role="img" aria-label="' + esc(o.title) + '. Arrow keys move, plus and minus zoom, zero shows everything."></svg></div>' +
       '<div class="plate-foot">' + (charts[id].keys ? keys(charts[id].keys) : "") + '<p class="readout" aria-hidden="true"></p><p class="tip" hidden></p><p class="chance-note" hidden></p><div class="detail" hidden></div>' +
-      '<p class="meta hint">' + (o.hint || "Click a point for its detail.") + ' The window is kept for your next visit.</p></div></section>';
+      '<p class="meta hint">Click a point for its detail. The window is kept for your next visit.</p></div></section>';
   }
   function frame(id) {
     const o = charts[id], z = zooms[id], d = z && z.base === o.x + "|" + o.y ? z : {x: [...o.x], y: [...o.y]};
@@ -6417,9 +6417,7 @@ show(location.hash.slice(1));
     if (!svg) return;
     const {o, d, X, Y} = frame(id), bottom = o.h - BOTTOM;
     let s = '<defs><clipPath id="clip-' + id + '"><rect x="' + L + '" y="' + TOP + '" width="' + (o.w - L - RIGHT) + '" height="' + (bottom - TOP) + '"/></clipPath></defs><rect width="' + o.w + '" height="' + o.h + '" rx="6" fill="' + C.plate + '"/>';
-    const across = marks(d.y[0], d.y[1], o.yMarks || 5, o.yWhole, o.ylog);
-    // A count is a whole number: on a logarithmic scale its lines stand at whole numbers, each once.
-    for (const v of o.columns && o.ylog ? new Set(across.filter(v => v >= -.01).map(v => Math.log10(Math.round(10 ** v)))) : across) s += '<path d="M' + L + " " + Y(v).toFixed(1) + "H" + (o.w - RIGHT) + '" stroke="' + C.grid + '"/><text class="axis" x="' + (L - 8) + '" y="' + (Y(v) + 4).toFixed(1) + '" text-anchor="end">' + esc(label(v, o.yf)) + "</text>";
+    for (const v of marks(d.y[0], d.y[1], 5, o.yWhole, o.ylog)) s += '<path d="M' + L + " " + Y(v).toFixed(1) + "H" + (o.w - RIGHT) + '" stroke="' + C.grid + '"/><text class="axis" x="' + (L - 8) + '" y="' + (Y(v) + 4).toFixed(1) + '" text-anchor="end">' + esc(label(v, o.yf)) + "</text>";
     for (const v of marks(d.x[0], d.x[1], Math.max(3, Math.round(o.w / 120)), o.xWhole, o.xlog)) s += '<path d="M' + X(v).toFixed(1) + " " + bottom + 'v5" stroke="' + C.line + '"/><text class="axis" x="' + X(v).toFixed(1) + '" y="' + (bottom + 18) + '" text-anchor="' + (X(v) > o.w - RIGHT - 24 ? "end" : "middle") + '">' + esc(label(v, o.xf)) + "</text>";
     s += '<path d="M' + L + " " + TOP + "V" + bottom + "H" + (o.w - RIGHT) + '" fill="none" stroke="' + C.line + '"/>';
     s += '<text class="axis strong" x="' + (o.w - RIGHT) + '" y="' + (o.h - 6) + '" text-anchor="end">' + esc(o.xl) + '</text><text class="axis strong" x="' + L + '" y="' + (o.h - 6) + '">↑ ' + esc(o.yl) + "</text>";
@@ -6436,7 +6434,7 @@ show(location.hash.slice(1));
     if (bar) {
       for (const [name, v] of [["x0", d.x[0]], ["x1", d.x[1]], ["y0", d.y[0]], ["y1", d.y[1]]]) { const input = bar.elements?.[name] || bar.querySelector('[name="' + name + '"]'); if (input && input !== document.activeElement) input.value = input.written = shown(name, v, o, d); }
       const inside = within(o.pts, X).reduce((n, p) => n + (p.x >= d.x[0] && p.x <= d.x[1] && p.y >= d.y[0] && p.y <= d.y[1] ? 1 : 0), 0);
-      bar.querySelector(".count").textContent = o.pts.length ? n0(inside) + " of " + n0(o.pts.length) + " " + (o.many || "points") + " in this window" + (whole ? "" : " · zoomed") : "";
+      bar.querySelector(".count").textContent = o.pts.length ? n0(inside) + " of " + n0(o.pts.length) + " points in this window" + (whole ? "" : " · zoomed") : "";
     }
     const note = head.querySelector(".chance-note");
     if (note) { const text = o.chance && chanceOn(id) ? o.chance.note(d) : ""; note.hidden = !text; note.textContent = text; }
@@ -6639,11 +6637,8 @@ show(location.hash.slice(1));
     sorted.set(o, made);
     return made;
   }
-  // columns: a bar answers over its whole height and above it, not only near its top.
   function nearest(svg, ev) {
-    const at = frame(svg.dataset.chart), [x, y] = locate(svg, ev);
-    if (at.o.columns) return x < L || x > at.o.w - RIGHT || y < TOP || y > at.o.h - BOTTOM ? null : at.o.pts.reduce((b, p) => { const e = Math.abs(at.X(p.x) - x); return e < REACH && (!b || e < Math.abs(at.X(b.x) - x)) ? p : b; }, null);
-    const {pts, wide, high, first, next, xs, ys} = squares(at), a = Math.floor(x / REACH) + 1, b = Math.floor(y / REACH) + 1;
+    const at = frame(svg.dataset.chart), [x, y] = locate(svg, ev), {pts, wide, high, first, next, xs, ys} = squares(at), a = Math.floor(x / REACH) + 1, b = Math.floor(y / REACH) + 1;
     let found = -1, far = REACH ** 2;
     for (let row = Math.max(0, b - 1); row <= Math.min(high - 1, b + 1); row++) for (let col = Math.max(0, a - 1); col <= Math.min(wide - 1, a + 1); col++)
       for (let i = first[row * wide + col]; i >= 0; i = next[i]) { const e = (xs[i] - x) ** 2 + (ys[i] - y) ** 2; if (e < far || e === far && i < found) { far = e; found = i; } }
@@ -6678,11 +6673,10 @@ show(location.hash.slice(1));
     tip.hidden = !hit;
     ring?.setAttribute("visibility", hit ? "visible" : "hidden");
     if (hit) { ring?.setAttribute("cx", X(hit.x)); ring?.setAttribute("cy", Y(hit.y)); tip.textContent = hit.t; }
-    if (o.columns) window.pgnLensTip(hit && svg.matches(":hover") ? hit.tip : "", ev);  // the pop-up of the other pictures, at the bar
     // The exact place under the cursor, in the units of the axes.
     const [px, py] = locate(svg, ev), inside = px >= L && px <= o.w - RIGHT && py >= TOP && py <= o.h - BOTTOM;
     if (cross) { cross.setAttribute("visibility", inside ? "visible" : "hidden"); if (inside) cross.setAttribute("d", "M" + px.toFixed(1) + " " + TOP + "V" + (o.h - BOTTOM) + "M" + L + " " + py.toFixed(1) + "H" + (o.w - RIGHT)); }
-    if (readout && !o.columns) { const [vx, vy] = toData(id, [px, py]); readout.textContent = inside ? o.xl + " " + label(vx, o.xf) + " · " + o.yl + " " + label(vy, o.yf) : ""; }
+    if (readout) { const [vx, vy] = toData(id, [px, py]); readout.textContent = inside ? o.xl + " " + label(vx, o.xf) + " · " + o.yl + " " + label(vy, o.yf) : ""; }
   }
   // A chart holds some 900 by 350 pixels whatever the length of the chain. Two marks at the same tenth of a pixel are one on the
   // picture: each place is drawn once, and nothing outside the window. mark: the place of an item, and what draws it there.
@@ -8292,13 +8286,13 @@ const fact=n=>{let o=[];for(let p=2;n>1;p++){let k=0;while(n%p==0){n/=p;k++}if(k
 const frac=c=>!c?0:S.s=="log"?Math.log(c/.6)/Math.log(max*1.35/.6):c/(max*1.06);
 const pos=n=>(Number((ORIGIN+BigInt(n-1)*WIDTH)/10n**15n)/1000).toFixed(3)+" × 10¹⁸";
 function calc(anim=true){root.classList.toggle("none",!T.length);if(!T.length){$("big").textContent="";$("say").textContent="";return}ONE=sum(lists.one());RANGE=sum(lists.range());LIST=lists[S.v]();C={all:ALL,own:OWN,one:ONE,range:RANGE}[S.v];max=1;for(let i=S.x0;i<S.x1;i++)max=Math.max(max,C[i]);
- cut();const now=F.map((x,i)=>x+(H[i]-x)*ease(A));F=now;H=Float64Array.from(C,frac);A=anim&&!P.has("still")?0:1;if(A==0)requestAnimationFrame(run);
+ cut();const now=F.map((x,i)=>x+(H[i]-x)*ease(A));F=now;H=Float64Array.from(C,frac);A=anim&&!P.has("still")?0:1;if(A==0){t0=0;requestAnimationFrame(run)};
  const n=C.reduce((a,b)=>a+b,0);$("big").textContent=f(n)+" gaps";const m=S.b-S.a+1;
  $("say").textContent={all:`in ${f(LIST.length)} of ${f(AUD)} audited tickets`,own:MINE?`in ${f(LIST.length)} of your ${f(MINE.audited)} audited tickets`:"Your tickets are not known yet",one:T.length?`in ticket ${f(T[S.t].n)} · from ${pos(T[S.t].n)}`:"",range:`in ${f(LIST.length)} of the ${f(within(S.a,S.b))} audited tickets from ${pos(S.a)} to ${pos(S.b+1)}${within(S.a,S.b)<m?` · ${f(m-within(S.a,S.b))} not audited yet`:""}`}[S.v];
  document.querySelectorAll("#gp-views button").forEach(b=>b.setAttribute("aria-pressed",b.dataset.v==S.v));document.querySelectorAll("#gp-scale button").forEach(b=>b.setAttribute("aria-pressed",b.dataset.s==S.s));$("step").style.visibility=S.v=="one"?"visible":"hidden";$("zoom0").style.visibility=S.x1-S.x0<N?"visible":"hidden";draw();if(root.offsetParent&&current?.view[0]==="gap-counts")window.pgnScienceShow?.("gap-counts")}
 let K=[],KM=1,HIT=[];
 // Tranches de la ligne des nombres : autant de tickets dans chacune ; pour un ticket, lui et ses voisins.
-function cut(){let l=LIST,k=44;if(S.v=="one"){l=T.slice(S.t,S.t+k);if(l.length<k)l=T.slice(S.t-k+1,S.t+1).reverse()}k=Math.min(k,l.length);K=[];KM=1;
+function cut(){HIT=[];let l=LIST,k=44;if(S.v=="one"){l=T.slice(S.t,S.t+k);if(l.length<k)l=T.slice(S.t-k+1,S.t+1).reverse()}k=Math.min(k,l.length);K=[];KM=1;
  for(let i=0;i<k;i++){const q=l.slice(Math.floor(i*l.length/k),Math.floor((i+1)*l.length/k)),c=sum(q);for(const x of c)KM=Math.max(KM,x);K.push({c,a:q[0].n,b:q[q.length-1].n,me:S.v=="one"&&q[0]===T[S.t]})}}
 const kf=c=>!c?0:S.s=="log"?Math.log(c/.6)/Math.log(KM*1.2/.6):c/(KM*1.03);
 const mix=(h,k)=>{const n=parseInt(h.slice(1),16),a=[n>>16,n>>8&255,n&255],b=[4,22,30];return`rgb(${a.map((v,i)=>Math.round(v+(b[i]-v)*k)).join()})`};
@@ -8321,10 +8315,10 @@ function land(x,w,h,base,ph){const u=eio(S.u),n=K.length,W0=w-L-R,HH=ph*Math.min
  return i=>g0.x0+(i-S.x0)*W0/wide}
 const shown=()=>document.querySelectorAll("#gp-form button").forEach(b=>b.setAttribute("aria-pressed",+b.dataset.f==S.to));
 function open3(v){S.to=v;shown();const from=S.u;let t1=0;requestAnimationFrame(function go(t){if(S.to!=v)return;t1=t1||t;const k=Math.min(1,(t-t1)/1500);S.u=from+(v-from)*k;draw();if(k<1)requestAnimationFrame(go)})}
-const ease=t=>1-Math.pow(1-t,3);let t0;function run(t){if(A>=1)return;if(A==0){t0=t;A=1e-6}A=Math.min(1,(t-t0)/520);draw();if(A<1)requestAnimationFrame(run)}
+const ease=t=>1-Math.pow(1-t,3);let t0;function run(t){if(A>=1)return;t0=t0||t;A=Math.min(1,(t-t0)/520);draw();if(A<1)requestAnimationFrame(run)}
 const L=64,R=22,TOP=34,B=44;let W,Hh,bw;
 function fit(c){const r=c.getBoundingClientRect(),d=devicePixelRatio||1;c.width=r.width*d;c.height=r.height*d;const x=c.getContext("2d");x.scale(d,d);x.font='13px "Segoe UI"';return[x,r.width,r.height]}
-function draw(){const[x,w,h]=fit($("c"));W=w;Hh=h;bw=(w-L-R)/(S.x1-S.x0);const base=h-B,ph=base-TOP,X=i=>L+(i-S.x0)*bw;if(S.u>0){const Z=land(x,w,h,base,ph);tip(Z,base,ph);strip();return}
+function draw(){const[x,w,h]=fit($("c"));W=w;Hh=h;bw=(w-L-R)/(S.x1-S.x0);const base=h-B,ph=base-TOP,X=i=>L+(i-S.x0)*bw;if(S.u>0&&K.length){const Z=land(x,w,h,base,ph);tip(Z,base,ph);strip();return}
  x.textAlign="right";x.textBaseline="middle";const ticks=S.s=="log"?[1,10,100,1000,10000].filter(t=>t<=max*1.3):(()=>{const e=10**Math.floor(Math.log10(max)),k=max/e>5?2*e:max/e>2?e:e/2;return Array.from({length:9},(_,i)=>i*k).filter(t=>t<=max*1.05&&Number.isInteger(t))})();
  for(const t of ticks){const y=base-(t?frac(t):0)*ph;x.strokeStyle="#12343d";x.beginPath();x.moveTo(L,y);x.lineTo(w-R,y);x.stroke();x.fillStyle="#93b8c4";x.fillText(f(t),L-10,y)}
  for(let i=S.x0;i<S.x1;i++){const v=F[i]+(H[i]-F[i])*ease(A);if(v<=0)continue;const y=base-v*ph,g=G0+2*i,b=Math.max(1.2,bw-(bw>4?1.4:.5));x.globalAlpha=S.h<0||S.h==i?1:.5;x.fillStyle=S.h==i?"#fff":col(g);x.beginPath();x.roundRect(X(i)+(bw-b)/2,y,b,base-y,[Math.min(3,b/2),Math.min(3,b/2),0,0]);x.fill()}
