@@ -289,8 +289,8 @@ def reserved_seconds_until(genesis, end):
 
 
 # The confirmations a mined coin needs before it is spent: 101, and 37 from this median time of the chain on (36 blocks
-# above it instead of 100, Alex, 25 Dec 2026): 30 Dec 2026, 17:00 UTC. Core ShortMaturityFrom551f12d3: the same time.
-SHORT_MATURITY_FROM = {"551f12d3bf09cd5a48522b80be1846b2df42713422ef93602ceaf86aaa7437bd": 1798650000}
+# above it instead of 100, Alex, 25 Dec 2026): 29 Dec 2026, 14:00 UTC. Core ShortMaturityFrom551f12d3: the same time.
+SHORT_MATURITY_FROM = {"551f12d3bf09cd5a48522b80be1846b2df42713422ef93602ceaf86aaa7437bd": 1798552800}
 
 
 def reward_confirmations(genesis, median_time):
