@@ -2,6 +2,9 @@
 // Horizon gives it (work view pages, ticket atlas, raw coinbases), decoded and analysed by the shipped code.
 // This program only hosts the tab, off the screen; tests/number_lens_tab_test.cjs opens every view in it and judges
 // what is on the page. Usage: pgn-number-lens-tab-test <chain.qz> <profile folder> [miner folder]
+// The gaps of each size are counted by the shipped code in the files these variables name: PGN_LENS_CORPUS, a database of
+// the extra corpus; PGN_LENS_REPORTS, the audited tickets it belongs to (PGN_NUMBER_LENS_DISCLOSURES_V1) in the place of
+// the recorded ones; PGN_LENS_OWNER, whose tickets are the own ones; PGN_LENS_GAPS, the published gaps that Horizon kept of the same chain.
 #include "ui/number_lens_view.h"
 #include "ui/recovery_view.h"
 #include "wallet/core_rpc.h"
@@ -96,6 +99,24 @@ int main(int argc, char** argv) {
         for (int number = 1; number < 100000; number += 2) tickets.append(number);
         consume({{"ranges", 2442}, {"golds", 2}, {"rosettes", 16716}, {"blocks", QJsonArray{31, 47}}, {"tickets", tickets}, {"longest", best}, {"best", best}});
     };
+    if (const auto file = qEnvironmentVariable("PGN_LENS_CORPUS"); !file.isEmpty()) sources.extraCorpusFile = [file] { return file; };
+    if (!sources.minerState.isEmpty()) sources.minerRoots = QStringList{sources.minerState};
+    sources.countsFile = QString::fromLocal8Bit(argv[2]) + "/gap-counts.bin";
+    if (QFile reports(qEnvironmentVariable("PGN_LENS_REPORTS")); reports.open(QIODevice::ReadOnly)) {
+        const auto snapshot = QJsonDocument::fromJson(reports.readAll()).object();
+        sources.genesis = snapshot.value("genesis").toString();
+        sources.gapFile = qEnvironmentVariable("PGN_LENS_GAPS");
+        sources.disclosures = [snapshot](pgn::ui::NumberLensReply reply, std::function<void(int, int)>) { reply(snapshot, {}); };
+        sources.atlas = [](const QString&, const QString&, int, pgn::ui::NumberLensReply reply) { reply({}, "Not recorded for this chain"); };
+        sources.blocks.tip = [](std::function<void(int, QString, QString)> reply) { reply(0, {}, "Not recorded for this chain"); };
+        // PGN_LENS_OWNER: the script of the person whose tickets are the own ones; nobody known without it.
+        QJsonArray mine;
+        for (const auto& row : snapshot.value("rows").toArray())
+            if (row.toObject().value("owner") == qEnvironmentVariable("PGN_LENS_OWNER")) mine.append(row.toObject().value("ticket_number").toString().toLongLong());
+        sources.identity = [mine](std::function<void(QJsonObject)> consume) {
+            consume(mine.isEmpty() ? QJsonObject{} : QJsonObject{{"ranges", mine.size()}, {"golds", 0}, {"rosettes", 0}, {"blocks", QJsonArray{}}, {"tickets", mine}});
+        };
+    }
     auto* view = pgn::ui::createNumberLensViews(std::move(sources));
     if (!view) { std::cerr << "FAILED: assets/number-lens.rcc is missing\n"; return 2; }
     // As in Horizon: the window opens on another tab, then the tab is clicked.

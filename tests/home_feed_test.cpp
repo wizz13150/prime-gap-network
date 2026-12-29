@@ -150,6 +150,7 @@ try {
     const auto person = reader.identity(question);
     check(person.value("ranges") == 4 && person.value("golds") == 2 && person.value("rosettes") == 0 && person.value("blocks").toArray().size() == 2 && person.value("blocks").toArray().contains(1) && person.value("blocks").toArray().contains(3), "what one person found, all days");
     check(person.value("tickets").toArray() == QJsonArray{10, 30, 31, 32}, "the ranges one person mined, none of another's");
+    check(reader.identity({file, {me, other}, {me}, {}, now}).value("tickets").toArray() == QJsonArray{10, 20, 21, 30, 31, 32}, "one person on two computers, each with its address: the ranges of both");
     check(person.value("longest").toObject().value("gap") == 1306 && person.value("best").toObject().value("merit") == 31, "its largest gap and its best merit");
     check(reader.identity({file, {}, {}, {}, now}).isEmpty() && reader.identity({folder.filePath("absent.sqlite"), {me}, {me}, {}, now}).isEmpty(), "nobody, or no file: nothing is said");
     check(reader.read({folder.filePath("absent.sqlite"), {me}, {me}, {}, now}).isEmpty(), "no file, no figure");

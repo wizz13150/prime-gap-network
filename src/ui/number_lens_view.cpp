@@ -8,6 +8,7 @@
 #include "science/table_nulls_json.h"
 #include "science/lag_nulls_json.h"
 #include "science/span_nulls_json.h"
+#include "science/gap_counts.h"
 #include "science/gap_lengths_json.h"
 #include <array>
 #include "science/jumping_champions_json.h"
@@ -46,11 +47,14 @@
 #include <QSet>
 #include <QSettings>
 #include <QtConcurrent/QtConcurrentRun>
+#include <QPromise>
 #include <QStandardPaths>
 #include <QUrl>
 #include <QVBoxLayout>
+#include <atomic>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <utility>
 
@@ -67,6 +71,7 @@ public:
         setObjectName("pgn-number-lens-views");
         connect(qApp, &QCoreApplication::aboutToQuit, this, [this] {
             science::extremes::stopping = true;
+            *countsStop_ = true;  // what was counted so far is kept
             for (const auto& run : std::as_const(exportRuns_)) run->stop = true;  // a file not finished leaves nothing
         });
     }
@@ -132,6 +137,7 @@ protected:
                 reading.insert("revision", owner->identityRevision_);
                 owner->present(reading);
             }
+            owner->sendOwnTickets();
             owner->analyseMine();
         });
     }
@@ -153,6 +159,7 @@ protected:
 
     void pageReady() {
         ready_ = true;
+        ticketsWanted_ = false;  // a page that opens again asks again
         present({{"channel", "host"}, {"role", sources_.fullNode ? "full_node" : "light_miner"},
                  {"genesis", sources_.genesis}});
         presentCorpus();
@@ -209,6 +216,7 @@ protected:
         else if (event == "refresh-own") readOwnExtremes();
         else if (event == "own-first" || event == "own-next") turnOwnPage(event == "own-next");
         else if (event == "refresh-declared") readDeclared();
+        else if (event == "gap-tickets") askTickets();
         else if (event == "champions") analyseChampions(message.value("ln_x").toDouble(std::nan("")));
         else if (event == "rhythms-sieve") analyseSieveRhythms();
         else if (event == "consecutive") analyseConsecutive(message.value("height").toString());
@@ -839,6 +847,8 @@ protected:
                 owner->present({{"channel", "disclosures"}, {"status", "unavailable"}, {"error", NodePresence::plain(error).left(300)}});
                 if (owner->chainWaiting_)  // still waiting: the gaps are read as soon as the grid is
                     owner->presentExtremes("chain", "unavailable", QStringLiteral("The ticket grid is unknown: ") + NodePresence::plain(error));
+                if (!owner->counts_)
+                    owner->countsUnavailable(NodePresence::plain(error));
                 owner->disclosed_.invalidate();
                 owner->releaseExports("disclosures-", NodePresence::plain(error));
                 if (owner->chainWaiting_) owner->releaseExports("published-", NodePresence::plain(error));
@@ -850,8 +860,72 @@ protected:
             owner->presentRows(QStringLiteral("reports"), [snapshot, generation] { return wallet::disclosurePackets(snapshot, generation); },
                                [owner, snapshot, generation] { if (owner) owner->analyseOrderNulls(snapshot, generation); });
             owner->releaseExports("disclosures-", {});
+            owner->countGaps();
             if (std::exchange(owner->chainWaiting_, false)) owner->readChainExtremes();
         }, [owner](int read, int total) { if (owner) owner->presentReading("reports", true, read, total); });
+    }
+
+    // How many gaps were found for each size, in every audited range whose complete list is on this computer. The lists are
+    // read on a worker thread, one reading at a time; reports read meanwhile are counted by the next one. The figures on
+    // screen stay until then.
+    using GapCounts = std::shared_ptr<const science::gap_counts::Result>;
+    void countGaps() {
+        if (counting_) {
+            countAgain_ = true;
+            return;
+        }
+        counting_ = true;
+        science::gap_counts::Places places{sources_.genesis, sources_.extraCorpusFile ? sources_.extraCorpusFile() : QString(),
+                                           sources_.minerRoots, sources_.countsFile};
+        if (!counts_ && ticketsWanted_) present({{"channel", "gap-tickets"}, {"status", "reading"}});
+        auto* watcher = new QFutureWatcher<GapCounts>(this);
+        auto why = std::make_shared<QString>();
+        connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, why] {
+            watcher->deleteLater();
+            counting_ = false;
+            if (*countsStop_) return;
+            if (watcher->future().resultCount()) counts_ = watcher->result();
+            else if (!counts_) countsUnavailable(*why);
+            sendTickets();
+            if (std::exchange(countAgain_, false)) countGaps();
+        });
+        watcher->setFuture(QtConcurrent::run([places, why, snapshot = snapshot_, stop = countsStop_](QPromise<GapCounts>& promise) {
+            try {
+                promise.addResult(std::make_shared<const science::gap_counts::Result>(science::gap_counts::count(places, snapshot, stop.get())));
+            } catch (const std::exception& error) {
+                *why = QString::fromUtf8(error.what());
+            }
+        }));
+    }
+    void countsUnavailable(const QString& why) {
+        if (ticketsWanted_) present({{"channel", "gap-tickets"}, {"status", "unavailable"}, {"error", why.left(300)}});
+    }
+    // The counts of each ticket: the page adds up its views itself. Sent once it asks, then only what is new: a page
+    // that asks again holds nothing any more. A sending cut short by a newer one is not counted as held.
+    void askTickets() {
+        ticketsWanted_ = true;
+        ticketsHeld_.reset();
+        if (!counts_) return present({{"channel", "gap-tickets"}, {"status", counting_ || readingDisclosures_ ? "reading" : "unavailable"}});
+        sendTickets();
+    }
+    void sendTickets() {
+        if (!ticketsWanted_ || !counts_) return;
+        const QPointer<LensHost> owner(this);
+        presentRows(QStringLiteral("gap-tickets"), [now = counts_, held = ticketsHeld_, generation = ++ticketsGeneration_] {
+            return science::gap_counts::ticketPackets(*now, held.get(), generation);
+        }, [owner, now = counts_] { if (owner) owner->ticketsHeld_ = now; });
+        sendOwnTickets();
+    }
+    void sendOwnTickets() {
+        if (!ticketsWanted_ || !counts_) return;
+        presentRows(QStringLiteral("gap-tickets-own"), [now = counts_, tickets = tickets_] {
+            std::optional<QSet<qint64>> mine;
+            if (tickets) {
+                mine.emplace();
+                for (const auto& number : *tickets) mine->insert(number.toLongLong());
+            }
+            return QList<QJsonObject>{science::gap_counts::ownPacket(*now, mine)};
+        });
     }
 
     // The optional corpus is built by a full node from its own chain only.
@@ -1274,6 +1348,12 @@ private:
     QStringList exportPaths_;     // the files saved since Horizon started
     bool extremesWanted_ = false, atlasAgain_ = false, disclosuresAgain_ = false, gapsAgain_ = false;  // asked again after no answer
     QTimer atlasTimer_, disclosuresTimer_, gapsTimer_;
+    bool counting_{}, countAgain_{};  // the gaps of each size
+    GapCounts counts_;
+    bool ticketsWanted_{};   // the page adds up the counts of each ticket itself
+    GapCounts ticketsHeld_;  // those it holds
+    int ticketsGeneration_{};
+    const std::shared_ptr<std::atomic_bool> countsStop_ = std::make_shared<std::atomic_bool>(false);
 };
 }
 

@@ -71,6 +71,9 @@ public:
     QString ownPerson()const{return persons_.of(identity_.subject);}
     // Called with this person's rows each time today's leaderboard arrives (the Mining band).
     void setOwnMinersListener(std::function<void(QVector<social::Miner>)> listener);
+    // The identities of this person's miners in every period read, with each address they signed with. Today's ranking alone
+    // forgets a linked computer that has not mined since midnight. Empty until the ranking of all time is read.
+    QStringList ownMinerIdentities()const;
     void refreshPublicNames();
     void refresh();void selectSection(social::Section section);bool saveDrafts();
     void refreshExpiredLeaderboardWindow(qint64 nowMs=QDateTime::currentMSecsSinceEpoch());
