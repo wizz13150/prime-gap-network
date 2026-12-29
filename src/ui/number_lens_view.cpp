@@ -138,6 +138,7 @@ protected:
                 owner->present(reading);
             }
             if (owner->countsAsked_.value("view") == "own") owner->showCounts();
+            owner->sendOwnTickets();
             owner->analyseMine();
         });
     }
@@ -159,6 +160,7 @@ protected:
 
     void pageReady() {
         ready_ = true;
+        ticketsWanted_ = false;  // a page that opens again asks again
         present({{"channel", "host"}, {"role", sources_.fullNode ? "full_node" : "light_miner"},
                  {"genesis", sources_.genesis}});
         presentCorpus();
@@ -216,6 +218,7 @@ protected:
         else if (event == "own-first" || event == "own-next") turnOwnPage(event == "own-next");
         else if (event == "refresh-declared") readDeclared();
         else if (event == "gap-counts") askCounts(message);
+        else if (event == "gap-tickets") askTickets();
         else if (event == "champions") analyseChampions(message.value("ln_x").toDouble(std::nan("")));
         else if (event == "rhythms-sieve") analyseSieveRhythms();
         else if (event == "consecutive") analyseConsecutive(message.value("height").toString());
@@ -847,7 +850,7 @@ protected:
                 if (owner->chainWaiting_)  // still waiting: the gaps are read as soon as the grid is
                     owner->presentExtremes("chain", "unavailable", QStringLiteral("The ticket grid is unknown: ") + NodePresence::plain(error));
                 if (!owner->counts_)
-                    owner->present({{"channel", "gap-counts"}, {"status", "unavailable"}, {"error", NodePresence::plain(error).left(300)}});
+                    owner->countsUnavailable(NodePresence::plain(error));
                 owner->disclosed_.invalidate();
                 owner->releaseExports("disclosures-", NodePresence::plain(error));
                 if (owner->chainWaiting_) owner->releaseExports("published-", NodePresence::plain(error));
@@ -887,8 +890,9 @@ protected:
             counting_ = false;
             if (*countsStop_) return;
             if (watcher->future().resultCount()) counts_ = watcher->result();
-            else if (!counts_) present({{"channel", "gap-counts"}, {"status", "unavailable"}, {"error", why->left(300)}});
+            else if (!counts_) countsUnavailable(*why);
             showCounts();
+            sendTickets();
             if (std::exchange(countAgain_, false)) countGaps();
         });
         watcher->setFuture(QtConcurrent::run([places, why, snapshot = snapshot_, stop = countsStop_](QPromise<GapCounts>& promise) {
@@ -901,6 +905,10 @@ protected:
                 *why = QString::fromUtf8(error.what());
             }
         }));
+    }
+    void countsUnavailable(const QString& why) {
+        present({{"channel", "gap-counts"}, {"status", "unavailable"}, {"error", why.left(300)}});
+        if (ticketsWanted_) present({{"channel", "gap-tickets"}, {"status", "unavailable"}, {"error", why.left(300)}});
     }
     // One of the four views of these counts: one ticket, the tickets of this person, a range of tickets, the whole project.
     // The page draws an answer only while it still shows the view it was made for, named by its key.
@@ -935,6 +943,34 @@ protected:
             packet.insert("lists", counts->counted());
             return packet;
         }));
+    }
+
+    // The counts of each ticket, for a page that adds up its views itself. Sent once it asks, then only what is new: a page
+    // that asks again holds nothing any more. A sending cut short by a newer one is not counted as held.
+    void askTickets() {
+        ticketsWanted_ = true;
+        ticketsHeld_.reset();
+        if (!counts_) return present({{"channel", "gap-tickets"}, {"status", counting_ || readingDisclosures_ ? "reading" : "unavailable"}});
+        sendTickets();
+    }
+    void sendTickets() {
+        if (!ticketsWanted_ || !counts_) return;
+        const QPointer<LensHost> owner(this);
+        presentRows(QStringLiteral("gap-tickets"), [now = counts_, held = ticketsHeld_, generation = ++ticketsGeneration_] {
+            return science::gap_counts::ticketPackets(*now, held.get(), generation);
+        }, [owner, now = counts_] { if (owner) owner->ticketsHeld_ = now; });
+        sendOwnTickets();
+    }
+    void sendOwnTickets() {
+        if (!ticketsWanted_ || !counts_) return;
+        presentRows(QStringLiteral("gap-tickets-own"), [now = counts_, tickets = tickets_] {
+            std::optional<QSet<qint64>> mine;
+            if (tickets) {
+                mine.emplace();
+                for (const auto& number : *tickets) mine->insert(number.toLongLong());
+            }
+            return QList<QJsonObject>{science::gap_counts::ownPacket(*now, mine)};
+        });
     }
 
     // The optional corpus is built by a full node from its own chain only.
@@ -1361,6 +1397,9 @@ private:
     GapCounts counts_;
     QJsonObject countsAsked_;  // the view of them on screen
     int countsTurn_{};
+    bool ticketsWanted_{};   // the page adds up the counts of each ticket itself
+    GapCounts ticketsHeld_;  // those it holds
+    int ticketsGeneration_{};
     const std::shared_ptr<std::atomic_bool> countsStop_ = std::make_shared<std::atomic_bool>(false);
 };
 }

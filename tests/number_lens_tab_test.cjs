@@ -139,6 +139,25 @@ function lists(file, pages) {
     await set("counts-ticket", ""); await set("counts-view", "project"); await set("counts-scale", "log");
     await until(`${seenNow}.includes("165 audited tickets")`, 8000);
 
+    // The counts of each ticket, for a page that adds up its views itself: nothing travels until it is asked, then every
+    // counted ticket once, with its sizes, and the tickets of this person apart.
+    {
+      const reader = fs.readFileSync(path.join(__dirname, "gap_tickets_reader.cjs"), "utf8").replace(/^if \(typeof module.*$/m, "");
+      await run(`(() => { ${reader}
+        const t = window.testTickets = gapTickets(() => window.testAgain = true), before = window.pgnLensChannel; window.testPackets = []; window.testBefore = before;
+        window.pgnLensChannel = p => { if (!p?.channel?.startsWith("gap-tickets")) return before(p); window.testPackets.push(p.channel); window.testWhole = t.receive(p) || window.testWhole; return true; }; })()`);
+      await sleep(400);
+      check(await run(`window.testPackets.length === 0`), "gap-tickets: sent to a page that never asked");
+      await run(`lensSend("gap-tickets")`);
+      check(await until(`window.testWhole && window.testTickets.own`, 8000), "gap-tickets: never arrived: " + await run(`JSON.stringify(window.testPackets)`));
+      const got = JSON.parse(await run(`JSON.stringify({list: window.testTickets.list, total: window.testTickets.total, own: window.testTickets.own, again: !!window.testAgain, range: window.testTickets.audited(${low}, ${high}), all: window.testTickets.audited(1, 1e6)})`));
+      const sizes = new Map(); for (const t of got.list) for (let i = 0; i < t.sizes.length; i += 2) sizes.set(t.sizes[i], (sizes.get(t.sizes[i]) || 0) + t.sizes[i + 1]);
+      check(!got.again && got.total.gaps === project.gaps && got.total.counted === 3 && got.total.audited === 165 && got.all === 165 && got.range === range.audited, "gap-tickets: the totals read " + JSON.stringify(got.total) + ", " + got.all + ", " + got.range);
+      check(JSON.stringify(got.list.map(t => t.number)) === JSON.stringify(project.numbers) && sizes.size === project.sizes.size && [...project.sizes].every(([size, times]) => sizes.get(size) === times), "gap-tickets: the tickets do not add up to the whole project");
+      check(got.own.audited === own.audited && got.own.counted === own.tickets && got.own.gaps === own.gaps && got.list.every(t => t.own === (t.number % 2 === 1)), "gap-tickets: the tickets of this person read " + JSON.stringify(got.own));
+      await run(`window.pgnLensChannel = window.testBefore`);
+    }
+
     // Every view: opened, filled, with the same order and the same left edge.
     const layouts = new Map();
     for (const key of listed) {

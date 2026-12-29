@@ -1262,7 +1262,7 @@ void SocialView::fetchLeaderboard(const social::ReadRequest& request,social::Ser
             cache->access.reset();
             weak->saveLeaderboard(*cache);
             weak->rebuildChainCards();  // names of new miners, from this reading
-            if(index==static_cast<int>(social::Window::Day))weak->tellOwnMiners();
+            if(index==static_cast<int>(social::Window::Day)||index==static_cast<int>(social::Window::AllTime))weak->tellOwnMiners();
             if(weak->pages_[3].filter->currentIndex()==index){
                 if(!snapshot.leaderboardWindows.isEmpty())weak->leaderboardWindows_=snapshot.leaderboardWindows;
                 else if(weak->leaderboardWindows_.isEmpty())
@@ -1585,6 +1585,19 @@ void SocialView::setOwnMinersListener(std::function<void(QVector<social::Miner>)
 void SocialView::tellOwnMiners(){
     const auto& today=leaderboardCache_.at(static_cast<size_t>(social::Window::Day));
     if(ownMinersListener_&&today){QVector<social::Miner> own;for(const auto& m:today->miners)if(ownLeaderboardRow(m))own.append(m);ownMinersListener_(own);}
+}
+
+QStringList SocialView::ownMinerIdentities()const{
+    if(!leaderboardCache_.at(static_cast<size_t>(social::Window::AllTime)))return {};
+    QStringList out;
+    for(const auto& snapshot:leaderboardCache_)if(snapshot)for(const auto& miner:snapshot->miners){
+        if(!ownLeaderboardRow(miner))continue;
+        out.append(miner.id);
+        if(miner.publicIdentity)for(const auto& script:miner.publicIdentity->signingScripts)
+            out.append(QString::fromLatin1(QCryptographicHash::hash(QByteArray::fromHex(script.toLatin1()),QCryptographicHash::Sha256).toHex()));
+    }
+    out.removeDuplicates();
+    return out;
 }
 
 void SocialView::setOwnMiningAddress(const QString& address){

@@ -2480,7 +2480,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  pgn::ui::bindWalletStartupAttention(inspectWallet,[major,walletButton,toolsButton](QString){major->setCurrentIndex(1);walletButton->setChecked(true);toolsButton->show();});
   if(auto* band=social?miningPage->findChild<QLabel*>("pgn-mining-own-miners"):nullptr)
    social->setOwnMinersListener([social,band=QPointer<QLabel>(band)](QVector<pgn::social::Miner> own){
-    QStringList identities;for(const auto& miner:own)identities<<miner.id;
+    const auto identities=social->ownMinerIdentities();
     if(!identities.isEmpty())social->setProperty("pgn_own_miners",identities);
     if(!band)return;band->setText(pgn::ui::ownMinersText(own,QDateTime::currentDateTimeUtc()));band->show();});
   showOwned=[&window,root,testnetMode,major,tabs,pgn,walletButton,socialButton,social,toolsButton,canvas,miningPage,records,community,lens,lensGraph,benchmark,engineConfiguration,networkWork,inspectWallet,noWindow](const QString& section){

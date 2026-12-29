@@ -2,6 +2,7 @@
 // never from a list that is not whole. The corpus is written here with the schema of extra_corpus_store.py.
 //   pgn-gap-counts-test
 //   pgn-gap-counts-test <disclosures.json> <corpus-v1.sqlite3|-> <miner folder|-> <kept file|->   counts real files, prints the packet
+//   … tickets [script,script…]   prints the packets of the tickets instead, with those of these scripts as the own ones
 #include "science/gap_counts.h"
 
 #include <QCoreApplication>
@@ -388,7 +389,174 @@ void resume(const QString& folder)
     require(counts::detail::unkeep(places.keptFile, hashOf("another chain")).lines.empty(), "the counts of another chain are believed");
 }
 
-int real(char** argv)
+// What a page holds after some packets: read here from their description alone, not with the code that writes them.
+struct Page {
+    struct Row {
+        qint64 number;
+        QString owner;
+        counts::TicketSizes sizes;
+        bool operator==(const Row&) const = default;
+    };
+    std::map<Integer, Row> held;
+    QJsonObject last;
+    int sent = 0;
+
+    void receive(const QList<QJsonObject>& packets)
+    {
+        for (qsizetype page = 0; page < packets.size(); ++page) {
+            const auto packet = QJsonDocument::fromJson(QJsonDocument(packets[page]).toJson(QJsonDocument::Compact)).object();
+            require(packet["page"].toInt() == int(page) && packet["pages"].toInt() == int(packets.size()), "tickets: the parts are not numbered");
+            if (page == 0 && packet["reset"].toBool()) held.clear();
+            const auto bytes = QByteArray::fromBase64(packet["data"].toString().toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
+            const Integer origin(packet["origin"].toString("0").toStdString()), width(packet["width"].toString("0").toStdString());
+            qsizetype at = 0;
+            const auto whole = [&] {
+                quint64 value = 0;
+                for (int shift = 0;; shift += 7) {
+                    require(at < bytes.size(), "tickets: a part is cut short");
+                    const auto byte = quint8(bytes[at++]);
+                    value |= quint64(byte & 127) << shift;
+                    if (byte < 128) return value;
+                }
+            };
+            qint64 number = 0;
+            while (at < bytes.size()) {
+                Row row{};
+                Integer start;
+                if (whole()) {
+                    row.number = qint64(whole());
+                    const auto size = qsizetype(whole());
+                    start = Integer(bytes.mid(at, size).toStdString());
+                    at += size;
+                } else {
+                    row.number = number += qint64(whole());
+                    start = origin + width * (number - 1);
+                }
+                row.owner = packet["owners"].toArray().at(qsizetype(whole())).toString();
+                quint64 size = 0;
+                for (auto left = whole(); left; --left) {
+                    size += 2 * whole();
+                    row.sizes.emplace_back(quint16(size), quint32(whole()));
+                }
+                held[start] = row;
+                ++sent;
+            }
+            last = packet;
+        }
+        qint64 gaps = 0;
+        for (const auto& [start, row] : held) for (const auto& [gap, times] : row.sizes) gaps += times;
+        require(last.isEmpty() || (gaps == last["gaps"].toInteger() && qint64(held.size()) == last["counted"].toInteger()), "tickets: their sum is not the total");
+    }
+    qint64 audited(qint64 from, qint64 to) const
+    {
+        qint64 n = 0;
+        const auto runs = last["runs"].toArray();
+        for (qsizetype i = 0; i < runs.size(); i += 2)
+            n += std::max<qint64>(0, std::min(to, runs[i].toInteger() + runs[i + 1].toInteger() - 1) - std::max(from, runs[i].toInteger()) + 1);
+        return n;
+    }
+};
+
+void tickets(const QString& folder)
+{
+    using View = counts::Choice::View;
+    // Numbers of the real grid: the first ticket starts at the origin.
+    std::vector<Ticket> all;
+    for (const int number : {1, 2, 3, 7, 8, 200}) all.emplace_back(number);
+    all[3].owner = "0014a43236e5c075e6a142aabe34261a32c2a6c857e6";
+    const auto view = [](const std::vector<Ticket>& tickets) {
+        auto out = chain(tickets);
+        out["range_origin"] = decimal(Origin + Width);
+        out["ticket_width"] = decimal(Width);
+        return out;
+    };
+    counts::Places places{Genesis, folder + "/tickets.sqlite3", {}, folder + "/tickets.bin"};
+    {
+        Db db(places.corpusFile);
+        db.schema();
+        for (int i = 0; i < 5; ++i) db.add(i + 1, all[std::size_t(i)]);  // no list of ticket 200
+    }
+    const auto check = [](const Page& page, const std::vector<Ticket>& tickets, const std::string& what) {
+        std::map<Integer, Page::Row> want;
+        for (const auto& ticket : tickets) {
+            counts::TicketSizes sizes;
+            for (const auto& [gap, times] : expected({ticket})) sizes.emplace_back(quint16(gap), quint32(times));
+            want[ticket.start()] = {ticket.number, ticket.owner, sizes};
+        }
+        require(page.held == want, what + ": the page does not hold these tickets");
+    };
+    const std::vector<Ticket> five(all.begin(), all.begin() + 5), four(all.begin(), all.begin() + 4);
+    const auto first = counts::count(places, view(four)), second = counts::count(places, view(all));
+
+    Page page;
+    page.receive(counts::ticketPackets(first, nullptr, 1));
+    check(page, four, "first sending");
+    require(counts::ticketPackets(first, &first, 2).isEmpty(), "tickets: something is sent when nothing changed");
+    page.receive(counts::ticketPackets(second, &first, 2));
+    check(page, five, "one ticket more");
+    require(page.sent == 5 && !page.last["reset"].toBool(), "tickets: those the page holds are sent again");
+    require(page.last["audited"].toInteger() == 6 && page.last["counted"].toInteger() == 5 && page.audited(1, 3) == 3 && page.audited(3, 7) == 2 &&
+                page.audited(4, 6) == 0 && page.audited(8, 500) == 2, "tickets: the audited ones of a range");
+    for (const auto& [from, to] : {std::pair<qint64, qint64>{1, 3}, {3, 7}, {4, 6}, {8, 500}})
+        require(page.audited(from, to) == counts::select(second, {View::Range, from, to, {}}).audited, "tickets: the page and the view of a range disagree");
+
+    // One ticket only: a ticket audited without a list changes the numbers, and no list travels.
+    page.receive(counts::ticketPackets(counts::count(places, view(five)), &second, 3));
+    require(page.sent == 5 && page.last["audited"].toInteger() == 5 && page.audited(200, 200) == 0, "tickets: an audited ticket without a list");
+
+    // A block left the chain, or a ticket changed hands: everything is said again, and nothing old stays.
+    page.receive(counts::ticketPackets(first, &second, 4));
+    require(page.last["reset"].toBool(), "tickets: a ticket that left the chain stays on the page");
+    check(page, four, "a ticket left the chain");
+    auto changed = first;
+    changed.list[1].owner = all[3].owner;
+    page.receive(counts::ticketPackets(changed, &first, 5));
+    require(page.last["reset"].toBool() && page.held.size() == 4, "tickets: a ticket that changed hands");
+
+    // Parts of any size, each read alone.
+    for (const qsizetype most : {1, 400, 2000}) {
+        Page parts;
+        const auto packets = counts::ticketPackets(second, nullptr, 1, most);
+        require(most > 400 || packets.size() > 1, "tickets: a long sending is not cut");
+        parts.receive(packets);
+        check(parts, five, "sending in parts");
+    }
+
+    // The same after a start, with the lists gone: everything comes from the kept file.
+    auto kept = places;
+    kept.corpusFile.clear();
+    Page again;
+    again.receive(counts::ticketPackets(counts::count(kept, view(all)), nullptr, 1));
+    check(again, five, "after a start");
+    write(places.keptFile, read(places.keptFile).left(300));  // damaged: read again from the lists
+    Page repaired;
+    repaired.receive(counts::ticketPackets(counts::count(places, view(all)), nullptr, 1));
+    check(repaired, five, "after a damaged file");
+
+    // A chain that tells no grid: the start of each ticket is written whole, and a ticket without a number is said.
+    auto bare = chain(five);
+    auto rows = bare["rows"].toArray();
+    auto row = rows[4].toObject();
+    row.remove("ticket_number");
+    rows[4] = row;
+    bare["rows"] = rows;
+    Page loose;
+    loose.receive(counts::ticketPackets(counts::count(places, bare), nullptr, 1));
+    require(loose.held.size() == 5 && loose.held[all[4].start()].number == 0 && loose.held[all[0].start()].number == 1 && loose.last["off_grid"].toInteger() == 1,
+            "tickets: a chain without a grid");
+    Page nothing;
+    nothing.receive(counts::ticketPackets(counts::count(places, chain({})), nullptr, 1));
+    require(nothing.held.empty() && nothing.last["runs"].toArray().isEmpty(), "tickets: an empty chain");
+
+    // This person: numbers on several computers and addresses, one of them not audited yet; nobody is not the same as no ticket.
+    const auto own = counts::ownPacket(second, QSet<qint64>{2, 3, 7, 200, 900});
+    require(own["status"] == "ready" && own["audited"].toInteger() == 4 && own["counted"].toInteger() == 3 && own["runs"].toArray() == QJsonArray{2, 2, 7, 1, 200, 1} &&
+                own["gaps"].toInteger() == counts::select(second, {View::Own, 0, 0, {2, 3, 7, 200, 900}}).gaps, "tickets: those of this person");
+    require(counts::ownPacket(second, {})["status"] == "unknown" && counts::ownPacket(second, QSet<qint64>{})["status"] == "ready", "tickets: an unknown person");
+    require(counts::runs({0, 5, 3, 0, 4, 4, 9}) == QJsonArray{3, 3, 9, 1} && counts::runs({}).isEmpty(), "tickets: runs of numbers");
+}
+
+int real(int argc, char** argv)
 {
     const auto text = [&](int i) { const auto value = QString::fromLocal8Bit(argv[i]); return value == "-" ? QString() : value; };
     const auto view = QJsonDocument::fromJson(read(text(1))).object();
@@ -396,6 +564,28 @@ int real(char** argv)
     clock.start();
     const auto got = counts::count({view["genesis"].toString(), text(2), text(3).isEmpty() ? QStringList{} : QStringList{text(3)}, text(4)}, view);
     std::cerr << clock.elapsed() << " ms\n";
+    if (argc > 5) {
+        clock.restart();
+        const auto packets = counts::ticketPackets(got, nullptr, 1);
+        Page page;
+        page.receive(packets);
+        qsizetype size = 0;
+        for (const auto& packet : packets) {
+            const auto line = QJsonDocument(packet).toJson(QJsonDocument::Compact);
+            size += line.size();
+            std::cout << line.toStdString() << "\n";
+        }
+        std::optional<QSet<qint64>> mine;
+        if (argc > 6) {
+            mine.emplace();
+            const auto scripts = QString::fromLocal8Bit(argv[6]).split(',');
+            for (const auto& row : view["rows"].toArray())
+                if (scripts.contains(row.toObject()["owner"].toString())) mine->insert(row.toObject()["ticket_number"].toString().toLongLong());
+        }
+        std::cout << QJsonDocument(counts::ownPacket(got, mine)).toJson(QJsonDocument::Compact).toStdString() << "\n";
+        std::cerr << packets.size() << " parts, " << size << " bytes, " << clock.elapsed() << " ms, read back: " << page.held.size() << " tickets\n";
+        return 0;
+    }
     std::cout << QJsonDocument(counts::packet(got)).toJson(QJsonDocument::Compact).toStdString() << "\n";
     return 0;
 }
@@ -405,7 +595,7 @@ int main(int argc, char** argv)
 {
     QCoreApplication app(argc, argv);
     try {
-        if (argc == 5) return real(argv);
+        if (argc >= 5) return real(argc, argv);
         QTemporaryDir folder;
         require(folder.isValid(), "no temporary folder");
         // Folder of request ac6836f3… on the real chain (range 1064 of 551f12d3).
@@ -417,6 +607,7 @@ int main(int argc, char** argv)
         own(folder.path());
         resume(folder.path());
         views(folder.path());
+        tickets(folder.path());
     } catch (const std::exception& error) {
         std::cerr << "FAILED: " << error.what() << "\n";
         return 1;

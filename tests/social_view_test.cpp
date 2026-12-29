@@ -525,6 +525,30 @@ int main(int argc,char** argv){
         check(ids==QStringList{mine},"The miner linked to this PC's Social profile is not marked as its own row");
     }
     {
+        // Robert's chart, 29 Dec 2026: what a person mined counts from every computer and address. A linked computer that has
+        // not mined since midnight is missing from today's ranking, and stays one of this person's.
+        QVector<Pending> calls;social::Services service;service.read=[&](auto request,auto done){calls.append({request,done});};
+        ui::SocialView ranking(temp.path()+"/every-computer/drafts.json",service);ranking.resize(1366,900);
+        int told=0;ranking.setOwnMinersListener([&](QVector<social::Miner>){++told;});
+        check(ranking.ownMinerIdentities().isEmpty(),"A miner of this person is named before any ranking is read");
+        ranking.show();ranking.setIdentity(A());ranking.selectSection(social::Section::Miners);app.processEvents();
+        const auto allTime=calls.last();check(allTime.request.window==social::Window::AllTime,"The ranking of all time is not read first");
+        auto response=snapshot(allTime.request);response.miners=miners();
+        response.miners[1].profileScript=response.miners[2].profileScript=A().subject;
+        const auto stopped=response.miners[1].id,mining=response.miners[2].id;
+        allTime.reply(response,{});app.processEvents();
+        check(ranking.ownMinerIdentities()==QStringList{stopped,mining},"A computer of this person is missing from the ranking of all time");
+        find<QPushButton>(ranking,"pgn-social-period-today")->click();
+        const auto asked=[&]{for(auto i=calls.size();i-->0;)if(calls[i].request.section==social::Section::Miners&&calls[i].request.window==social::Window::Day)return i;return qsizetype(-1);};
+        {QElapsedTimer waited;waited.start();while(waited.elapsed()<8000&&asked()<0)app.processEvents(QEventLoop::AllEvents,20);}
+        check(asked()>=0,"Today's ranking is never read");
+        const auto today=calls[asked()];response=snapshot(today.request);response.miners={miners()[2]};response.miners[0].profileScript=A().subject;
+        response.leaderboardPeriod=social::LeaderboardPeriod{QString(64,'c'),178,social::leaderboardWindowStart(social::Window::Day,QDateTime::currentSecsSinceEpoch())};
+        response.leaderboardPeriod->total=1;
+        today.reply(response,{});app.processEvents();
+        check(told>0&&ranking.ownMinerIdentities()==QStringList{stopped,mining},"A linked computer that has not mined today is no longer this person's");
+    }
+    {
         // PN (Alex, 7 December): "You" never hides a missing nickname. When the network shows
         // other miners' published names, your own row shows your published name too, beside "You".
         QVector<Pending> calls;social::Services service;service.read=[&](auto request,auto done){calls.append({request,done});};
