@@ -42,6 +42,9 @@ int main(int argc, char** argv)
                   peer("[fd7a:115c:a1e0::2]:31569", 5)});          // our own configured neighbour, then four computers at home
     CHECK(open().addresses() == QStringList({"10.0.0.2:31569", "10.0.0.3:31569", "[fd7a:115c:a1e0::1]:31569", "[fd7a:115c:a1e0::2]:31569"}));
 
+    node.observe({peer("192.168.1.2:31569", 1), peer("192.168.1.3:31569", 2), peer("100.64.0.2:31569", 3), peer("100.64.0.3:31569", 4)});
+    CHECK(open().addresses() == QStringList({"192.168.1.2:31569", "192.168.1.3:31569", "100.64.0.2:31569", "100.64.0.3:31569"}));
+
     QFile bad(file);
     // A list written by an earlier Beta is cleaned as it is read.
     CHECK(bad.open(QIODevice::WriteOnly));

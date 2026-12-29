@@ -53,11 +53,18 @@ public:
 
 private:
     // Two addresses of one place: the same address whatever its port, the same /48 of IPv6 or /24 of IPv4 on the Internet.
-    // On a private network each address is a computer of its own.
+    // On a private network (or behind a provider's shared address) each address is a computer of its own.
+    static bool isPrivate(const QHostAddress& host)
+    {
+        if (!host.isGlobal() || host.isUniqueLocalUnicast()) return true;
+        for (const auto* net : {"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10"})
+            if (host.isInSubnet(QHostAddress::parseSubnet(net))) return true;
+        return false;
+    }
     static bool samePlace(const QHostAddress& a, const QHostAddress& b)
     {
         if (a.isEqual(b)) return true;
-        if (a.protocol() != b.protocol() || !a.isGlobal() || !b.isGlobal() || a.isPrivateUse() || b.isPrivateUse()) return false;
+        if (a.protocol() != b.protocol() || isPrivate(a) || isPrivate(b)) return false;
         return a.isInSubnet(b, a.protocol() == QAbstractSocket::IPv6Protocol ? 48 : 24);
     }
     static bool holds(const QStringList& list, const QHostAddress& host)
