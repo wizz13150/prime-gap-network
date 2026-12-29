@@ -63,7 +63,7 @@ struct AuditAnimationView::Impl{
  // The whole chain, one reading every five minutes. A range is 250e12 positions.
  Power power;std::function<qint64()> powerSince;
  void publishWork(){
-  if(!power||!series.publish||!graphShown())return;
+  if(!power||!powerSince||!series.publish||!graphShown())return;
   const auto oldest=powerSince();if(oldest<=0)return;
   constexpr qint64 step=300;const auto end=QDateTime::currentSecsSinceEpoch()/step*step;
   std::vector<qint64> times;for(auto at=oldest/step*step;at<=end;at+=step)times.push_back(at);

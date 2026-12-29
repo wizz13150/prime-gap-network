@@ -221,11 +221,31 @@ void wholeChain()
     node.advance(end - 7200);
     auto again = feedOf(node);
     again->restore(QJsonDocument::fromJson(QJsonDocument(kept).toJson()).object());
-    for (int i = 0; i < 200; ++i) node.advance(node.now + 5), again->step();
+    for (int i = 0; i < 200; ++i) {
+        node.advance(node.now + 5), again->step();
+        require(again->first() == Day + 10 && again->since() == 0, "The past left the graph while the new pages were read");
+    }
     whole(*again, "Closed for twelve days");
     node.asked = 0;
     for (int i = 0; i < 120; ++i) node.advance(node.now + 5), again->step();
     require(node.asked <= 11, "A chain read to its first ticket was walked again");
+
+    // Tickets kept here that the node no longer lists never stop the reading before the first ticket.
+    Node fresh;
+    fresh.now = Day;
+    fresh.mine("one", Day + 10, end, 187);
+    fresh.advance(Day + 12 * 86400);
+    auto part = feedOf(fresh);
+    for (int i = 0; i < 3; ++i) fresh.advance(fresh.now + 5), part->step();
+    require(part->since() > 0, "The first pages read the whole list");
+    auto stale = part->kept();
+    auto rows = stale.value("starts").toArray();
+    for (int i = 0; i < 300; ++i) rows.append(QJsonArray{QString("%1").arg(i, 16, 16, QChar('a')), "one", Day + 6 * 86400, Range, true});
+    stale.insert("starts", rows);
+    auto read = feedOf(fresh);
+    read->restore(stale);
+    for (int i = 0; i < 200 && read->since() > 0; ++i) fresh.advance(fresh.now + 5), read->step();
+    require(read->since() == 0 && read->first() == Day + 10, "Tickets no longer listed stopped the reading before the first one");
 }
 
 void crowd()

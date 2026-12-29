@@ -31,7 +31,7 @@ public:
     using Reply = std::function<void(QJsonObject, QString)>;
     static constexpr int PageRows = 100;     // the most a node gives in one answer
     static constexpr int SharedRows = 10;    // read twice from one page to the next, so that a list that moves leaves no hole
-    static constexpr int MostPages = 100;    // to join what was known; past it the older pages are read again
+    static constexpr int MostPages = 100;    // pages of tickets under way only, before the reading starts again later
     static constexpr qint64 AgainSeconds = 60, WriteSeconds = 300;
 
     explicit NetworkPowerFeed(QString genesis, QString file, QObject* parent = nullptr)
@@ -73,7 +73,7 @@ public:
         if (asked_ > 0 && now >= asked_ && now - asked_ < AgainSeconds) return tellIfNew();
         if (sweep_.open) ask(sweep_.next);
         else if (!known_ || now < readAt_ || now - readAt_ >= AgainSeconds) ask(0);
-        else if (olderWanted()) ask(int(std::max<qint64>(0, starts_.size() + deeper_ - SharedRows)), true);
+        else if (olderWanted()) ask(olderAt_ >= 0 ? olderAt_ : int(std::max<qint64>(0, starts_.size() - SharedRows)), true);
         tellIfNew();
     }
 
@@ -234,12 +234,9 @@ private:
             since_ = 0;
         } else if (read.lowest > 0 && first) {
             since_ = read.newest;
-        } else if (read.lowest > 0 && sweep_.pages >= MostPages && read.lowest > height_) {
-            // Closed for longer than the list may be walked: what was known before no longer joins up.
-            since_ = read.newest;
-            starts_.removeIf([this](const auto& item) { return !sweep_.seen.contains(item.key()); });
         } else if (!(read.lowest > 0 && read.lowest <= height_)) {
-            if (sweep_.pages >= MostPages) sweep_ = {};  // nothing but tickets under way: started again later
+            // Down to the blocks known before, however long it was closed: what was known is never dropped (Alex, 29 Dec 2026).
+            if (read.lowest == 0 && sweep_.pages >= MostPages) sweep_ = {};  // nothing but tickets under way: started again later
             else sweep_.next = offset + PageRows - SharedRows;
             return;
         }
@@ -259,13 +256,16 @@ private:
     {
         if (page.value("genesis") != genesis_) return;
         ++revision_;
-        const auto before = starts_.size();
         const auto rows = page.value("leases").toArray();
+        if (rows.isEmpty() && offset > 0) {
+            olderAt_ = std::max(0, offset - (PageRows - SharedRows));  // past the end: tickets kept here are no longer listed
+            return;
+        }
         const bool joins = std::any_of(rows.cbegin(), rows.cend(), [this](const QJsonValue& row) {
             return starts_.contains(row.toObject().value("request").toString().left(16));
         });
-        if (!joins && !rows.isEmpty()) {
-            deeper_ -= PageRows - SharedRows;  // tickets left the list since: a little higher
+        if (!joins) {
+            olderAt_ = std::max(0, offset - (PageRows - SharedRows));  // tickets left the list since: a little higher
             return;
         }
         const auto read = merge(offset, page);
@@ -275,7 +275,7 @@ private:
         } else if (read.newest > 0) {
             since_ = std::min(since_, read.newest);
         }
-        if (starts_.size() == before) deeper_ += PageRows - SharedRows;
+        olderAt_ = offset + int(rows.size()) - SharedRows;  // where this page ended, whatever was already known
         if (!olderWanted()) saved_ = 0;
         save(clock());
         tell();
@@ -300,7 +300,8 @@ private:
     QTimer timer_;
     QHash<QString, RangeStart> starts_;  // by request
     Sweep sweep_;
-    qint64 height_{}, since_{}, readAt_{}, asked_{}, saved_{}, deeper_{};
+    qint64 height_{}, since_{}, readAt_{}, asked_{}, saved_{};
+    int olderAt_{-1};  // the next older page, once one was read
     quint64 turn_{}, revision_{1}, toldRevision_{};
     qint64 toldMinute_{-1};
     struct Told { quint64 revision{}; std::vector<qint64> times; std::vector<std::optional<double>> power; };
