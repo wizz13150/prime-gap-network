@@ -3,7 +3,11 @@
   "version": "155",
   "title": "PGN Horizon Beta 155 · Gold Testnet",
   "date": "2026-12-29",
-  "added": [],
+  "added": [
+   "Number Lens · Gaps found for each length: how many gaps of each length were found in one ticket, in your own tickets, in a range of tickets, and in the whole project. Point at a bar for its count in each of these views.",
+   "Number Lens · The same chart opens as a landscape: every length is spread along the number line, group of tickets by group of tickets. Drag to turn it.",
+   "This chart counts the tickets whose complete gap list is on your computer, and says how many that is. Extra corpus brings more of them."
+  ],
   "improved": [],
   "fixed": [
    "Network · As it opened, a node could call the same computer again under each address it had these last days, and forget its other neighbours. It now remembers one address per place."
