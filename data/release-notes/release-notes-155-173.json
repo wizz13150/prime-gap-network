@@ -9,7 +9,9 @@
   "improved": [
    "Rewards · At that time, the coins already old enough become available at once. The Wallet, Home, PGN CLI and PGN headless count the remaining time with the new wait."
   ],
-  "fixed": [],
+  "fixed": [
+   "Network · As it opened, a node could call the same computer again under each address it had these last days, and forget its other neighbours. It now remembers one address per place."
+  ],
   "impact": {
    "miner": "Update before 29 December, 14:00 UTC.",
    "node": "Every full node must run this Beta before 29 December, 14:00 UTC. An older node refuses a block that spends a coin after 36 blocks, and leaves the chain.",
