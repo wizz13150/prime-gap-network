@@ -8318,7 +8318,7 @@ function open3(v){S.to=v;shown();const from=S.u;let t1=0;requestAnimationFrame(f
 const ease=t=>1-Math.pow(1-t,3);let t0;function run(t){if(A>=1)return;t0=t0||t;A=Math.min(1,(t-t0)/520);draw();if(A<1)requestAnimationFrame(run)}
 const L=64,R=22,TOP=34,B=44;let W,Hh,bw;
 function fit(c){const r=c.getBoundingClientRect(),d=devicePixelRatio||1;c.width=r.width*d;c.height=r.height*d;const x=c.getContext("2d");x.scale(d,d);x.font='13px "Segoe UI"';return[x,r.width,r.height]}
-function draw(){const[x,w,h]=fit($("c"));W=w;Hh=h;bw=(w-L-R)/(S.x1-S.x0);const base=h-B,ph=base-TOP,X=i=>L+(i-S.x0)*bw;if(S.u>0&&K.length){const Z=land(x,w,h,base,ph);tip(Z,base,ph);strip();return}
+function draw(){if(!T.length)return;const[x,w,h]=fit($("c"));W=w;Hh=h;bw=(w-L-R)/(S.x1-S.x0);const base=h-B,ph=base-TOP,X=i=>L+(i-S.x0)*bw;if(S.u>0&&K.length){const Z=land(x,w,h,base,ph);tip(Z,base,ph);strip();return}
  x.textAlign="right";x.textBaseline="middle";const ticks=S.s=="log"?[1,10,100,1000,10000].filter(t=>t<=max*1.3):(()=>{const e=10**Math.floor(Math.log10(max)),k=max/e>5?2*e:max/e>2?e:e/2;return Array.from({length:9},(_,i)=>i*k).filter(t=>t<=max*1.05&&Number.isInteger(t))})();
  for(const t of ticks){const y=base-(t?frac(t):0)*ph;x.strokeStyle="#12343d";x.beginPath();x.moveTo(L,y);x.lineTo(w-R,y);x.stroke();x.fillStyle="#93b8c4";x.fillText(f(t),L-10,y)}
  for(let i=S.x0;i<S.x1;i++){const v=F[i]+(H[i]-F[i])*ease(A);if(v<=0)continue;const y=base-v*ph,g=G0+2*i,b=Math.max(1.2,bw-(bw>4?1.4:.5));x.globalAlpha=S.h<0||S.h==i?1:.5;x.fillStyle=S.h==i?"#fff":col(g);x.beginPath();x.roundRect(X(i)+(bw-b)/2,y,b,base-y,[Math.min(3,b/2),Math.min(3,b/2),0,0]);x.fill()}
@@ -8342,7 +8342,7 @@ const at=e=>{const r=$("plot").getBoundingClientRect(),mx=e.clientX-r.left,my=e.
 $("plot").onpointermove=e=>{if(turn){const a=e.clientX-turn[0],b=e.clientY-turn[1];if(Math.abs(a)+Math.abs(b)>4)turned=1;S.yaw=Math.max(-.32,Math.min(.32,turn[2]+a/900));S.rise=Math.max(.2,Math.min(.72,turn[3]-b/700));draw();return}if(!S.pin){const i=at(e);if(i!=S.h||S.r!=S.q){S.h=i;S.q=S.r;draw()}}};$("plot").onpointerleave=()=>{if(!S.pin){S.h=-1;draw()}};let turn,turned=0;$("plot").onpointerdown=e=>{turned=0;if(S.u>.5){turn=[e.clientX,e.clientY,S.yaw,S.rise];$("plot").setPointerCapture(e.pointerId)}};$("plot").onpointerup=()=>{turn=null};$("plot").onclick=e=>{if(turned)return;const i=at(e);S.pin=!(S.pin&&i==S.h);S.h=i;draw()};
 $("plot").addEventListener("wheel",e=>{e.preventDefault();const i=Math.max(S.x0,at(e)),n=S.x1-S.x0,m=Math.round(Math.max(24,Math.min(N,n*(e.deltaY>0?1.25:.8)))),q=(i-S.x0)/n;S.x0=Math.max(0,Math.min(N-m,Math.round(i-q*m)));S.x1=S.x0+m;calc(false)},{passive:false});
 let drag;$("strip").onpointerdown=e=>{const n=SN(e.offsetX);if(S.v=="range"){drag=Math.abs(n-S.a)<Math.abs(n-S.b)?"a":"b";$("strip").setPointerCapture(e.pointerId);move(e)}else{let k=0;T.forEach((t,i)=>{if(Math.abs(t.n-n)<Math.abs(T[k].n-n))k=i});S.t=k;S.v="one";calc()}};
-const move=e=>{if(!drag)return;const n=Math.max(1,Math.min(NMAX,SN(e.offsetX)));drag=="a"?S.a=Math.min(n,S.b-10):S.b=Math.max(n,S.a+10);calc(false)};$("strip").onpointermove=move;$("strip").onpointerup=()=>drag=null;
+const move=e=>{if(!drag)return;const n=Math.max(1,Math.min(NMAX,SN(e.offsetX)));drag=="a"?S.a=Math.max(1,Math.min(n,S.b-10)):S.b=Math.min(NMAX,Math.max(n,S.a+10));calc(false)};$("strip").onpointermove=move;$("strip").onpointerup=()=>drag=null;
 addEventListener("keydown",e=>{if(!root.offsetParent||!T.length||/^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName))return;const d={ArrowLeft:-1,ArrowRight:1}[e.key];if(d){S.h=Math.max(S.x0,Math.min(S.x1-1,(S.h<0?S.x0:S.h)+d));S.pin=true;draw()}if(e.key=="Escape"){S.pin=false;S.h=-1;draw()}});
 // The room under the line of the Lens, whatever the window; nothing is drawn while another view is open.
 const fill=()=>{if(!root.offsetParent)return;root.style.height=Math.max(460,innerHeight-root.getBoundingClientRect().top-14)+"px";if(T.length)draw()};
@@ -8355,7 +8355,7 @@ window.pgnGapPage={get counted(){return tickets.total?.counted},get verdict(){if
 const before=window.pgnLensChannel;
 window.pgnLensChannel=p=>{if(!p?.channel?.startsWith?.("gap-tickets"))return before(p);
  if(p.status==="reading")words("Reading the complete lists of the audited tickets\u2026","");else if(p.status==="unavailable"&&p.channel==="gap-tickets")words("The audited tickets could not be read",p.error||"");
- if(!tickets.receive(p))return true;words(...empty);stale=true;if(root.offsetParent)show();return true};
+ if(!tickets.receive(p))return true;if(p.channel==="gap-tickets"&&p.error)words("The extra corpus could not be read",p.error);else words(...empty);stale=true;if(root.offsetParent)show();return true};
 root.classList.add("none");
 })();
 </script></body></html>
