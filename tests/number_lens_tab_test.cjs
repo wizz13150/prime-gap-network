@@ -13,11 +13,13 @@ const stale = /27,?637|2,455|previous test chain|synthetic|simulated coverage|te
 // An extra corpus for the recorded chain, as the service writes it: the complete lists of three audited tickets, and one list
 // that lacks a hundredth. The places are made up for the shape only; the count expected is made here, by itself.
 function lists(file, pages) {
-  const db = new (require("node:sqlite").DatabaseSync)(file), sizes = new Map(); let gaps = 0;
+  const db = new (require("node:sqlite").DatabaseSync)(file), each = [];
   db.exec("CREATE TABLE reports (id INTEGER PRIMARY KEY, physical_request TEXT, owner TEXT, a2 TEXT, metadata TEXT); CREATE TABLE chain_links (sequence INTEGER PRIMARY KEY, report INTEGER, event TEXT);" +
     "CREATE TABLE centiles (report INTEGER, centile INTEGER, gaps BLOB, PRIMARY KEY (report, centile)) WITHOUT ROWID");
-  const audited = pages.flatMap(page => page.state.leases.map(lease => ({lease, report: page.reports.find(r => r.request_id === lease.request)}))).filter(({lease, report}) => lease.state === "audits_passed" && report?.report_root).slice(0, 4);
+  const audited = pages.flatMap(page => page.state.leases.map(lease => ({lease, report: page.reports.find(r => r.request_id === lease.request)}))).filter(({lease, report}) => lease.state === "audits_passed" && report?.report_root)
+    .sort((x, y) => y.lease.ticket_number % 2 - x.lease.ticket_number % 2 || x.lease.ticket_number - y.lease.ticket_number).filter((x, i, all) => i < 2 || i >= all.length - 2);  // two odd numbers, two even ones
   audited.forEach(({lease, report}, i) => {
+    const sizes = new Map(); let gaps = 0;
     db.prepare("INSERT INTO reports VALUES (?, ?, ?, ?, '')").run(i + 1, lease.request, lease.miner_script || report.miner_script, report.report_root);
     const start = BigInt(lease.start), width = BigInt(lease.end) - start;
     for (let c = 0; c < (i === 3 ? 99 : 100); c++) {
@@ -25,13 +27,20 @@ function lists(file, pages) {
       for (let k = 0; k < 1 + c % 3; k++) {
         const prime = start + width * BigInt(c) / 100n + BigInt(1 + 2000 * k), gap = 980 + 2 * ((c + 7 * k) % 60) + (c === 50 ? 500 : 0);
         bytes.writeBigUInt64BE(prime >> 64n, 24 * k); bytes.writeBigUInt64BE(prime & (1n << 64n) - 1n, 24 * k + 8); bytes.writeBigUInt64BE(BigInt(gap), 24 * k + 16);
-        if (i < 3) { sizes.set(gap, (sizes.get(gap) || 0) + 1); gaps++; }
+        sizes.set(gap, (sizes.get(gap) || 0) + 1); gaps++;
       }
       db.prepare("INSERT INTO centiles VALUES (?, ?, ?)").run(i + 1, c, bytes);
     }
+    if (i < 3) each.push({number: Number(lease.ticket_number), gaps, sizes});
   });
   db.close();
-  return {tickets: audited.length - 1, gaps, sizes};
+  const numbers = pages.flatMap(page => page.state.leases.filter(lease => lease.state === "audits_passed")).map(lease => Number(lease.ticket_number));
+  // What a view must show: the tickets it keeps among those with a list, and all the audited ones it is about.
+  return keep => {
+    const sizes = new Map(), mine = each.filter(t => keep(t.number)); let gaps = 0;
+    for (const t of mine) { gaps += t.gaps; for (const [gap, n] of t.sizes) sizes.set(gap, (sizes.get(gap) || 0) + n); }
+    return {tickets: mine.length, audited: new Set(numbers.filter(keep)).size, gaps, sizes, numbers: mine.map(t => t.number).sort((a, b) => a - b)};
+  };
 }
 
 (async () => {
@@ -94,24 +103,41 @@ function lists(file, pages) {
     await run(`document.querySelector('#lens-rail [data-key=start]').click()`);
     check(!await run(`document.documentElement.classList.contains("corpus-open")`), "start: the views do not come back");
 
-    // Gaps found for each size: on the first page, one click away in the menu, counted as this test counted them.
-    const words = `${counted.gaps.toLocaleString("en-US")} gaps found in ${counted.tickets} of 165 audited tickets`;
-    check(counted.tickets === 3 && await until(`document.getElementById("start-counts-text").innerText === ${JSON.stringify(words + ".")}`, 10000), "start: the gaps of each size read " + JSON.stringify(await text("start-counts-text")) + " instead of " + words);
-    check(await run(`(() => { const r = document.querySelector("#start-counts-chart svg").getBoundingClientRect(); return r.top > 0 && r.top < innerHeight && r.width > 600; })()`), "start: the chart of the gaps is not on the first screen");
+    // Gaps found for each size (Robert, 29 Dec 2026): one ticket, the tickets of this person, a range of tickets, the whole project,
+    // each counted here as this test counted it, and a pop-up at the bar under the pointer with its size and its count.
+    check(!await run(`!!document.querySelector("#native-start svg[data-chart], #start-counts")`), "start: a chart nobody asked for is on the first page");
     await run(`document.querySelector('#lens-rail [data-key=gap-counts]').click()`); await sleep(900);
     check(await run(`location.hash === "#gap-counts" && document.querySelector('#lens-rail [data-key=gap-counts]').getAttribute("aria-current") === "true"`), "gap-counts: the menu does not open it");
-    // Anywhere over a bar, its size and its count are written, on both scales.
-    for (const scale of ["log", "linear"]) {
-      await run(`(() => { const s = document.getElementById("counts-scale"); s.value = "${scale}"; s.dispatchEvent(new Event("change", {bubbles: true})); })()`); await sleep(500);
-      for (const [size, times] of [[...counted.sizes][3], [...counted.sizes].sort((a, b) => b[0] - a[0])[0]]) {
-        const [x, y] = await run(`(() => { const svg = document.querySelector('svg[data-chart="gap-counts-${scale}"]'), r = svg.getBoundingClientRect(), v = svg.viewBox.baseVal, w = window.pgnLensChart.window("gap-counts-${scale}").x; return [r.left + (62 + (${size} - w[0]) / (w[1] - w[0]) * (v.width - 80)) / v.width * r.width, r.top + r.height * .7]; })()`);
-        await send("Input.dispatchMouseEvent", {type: "mouseMoved", x, y}); await sleep(200);
-        const tip = await run(`document.querySelector("#native-gap-counts .near")?.textContent || ""`), want = new RegExp("^Gap " + size.toLocaleString("en-US") + " · merit about \\d\\d\\.\\d · found " + times.toLocaleString("en-US") + " times?$");
-        check(want.test(tip), `gap-counts: over the bar of ${size} on the ${scale} scale one reads "${tip}", ${times} expected`);
+    const n = v => v.toLocaleString("en-US"), set = (id, v) => run(`(() => { const e = document.getElementById("${id}"); e.value = ${JSON.stringify(String(v))}; e.dispatchEvent(new Event("change", {bubbles: true})); })()`);
+    const project = counted(() => true), [low, , high] = project.numbers, own = counted(t => t % 2 === 1), range = counted(t => t >= low && t <= high), one = counted(t => t === high), span = high - low + 1;
+    check(project.tickets === 3 && project.audited === 165 && own.tickets > 0 && own.tickets < 3, "gap-counts: this test has no ticket to tell the views apart: " + project.numbers);
+    const seenNow = `(document.querySelector("#native-gap-counts .vb-head")?.innerText || document.getElementById("gap-counts-body").innerText).trim()`;
+    for (const [view, part, fields, words] of [
+      ["project", project, {}, `${n(project.gaps)} gaps found in 3 of 165 audited tickets`],
+      ["ticket", one, {"counts-ticket": high}, `${n(one.gaps)} gaps found in ticket ${n(high)} (1 of 1 ticket counted)`],
+      ["own", own, {}, `${n(own.gaps)} gaps found in ${own.tickets} of your ${n(own.audited)} audited tickets`],
+      ["range", range, {"counts-from": low, "counts-to": high}, `${n(range.gaps)} gaps found in ${span === 3 ? "all 3" : "3 of " + n(span)} tickets, ${n(low)} to ${n(high)}`]]) {
+      await set("counts-view", view); for (const [id, v] of Object.entries(fields)) await set(id, v);
+      check(await until(`${seenNow} === ${JSON.stringify(words)}`, 8000), `gap-counts, ${view}: one reads ${JSON.stringify(await run(seenNow))} instead of ${JSON.stringify(words)}`);
+      check(await run(`[["counts-one", "ticket"], ["counts-span", "range"]].every(([id, v]) => (document.getElementById(id).getClientRects().length > 0) === (v === "${view}"))`), `gap-counts, ${view}: the fields of another view are shown, or its own are not`);
+      for (const scale of ["log", "linear"]) {
+        await set("counts-scale", scale); await sleep(500);
+        for (const [size, times] of [[...part.sizes][3], [...part.sizes].sort((a, b) => b[0] - a[0])[0]]) {
+          const [x, y] = await run(`(() => { const id = "gap-counts-${view}-${scale}", svg = document.querySelector('svg[data-chart="' + id + '"]'), r = svg.getBoundingClientRect(), v = svg.viewBox.baseVal, w = window.pgnLensChart.window(id).x; return [r.left + (62 + (${size} - w[0]) / (w[1] - w[0]) * (v.width - 80)) / v.width * r.width, r.top + r.height * .7]; })()`);
+          await send("Input.dispatchMouseEvent", {type: "mouseMoved", x, y}); await sleep(200);
+          const tip = await run(`(() => { const t = document.getElementById("lens-tip"), r = t.getBoundingClientRect(); return t.hidden ? null : {text: t.textContent, near: Math.abs(r.left - ${x}) < r.width + 30 && Math.abs(r.top - ${y}) < r.height + 30}; })()`);
+          check(tip?.near && tip.text === `Gap length ${n(size)}\nFound ${n(times)} ${times === 1 ? "time" : "times"}`, `gap-counts, ${view}: over the bar of ${size} on the ${scale} scale the pop-up reads ${JSON.stringify(tip)}, ${times} expected`);
+        }
       }
+      if (shots) { const {result} = await send("Page.captureScreenshot", {format: "png"}); fs.writeFileSync(path.join(shots, "gap-counts-" + view + ".png"), Buffer.from(result.data, "base64")); }
     }
-    await run(`(() => { const s = document.getElementById("counts-scale"); s.value = "log"; s.dispatchEvent(new Event("change", {bubbles: true})); })()`);
-    await send("Input.dispatchMouseEvent", {type: "mouseMoved", x: 1, y: 1});  // the pointer rests on no picture of the next views
+    await send("Input.dispatchMouseEvent", {type: "mouseMoved", x: 1, y: 1}); await sleep(200);
+    check(await run(`document.getElementById("lens-tip").hidden`), "gap-counts: the pop-up stays when the pointer has left the bars");
+    // A ticket without a list, a ticket that is not audited: said, never drawn as a count.
+    await set("counts-view", "ticket"); await set("counts-ticket", 99999);
+    check(await until(`/^Ticket 99,999 is not audited yet/.test(${seenNow})`, 8000), "gap-counts: a ticket not audited reads " + JSON.stringify(await run(seenNow)));
+    await set("counts-ticket", ""); await set("counts-view", "project"); await set("counts-scale", "log");
+    await until(`${seenNow}.includes("165 audited tickets")`, 8000);
 
     // Every view: opened, filled, with the same order and the same left edge.
     const layouts = new Map();

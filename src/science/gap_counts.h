@@ -11,6 +11,9 @@
 // that keep its list, and only when its list is whole: a range that lacks one hundredth is left out and said so.
 // Nothing here is a prediction: these are counts. Nothing is written but the small file that keeps them between two starts.
 //
+// Robert, 29 Dec 2026: the counts of one ticket, of the miner's own tickets, of a completed range of tickets, and of the
+// whole project. count() reads the lists once and keeps the counts of each ticket; select() adds up those of one view.
+//
 // No UI and no Core dependency. count() blocks (file reads): it belongs on a worker thread.
 
 #include "science/own_reports.h"
@@ -54,12 +57,14 @@ namespace pgn::science::gap_counts {
 using Integer = boost::multiprecision::cpp_int;
 using Place = std::array<quint8, 16>;  // a prime as the corpus writes it, big endian: its order is the order of the bytes
 using Sizes = std::map<quint64, qint64>;
+using TicketSizes = std::vector<std::pair<quint16, quint32>>;  // of one ticket: size, times found, in the order of the sizes
 
 struct Report {
     QString request, owner, root;
 };
 struct Range {
     QString start, end;
+    qint64 number = 0;            // of the ticket on the grid of the chain; 0 when the chain does not tell it
     std::vector<Report> reports;  // every audited report of this very range
 };
 
@@ -71,17 +76,40 @@ struct Places {
     QString keptFile;
 };
 
-struct Result {
-    qint64 audited = 0;   // audited ranges of the chain, each once
+// What is known here of one audited range.
+struct Ticket {
+    enum class List { None, Partial, Unusable, Corpus, Own };  // Partial: some hundredths; Unusable: cannot be read, or disagrees with its report
+    qint64 number = 0;
+    List list = List::None;
+    TicketSizes sizes;
+    bool counted() const { return list == List::Corpus || list == List::Own; }
+};
+
+// The tickets of one view, and what was counted in them.
+struct Selection {
+    qint64 tickets = 0;   // tickets the view asks for: for a range, those of the grid, audited or not
+    qint64 audited = 0;   // audited ranges among them, each once
     qint64 corpus = 0;    // counted from the extra corpus
     qint64 own = 0;       // counted from the miner of this computer
-    qint64 partial = 0;   // some hundredths of the list are here, not all
-    qint64 unusable = 0;  // a list is here but cannot be read, or does not agree with its own report
+    qint64 partial = 0;
+    qint64 unusable = 0;
     qint64 gaps = 0;
     Sizes sizes;
+    qint64 from = 0, to = 0;  // numbers of the first and the last ticket, for one ticket and for a range
+    qint64 counted() const { return corpus + own; }
+};
+
+struct Result : Selection {  // the whole project
+    std::vector<Ticket> list;   // one per audited range, in the order of the number line
     QString corpusError;
     bool cancelled = false;
-    qint64 counted() const { return corpus + own; }
+};
+
+struct Choice {
+    enum class View { Ticket, Own, Range, Project };
+    View view = View::Project;
+    qint64 from = 0, to = 0;  // 0: the ticket or the range that select() proposes
+    QSet<qint64> mine;        // the tickets of this person on the chain, from every computer
 };
 
 struct Unusable : std::runtime_error {
@@ -93,25 +121,30 @@ struct Unusable : std::runtime_error {
 // grid: counting it could count a gap twice, so it stays out of the lists to read, but still among the audited ones.
 struct Audited {
     std::vector<Range> ranges;
-    qint64 overlapping = 0;
+    std::vector<qint64> overlapping;  // the numbers of those rows
 };
 inline Audited auditedRanges(const QJsonObject& snapshot)
 {
     Audited out;
     std::map<Integer, std::size_t> at;
     std::vector<std::pair<Integer, Integer>> bounds;
+    // The number a row lacks is its place on the grid.
+    static const QRegularExpression digits(QStringLiteral("\\A[0-9]{1,40}\\z"));
+    const auto exact = [&](const char* key) { const auto text = snapshot.value(QLatin1String(key)).toString(); return digits.match(text).hasMatch() ? Integer(text.toStdString()) : Integer(0); };
+    const Integer origin = exact("range_origin"), width = exact("ticket_width");
     for (const auto& value : snapshot.value("rows").toArray()) {
         const auto row = value.toObject();
         const Report report{row.value("request").toString(), row.value("owner").toString(), row.value("report_root").toString()};
-        const Range range{row.value("start").toString(), row.value("end").toString(), {report}};
+        Range range{row.value("start").toString(), row.value("end").toString(), row.value("ticket_number").toString().toLongLong(), {report}};
         const Integer start(range.start.toStdString()), end(range.end.toStdString());
+        if (range.number <= 0) range.number = width > 0 && start >= origin && (start - origin) % width == 0 && end - start == width ? qint64((start - origin) / width) + 1 : 0;
         if (const auto same = at.find(start); same != at.end() && bounds[same->second].second == end) {
             out.ranges[same->second].reports.push_back(report);
             continue;
         }
         const auto after = at.lower_bound(start);
         if ((after != at.end() && after->first < end) || (after != at.begin() && bounds[std::prev(after)->second].second > start)) {
-            ++out.overlapping;
+            out.overlapping.push_back(range.number);
             continue;
         }
         at.emplace(start, out.ranges.size());
@@ -407,17 +440,28 @@ inline List readOwn(const QString& root, const QString& ticket, const Range& ran
 }
 
 // What was counted, kept between two starts: magic, SHA-256 of the body, compressed body. One line per range says which
-// report it was and how many gaps it gave, so that a range is never added twice and the total can be checked.
+// report it was and how many gaps of each size it gave, so that a range is never added twice.
 struct Kept {
     struct Line {
         QByteArray key;
         bool own = false;
-        quint32 gaps = 0;
+        TicketSizes sizes;
     };
     std::vector<Line> lines;
-    Sizes sizes;
 };
-inline const QByteArray KeptMagic = QByteArrayLiteral("PGN-GAP-COUNTS-1");
+inline const QByteArray KeptMagic = QByteArrayLiteral("PGN-GAP-COUNTS-2");
+
+inline TicketSizes bySize(std::vector<quint64> gaps)
+{
+    std::sort(gaps.begin(), gaps.end());
+    TicketSizes out;
+    for (const auto gap : gaps) {
+        if (gap > 0xffff) throw Unusable("a gap is out of its place");
+        if (out.empty() || out.back().first != gap) out.emplace_back(quint16(gap), 0);
+        ++out.back().second;
+    }
+    return out;
+}
 
 inline QByteArray keyOf(const Range& range, const Report& report)
 {
@@ -432,9 +476,10 @@ inline bool keep(const QString& path, const QString& genesis, const Kept& kept)
     QDataStream out(&body, QIODevice::WriteOnly);
     out.setVersion(QDataStream::Qt_6_0);
     out << genesis.toLatin1() << qint32(kept.lines.size());
-    for (const auto& line : kept.lines) out << line.key << line.own << line.gaps;
-    out << qint32(kept.sizes.size());
-    for (const auto& [gap, count] : kept.sizes) out << gap << count;
+    for (const auto& line : kept.lines) {
+        out << line.key << line.own << quint16(line.sizes.size());
+        for (const auto& [gap, times] : line.sizes) out << gap << times;
+    }
     body = qCompress(body, 1);
     QDir().mkpath(QFileInfo(path).absolutePath());
     QSaveFile file(path);
@@ -455,30 +500,84 @@ inline Kept unkeep(const QString& path, const QString& genesis)
     QDataStream in(plain);
     in.setVersion(QDataStream::Qt_6_0);
     QByteArray chain;
-    qint32 lines = 0, sizes = 0;
+    qint32 lines = 0;
     in >> chain >> lines;
-    if (in.status() != QDataStream::Ok || QString::fromLatin1(chain) != genesis || lines < 0 || lines > plain.size() / 25) return {};
+    if (in.status() != QDataStream::Ok || QString::fromLatin1(chain) != genesis || lines < 0 || lines > plain.size() / 23) return {};
     Kept kept;
     kept.lines.resize(std::size_t(lines));
-    qint64 told = 0, summed = 0;
     for (auto& line : kept.lines) {
-        in >> line.key >> line.own >> line.gaps;
-        told += line.gaps;
+        quint16 sizes = 0;
+        in >> line.key >> line.own >> sizes;
+        if (in.status() != QDataStream::Ok) return {};
+        line.sizes.resize(sizes);
+        quint32 before = 0;
+        for (auto& [gap, times] : line.sizes) {
+            in >> gap >> times;
+            if (gap <= before || !times) return {};
+            before = gap;
+        }
     }
-    in >> sizes;
-    if (in.status() != QDataStream::Ok || sizes < 0 || sizes > plain.size() / 16) return {};
-    for (int i = 0; i < sizes; ++i) {
-        quint64 gap = 0;
-        qint64 count = 0;
-        in >> gap >> count;
-        if (count <= 0 || !kept.sizes.emplace(gap, count).second) return {};
-        summed += count;
-    }
-    return in.status() == QDataStream::Ok && in.atEnd() && told == summed ? kept : Kept{};
+    return in.status() == QDataStream::Ok && in.atEnd() ? kept : Kept{};
 }
 }  // namespace detail
 
-// Counts every audited range whose whole list is on this computer. What an earlier count kept is not read again.
+// The tickets of one view. A ticket whose list is not here is among the audited ones and gives no gap: the caller says how
+// many are counted out of how many. Fast enough for a click: it reads no file.
+inline Selection select(const Result& all, const Choice& choice)
+{
+    using View = Choice::View;
+    Selection out;
+    if (choice.view == View::Project) out.tickets = qint64(all.list.size());
+    if (choice.view == View::Own) out.tickets = choice.mine.size();
+    if (choice.view == View::Ticket) {
+        // Proposed: the last ticket counted here, or the last audited one.
+        qint64 audited = 0, counted = 0;
+        for (const auto& ticket : all.list) {
+            audited = std::max(audited, ticket.number);
+            if (ticket.counted()) counted = std::max(counted, ticket.number);
+        }
+        out.from = out.to = choice.from ? choice.from : counted ? counted : audited;
+        out.tickets = out.from > 0;
+    }
+    if (choice.view == View::Range) {
+        out.from = choice.from;
+        out.to = choice.to;
+        if (!out.from || !out.to) {  // proposed: the longest range whose tickets are all audited
+            std::vector<qint64> numbers;
+            for (const auto& ticket : all.list) if (ticket.number > 0) numbers.push_back(ticket.number);
+            std::sort(numbers.begin(), numbers.end());
+            numbers.erase(std::unique(numbers.begin(), numbers.end()), numbers.end());
+            qint64 first = 0, last = 0;
+            for (std::size_t i = 0, start = 0; i < numbers.size(); ++i) {
+                if (i && numbers[i] != numbers[i - 1] + 1) start = i;
+                if (!first || numbers[i] - numbers[start] > last - first) first = numbers[start], last = numbers[i];
+            }
+            if (!out.from) out.from = out.to && out.to < first ? out.to : first;
+            if (!out.to) out.to = std::max(out.from, last);
+        }
+        out.tickets = out.from > 0 && out.to >= out.from ? out.to - out.from + 1 : 0;
+    }
+    std::vector<qint64> times(0x10000, 0);
+    for (const auto& ticket : all.list) {
+        const bool here = choice.view == View::Project || (choice.view == View::Own ? choice.mine.contains(ticket.number) && ticket.number > 0
+                                                                                  : ticket.number > 0 && ticket.number >= out.from && ticket.number <= out.to);
+        if (!here) continue;
+        ++out.audited;
+        out.partial += ticket.list == Ticket::List::Partial;
+        out.unusable += ticket.list == Ticket::List::Unusable;
+        out.corpus += ticket.list == Ticket::List::Corpus;
+        out.own += ticket.list == Ticket::List::Own;
+        for (const auto& [gap, n] : ticket.sizes) {
+            times[gap] += n;
+            out.gaps += n;
+        }
+    }
+    for (std::size_t gap = 0; gap < times.size(); ++gap)
+        if (times[gap]) out.sizes.emplace_hint(out.sizes.end(), gap, times[gap]);
+    return out;
+}
+
+// Reads the list of every audited range whose whole list is on this computer. What an earlier count kept is not read again.
 // step(done, total) follows the ranges looked at; stop ends the count at the next range, and what was counted is kept.
 inline Result count(const Places& places, const QJsonObject& disclosures, const std::atomic_bool* stop = nullptr,
                     const std::function<void(qint64 done, qint64 total)>& step = {})
@@ -487,24 +586,24 @@ inline Result count(const Places& places, const QJsonObject& disclosures, const 
     const auto audited = auditedRanges(disclosures);
     const auto& ranges = audited.ranges;
     Result result;
-    result.audited = qint64(ranges.size()) + audited.overlapping;
+    for (const auto& range : ranges) result.list.push_back({range.number, Ticket::List::None, {}});
 
-    // A kept range that is no longer audited (a block left the chain) cannot be taken out of the totals: count again.
+    // A kept range that is no longer audited (a block left the chain) is forgotten.
     auto kept = unkeep(places.keptFile, places.genesis);
-    std::vector<bool> done(ranges.size(), false);
+    const auto take = [&](std::size_t at, const Kept::Line& line) {
+        result.list[at].list = line.own ? Ticket::List::Own : Ticket::List::Corpus;
+        result.list[at].sizes = line.sizes;
+    };
     {
         QHash<QByteArray, std::size_t> known;
         for (std::size_t i = 0; i < ranges.size(); ++i)
             for (const auto& report : ranges[i].reports) known.insert(keyOf(ranges[i], report), i);
-        for (const auto& line : kept.lines) {
+        std::erase_if(kept.lines, [&](const Kept::Line& line) {
             const auto at = known.constFind(line.key);
-            if (at == known.cend() || done[*at]) {
-                kept = {};
-                std::fill(done.begin(), done.end(), false);
-                break;
-            }
-            done[*at] = true;
-        }
+            if (at == known.cend() || result.list[*at].counted()) return true;
+            take(*at, line);
+            return false;
+        });
     }
 
     std::unique_ptr<Corpus> corpus;
@@ -533,7 +632,7 @@ inline Result count(const Places& places, const QJsonObject& disclosures, const 
             step(qint64(i), qint64(ranges.size()));
             told.restart();
         }
-        if (done[i] || (!corpus && folders.isEmpty())) continue;
+        if (result.list[i].counted() || (!corpus && folders.isEmpty())) continue;
         List list;
         const Report* counted = nullptr;
         bool own = false, partial = false, unusable = false;
@@ -569,12 +668,11 @@ inline Result count(const Places& places, const QJsonObject& disclosures, const 
             }
         }
         if (!counted) {
-            result.partial += partial && !unusable;
-            result.unusable += unusable;
+            if (partial || unusable) result.list[i].list = unusable ? Ticket::List::Unusable : Ticket::List::Partial;
             continue;
         }
-        for (const auto gap : list.gaps) ++kept.sizes[gap];
-        kept.lines.push_back({keyOf(ranges[i], *counted), own, quint32(list.gaps.size())});
+        kept.lines.push_back({keyOf(ranges[i], *counted), own, bySize(std::move(list.gaps))});
+        take(i, kept.lines.back());
         fresh = true;
         if (saved.hasExpired(5000)) {  // closing Horizon loses seconds, not all of it
             keep(places.keptFile, places.genesis, kept);
@@ -583,23 +681,22 @@ inline Result count(const Places& places, const QJsonObject& disclosures, const 
         }
     }
     if (fresh) keep(places.keptFile, places.genesis, kept);
-    for (const auto& line : kept.lines) {
-        ++(line.own ? result.own : result.corpus);
-        result.gaps += line.gaps;
-    }
-    result.sizes = std::move(kept.sizes);
+    // Audited, but never read: counting them could count a gap twice.
+    for (const auto number : audited.overlapping) result.list.push_back({number, Ticket::List::None, {}});
+    static_cast<Selection&>(result) = select(result, {});
     return result;
 }
 
 // What the page draws: channel "gap-counts".
-inline QJsonObject packet(const Result& result)
+inline QJsonObject packet(const Selection& result, const QString& corpusError = {})
 {
     QJsonArray sizes;
     for (const auto& [gap, count] : result.sizes) sizes.append(QJsonArray{qint64(gap), count});
     QJsonObject out{{"channel", "gap-counts"}, {"status", "ready"}, {"schema", "PGN_NUMBER_LENS_GAP_COUNTS_V1"},
+                    {"tickets", result.tickets}, {"from", result.from}, {"to", result.to},
                     {"audited", result.audited}, {"counted", result.counted()}, {"corpus", result.corpus}, {"own", result.own},
                     {"partial", result.partial}, {"unusable", result.unusable}, {"gaps", result.gaps}, {"sizes", sizes}};
-    if (!result.corpusError.isEmpty()) out.insert("error", result.corpusError.left(300));
+    if (!corpusError.isEmpty()) out.insert("error", corpusError.left(300));
     return out;
 }
 

@@ -137,6 +137,7 @@ protected:
                 reading.insert("revision", owner->identityRevision_);
                 owner->present(reading);
             }
+            if (owner->countsAsked_.value("view") == "own") owner->showCounts();
             owner->analyseMine();
         });
     }
@@ -214,6 +215,7 @@ protected:
         else if (event == "refresh-own") readOwnExtremes();
         else if (event == "own-first" || event == "own-next") turnOwnPage(event == "own-next");
         else if (event == "refresh-declared") readDeclared();
+        else if (event == "gap-counts") askCounts(message);
         else if (event == "champions") analyseChampions(message.value("ln_x").toDouble(std::nan("")));
         else if (event == "rhythms-sieve") analyseSieveRhythms();
         else if (event == "consecutive") analyseConsecutive(message.value("height").toString());
@@ -844,7 +846,7 @@ protected:
                 owner->present({{"channel", "disclosures"}, {"status", "unavailable"}, {"error", NodePresence::plain(error).left(300)}});
                 if (owner->chainWaiting_)  // still waiting: the gaps are read as soon as the grid is
                     owner->presentExtremes("chain", "unavailable", QStringLiteral("The ticket grid is unknown: ") + NodePresence::plain(error));
-                if (!owner->countsShown_)
+                if (!owner->counts_)
                     owner->present({{"channel", "gap-counts"}, {"status", "unavailable"}, {"error", NodePresence::plain(error).left(300)}});
                 owner->disclosed_.invalidate();
                 owner->releaseExports("disclosures-", NodePresence::plain(error));
@@ -862,8 +864,10 @@ protected:
         }, [owner](int read, int total) { if (owner) owner->presentReading("reports", true, read, total); });
     }
 
-    // How many gaps were found for each size, in every audited range whose complete list is on this computer. One count at
-    // a time, on a worker thread; reports read meanwhile are counted by the next one. The figures on screen stay until then.
+    // How many gaps were found for each size, in every audited range whose complete list is on this computer. The lists are
+    // read on a worker thread, one reading at a time; reports read meanwhile are counted by the next one. The figures on
+    // screen stay until then.
+    using GapCounts = std::shared_ptr<const science::gap_counts::Result>;
     void countGaps() {
         if (counting_) {
             countAgain_ = true;
@@ -872,29 +876,64 @@ protected:
         counting_ = true;
         science::gap_counts::Places places{sources_.genesis, sources_.extraCorpusFile ? sources_.extraCorpusFile() : QString(),
                                            sources_.minerRoots, sources_.countsFile};
-        if (!countsShown_) present({{"channel", "gap-counts"}, {"status", "reading"}});
-        auto* watcher = new QFutureWatcher<QJsonObject>(this);
-        connect(watcher, &QFutureWatcher<QJsonObject>::progressValueChanged, this, [this, watcher](int done) {
-            if (!countsShown_ && done) present({{"channel", "gap-counts"}, {"status", "reading"}, {"read", done}, {"total", watcher->progressMaximum()}});
+        if (!counts_) present({{"channel", "gap-counts"}, {"status", "reading"}});
+        auto* watcher = new QFutureWatcher<GapCounts>(this);
+        auto why = std::make_shared<QString>();
+        connect(watcher, &QFutureWatcherBase::progressValueChanged, this, [this, watcher](int done) {
+            if (!counts_ && done) present({{"channel", "gap-counts"}, {"status", "reading"}, {"read", done}, {"total", watcher->progressMaximum()}});
         });
-        connect(watcher, &QFutureWatcher<QJsonObject>::finished, this, [this, watcher] {
+        connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, why] {
             watcher->deleteLater();
             counting_ = false;
             if (*countsStop_) return;
-            auto packet = watcher->future().resultCount() ? watcher->result() : QJsonObject();
-            if (packet.value("status") == "ready") countsShown_ = true;
-            if (packet.value("status") == "ready" || !countsShown_) present(packet);
+            if (watcher->future().resultCount()) counts_ = watcher->result();
+            else if (!counts_) present({{"channel", "gap-counts"}, {"status", "unavailable"}, {"error", why->left(300)}});
+            showCounts();
             if (std::exchange(countAgain_, false)) countGaps();
         });
-        watcher->setFuture(QtConcurrent::run([places, snapshot = snapshot_, stop = countsStop_](QPromise<QJsonObject>& promise) {
+        watcher->setFuture(QtConcurrent::run([places, why, snapshot = snapshot_, stop = countsStop_](QPromise<GapCounts>& promise) {
             try {
-                promise.addResult(science::gap_counts::packet(science::gap_counts::count(places, snapshot, stop.get(), [&promise](qint64 done, qint64 total) {
+                promise.addResult(std::make_shared<const science::gap_counts::Result>(science::gap_counts::count(places, snapshot, stop.get(), [&promise](qint64 done, qint64 total) {
                     promise.setProgressRange(0, int(total));
                     promise.setProgressValue(int(done));
                 })));
             } catch (const std::exception& error) {
-                promise.addResult(QJsonObject{{"channel", "gap-counts"}, {"status", "unavailable"}, {"error", QString::fromUtf8(error.what()).left(300)}});
+                *why = QString::fromUtf8(error.what());
             }
+        }));
+    }
+    // One of the four views of these counts: one ticket, the tickets of this person, a range of tickets, the whole project.
+    // The page draws an answer only while it still shows the view it was made for, named by its key.
+    void askCounts(const QJsonObject& message) {
+        countsAsked_ = message;
+        showCounts();
+    }
+    void showCounts() {
+        using View = science::gap_counts::Choice::View;
+        if (!counts_) return;  // answered as soon as the lists are read
+        const auto key = countsAsked_.value("key").toString(), view = countsAsked_.value("view").toString();
+        science::gap_counts::Choice choice;
+        choice.view = view == "ticket" ? View::Ticket : view == "own" ? View::Own : view == "range" ? View::Range : View::Project;
+        choice.from = std::max<qint64>(0, countsAsked_.value("from").toInteger());
+        choice.to = std::max<qint64>(0, countsAsked_.value("to").toInteger());
+        if (choice.view == View::Own) {
+            if (!tickets_) {
+                present({{"channel", "gap-counts"}, {"status", "unavailable"}, {"key", key}, {"unknown_owner", true}});
+                return;
+            }
+            for (const auto& number : *tickets_) choice.mine.insert(number.toLongLong());
+        }
+        const int turn = ++countsTurn_;
+        auto* watcher = new QFutureWatcher<QJsonObject>(this);
+        connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, turn] {
+            watcher->deleteLater();
+            if (turn == countsTurn_ && watcher->future().resultCount()) present(watcher->result());
+        });
+        watcher->setFuture(QtConcurrent::run([counts = counts_, choice, key] {
+            auto packet = science::gap_counts::packet(science::gap_counts::select(*counts, choice), counts->corpusError);
+            packet.insert("key", key);
+            packet.insert("lists", counts->counted());
+            return packet;
         }));
     }
 
@@ -1318,7 +1357,10 @@ private:
     QStringList exportPaths_;     // the files saved since Horizon started
     bool extremesWanted_ = false, atlasAgain_ = false, disclosuresAgain_ = false, gapsAgain_ = false;  // asked again after no answer
     QTimer atlasTimer_, disclosuresTimer_, gapsTimer_;
-    bool counting_{}, countAgain_{}, countsShown_{};  // the gaps of each size
+    bool counting_{}, countAgain_{};  // the gaps of each size
+    GapCounts counts_;
+    QJsonObject countsAsked_;  // the view of them on screen
+    int countsTurn_{};
     const std::shared_ptr<std::atomic_bool> countsStop_ = std::make_shared<std::atomic_bool>(false);
 };
 }

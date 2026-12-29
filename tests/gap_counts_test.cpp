@@ -46,7 +46,7 @@ struct Ticket {
     Integer end() const { return start() + Width; }
     QJsonObject row() const
     {
-        return {{"request", request}, {"start", decimal(start())}, {"end", decimal(end())}, {"owner", owner}, {"report_root", root}};
+        return {{"request", request}, {"start", decimal(start())}, {"end", decimal(end())}, {"owner", owner}, {"report_root", root}, {"ticket_number", QString::number(number)}};
     }
 };
 QJsonObject chain(const std::vector<Ticket>& tickets)
@@ -176,7 +176,73 @@ void ranges()
     rows.append(odd);
     view["rows"] = rows;
     const auto audited = counts::auditedRanges(view);
-    require(audited.ranges.size() == 2 && audited.ranges[0].reports.size() == 2 && audited.overlapping == 1, "the ranges are not joined");
+    require(audited.ranges.size() == 2 && audited.ranges[0].reports.size() == 2 && audited.overlapping.size() == 1, "the ranges are not joined");
+
+    // A chain that does not write the number of a ticket: its place on the grid, or nothing when the grid is not known.
+    auto bare = view;
+    rows = QJsonArray{};
+    for (const auto& ticket : {a, b}) {
+        auto row = ticket.row();
+        row.remove("ticket_number");
+        rows.append(row);
+    }
+    bare["rows"] = rows;
+    require(counts::auditedRanges(bare).ranges[1].number == 0, "a number is made up without a grid");
+    bare["range_origin"] = decimal(Origin);
+    bare["ticket_width"] = decimal(Width);
+    require(counts::auditedRanges(bare).ranges[0].number == 2 && counts::auditedRanges(bare).ranges[1].number == 3, "the number of a ticket is not its place on the grid");
+}
+
+// The four views Robert asked for: one ticket, the miner's own tickets, a range of tickets, the whole project. Every one says
+// how many tickets it counts out of how many there are, and a range that is not completed does not pass for one.
+void views(const QString& folder)
+{
+    using View = counts::Choice::View;
+    std::vector<Ticket> all;
+    for (const int number : {3, 4, 5, 6, 9, 10, 20}) all.emplace_back(number);
+    const auto &t3 = all[0], &t4 = all[1], &t5 = all[2], &t9 = all[4];
+    counts::Places places{Genesis, folder + "/views.sqlite3", {}, folder + "/views.bin"};
+    {
+        Db db(places.corpusFile);
+        db.schema();
+        db.add(1, t3);
+        db.add(2, t4);
+        db.add(3, t5);
+        db.add(4, all[3], 40);  // ticket 6: not whole
+        db.add(5, t9);
+        db.add(6, all[5]);      // ticket 10: damaged
+        db.run("UPDATE centiles SET gaps=X'00' WHERE report=6 AND centile=0");
+    }
+    const auto check = [](const counts::Selection& got, const std::vector<Ticket>& tickets, qint64 asked, qint64 audited, const std::string& what) {
+        qint64 gaps = 0;
+        for (const auto& ticket : tickets) gaps += qint64(ticket.gaps.size());
+        require(got.sizes == expected(tickets) && got.gaps == gaps, what + ": the counts differ");
+        require(got.counted() == qint64(tickets.size()) && got.tickets == asked && got.audited == audited,
+                what + ": " + std::to_string(got.counted()) + " counted, " + std::to_string(got.audited) + " audited, " + std::to_string(got.tickets) + " tickets");
+    };
+    for (const bool again : {false, true}) {  // the second time from the kept file: the lists themselves are gone
+        if (again) places.corpusFile.clear();
+        const auto got = counts::count(places, chain(all));
+        check(got, {t3, t4, t5, t9}, 7, 7, "project");
+        check(counts::select(got, {View::Ticket, 4, 0, {}}), {t4}, 1, 1, "ticket");
+        check(counts::select(got, {View::Ticket, 7, 0, {}}), {}, 1, 0, "ticket not audited");
+        check(counts::select(got, {View::Ticket, 20, 0, {}}), {}, 1, 1, "ticket without a list");
+        require(counts::select(got, {View::Ticket, 0, 0, {}}).from == 9, "the ticket proposed is not the last one counted");
+        check(counts::select(got, {View::Own, 0, 0, {4, 9, 20, 21}}), {t4, t9}, 4, 3, "own tickets");
+        check(counts::select(got, {View::Own, 0, 0, {}}), {}, 0, 0, "nobody's tickets");
+        check(counts::select(got, {View::Range, 3, 5, {}}), {t3, t4, t5}, 3, 3, "completed range");
+        check(counts::select(got, {View::Range, 4, 9, {}}), {t4, t5, t9}, 6, 4, "range with holes");
+        check(counts::select(got, {View::Range, 9, 4, {}}), {}, 0, 0, "range upside down");
+        const auto proposed = counts::select(got, {View::Range, 0, 0, {}});
+        require(proposed.from == 3 && proposed.to == 6 && proposed.audited == proposed.tickets, "the range proposed is not the longest completed one");
+        if (!again) {
+            const auto part = counts::select(got, {View::Range, 3, 10, {}});
+            require(part.partial == 1 && part.unusable == 1 && part.audited == 6 && part.tickets == 8, "the lists left out are not told");
+            const auto packet = counts::packet(part);
+            require(packet["tickets"].toInteger() == 8 && packet["from"].toInteger() == 3 && packet["to"].toInteger() == 10 && packet["counted"].toInteger() == 4, "packet of a range");
+        }
+    }
+    require(counts::select(counts::count(places, chain({})), {View::Range, 0, 0, {}}).tickets == 0, "a range is proposed on an empty chain");
 }
 
 void corpus(const QString& folder)
@@ -308,8 +374,9 @@ void resume(const QString& folder)
     same(counts::count(places, chain({a, b, c})), {a, b, c}, "second count");
     same(counts::count(places, chain({a, b, c})), {a, b, c}, "nothing new");
 
-    // A range left the chain: its gaps cannot be taken out one by one, so the lists are counted again.
+    // A range left the chain: its gaps leave the counts with it, and nothing else does.
     same(counts::count(places, chain({b, c})), {b, c}, "a range left the chain");
+    same(counts::count(places, chain({b, c})), {b, c}, "after a range left the chain");
 
     // A damaged or foreign file is not believed.
     const auto kept = read(places.keptFile);
@@ -349,6 +416,7 @@ int main(int argc, char** argv)
         damaged(folder.path());
         own(folder.path());
         resume(folder.path());
+        views(folder.path());
     } catch (const std::exception& error) {
         std::cerr << "FAILED: " << error.what() << "\n";
         return 1;

@@ -210,23 +210,54 @@ win.pgnLensChannel({channel: "published", source: "chain", status: "ready", gene
     bodies["pairs-min"] = undefined;
   }
 
-  // Gaps found for each size: how many tickets are counted out of how many exist, and partial data never passes for the whole.
+  // Gaps found for each size, in the four views Robert asked for (29 Dec 2026): how many tickets are counted out of how many exist,
+  // and partial data never passes for the whole.
   {
-    const packet = {channel: "gap-counts", status: "ready", schema: "PGN_NUMBER_LENS_GAP_COUNTS_V1", audited: 5744, counted: 1334, corpus: 1330, own: 4, partial: 1, unusable: 0, gaps: 12, sizes: [[980, 9], [982, 2], [1500, 1]]};
-    const shown = p => { const taken = p ? win.pgnLensChannel(p) : true; context.current = {view: ["gap-counts"]}; bodies["gap-counts-body"] = undefined; win.pgnScienceShow("gap-counts"); return [taken, bodies["gap-counts-body"].innerHTML, bodies["start-counts-text"].textContent]; };
+    const packet = {channel: "gap-counts", status: "ready", schema: "PGN_NUMBER_LENS_GAP_COUNTS_V1", key: "", tickets: 5744, from: 0, to: 0, audited: 5744, counted: 1334, corpus: 1330, own: 4, partial: 1, unusable: 0, lists: 1334, gaps: 12, sizes: [[980, 9], [982, 2], [1500, 1]]};
+    const box = {dataset: {}, remove() { box.innerHTML = ""; }}, seek = document.getElementById;
+    document.getElementById = id => id === "native-gap-counts" ? {querySelector: () => box} : seek(id);
+    const draw = () => { context.current = {view: ["gap-counts"]}; bodies["gap-counts-body"] = undefined; box.innerHTML = ""; win.pgnScienceShow("gap-counts"); const body = bodies["gap-counts-body"].innerHTML; return [/class="vb-head"[^>]*>([^<]*)</.exec(box.innerHTML)?.[1] || "", body]; };
+    const shown = p => { const taken = win.pgnLensChannel(p); return [...draw(), taken]; }, choose = values => { for (const [id, v] of Object.entries(values)) bodies[id] = Object.assign(element("input"), {value: String(v)}); };
     check(/Reading the complete lists of the audited tickets: 300 of 5,744…/.test(shown({channel: "gap-counts", status: "reading", read: 300, total: 5744})[1]), "gap-counts: the count under way is not said");
-    let [, view, start] = shown(packet);
-    check(start === "12 gaps found in 1,334 of 5,744 audited tickets.", "gap-counts: a partial count reads " + start);
-    check(!/\ball\b|whole|network/i.test(start) && /<td>1,500<\/td><td>[^<]*<\/td><td>1<\/td>/.test(view) && /found 9 times/.test(view), "gap-counts: the table or the figures are wrong");
-    const bars = (svgs["gap-counts-log"]?.innerHTML.match(/fill="#(69efc5|7fb8ff)"/g) || []).length;
+    let [head, view] = shown(packet);
+    check(head === "12 gaps found in 1,334 of 5,744 audited tickets", "gap-counts: a partial count reads " + head);
+    check(!/\ball\b|whole|network/i.test(head) && /<td>1,500<\/td><td>[^<]*<\/td><td>1<\/td>/.test(view) && /found 9 times/.test(view), "gap-counts: the table or the figures are wrong");
+    const bars = (svgs["gap-counts-project-log"]?.innerHTML.match(/fill="#(69efc5|7fb8ff)"/g) || []).length;
     check(bars === 3, "gap-counts: " + bars + " bars for 3 sizes");
-    for (const bad of [{...packet, sizes: null}, {...packet, sizes: [[980, 0]]}, {...packet, sizes: [["x", 1]]}]) check(shown(bad)[0] === false && shown()[2] === start, "gap-counts: a damaged answer takes the place of the figures");
-    check(shown({...packet, counted: 5744})[2] === "12 gaps found in all 5,744 audited tickets.", "gap-counts: a complete count does not say so");
+    for (const bad of [{...packet, sizes: null}, {...packet, sizes: [[980, 0]]}, {...packet, sizes: [["x", 1]]}]) check(shown(bad)[2] === false && draw()[0] === head, "gap-counts: a damaged answer takes the place of the figures");
+    check(shown({...packet, counted: 5744})[0] === "12 gaps found in all 5,744 audited tickets", "gap-counts: a complete count does not say so");
     // No list here: the gaps of the blocks are drawn, and named for what they are.
-    [, view, start] = shown({...packet, counted: 0, corpus: 0, own: 0, gaps: 0, sizes: []});
-    check(start === "0 of 5,744 audited tickets counted: only the 400 published gaps are shown." && /Published gaps for each size/.test(view), "gap-counts: published gaps pass for a full count: " + start);
-    check(shown({channel: "gap-counts", status: "unavailable", error: "no answer"})[2] === "The audited tickets are not counted: only the 400 published gaps are shown.", "gap-counts: a failed count hides the published gaps");
-    shown({...packet, counted: 0, sizes: []});
+    const nothing = {counted: 0, corpus: 0, own: 0, lists: 0, gaps: 0, sizes: []};
+    [head, view] = shown({...packet, ...nothing});
+    check(head === "0 of 5,744 audited tickets counted: only 400 published gaps are shown" && /Published gaps for each size/.test(view) && /This computer cannot read what this view needs/.test(view), "gap-counts: published gaps pass for a full count: " + head);
+    check(shown({channel: "gap-counts", status: "unavailable", error: "no answer"})[0] === "The audited tickets are not counted: only 400 published gaps are shown", "gap-counts: a failed count hides the published gaps");
+
+    // The other views: asked from Horizon, and an answer made for another view is never drawn as this one.
+    const one = {...packet, tickets: 1, from: 1064, to: 1064, audited: 1, counted: 1, corpus: 0, own: 1, partial: 0};
+    choose({"counts-view": "ticket", "counts-ticket": 1064});
+    check(/Counting…/.test(shown(packet)[1]), "gap-counts: the whole project is shown as one ticket");
+    check(shown({...one, key: "ticket|1064|0"})[0] === "12 gaps found in ticket 1,064 (1 of 1 ticket counted)", "gap-counts: one ticket reads " + draw()[0]);
+    check(/The complete list of ticket 1,064 is not on this computer, 0 of 1 ticket counted\. This computer cannot read what this view needs/.test(shown({...one, ...nothing, key: "ticket|1064|0"})[1]), "gap-counts: a ticket without its list is not said");
+    check(/Ticket 1,064 is not audited yet/.test(shown({...one, ...nothing, audited: 0, key: "ticket|1064|0"})[1]), "gap-counts: a ticket not audited is not said");
+    // Small counts: the lines of the logarithmic scale never bear the same number twice.
+    shown({...one, gaps: 4, sizes: [[980, 2], [982, 1], [990, 1]], key: "ticket|1064|0"});
+    const lines = [...(svgs["gap-counts-ticket-log"]?.innerHTML || "").matchAll(/text-anchor="end">([\d,]+)<\/text>/g)].map(m => m[1]);
+    check(lines.length > 1 && new Set(lines).size === lines.length, "gap-counts: the vertical scale reads " + lines);
+    choose({"counts-view": "own"});
+    check(shown({...packet, tickets: 2430, audited: 2427, counted: 900, key: "own|0|0"})[0] === "12 gaps found in 900 of your 2,427 audited tickets", "gap-counts: the own tickets read " + draw()[0]);
+    check(shown({...packet, tickets: 7, audited: 7, counted: 7, key: "own|0|0"})[0] === "12 gaps found in all 7 of your audited tickets", "gap-counts: all the own tickets read " + draw()[0]);
+    check(/does not know your mining address yet/.test(shown({channel: "gap-counts", status: "unavailable", key: "own|0|0", unknown_owner: true})[1]), "gap-counts: an unknown miner is not said");
+    choose({"counts-view": "range", "counts-from": 8001, "counts-to": 12000});
+    const range = {...packet, tickets: 4000, from: 8001, to: 12000, audited: 4000, counted: 25, key: "range|8001|12000"};
+    [head, view] = shown(range);
+    check(head === "12 gaps found in 25 of 4,000 tickets, 8,001 to 12,000" && !/not completed/.test(view), "gap-counts: a range reads " + head);
+    check(shown({...range, counted: 4000})[0] === "12 gaps found in all 4,000 tickets, 8,001 to 12,000", "gap-counts: a whole range reads " + draw()[0]);
+    [head, view] = shown({...range, audited: 3990, counted: 3990});
+    check(head === "12 gaps found in 3,990 of 4,000 tickets, 8,001 to 12,000" && /This range is not completed: 3,990 of its 4,000 tickets are audited/.test(view), "gap-counts: a range not completed passes for a completed one: " + head);
+    choose({"counts-from": 9, "counts-to": 4});
+    check(/The first ticket comes after the last one/.test(draw()[1]), "gap-counts: a range upside down is not said");
+    for (const id of ["counts-view", "counts-ticket", "counts-from", "counts-to"]) bodies[id] = undefined;
+    document.getElementById = seek; shown({...packet, ...nothing});
   }
 
   // The common chart: window bar, chance model, exact window, kept window, detail, reset.
