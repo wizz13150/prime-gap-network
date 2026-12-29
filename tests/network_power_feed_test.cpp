@@ -199,6 +199,35 @@ void quiet()
     require(first == second && first == fresh->at(times), "The same times gave another answer");
 }
 
+// Twenty-five days: the first ticket stays on the graph, whatever its age and however long the application was closed.
+void wholeChain()
+{
+    Node node;
+    node.now = Day;
+    const auto end = Day + 25 * 86400;
+    node.mine("one", Day + 10, end, 187);
+    node.advance(Day + 12 * 86400);
+    auto feed = feedOf(node);
+    for (int i = 0; i < 90; ++i) node.advance(node.now + 5), feed->step();
+    const auto whole = [&](NetworkPowerFeed& read, const std::string& what) {
+        require(read.since() == 0 && read.first() == Day + 10, what + ": the first ticket is gone");
+        std::vector<qint64> times;
+        for (qint64 at = Day + 3600; at <= node.now; at += 3600) times.push_back(at);
+        for (const auto& value : read.at(times)) near(value, Range / 187, .01, what);
+    };
+    whole(*feed, "Older than a week");
+    // Twelve days closed are more than the pages it may take to join: the past is read again, none of it is lost.
+    const auto kept = feed->kept();
+    node.advance(end - 7200);
+    auto again = feedOf(node);
+    again->restore(QJsonDocument::fromJson(QJsonDocument(kept).toJson()).object());
+    for (int i = 0; i < 200; ++i) node.advance(node.now + 5), again->step();
+    whole(*again, "Closed for twelve days");
+    node.asked = 0;
+    for (int i = 0; i < 120; ++i) node.advance(node.now + 5), again->step();
+    require(node.asked <= 11, "A chain read to its first ticket was walked again");
+}
+
 void crowd()
 {
     // Sixty miners with four cards: hundreds of tickets under way before the first settled one.
@@ -261,6 +290,7 @@ int main(int argc, char** argv)
     try {
         reading();
         quiet();
+        wholeChain();
         crowd();
         kept();
         std::cout << "network power feed ok\n";

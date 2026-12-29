@@ -25,9 +25,9 @@ public:
  // Sent to the page only when the list changed, and again each time the graph is shown.
  void setRecordBlocks(const QJsonArray& records);
  // What the cards of the network compute, in positions per second, at each time asked: the green curve. The same reading as
- // the wallet's graph (NetworkPowerFeed); powerChanged says that it has something new.
+ // the wallet's graph (NetworkPowerFeed), from the oldest time it knows; powerChanged says that it has something new.
  using Power=std::function<std::vector<std::optional<double>>(const std::vector<qint64>&)>;
- void setPowerReader(Power read);
+ void setPowerReader(Power read,std::function<qint64()> oldest);
  void powerChanged();
  void preview();
  // What the graph is still waiting for, empty once it is drawn.

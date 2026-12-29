@@ -1358,7 +1358,8 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  });
  if(networkPower){
   animation->setPowerReader([feed=QPointer<pgn::ui::NetworkPowerFeed>(networkPower)](const std::vector<qint64>& times){
-   return feed?feed->at(times):std::vector<std::optional<double>>(times.size());});
+   return feed?feed->at(times):std::vector<std::optional<double>>(times.size());},
+   [feed=QPointer<pgn::ui::NetworkPowerFeed>(networkPower)]{return feed?feed->first():qint64{};});
   networkPower->changed=[before=networkPower->changed,graph=QPointer<pgn::ui::AuditAnimationView>(animation)]{if(before)before();if(graph)graph->powerChanged();};
  }
  showRecordBlocks=[animation=QPointer<pgn::ui::AuditAnimationView>(animation)](const QJsonArray& records){if(animation)animation->setRecordBlocks(records);};

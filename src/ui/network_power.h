@@ -122,14 +122,20 @@ private:
         return out;
     }
 
+    // The last start at or before this time, between these two; the first one when all are later.
+    qsizetype lastStart(qsizetype first, qsizetype last, qint64 time) const
+    {
+        const auto after = std::upper_bound(starts_.cbegin() + first, starts_.cbegin() + last + 1, time,
+                                            [](qint64 at, const RangeStart& start) { return at < start.issued; });
+        return std::max(first, qsizetype(after - starts_.cbegin()) - 1);
+    }
+
     double speed(const Stretch& stretch, qint64 time) const
     {
         // The hour before this time; the first hour of a stretch is read whole.
         const qint64 until = std::max(time, starts_[stretch.stock].issued + AverageSeconds);
-        qsizetype to = stretch.last;
-        while (to > stretch.stock + 1 && starts_[to].issued > until) --to;
-        qsizetype from = to - 1;
-        while (from > stretch.stock && starts_[from].issued > starts_[to].issued - AverageSeconds) --from;
+        const qsizetype to = lastStart(stretch.stock + 1, stretch.last, until);
+        const qsizetype from = lastStart(stretch.stock, to - 1, starts_[to].issued - AverageSeconds);
         double positions = 0.;
         for (qsizetype i = from; i < to; ++i) positions += starts_[i].positions;
         return positions / double(std::max<qint64>(1, starts_[to].issued - starts_[from].issued));

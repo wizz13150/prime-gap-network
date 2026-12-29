@@ -25,14 +25,13 @@ namespace pgn::ui {
 // The starts of the ranges, gathered from the list of tickets the node already gives tab 02: nothing new is asked of the
 // miners, the gateway or the Core. The list holds the tickets under way first, then the settled ones, the newest block
 // first (getpgnworkview). Each reading goes down to the blocks known at the one before; older pages then come one by one
-// until the longest period of the graph is covered. What was read is kept in a small file.
+// down to the first ticket of the chain, and nothing read is ever dropped (Alex, 29 Dec 2026). It is kept in a small file.
 class NetworkPowerFeed final : public QObject {
 public:
     using Reply = std::function<void(QJsonObject, QString)>;
     static constexpr int PageRows = 100;     // the most a node gives in one answer
     static constexpr int SharedRows = 10;    // read twice from one page to the next, so that a list that moves leaves no hole
-    static constexpr int MostPages = 100;
-    static constexpr qint64 KeptSeconds = 7 * 86400 + 2 * network_power::AverageSeconds; // the graph shows seven days
+    static constexpr int MostPages = 100;    // to join what was known; past it the older pages are read again
     static constexpr qint64 AgainSeconds = 60, WriteSeconds = 300;
 
     explicit NetworkPowerFeed(QString genesis, QString file, QObject* parent = nullptr)
@@ -74,7 +73,7 @@ public:
         if (asked_ > 0 && now >= asked_ && now - asked_ < AgainSeconds) return tellIfNew();
         if (sweep_.open) ask(sweep_.next);
         else if (!known_ || now < readAt_ || now - readAt_ >= AgainSeconds) ask(0);
-        else if (olderWanted(now)) ask(int(std::max<qint64>(0, starts_.size() + deeper_ - SharedRows)), true);
+        else if (olderWanted()) ask(int(std::max<qint64>(0, starts_.size() + deeper_ - SharedRows)), true);
         tellIfNew();
     }
 
@@ -103,6 +102,14 @@ public:
     quint64 revision() const { return revision_; }
 
     qint64 since() const { return since_; }
+    // The oldest time with a reading; 0 when nothing is known.
+    qint64 first() const
+    {
+        qint64 oldest = 0;
+        for (const auto& start : starts_)
+            if (start.issued > 0 && (!oldest || start.issued < oldest)) oldest = start.issued;
+        return known_ ? std::max(since_, oldest) : 0;
+    }
     bool known() const { return known_; }
     qsizetype size() const { return starts_.size(); }
 
@@ -132,7 +139,7 @@ public:
 private:
     struct Sweep { bool open{}; int next{}, pages{}; qint64 top{}, begun{}; QSet<QString> seen; };
 
-    bool olderWanted(qint64 now) const { return known_ && since_ > now - KeptSeconds && olderPages_ < MostPages; }
+    bool olderWanted() const { return known_ && since_ > 0; }
 
     void tell()
     {
@@ -244,10 +251,6 @@ private:
         readAt_ = now;
         known_ = true;
         sweep_ = {};
-        // A day more than the graph shows, so that the oldest starts leave once in a while and not at every reading.
-        const auto oldest = now - KeptSeconds - 86400;
-        if (starts_.removeIf([oldest](const auto& item) { return item->issued > 0 && item->issued < oldest; }))
-            since_ = std::max(since_, oldest + network_power::AverageSeconds);
         save(now);
         tell();
     }
@@ -255,7 +258,6 @@ private:
     void takeOlder(int offset, const QJsonObject& page)
     {
         if (page.value("genesis") != genesis_) return;
-        ++olderPages_;
         ++revision_;
         const auto before = starts_.size();
         const auto rows = page.value("leases").toArray();
@@ -274,7 +276,7 @@ private:
             since_ = std::min(since_, read.newest);
         }
         if (starts_.size() == before) deeper_ += PageRows - SharedRows;
-        if (!olderWanted(clock())) saved_ = 0;
+        if (!olderWanted()) saved_ = 0;
         save(clock());
         tell();
     }
@@ -304,7 +306,6 @@ private:
     struct Told { quint64 revision{}; std::vector<qint64> times; std::vector<std::optional<double>> power; };
     mutable std::array<Told, 6> told_;
     mutable std::size_t toldNext_{};
-    int olderPages_{};
     bool known_{};
     std::shared_ptr<std::atomic_bool> writing_ = std::make_shared<std::atomic_bool>(false);
 };

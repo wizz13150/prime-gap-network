@@ -60,12 +60,13 @@ struct AuditAnimationView::Impl{
   publishWork();
   series.open();
  }
- // Seven days, one reading every five minutes: 2017 points. A range is 250e12 positions.
- Power power;
+ // The whole chain, one reading every five minutes. A range is 250e12 positions.
+ Power power;std::function<qint64()> powerSince;
  void publishWork(){
   if(!power||!series.publish||!graphShown())return;
-  constexpr qint64 step=300,days=7*86400;const auto end=QDateTime::currentSecsSinceEpoch()/step*step;
-  std::vector<qint64> times;times.reserve(days/step+1);for(auto at=end-days;at<=end;at+=step)times.push_back(at);
+  const auto oldest=powerSince();if(oldest<=0)return;
+  constexpr qint64 step=300;const auto end=QDateTime::currentSecsSinceEpoch()/step*step;
+  std::vector<qint64> times;for(auto at=oldest/step*step;at<=end;at+=step)times.push_back(at);
   const auto read=power(times);QJsonArray points;
   for(std::size_t i=0;i<times.size()&&i<read.size();++i)
    points.append(QJsonArray{times[i],read[i]?QJsonValue(std::round(*read[i]*3600./250.e12*100.)/100.):QJsonValue(QJsonValue::Null)});
@@ -164,7 +165,7 @@ void AuditAnimationView::setRecordBlocks(const QJsonArray& records){
  if(impl_->records==records)return;impl_->records=records;
  if(impl_->graphShown()&&impl_->series.publish)impl_->series.publish({{"action","records"},{"records",records}});
 }
-void AuditAnimationView::setPowerReader(Power read){impl_->power=std::move(read);powerChanged();}
+void AuditAnimationView::setPowerReader(Power read,std::function<qint64()> oldest){impl_->power=std::move(read);impl_->powerSince=std::move(oldest);powerChanged();}
 void AuditAnimationView::powerChanged(){if(isVisible())impl_->publishWork();}
 void AuditAnimationView::keepTicketSeries(const QString& file,const QString& genesis){impl_->series.keepIn(file,genesis);}
 void AuditAnimationView::observeTicketSeries(std::function<void(const QString&, const QJsonArray&)> receive)
