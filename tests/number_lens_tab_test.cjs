@@ -10,6 +10,30 @@ const listed = fs.readFileSync(path.join(__dirname, "data", "number-lens-views.t
 // Earlier chains, made-up examples, and words that mean nothing has been connected.
 const stale = /27,?637|2,455|previous test chain|synthetic|simulated coverage|teaching|lesson · synthetic|lorem|placeholder|coming soon|not measurable|\bworlds?\b|\bundefined\b|\bNaN\b|\[object/i;
 
+// An extra corpus for the recorded chain, as the service writes it: the complete lists of three audited tickets, and one list
+// that lacks a hundredth. The places are made up for the shape only; the count expected is made here, by itself.
+function lists(file, pages) {
+  const db = new (require("node:sqlite").DatabaseSync)(file), sizes = new Map(); let gaps = 0;
+  db.exec("CREATE TABLE reports (id INTEGER PRIMARY KEY, physical_request TEXT, owner TEXT, a2 TEXT, metadata TEXT); CREATE TABLE chain_links (sequence INTEGER PRIMARY KEY, report INTEGER, event TEXT);" +
+    "CREATE TABLE centiles (report INTEGER, centile INTEGER, gaps BLOB, PRIMARY KEY (report, centile)) WITHOUT ROWID");
+  const audited = pages.flatMap(page => page.state.leases.map(lease => ({lease, report: page.reports.find(r => r.request_id === lease.request)}))).filter(({lease, report}) => lease.state === "audits_passed" && report?.report_root).slice(0, 4);
+  audited.forEach(({lease, report}, i) => {
+    db.prepare("INSERT INTO reports VALUES (?, ?, ?, ?, '')").run(i + 1, lease.request, lease.miner_script || report.miner_script, report.report_root);
+    const start = BigInt(lease.start), width = BigInt(lease.end) - start;
+    for (let c = 0; c < (i === 3 ? 99 : 100); c++) {
+      const bytes = Buffer.alloc(24 * (1 + c % 3));
+      for (let k = 0; k < 1 + c % 3; k++) {
+        const prime = start + width * BigInt(c) / 100n + BigInt(1 + 2000 * k), gap = 980 + 2 * ((c + 7 * k) % 60) + (c === 50 ? 500 : 0);
+        bytes.writeBigUInt64BE(prime >> 64n, 24 * k); bytes.writeBigUInt64BE(prime & (1n << 64n) - 1n, 24 * k + 8); bytes.writeBigUInt64BE(BigInt(gap), 24 * k + 16);
+        if (i < 3) { sizes.set(gap, (sizes.get(gap) || 0) + 1); gaps++; }
+      }
+      db.prepare("INSERT INTO centiles VALUES (?, ?, ?)").run(i + 1, c, bytes);
+    }
+  });
+  db.close();
+  return {tickets: audited.length - 1, gaps, sizes};
+}
+
 (async () => {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "pgn-lens-tab-")), port = 9300 + Math.floor(Math.random() * 600);
   // This computer has no report on the recorded chain; it keeps one of another chain (the sealed test report).
@@ -22,8 +46,9 @@ const stale = /27,?637|2,455|previous test chain|synthetic|simulated coverage|te
   // What only that other chain holds: its genesis, its declared total and its primes.
   const other = JSON.parse(fs.readFileSync(path.join(fixture, field("ticket"), "network-report.json"), "utf8"));
   const foreign = [field("genesis"), field("genesis").slice(0, 8), Number(field("count_total")).toLocaleString("en-US") + " declared", ...other.body.computed.best.map(pair => pair.lower_prime)];
+  const corpus = path.join(profile, "corpus-v1.sqlite3"), counted = lists(corpus, JSON.parse(zlib.inflateSync(fs.readFileSync(chain).subarray(4))).pages);
   const child = spawn(exe, [chain, profile, miner || path.join(data, genesis, "light-worker")], {stdio: "inherit",
-    env: {...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port} --remote-allow-origins=*`}});
+    env: {...process.env, PGN_LENS_CORPUS: corpus, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port} --remote-allow-origins=*`}});
   let code = null; child.on("exit", c => code = c ?? 1);
   const failures = [], check = (ok, text) => { if (!ok) failures.push(text); };
   try {
@@ -68,6 +93,25 @@ const stale = /27,?637|2,455|previous test chain|synthetic|simulated coverage|te
     if (shots) await sleep(1200);  // the program draws that page and takes its picture
     await run(`document.querySelector('#lens-rail [data-key=start]').click()`);
     check(!await run(`document.documentElement.classList.contains("corpus-open")`), "start: the views do not come back");
+
+    // Gaps found for each size: on the first page, one click away in the menu, counted as this test counted them.
+    const words = `${counted.gaps.toLocaleString("en-US")} gaps found in ${counted.tickets} of 165 audited tickets`;
+    check(counted.tickets === 3 && await until(`document.getElementById("start-counts-text").innerText === ${JSON.stringify(words + ".")}`, 10000), "start: the gaps of each size read " + JSON.stringify(await text("start-counts-text")) + " instead of " + words);
+    check(await run(`(() => { const r = document.querySelector("#start-counts-chart svg").getBoundingClientRect(); return r.top > 0 && r.top < innerHeight && r.width > 600; })()`), "start: the chart of the gaps is not on the first screen");
+    await run(`document.querySelector('#lens-rail [data-key=gap-counts]').click()`); await sleep(900);
+    check(await run(`location.hash === "#gap-counts" && document.querySelector('#lens-rail [data-key=gap-counts]').getAttribute("aria-current") === "true"`), "gap-counts: the menu does not open it");
+    // Anywhere over a bar, its size and its count are written, on both scales.
+    for (const scale of ["log", "linear"]) {
+      await run(`(() => { const s = document.getElementById("counts-scale"); s.value = "${scale}"; s.dispatchEvent(new Event("change", {bubbles: true})); })()`); await sleep(500);
+      for (const [size, times] of [[...counted.sizes][3], [...counted.sizes].sort((a, b) => b[0] - a[0])[0]]) {
+        const [x, y] = await run(`(() => { const svg = document.querySelector('svg[data-chart="gap-counts-${scale}"]'), r = svg.getBoundingClientRect(), v = svg.viewBox.baseVal, w = window.pgnLensChart.window("gap-counts-${scale}").x; return [r.left + (62 + (${size} - w[0]) / (w[1] - w[0]) * (v.width - 80)) / v.width * r.width, r.top + r.height * .7]; })()`);
+        await send("Input.dispatchMouseEvent", {type: "mouseMoved", x, y}); await sleep(200);
+        const tip = await run(`document.querySelector("#native-gap-counts .near")?.textContent || ""`), want = new RegExp("^Gap " + size.toLocaleString("en-US") + " · merit about \\d\\d\\.\\d · found " + times.toLocaleString("en-US") + " times?$");
+        check(want.test(tip), `gap-counts: over the bar of ${size} on the ${scale} scale one reads "${tip}", ${times} expected`);
+      }
+    }
+    await run(`(() => { const s = document.getElementById("counts-scale"); s.value = "log"; s.dispatchEvent(new Event("change", {bubbles: true})); })()`);
+    await send("Input.dispatchMouseEvent", {type: "mouseMoved", x: 1, y: 1});  // the pointer rests on no picture of the next views
 
     // Every view: opened, filled, with the same order and the same left edge.
     const layouts = new Map();

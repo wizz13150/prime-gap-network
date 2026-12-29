@@ -8,6 +8,7 @@
 #include "science/table_nulls_json.h"
 #include "science/lag_nulls_json.h"
 #include "science/span_nulls_json.h"
+#include "science/gap_counts.h"
 #include "science/gap_lengths_json.h"
 #include <array>
 #include "science/jumping_champions_json.h"
@@ -46,11 +47,14 @@
 #include <QSet>
 #include <QSettings>
 #include <QtConcurrent/QtConcurrentRun>
+#include <QPromise>
 #include <QStandardPaths>
 #include <QUrl>
 #include <QVBoxLayout>
+#include <atomic>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <utility>
 
@@ -67,6 +71,7 @@ public:
         setObjectName("pgn-number-lens-views");
         connect(qApp, &QCoreApplication::aboutToQuit, this, [this] {
             science::extremes::stopping = true;
+            *countsStop_ = true;  // what was counted so far is kept
             for (const auto& run : std::as_const(exportRuns_)) run->stop = true;  // a file not finished leaves nothing
         });
     }
@@ -839,6 +844,8 @@ protected:
                 owner->present({{"channel", "disclosures"}, {"status", "unavailable"}, {"error", NodePresence::plain(error).left(300)}});
                 if (owner->chainWaiting_)  // still waiting: the gaps are read as soon as the grid is
                     owner->presentExtremes("chain", "unavailable", QStringLiteral("The ticket grid is unknown: ") + NodePresence::plain(error));
+                if (!owner->countsShown_)
+                    owner->present({{"channel", "gap-counts"}, {"status", "unavailable"}, {"error", NodePresence::plain(error).left(300)}});
                 owner->disclosed_.invalidate();
                 owner->releaseExports("disclosures-", NodePresence::plain(error));
                 if (owner->chainWaiting_) owner->releaseExports("published-", NodePresence::plain(error));
@@ -850,8 +857,45 @@ protected:
             owner->presentRows(QStringLiteral("reports"), [snapshot, generation] { return wallet::disclosurePackets(snapshot, generation); },
                                [owner, snapshot, generation] { if (owner) owner->analyseOrderNulls(snapshot, generation); });
             owner->releaseExports("disclosures-", {});
+            owner->countGaps();
             if (std::exchange(owner->chainWaiting_, false)) owner->readChainExtremes();
         }, [owner](int read, int total) { if (owner) owner->presentReading("reports", true, read, total); });
+    }
+
+    // How many gaps were found for each size, in every audited range whose complete list is on this computer. One count at
+    // a time, on a worker thread; reports read meanwhile are counted by the next one. The figures on screen stay until then.
+    void countGaps() {
+        if (counting_) {
+            countAgain_ = true;
+            return;
+        }
+        counting_ = true;
+        science::gap_counts::Places places{sources_.genesis, sources_.extraCorpusFile ? sources_.extraCorpusFile() : QString(),
+                                           sources_.minerRoots, sources_.countsFile};
+        if (!countsShown_) present({{"channel", "gap-counts"}, {"status", "reading"}});
+        auto* watcher = new QFutureWatcher<QJsonObject>(this);
+        connect(watcher, &QFutureWatcher<QJsonObject>::progressValueChanged, this, [this, watcher](int done) {
+            if (!countsShown_ && done) present({{"channel", "gap-counts"}, {"status", "reading"}, {"read", done}, {"total", watcher->progressMaximum()}});
+        });
+        connect(watcher, &QFutureWatcher<QJsonObject>::finished, this, [this, watcher] {
+            watcher->deleteLater();
+            counting_ = false;
+            if (*countsStop_) return;
+            auto packet = watcher->future().resultCount() ? watcher->result() : QJsonObject();
+            if (packet.value("status") == "ready") countsShown_ = true;
+            if (packet.value("status") == "ready" || !countsShown_) present(packet);
+            if (std::exchange(countAgain_, false)) countGaps();
+        });
+        watcher->setFuture(QtConcurrent::run([places, snapshot = snapshot_, stop = countsStop_](QPromise<QJsonObject>& promise) {
+            try {
+                promise.addResult(science::gap_counts::packet(science::gap_counts::count(places, snapshot, stop.get(), [&promise](qint64 done, qint64 total) {
+                    promise.setProgressRange(0, int(total));
+                    promise.setProgressValue(int(done));
+                })));
+            } catch (const std::exception& error) {
+                promise.addResult(QJsonObject{{"channel", "gap-counts"}, {"status", "unavailable"}, {"error", QString::fromUtf8(error.what()).left(300)}});
+            }
+        }));
     }
 
     // The optional corpus is built by a full node from its own chain only.
@@ -1274,6 +1318,8 @@ private:
     QStringList exportPaths_;     // the files saved since Horizon started
     bool extremesWanted_ = false, atlasAgain_ = false, disclosuresAgain_ = false, gapsAgain_ = false;  // asked again after no answer
     QTimer atlasTimer_, disclosuresTimer_, gapsTimer_;
+    bool counting_{}, countAgain_{}, countsShown_{};  // the gaps of each size
+    const std::shared_ptr<std::atomic_bool> countsStop_ = std::make_shared<std::atomic_bool>(false);
 };
 }
 

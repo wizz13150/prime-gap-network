@@ -210,6 +210,25 @@ win.pgnLensChannel({channel: "published", source: "chain", status: "ready", gene
     bodies["pairs-min"] = undefined;
   }
 
+  // Gaps found for each size: how many tickets are counted out of how many exist, and partial data never passes for the whole.
+  {
+    const packet = {channel: "gap-counts", status: "ready", schema: "PGN_NUMBER_LENS_GAP_COUNTS_V1", audited: 5744, counted: 1334, corpus: 1330, own: 4, partial: 1, unusable: 0, gaps: 12, sizes: [[980, 9], [982, 2], [1500, 1]]};
+    const shown = p => { const taken = p ? win.pgnLensChannel(p) : true; context.current = {view: ["gap-counts"]}; bodies["gap-counts-body"] = undefined; win.pgnScienceShow("gap-counts"); return [taken, bodies["gap-counts-body"].innerHTML, bodies["start-counts-text"].textContent]; };
+    check(/Reading the complete lists of the audited tickets: 300 of 5,744…/.test(shown({channel: "gap-counts", status: "reading", read: 300, total: 5744})[1]), "gap-counts: the count under way is not said");
+    let [, view, start] = shown(packet);
+    check(start === "12 gaps found in 1,334 of 5,744 audited tickets.", "gap-counts: a partial count reads " + start);
+    check(!/\ball\b|whole|network/i.test(start) && /<td>1,500<\/td><td>[^<]*<\/td><td>1<\/td>/.test(view) && /found 9 times/.test(view), "gap-counts: the table or the figures are wrong");
+    const bars = (svgs["gap-counts-log"]?.innerHTML.match(/fill="#(69efc5|7fb8ff)"/g) || []).length;
+    check(bars === 3, "gap-counts: " + bars + " bars for 3 sizes");
+    for (const bad of [{...packet, sizes: null}, {...packet, sizes: [[980, 0]]}, {...packet, sizes: [["x", 1]]}]) check(shown(bad)[0] === false && shown()[2] === start, "gap-counts: a damaged answer takes the place of the figures");
+    check(shown({...packet, counted: 5744})[2] === "12 gaps found in all 5,744 audited tickets.", "gap-counts: a complete count does not say so");
+    // No list here: the gaps of the blocks are drawn, and named for what they are.
+    [, view, start] = shown({...packet, counted: 0, corpus: 0, own: 0, gaps: 0, sizes: []});
+    check(start === "0 of 5,744 audited tickets counted: only the 400 published gaps are shown." && /Published gaps for each size/.test(view), "gap-counts: published gaps pass for a full count: " + start);
+    check(shown({channel: "gap-counts", status: "unavailable", error: "no answer"})[2] === "The audited tickets are not counted: only the 400 published gaps are shown.", "gap-counts: a failed count hides the published gaps");
+    shown({...packet, counted: 0, sizes: []});
+  }
+
   // The common chart: window bar, chance model, exact window, kept window, detail, reset.
   context.current = {view: ["range-atlas"]}; win.pgnScienceShow("range-atlas");
   const html = bodies["range-atlas-body"].innerHTML, S = win.pgnScience.store.chain;

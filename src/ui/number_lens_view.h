@@ -5,6 +5,7 @@
 
 #include <QJsonObject>
 #include <QString>
+#include <QStringList>
 
 #include <functional>
 
@@ -31,6 +32,11 @@ struct NumberLensSources {
     // What this person has on the chain, from every computer: HomeLedger::identity.
     std::function<void(std::function<void(QJsonObject)>)> identity;
     QString minerState;
+    // Gaps found for each size: where the complete lists of the audited ranges may be on this computer. The folder of the
+    // extra corpus can change while Horizon runs, hence a question.
+    std::function<QString()> extraCorpusFile;
+    QStringList minerRoots;      // every miner folder of this computer
+    QString countsFile;          // the counts, kept between two starts
 };
 
 QWidget* createNumberLensViews(NumberLensSources sources, QWidget* parent = nullptr);

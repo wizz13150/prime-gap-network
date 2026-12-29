@@ -1397,6 +1397,10 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  // Extremes per ticket: this machine's own reports in both modes; the gaps published in blocks on a full node.
  lensSources.genesis=installedGenesis;
  lensSources.minerState=QDir(pgn::app::mutableDataRoot(root)).filePath("light-worker");
+ // Gaps found for each size: the complete lists of the extra corpus and of the miners of this computer.
+ lensSources.extraCorpusFile=[installedGenesis]{return QDir(pgn::app::extraCorpusDirectory()).filePath(installedGenesis+"/corpus-v1.sqlite3");};
+ lensSources.minerRoots=QStringList{lensSources.minerState,pgn::app::horizonEngineDirectory(installedGenesis),pgn::app::mutableDataRoot(root)};
+ lensSources.countsFile=pgn::app::mutableDataRoot(root)+"/runtime/gap-counts.bin";
  lensSources.identity=[homeFeed=QPointer(homeFeed)](std::function<void(QJsonObject)> consume){if(homeFeed)homeFeed->readIdentity(std::move(consume));};
  if(useLocalCore){
   lensSources.corpusFolder=pgn::app::mutableDataRoot(root)+"/runtime/number-lens-corpus";
