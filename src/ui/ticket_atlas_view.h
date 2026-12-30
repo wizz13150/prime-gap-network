@@ -164,7 +164,7 @@ private:
         return area.left()+area.width()*fixed.convert_to<double>()/1000000.;
     }
     Int at(qreal x)const{const auto p=plot();const int n=std::clamp(int((x-p.left())*1000000/std::max(1.,p.width())),0,1000000);if(bitScale_){const auto a=atlasBitCoordinate(first()),b=atlasBitCoordinate(last());return std::clamp(atlasBitInteger(a+(Int(b-a)*n/1000000).convert_to<qint64>()),first(),last());}return first()+(last()-first())*n/1000000;}
-    void viewport(Int a,Int b){
+    void viewport(Int a,Int b,bool notify=true){
         if(snapshot_.isEmpty())return;
         const Int origin=pgn::wallet::atlasInteger(snapshot_.value("range_origin")),limit=pgn::wallet::atlasInteger(snapshot_.value("range_limit"));
         Int span=b-a;if(span<=0)span=1;if(span>limit-origin)span=limit-origin;
@@ -177,7 +177,7 @@ private:
         const auto bitLabel=lowerBits==upperBits?QString("%1 bits").arg(lowerBits):QString("%1–%2 bits").arg(lowerBits).arg(upperBits);
         domain_->setText(QString("%1 · %2 · %3").arg(entire?"Network domain":"Ticket area",bitLabel,bitScale_?"one band per bit":"linear scale"));
         domain_->setToolTip("Exact integer interval ["+text(a)+", "+text(a+span)+") · upper bound excluded. This is the network search domain, not detected hardware capacity.");
-        if(onViewportChanged)onViewportChanged();
+        if(notify&&onViewportChanged)onViewportChanged();
     }
     void requestSoon(){debounce_.start();}
     // The end of the newest ticket known between two places: in the table, or in a bin of the map fine enough to tell.
@@ -196,7 +196,7 @@ private:
         return end;
     }
     // True when an active area was known (so the first framing is done), false when there is none yet.
-    bool fitActiveArea(bool recenter){
+    bool fitActiveArea(bool recenter,bool notify=true){
         if(snapshot_.isEmpty())return false;
         auto bounds=activityBounds_;
         if(tableBounds_&&tableStagesApply()){
@@ -234,7 +234,7 @@ private:
         if(!recenter&&!first_.isEmpty()&&a>=first()&&b<=last()&&last()-first()<=(b-a)*5/4)return true;
         // Clip here: viewport() keeps the width, so a margin past the first ticket would end up on the right.
         const Int margin=std::max(Int(1),Int((b-a)/100));
-        viewport(std::max(origin,Int(a-margin)),std::min(limit,Int(b+margin)));
+        viewport(std::max(origin,Int(a-margin)),std::min(limit,Int(b+margin)),notify);
         requestSoon();
         return true;
     }
@@ -475,7 +475,7 @@ public:
         viewport(pgn::wallet::atlasInteger(snapshot_.value("range_origin")),pgn::wallet::atlasInteger(snapshot_.value("range_limit")));
         requestSoon();
     }
-    void observeAuditExtent(const QJsonArray& rows){
+    void observeAuditExtent(const QJsonArray& rows,bool notify=true){
         if(rows.isEmpty())return;
         activityBounds_.reset();
         for(const auto& entry:rows){
@@ -486,8 +486,8 @@ public:
             if(activityBounds_)activityBounds_=std::pair{std::min(a,activityBounds_->first),std::max(b,activityBounds_->second)};
             else activityBounds_=std::pair{a,b};
         }
-        if(!autoFocused_){if(followActive_)autoFocused_=fitActiveArea(true);}
-        else if(followActive_)fitActiveArea(false);
+        if(!autoFocused_){if(followActive_)autoFocused_=fitActiveArea(true,notify);}
+        else if(followActive_)fitActiveArea(false,notify);
     }
     // rows: {request,start,end,ticket_number,stage} of the table page, stage from ticketStageForTicket.
     // `whole`: the first page of all the tickets, with nothing filtered out of it.

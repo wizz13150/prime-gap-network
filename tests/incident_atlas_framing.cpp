@@ -37,6 +37,11 @@ int main(int argc,char** argv){
         [&](const QString&,const QString&,int,TicketAtlasView::Reply done){pending=std::move(done);});
     view.resize(1360,820);
     view.show();
+    // 30 Dec 2026, Beta 156 closed by itself (stack overflow in the regular expression library): as in the application,
+    // a change of the view projects the audits again. The first framing happens inside that projection and must not ask
+    // for it once more.
+    QJsonArray projected;
+    view.onAtlasProjectionChanged=[&]{if(!projected.isEmpty())view.auditProjection(projected,&view);};
     view.prepareStartupMap();
     QApplication::processEvents();
     auto* bar=static_cast<TicketAtlasView*>(view.findChild<QWidget*>("pgn-ticket-atlas"));
@@ -48,6 +53,7 @@ int main(int argc,char** argv){
     };
     auto observe=[&](QString first,QString end){
         const QJsonArray rows{QJsonObject{{"start",first},{"end",end},{"request_id",QString(64,'c')}}};
+        projected=rows;
         view.observeAuditRows(rows);
         view.auditProjection(rows,&view);
     };

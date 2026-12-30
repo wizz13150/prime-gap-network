@@ -1480,7 +1480,10 @@ public:
     void prepareStartupMap(){if(atlas_)atlas_->prepareStartup();}
     QJsonObject auditProjection(const QJsonArray& audits,QWidget* surface)const{
         if(!atlas_)return {};
-        atlas_->observeAuditExtent(audits);
+        // The framing made here is part of this very projection: it must not ask for another one. Before 30 Dec 2026 the
+        // first framing called the projection back before it was recorded as done, again and again until the stack was
+        // full, and Horizon closed by itself (Beta 153 to 156).
+        atlas_->observeAuditExtent(audits,false);
         return atlas_->auditProjection(audits,surface);
     }
     void resetAuditLayout(){if(!workspace_||workspace_->count()<2)return;QList<int> sizes;for(int i=0;i<workspace_->count();++i)sizes.append(0);sizes[0]=290;sizes.last()=std::max(1,workspace_->height()-290-(workspace_->count()-1)*workspace_->handleWidth());workspace_->setSizes(sizes);}
