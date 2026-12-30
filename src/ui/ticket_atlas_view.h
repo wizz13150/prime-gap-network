@@ -63,7 +63,7 @@ private:
     Reader reader_;QJsonObject snapshot_,selectedTicket_;QString first_,last_,selected_;
     QString readFirst_,readLast_; // viewport that snapshot_ was read for
     QTimer debounce_,poll_;QLabel *status_,*domain_;QVector<QPair<QRectF,QJsonObject>> hits_;
-    QPoint pressed_;Int pressedFirst_{},pressedLast_{};bool dragging_{},busy_{},pending_{},autoFocused_{},bitScale_{},pressedBitScale_{},embedded_{};
+    QPoint pressed_;Int pressedFirst_{},pressedLast_{};bool dragging_{},busy_{},pending_{},autoFocused_{},notifying_{},bitScale_{},pressedBitScale_{},embedded_{};
     bool startupWarm_{},followActive_{true};
     bool wholeHistory_{}; // "All tickets": the settled history too (Alex, 20 Dec 2026)
     std::optional<std::pair<Int,Int>> activityBounds_;
@@ -129,7 +129,7 @@ private:
         if(pagesGenesis_!=value.value("genesis").toString()){pages_.clear();pageOrder_.clear();pagesGenesis_=value.value("genesis").toString();}
         pages_[page]=QJsonObject{{"first",QString::number(page*PageTickets+1)},{"tip",value.value("bestblockhash")},{"stages",stages}};
         pageOrder_.removeAll(page);pageOrder_.append(page);while(pageOrder_.size()>PageLimit)pages_.remove(pageOrder_.takeFirst());
-        if(onViewportChanged)onViewportChanged();
+        notifyViewport();
     }
     // The stage each ticket of the current table page shows, by request. The
     // rail draws these tickets with that stage, whatever its other sources say.
@@ -164,6 +164,9 @@ private:
         return area.left()+area.width()*fixed.convert_to<double>()/1000000.;
     }
     Int at(qreal x)const{const auto p=plot();const int n=std::clamp(int((x-p.left())*1000000/std::max(1.,p.width())),0,1000000);if(bitScale_){const auto a=atlasBitCoordinate(first()),b=atlasBitCoordinate(last());return std::clamp(atlasBitInteger(a+(Int(b-a)*n/1000000).convert_to<qint64>()),first(),last());}return first()+(last()-first())*n/1000000;}
+    // One listener call at a time. A listener that changes the view again is already reading the new view: calling it
+    // back from inside itself is how the first framing filled the stack and closed Horizon (Beta 153 to 156).
+    void notifyViewport(){if(!onViewportChanged||notifying_)return;notifying_=true;onViewportChanged();notifying_=false;}
     void viewport(Int a,Int b,bool notify=true){
         if(snapshot_.isEmpty())return;
         const Int origin=pgn::wallet::atlasInteger(snapshot_.value("range_origin")),limit=pgn::wallet::atlasInteger(snapshot_.value("range_limit"));
@@ -177,7 +180,7 @@ private:
         const auto bitLabel=lowerBits==upperBits?QString("%1 bits").arg(lowerBits):QString("%1–%2 bits").arg(lowerBits).arg(upperBits);
         domain_->setText(QString("%1 · %2 · %3").arg(entire?"Network domain":"Ticket area",bitLabel,bitScale_?"one band per bit":"linear scale"));
         domain_->setToolTip("Exact integer interval ["+text(a)+", "+text(a+span)+") · upper bound excluded. This is the network search domain, not detected hardware capacity.");
-        if(notify&&onViewportChanged)onViewportChanged();
+        if(notify)notifyViewport();
     }
     void requestSoon(){debounce_.start();}
     // The end of the newest ticket known between two places: in the table, or in a bin of the map fine enough to tell.
@@ -505,7 +508,7 @@ public:
         setProperty("pgn_ticket_atlas_table_stages",rows);update();
         // Alex 20 Dec 2026: the bar ends at the newest ticket at once, never only at the next block.
         if(autoFocused_&&followActive_)fitActiveArea(false);
-        if(embedded_&&onViewportChanged)onViewportChanged();
+        if(embedded_)notifyViewport();
     }
     // The colour the rail gives this ticket; invalid when the rail does not draw it.
     QColor ticketColor(const QString& request)const{
@@ -513,7 +516,7 @@ public:
         for(const auto& entry:snapshot_.value("details").toArray())if(entry.toObject().value("request")==request){const auto s=stageIndex(entry.toObject().value("stage").toString());return s<5?color(s):QColor{};}
         return {};
     }
-    void setSelected(QString id,const QJsonObject& ticket={}){selected_=std::move(id);if(!ticket.isEmpty())selectedTicket_=ticket;setProperty("pgn_ticket_atlas_selected",selected_);update();if(embedded_&&onViewportChanged)onViewportChanged();}
+    void setSelected(QString id,const QJsonObject& ticket={}){selected_=std::move(id);if(!ticket.isEmpty())selectedTicket_=ticket;setProperty("pgn_ticket_atlas_selected",selected_);update();if(embedded_)notifyViewport();}
     void embed(){embedded_=true;hide();QTimer::singleShot(0,this,[this]{fetch();});}
     void embeddedCommand(const QJsonObject& command){
         const auto action=command.value("action").toString();
@@ -547,7 +550,7 @@ public:
             const auto number=command.value("ticket_number").toString();
             if(inspect&&requestId.match(id).hasMatch()&&ticketNumber.match(number).hasMatch())choose(id,number);
         }
-        if(onViewportChanged)onViewportChanged();
+        notifyViewport();
     }
     // Same inspection-point convention as the reused community renderer. An
     // empty identity addresses an aggregate cell, never an arbitrary ticket.
