@@ -1,5 +1,34 @@
 [
  {
+  "version": "158",
+  "title": "PGN Horizon Beta 158 · Gold Testnet",
+  "date": "2027-01-01",
+  "added": [
+   "Mining · Every graphics card has its own START and STOP strip. Stop stops the card at once: in the middle of a ticket, on a linked computer, or while Recovery uses it.",
+   "Number Lens · The power of 2, a new view: the best merit of 1, 2, 4, 8 and 16 consecutive tickets. Every view that reads the chain can also show one quint at a time.",
+   "Home · The wallet curve covers 24 hours, a week, a month or everything.",
+   "Chat · Owners can publish announcements, and roles are shown beside the names."
+  ],
+  "improved": [
+   "First start · The chain downloads several times faster, and Horizon stays quick while it does.",
+   "Mining · When mining starts with Horizon, the first ticket begins as soon as Horizon is open.",
+   "Network · The oldest tickets are drawn more often.",
+   "Home · The Mining card shows your own work.",
+   "Number Lens · Merit over your ranges starts at the first range, and the gaps by length no longer need the extra corpus.",
+   "Recovery · A card that is mining can be chosen: it stops, rebuilds the lists, then mines again by itself."
+  ],
+  "fixed": [
+   "Recovery · A card stayed on RECOVERY RUNNING for up to two minutes when the calculation could not start. It is free again at once.",
+   "Node · A computer updated too late could stay stuck beside the chain. It now returns to it by itself.",
+   "Diagnostics · Mining works is no longer shown when no card can mine."
+  ],
+  "impact": {
+   "miner": "Rewards do not change.",
+   "node": "The rules of the chain do not change.",
+   "light_miner": "Start and Stop act on each card in the same way."
+  }
+ },
+ {
   "version": "157",
   "title": "PGN Horizon Beta 157 · Gold Testnet",
   "date": "2026-12-31",
