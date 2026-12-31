@@ -106,6 +106,7 @@ struct RecoveryState {
     bool devicesRead{true};     // False until Horizon has looked for the graphics cards of this computer.
     std::string stoppingCard;   // The card that stops mining for Recovery. Empty: none.
     std::string cardNote;       // Why a card could not be taken. Empty: nothing to say.
+    std::string refusedCommand; // The last command, when the service refused it.
     bool operator==(const RecoveryState&) const = default;
 };
 

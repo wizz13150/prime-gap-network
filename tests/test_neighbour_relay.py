@@ -496,9 +496,12 @@ class HearFirstTest(unittest.TestCase):
         relay = self.relay(None)
         relay.network_turn(0)
         self.assertEqual(self.notes, [True])
+        judged = []
+        relay.relay.judge_again = lambda: judged.append(len(self.notes))
         self.opened = 100.0
         relay.network_turn(0)
-        self.assertEqual(self.notes, [True, False])
+        relay.network_turn(0)
+        self.assertEqual((self.notes, judged), ([True, False, False], [1]))  # once, before that very turn
         self.assertTrue(self.waits(relay))
         waiting = threading.Thread(target=relay.hear_first)
         waiting.start()

@@ -53,7 +53,8 @@ SKEW = 120
 POOL = 500  # Robert and Alex, 23 Dec 2026 (100 before)
 # Draws among the POOL, the oldest ticket kept (Robert and Alex, 31 Dec 2026). With two of 500 the oldest free ticket
 # fell about 1700 behind the newest; with five, about 760, under Robert's limit of 1250 for 99.7 % of the time (900,000 draws). The
-# same ticket drawn by two miners at once stays under half of what it was with a pool of 100: 0.56 % against 1.33 %.
+# same ticket drawn by two miners in the same second: 0.56 %, twice what two of 500 gave (0.27 %), under half of the pool
+# of 100 (1.33 %). The second one stops within seconds (SelfReservations.lost).
 OLDEST_OF = 5
 STALE = "stale"
 KEPT = "kept"  # internal verdict of _judge_end_known: the very end is already kept here
@@ -389,6 +390,7 @@ class SelfReservations:
             raise ValueError("This genesis keeps its issuer rules")
         self.path, self.genesis, self.verify, self.clock = path, genesis, verify, clock
         self.rng = SystemRandom() if rng is None else rng
+        self.open_for = None  # seconds since this node came level with its neighbours; None: it was always there
         with closing(sqlite3.connect(path)) as db, db:
             db.execute("""CREATE TABLE IF NOT EXISTS self_reservations (
                 genesis TEXT NOT NULL, owner TEXT NOT NULL, range TEXT NOT NULL, request TEXT NOT NULL,
@@ -598,7 +600,11 @@ class SelfReservations:
             if holders > shared:
                 return False
         rivals = [other for other in known if other.range == piece.range]
-        if rivals and piece.issued < now - SKEW:
+        # A node that opened less than SKEW ago was not there when the older piece was signed: receiving the later one
+        # first tells it nothing, and only the rank does. It kept the loser, refused the winner every other node holds,
+        # and its miner computed the whole ticket a second time (bench lot158, 31 Dec 2026).
+        newcomer = self.open_for is not None and self.open_for() < SKEW
+        if rivals and piece.issued < now - SKEW and not newcomer:
             # Received within SKEW of its issue, or more than SKEW ago: an older piece no longer displaces it.
             settled = {(owner, generation) for owner, generation, deadline, received in db.execute(
                 """SELECT owner,generation,deadline,received FROM self_reservations WHERE genesis=? AND range=?""",

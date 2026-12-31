@@ -84,6 +84,8 @@ inline ui::RecoveryState readRecoveryState(const QJsonObject& snapshot, Recovery
     state.status = snapshot.value("status").toString().toStdString();
     state.workStatus = snapshot.value("workStatus").toString().toStdString();
     state.activeDevice = snapshot.value("device").toString().toStdString();
+    if (const auto last = snapshot.value("lastCommand").toObject(); last.value("accepted").isBool() && !last.value("accepted").toBool())
+        state.refusedCommand = last.value("id").toString().toStdString();
     const auto devices = snapshot.value("devices");
     const auto rates = snapshot.value("measuredHundredthTimeByDevice").toObject();
     state.deviceAdmissionKnown = devices.isArray();

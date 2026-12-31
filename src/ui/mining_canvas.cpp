@@ -988,7 +988,9 @@ public:
         const bool starting = state.known && state.enabled && state.toggleRequestPending
             && state.status == FrontierDeviceControlStatus::Pending;
         if (!start && starting) answerOrder(card->stableId, false, "Asked to stop meanwhile.");
-        if (!state.known || (state.status == FrontierDeviceControlStatus::Pending && (start || !starting))) {
+        // Its miner still ends while nobody wants it on: "Already mining" would be wrong a second later.
+        const bool ending = start && state.enabled && m_minerIntent && intent == pgn::ui::MinerIntent::Off;
+        if (!state.known || ending || (state.status == FrontierDeviceControlStatus::Pending && (start || !starting))) {
             done(false, "This card is changing. Try again in a moment.");
         } else if (start == on) {
             done(true, !start ? "Already stopped." : waiting ? "Already waiting to start." : "Already mining.");
@@ -2048,9 +2050,10 @@ private:
     {
         m_hoveredUiTooltip.clear(); // it said what this click has just done
         if (!m_orderAsked) {
+            // Said before the pending order is refused: Recovery, which gave that order, then knows whose choice it is.
+            if (m_cardOrders && !remoteCard(hit.deviceId)) m_cardOrders(hit.deviceId, m_deviceControls[hit.deviceId].enabled);
             answerOrder(hit.deviceId, false, "Somebody uses this card on that computer.");
             m_askedElsewhere.remove(hit.deviceId.toLower());
-            if (m_cardOrders && !remoteCard(hit.deviceId)) m_cardOrders(hit.deviceId, m_deviceControls[hit.deviceId].enabled);
         }
         DeviceControlState& state = m_deviceControls[hit.deviceId];
         state.requestId = QUuid::createUuid().toString(QUuid::WithoutBraces);

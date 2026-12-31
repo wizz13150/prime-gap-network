@@ -286,6 +286,8 @@ class NeighbourRelay:
             if self._opened is not None:
                 self.relay.forget_heard()
             self._opened, self._opened_turn = opened, monotonic()
+            if opened is not None:
+                self.relay.judge_again()
         self.relay.only_notes = opened is None
 
     def _listen(self):

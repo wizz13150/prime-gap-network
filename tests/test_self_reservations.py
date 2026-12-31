@@ -591,6 +591,15 @@ class SelfReservationTest(unittest.TestCase):
             self.assertIs(store.receive(loser, known), True)
             self.assertEqual(store.receive(winner, late), STALE)
             self.assertEqual(store.live(late), {1000: loser})
+        # Bench lot158, 31 Dec 2026: this node opened 15 s ago. What it heard first is not what came first, whether the
+        # loser is a neighbour's or its own miner's; two minutes after its opening the ordinary order is back.
+        for opened, verdict, holder in ((15, True, winner), (SKEW, STALE, loser)):
+            store = self.store()
+            store.open_for = lambda: opened
+            self.assertIs(store.receive(loser, NOW + 1 + SKEW), True)
+            self.assertEqual(store.receive(winner, joined), verdict)
+            self.assertEqual(store.live(joined), {1000: holder})
+            self.assertEqual(store.lost(loser, joined), holder is winner)
 
     def test_concurrent_receptions_judge_in_the_write_transaction(self):
         # Two pieces of one owner on two ranges, received at once (two relay threads, or two processes on the

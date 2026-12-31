@@ -33,7 +33,7 @@ even a node: a quota of live reservations for owners without proven work, proven
 from collections import OrderedDict
 import sqlite3
 import threading
-from time import time
+from time import monotonic, time
 
 from gold_chain_rules import rules_for
 from horizon_core_rpc import CoreRpcError
@@ -908,6 +908,11 @@ def add_self_reservation_kind(relay, gateway):
         return None
     service = SelfReservationService(gateway)
     gateway.self_reservations = service
+
+    def open_for():
+        opened = getattr(gateway, "opened_at", 0.0)
+        return 0.0 if opened is None else monotonic() - opened if opened else float("inf")
+    assignments.self_store(gateway.genesis).open_for = open_for
     if relay is not None:
         service.announce = getattr(relay, "publish_soon", None)
         service.hear_first = getattr(relay, "hear_first", None)

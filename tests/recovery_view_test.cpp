@@ -313,6 +313,19 @@ void checkLoan()
     loan.look(state);
     check(orders.size() == 3, "nothing more is asked");
 
+    // The service refuses the start: the card mines again at once, and an older refusal decides nothing.
+    state.refusedCommand = "old";
+    loan.ask("GPU-a", true, [&] { ++launched; });
+    loan.look(state);
+    loan.look(state);
+    check(launched == 2 && orders.size() == 4 && loan.holds(), "an older refusal is not this one's");
+    state.refusedCommand = "new";
+    loan.look(state);
+    check(orders.size() == 5 && orders.last() == "GPU-a on", "a refused start gives the card back at once");
+    last(true, "on");
+    state.refusedCommand.clear();
+    launched = 1;
+
     state.devices[0].idle = false;
     loan.ask("GPU-a", true, [&] { ++launched; });
     last(false, "Horizon does not command this card there.");

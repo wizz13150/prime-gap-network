@@ -337,6 +337,15 @@ class WorkRelayTests(unittest.TestCase):
         relay._pending[b"later"] = ("taken-audit", b"", 1, 0, 1e9)
         self.assertTrue(relay.heard())
         del relay._pending[b"later"]
+        # Received before this node could judge, it is not left to its next look, 16 s later.
+        early, audit = signed(b"r-early"), signed(b"a-early")
+        for kind, data in (("reservation", early), ("audit", audit)):
+            relay._hold(piece_id(kind, data), kind, data, 1, 4, relay.clock())
+        self.assertEqual({entry[4] - relay.clock() for entry in relay._pending.values()}, {16})
+        relay.judge_again()
+        self.assertEqual(sorted(entry[4] - relay.clock() for entry in relay._pending.values()), [0, 16])
+        sim.tick()
+        self.assertTrue(relay.has(piece_id("reservation", early).hex()))
         relay.forget_heard()
         self.assertFalse(relay.heard())
         sim.relays[1].publish("reservation", signed(b"r-new"))

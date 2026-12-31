@@ -900,6 +900,16 @@ class WorkRelay:
             for state in self._peers.values():
                 state.spoke = False
 
+    def judge_again(self):
+        """This node can judge now: what it held since before is judged at the next turn. A reservation received in the
+        first second waited 1, 2, 4, 8, then 16 s: past the first draw, which took the same ticket, and the miner
+        computed it a second time (bench lot158, 31 Dec 2026)."""
+        now = self.clock()
+        with self._lock:
+            for h, (kind, data, source, _, _) in self._pending.items():
+                if kind in CONTROL_KINDS:
+                    self._pending[h] = (kind, data, source, 0, now)
+
     def heard(self):
         """Has every neighbour said what it holds, and is every urgent piece they named (reservations first) here?"""
         with self._lock:

@@ -192,8 +192,8 @@ void refused(){
   need(done==1,"done not called exactly once");return log;
  };
  QTemporaryDir dir;
- {  // A computer up to date: one reading, nothing done. Its own old branches and lower refusals are left alone.
-  node={{tip(1900,QString(64,'c'),"active"),tip(237,Fork,"invalid"),tip(1880,paid,"invalid"),tip(1901,later,"valid-fork")},{},{},{}};
+ {  // A computer up to date: one reading, nothing done. Its own old branches and what was refused before the change stay.
+  node={{tip(1900,QString(64,'c'),"active"),tip(237,Fork,"invalid"),tip(1856,paid,"invalid"),tip(1901,later,"valid-fork")},{},{},{}};
   RefusedBranchGuard guard(dir.path(),core);run(guard,1900);run(guard,1900);
   need(node.calls==QStringList{"getchaintips"}&&guard.settled(),"a healthy Core was touched or read twice");
  }
@@ -204,7 +204,13 @@ void refused(){
   {RefusedBranchGuard guard(dir.path(),core);run(guard,1860);need(node.reconsidered.size()==1,"reconsidered again by the same Core");}
   node.tips.append(tip(1870,later,"invalid"));
   {RefusedBranchGuard guard(dir.path(),core);run(guard,1860);need(node.reconsidered==QStringList({paid,later}),"another refused branch was ignored");}
-  {RefusedBranchGuard guard(dir.path(),nextCore);run(guard,1860);need(node.reconsidered.size()==3&&node.reconsidered.last()==later,"a later Core did not look again");}
+  {RefusedBranchGuard guard(dir.path(),nextCore);run(guard,1860);need(node.reconsidered.mid(2)==QStringList({later,paid}),"a later Core did not look again");}
+ }
+ {  // Computers left behind together mined past the block they refused: every refused branch once, the highest first.
+  QTemporaryDir ahead;node={{tip(1890,QString(64,'c'),"active"),tip(1861,paid,"invalid"),tip(1870,later,"invalid"),tip(237,Fork,"invalid")},{},{},{}};
+  RefusedBranchGuard guard(ahead.path(),core);const auto log=run(guard,1890);
+  need(node.reconsidered==QStringList({later,paid})&&log.size()==4&&guard.settled(),"a refused branch below our height was left refused");
+  RefusedBranchGuard again(ahead.path(),core);run(again,1890);need(node.reconsidered.size()==2,"reconsidered again below our height");
  }
  {  // Unreadable: nothing, and read again 30 s later. Another chain, or a refusal before the change: nothing.
   QTemporaryDir other;qint64 now=1000;node={{tip(1861,paid,"invalid")},"Core RPC read failed",{},{}};
