@@ -52,7 +52,7 @@ inline constexpr DeviceText DeviceTexts[] = {
     {"limit", &FrontierResourceDevice::throttleClass}};
 // What the instruments read beside the fields above. Nothing else of the other computer enters the state of a card.
 inline constexpr const char* Counters[] = {"pgn_cumulative_tests", "pgn_source_time_ns", "pgn_clock_namespace", "pgn_cumulative_processed_gaps"};
-inline constexpr const char* States[] = {"pgn_device_enabled", "pgn_process_running"};
+inline constexpr const char* States[] = {"pgn_device_enabled", "pgn_process_running", "pgn_recovery"};
 
 inline QString digits(const QJsonValue& value)
 {

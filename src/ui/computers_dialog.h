@@ -473,7 +473,7 @@ private:
             }
             say("What may " + state_.other + " do here?", "Choose card by card. You can change it at any time, and only from this computer.");
             room->addWidget(permissions(state_.cards));
-            room->addWidget(text("Stop always lets the ticket and its audits end. Power and fans can only be set on this computer.", "secondary"));
+            room->addWidget(text("Start and Stop act at once. Power and fans can only be set on this computer.", "secondary"));
             break;
         case Step::Waiting:
             say("Finish on " + state_.other, "This computer agrees. Choose there what this computer may do, and they are linked.");

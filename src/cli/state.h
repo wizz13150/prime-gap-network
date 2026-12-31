@@ -60,7 +60,7 @@ inline QJsonObject state(const QJsonObject& page)
     for (const auto& item : page.value("here").toArray()) {
         const auto one = item.toObject();
         QJsonObject card{{"number", cards.size() + 1}, {"id", one.value("id")}, {"name", one.value("name")},
-            {"mining", one.value("mining").toBool()}, {"stopping", one.value("stopping").toBool()},
+            {"mining", one.value("mining").toBool()}, {"stopping", one.value("stopping").toBool()}, {"recovery", one.value("recovery").toBool()},
             {"waiting", one.value("wanted").toBool() && !one.value("mining").toBool()}};
         for (qsizetype i = 0; i < rows.size(); ++i) {
             const auto row = rows.at(i).toObject();
@@ -154,7 +154,7 @@ inline QStringList cardLines(const QJsonObject& state, const Style& style)
     for (const auto* list : {&cards, &others}) for (const auto& item : *list) width = std::max(width, item.toObject().value("name").toString().size());
     const auto line = [&](const QString& mark, const QJsonObject& card, const QString& rest) {
         const bool on = card.value("mining").toBool();
-        const auto said = on ? QStringLiteral("Mining")
+        const auto said = on ? QStringLiteral("Mining") : card.value("recovery").toBool() ? QStringLiteral("Recovery running")
             : card.value("waiting").toBool() ? QStringLiteral("On, waiting for work") : rest;
         const auto now = on ? work(card) : QString{};
         const auto word = on ? style.good(said) : style.quiet(said);

@@ -6215,7 +6215,7 @@ show(location.hash.slice(1));
     "gap-spacing": ["spacing", {cv: "the spread of the spacings", short: "short spacings"}]};
   const latest = {}, shownStat = {};
   const earlier = window.pgnLensChannel;
-  window.pgnLensChannel = packet => { if (packet?.channel && packet.status === "ready" && packet.stats) latest[packet.channel + "|" + packet.source] = packet; return earlier ? earlier(packet) : false; };
+  window.pgnLensChannel = packet => { if (packet?.channel && packet.status === "ready") { const at = packet.channel + "|" + packet.source; if (packet.stats) latest[at] = packet; else delete latest[at]; } return earlier ? earlier(packet) : false; };
   const dist = c => !Number.isFinite(c?.sigmas) ? "—" : c.at_floor ? "beyond all " + n0(c.worlds || 0) + " replicates" : signed(c.sigmas);
   // Views whose figures are cards in the page itself: the verdict is read off their own cards.
   const cards = pane => [...pane.querySelectorAll(".tokens > div")].map(c => [c.querySelector("strong")?.textContent.trim() || "", c.querySelector("span")?.textContent.trim() || ""]);
@@ -6291,7 +6291,7 @@ show(location.hash.slice(1));
     if (FROM_CARDS[here] && paneHere && !paneHere.hidden) { const tiles = paneHere.querySelector(".tokens, tbody tr"), sig = tiles ? [...paneHere.querySelectorAll(".tokens, tbody")].map(t => t.innerText).join("|").slice(0, 600) : ""; if (sig && (seenCards[here] !== sig || !paneHere.querySelector(":scope > .vb"))) { seenCards[here] = sig; banner(here, FROM_CARDS[here](paneHere)); } return; }
     const id = here, spec = STAT[id], pane = paneHere;
     if (!spec || !pane || pane.hidden) return;
-    const want = pane.querySelector(":scope > .tools select")?.value, list = Object.entries(latest).filter(([k]) => k.startsWith(spec[0] + "|")), pick = (want && latest[spec[0] + "|" + want]) || list.map(x => x[1]).at(-1);
+    const want = pane.querySelector(":scope > .tools select")?.value, list = Object.entries(latest).filter(([k]) => k.startsWith(spec[0] + "|")), pick = latest[spec[0] + "|" + want] || (["chain", "mine", "own"].includes(want) ? null : list.map(x => x[1]).at(-1));  // never the verdict of another source
     const sig = pick ? spec[0] + pick.source + (pick.tickets ?? pick.gaps ?? "") + Object.keys(pick.stats).join() : "";
     if (shownStat[id] === sig && pane.querySelector(":scope > .vb")) return; shownStat[id] = sig;
     if (!pick) { banner(id, null); return; }

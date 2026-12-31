@@ -127,6 +127,7 @@ public:
 
     bool stopping() const { return step_ == Step::Stopping; }
     bool holds() const { return step_ != Step::None; }
+    bool works() const { return holds() && step_ != Step::Returning; } // for Recovery still, not mining again yet
     QString card() const { return card_; }
     QString reason() const { return reason_; } // why the last request did not go through; empty when it did
 

@@ -212,7 +212,7 @@ private:
                 if (const auto work = ui::remoteWork(rail_->workFrame(attached ? "GPU" : id), scopes); !work.isEmpty()) view.insert("work", work);
                 card.insert("view", view);
             }
-            card.remove("wanted"); // for the command line of this computer only
+            for (const auto* own : {"wanted", "recovery"}) card.remove(own); // for the command line of this computer only
             const auto token = cardToken(id);
             if (token.isEmpty()) continue;
             card.insert("id", token);

@@ -115,7 +115,7 @@ private:
     // The order names the card and says what is shown now: a list that changes meanwhile turns it to no other card.
     static QString orderFor(const QJsonObject& card)
     {
-        const bool runs = card.value("mining").toBool() || card.value("waiting").toBool();
+        const bool runs = card.value("mining").toBool() || card.value("waiting").toBool() || card.value("recovery").toBool();
         return QStringLiteral("card-%1:%2").arg(runs ? QStringLiteral("stop") : QStringLiteral("start"), card.value("id").toString());
     }
 
@@ -250,11 +250,13 @@ private:
             int on = 0;
             for (const auto& each : cards()) {
                 const auto card = each.toObject();
-                const bool runs = card.value("mining").toBool() || card.value("waiting").toBool();
+                const bool recovery = card.value("recovery").toBool();
+                const bool runs = card.value("mining").toBool() || card.value("waiting").toBool() || recovery;
                 on += runs;
                 const auto now = work(card);
                 item(orderFor(card), app::shortCardName(card.value("name").toString()),
-                     runs ? (now.isEmpty() ? QStringLiteral("On, waiting for work.") : now + '.') + QStringLiteral(" Open: stop it now.")
+                     recovery ? QStringLiteral("Recovery running. Open: stop it now.")
+                     : runs ? (now.isEmpty() ? QStringLiteral("On, waiting for work.") : now + '.') + QStringLiteral(" Open: stop it now.")
                             : QStringLiteral("Off. Open: start mining with it."));
             }
             if (cards().isEmpty()) text(QStringLiteral("No graphics card found on this computer."), ink::Quiet);

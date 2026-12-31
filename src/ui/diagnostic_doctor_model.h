@@ -141,10 +141,13 @@ inline DoctorHeadline doctorHeadline(const QList<Check>& checks)
             h.sentence = (h.sentence + QStringLiteral(" Check that Horizon is up to date.")).trimmed();
         return h;
     }
+    // Mining is said to work only when it computes: on a computer that does not mine, every other check may be good.
+    const bool mines = std::ranges::any_of(checks, [](const auto& c) { return c.id == QLatin1String("ENG-03") && c.state == CheckState::Ok; });
+    const auto works = mines ? QStringLiteral("Mining works") : QStringLiteral("No problem found");
     if (n.watch) {
         for (const auto& c : checks)
             if (c.state == CheckState::Watch)
-                return {"amber", "Mining works", QStringLiteral("Mining works · %1 point%2 to watch").arg(n.watch).arg(n.watch > 1 ? "s" : ""),
+                return {"amber", works, works + QStringLiteral(" · %1 point%2 to watch").arg(n.watch).arg(n.watch > 1 ? "s" : ""),
                         c.id + ": " + doctorText(c.evidence), c.id, {}};
     }
     QString running;

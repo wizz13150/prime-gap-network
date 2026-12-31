@@ -206,6 +206,38 @@ int main(int argc, char** argv)
     check(obey(here, false) == "done: off" && local == 6, "a miner that starts stops at once");
     slow = false;
 
+    // Recovery works on a card whose miner is off: the band offers Stop, and that Stop reaches Recovery at once, never the miner.
+    pgn::ui::bindMinerIntent(canvas.get(), {});
+    measure(false);
+    app.processEvents();
+    QStringList recovery;
+    pgn::ui::bindCardOrders(canvas.get(), [&](const QString& card, bool on) {
+        recovery << card + (on ? " on" : " off");
+        if (!on) pgn::ui::presentRecoveryCard(canvas.get(), {}, false);
+    });
+    const auto shownRecovery = [&] { return pgn::ui::miningCardsOfThisComputer(canvas.get())[0].toObject()["recovery"].toBool(); };
+    pgn::ui::presentRecoveryCard(canvas.get(), here, false);
+    photo("12-recovery");
+    check(shownRecovery() && click(here) && recovery == QStringList{here + " off"} && local == 6 && !shownRecovery(), "Stop ends Recovery at once and starts nothing");
+    photo("13-recovery-stopped");
+    pgn::ui::presentRecoveryCard(canvas.get(), here, false);
+    check(obey(here, false) == "done: Stopped." && recovery.size() == 2 && local == 6, "an order of a linked computer or of the terminal does the same");
+    check(obey(here, false) == "done: Already stopped.", "once");
+    pgn::ui::bindCardOrders(canvas.get(), {});
+    // The same card seen from a linked computer.
+    {
+        auto view = pgn::ui::remoteCardView(lane(far1, false), far1);
+        view.insert("pgn_recovery", true);
+        asked.clear();
+        pgn::ui::presentRemoteCards(canvas.get(), "wizz", "WIZZ", 300, {QJsonObject{{"id", first}, {"name", "RTX 3090"}, {"command", true}, {"view", view}}});
+        photo("14-recovery-elsewhere");
+        check(click(first) && asked.mid(0, 2) == QStringList{"wizz", first} && asked.last() == "stop", "Stop is asked to the computer whose Recovery works");
+        pgn::ui::resolveDeviceControl(canvas.get(), first, asked[2], true, "Stopped.");
+        remote(false, 700);
+        check(click(first) && asked.last() == "start", "then the card can start");
+        pgn::ui::resolveDeviceControl(canvas.get(), first, asked[2], false, "No.");
+    }
+
     // The inventory of this computer stops: its last numbers are not told as present ones.
     const auto told = [&] { return pgn::ui::miningCardsOfThisComputer(canvas.get())[0].toObject()["view"].toObject(); };
     measure(true);

@@ -51,6 +51,8 @@ QJsonObject miningCardMeasures(QWidget*);  // speed, watts and temperature by ca
 void obeyMiningOrder(QWidget*,const QString& card,bool start,const QString& by,std::function<void(bool done,const QString& reason)>);
 // Said of every start and stop asked of a card of this computer, by a click or by an order, before it is carried out.
 void bindCardOrders(QWidget*,std::function<void(const QString& card,bool on)>);
+// The card Recovery works on, or empties to work on; empty: none. Its band says Stop, `ending` once that was asked.
+void presentRecoveryCard(QWidget*,const QString& card,bool ending);
 // The same, for an order that reaches the miner without this view.
 void tellCardOrder(QWidget*,const QString& card,bool on);
 bool obeyingRemoteOrder(QWidget*);  // while its door is being opened: such an order moves no other card and opens no window

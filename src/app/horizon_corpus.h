@@ -300,13 +300,32 @@ inline void startLocalCorpus(QObject* owner,wallet::CoreRuntime* core,QWidget* l
   bool ours{};       // the order being given to a card comes from here
   QString launched;  // the free card the last Start took
   QElapsedTimer launchedAt;
+  std::string launchedAfter; // what the service had refused before it
+  bool launchSeen{};
+  QString ending;    // the card whose Recovery was told to stop, until the service says it did
   RecoveryLoan loan; // the card that stops mining for Recovery, and mines again afterwards
  };
  const auto local=std::make_shared<LocalRecovery>();
- // What the service says, and what only Horizon knows: whether its cards were read, and which one changes hands.
- const auto shown=[known=std::weak_ptr(local),canvas=QPointer<QWidget>(canvas)]{
+ // The card in the hands of Recovery, told to tab 01: from the click that takes it until the last program has left it.
+ const auto occupied=[known=std::weak_ptr(local),canvas=QPointer<QWidget>(canvas)]{
   const auto local=known.lock();
-  if(!local||!local->view)return;
+  if(!local||!canvas)return;
+  const auto& state=local->snapshot;
+  const bool working=state.phase==ui::RecoveryPhase::Running||state.phase==ui::RecoveryPhase::Resumed;
+  if(!local->launched.isEmpty()){
+   if(working)local->launchSeen=true;
+   else if(local->launchSeen||state.refusedCommand!=local->launchedAfter||local->launchedAt.elapsed()>=120000)local->launched.clear();
+  }
+  if(!working)local->ending.clear();
+  ui::presentRecoveryCard(canvas,local->loan.works()?local->loan.card():working?QString::fromStdString(state.activeDevice):local->launched,
+                          !local->ending.isEmpty());
+ };
+ // What the service says, and what only Horizon knows: whether its cards were read, and which one changes hands.
+ const auto shown=[known=std::weak_ptr(local),canvas=QPointer<QWidget>(canvas),occupied]{
+  const auto local=known.lock();
+  if(!local)return;
+  occupied();
+  if(!local->view)return;
   auto state=local->snapshot;
   if(canvas)for(const auto& value:ui::commandedCards(canvas)){
    const auto card=value.toObject();
@@ -346,7 +365,7 @@ inline void startLocalCorpus(QObject* owner,wallet::CoreRuntime* core,QWidget* l
    if(const auto doors=open.lock();card.isEmpty()&&doors&&doors->record)doors->record();
   };
   // Whoever starts or stops a card decides for good: Recovery never starts it again, and Off stops its rebuilding too.
-  ui::bindCardOrders(canvas,[known=std::weak_ptr(local),issue](const QString& card,bool on){
+  ui::bindCardOrders(canvas,[known=std::weak_ptr(local),issue,shown](const QString& card,bool on){
    const auto local=known.lock();
    if(!local||local->ours)return;
    const auto phase=local->snapshot.phase;
@@ -355,8 +374,13 @@ inline void startLocalCorpus(QObject* owner,wallet::CoreRuntime* core,QWidget* l
        &&QString::fromStdString(local->snapshot.activeDevice).compare(card,Qt::CaseInsensitive)==0;
    // Asked a moment ago on a free card, and not said running yet.
    const bool asked=local->launched.compare(card,Qt::CaseInsensitive)==0&&local->launchedAt.isValid()&&local->launchedAt.elapsed()<120000;
+   if(!on&&(held||rebuilding||asked)){
+    issue("stop");
+    local->launched.clear();
+    if(rebuilding)local->ending=card;
+   }
    if(held)local->loan.forget(on);
-   if(!on&&(held||rebuilding||asked))issue("stop");
+   shown();
   });
  }
  const auto refresh=std::make_shared<std::function<void()>>();
@@ -403,7 +427,10 @@ inline void startLocalCorpus(QObject* owner,wallet::CoreRuntime* core,QWidget* l
    if(!card||card->idle){
     local->launched=card?QString::fromStdString(card->id):QString();
     local->launchedAt.start();
+    local->launchedAfter=local->snapshot.refusedCommand;
+    local->launchSeen=false;
     launch(QString::fromStdString(wanted));
+    shown();
     return;
    }
    const auto id=QString::fromStdString(card->id);
@@ -505,6 +532,9 @@ inline void startLocalCorpus(QObject* owner,wallet::CoreRuntime* core,QWidget* l
   if(closing||!wanted){
    tellCorpus(owner,"off");
    if(!closing){local->loan.cancel();local->loan.look({});} // turned off meanwhile: the card mines again
+   local->launched.clear();
+   local->ending.clear();
+   if(canvas)ui::presentRecoveryCard(canvas,{},false);
    if(!local->stateFile.isEmpty())writeRecoveryDevices(local->stateFile,{},{},{});
    // Without the extra corpus, the Number Lens still shows the tickets of this person and those they look at.
    const auto only=closing||wanted||!lens?QString{}:writeLensLists(owner,lens,genesis);

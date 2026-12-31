@@ -774,10 +774,12 @@ public:
             if (card.kind != "GPU") continue;
             const FrontierResourceDevice* device = resourceDevice(card.stableId);
             if (!device) continue;
+            auto view = pgn::ui::remoteCardView(card.snapshot, measured ? *device : FrontierResourceDevice{});
+            if (recovering(card.stableId)) view.insert("pgn_recovery", true);
             out.append(QJsonObject{{"id", card.stableId}, {"name", device->name},
                 {"mining", card.snapshot.raw.value("pgn_device_enabled").toBool()}, {"stopping", false}, // read by linked computers of older versions
-                {"wanted", askedToMine(card.stableId)},
-                {"view", pgn::ui::remoteCardView(card.snapshot, measured ? *device : FrontierResourceDevice{})}});
+                {"wanted", askedToMine(card.stableId)}, {"recovery", recovering(card.stableId)},
+                {"view", view}});
         }
         return out;
     }
@@ -935,6 +937,20 @@ public:
         DeviceControlState& state = m_deviceControls[hit.deviceId];
         const bool remote = remoteCard(hit.deviceId);
         if (remote && state.status == FrontierDeviceControlStatus::Pending && !state.enabled) return; // already asked
+        if (recovering(hit.deviceId) && !state.enabled) {
+            // Its miner is off or ends already: only Recovery has to stop, and nothing mines afterwards.
+            if (!remote) {
+                m_hoveredUiTooltip.clear();
+                m_askedElsewhere.remove(hit.deviceId.toLower());
+                if (m_cardOrders) m_cardOrders(hit.deviceId, false);
+                update();
+                return;
+            }
+            state.enabledBeforeRequest = false;
+            state.toggleRequestPending = true;
+            requestDeviceControl(hit);
+            return;
+        }
         if (hit.supported && (m_deviceControlHandler || remote)) {
             state.enabledBeforeRequest = state.enabled;
             state.enabled = !state.enabled;
@@ -948,6 +964,20 @@ public:
         return {};
     }
     bool expanded(const QString& id) const { return !m_collapsedDevices.value(id, true); }
+
+    // Recovery works on this card, or is about to: its band offers Stop, and that Stop ends Recovery at once.
+    void setRecoveryCard(const QString& card, bool ending)
+    {
+        if (m_recoveryCard == card && m_recoveryEnding == ending) return;
+        m_recoveryCard = card;
+        m_recoveryEnding = ending;
+        update();
+    }
+    bool recovering(const QString& id) const
+    {
+        if (const auto* remote = remoteCard(id)) return remote->lane.raw.value("pgn_recovery").toBool();
+        return !m_recoveryCard.isEmpty() && m_recoveryCard.compare(id, Qt::CaseInsensitive) == 0;
+    }
 
     // An order of another computer of this person goes through the very doors of the clicks made here, and only two exist:
     // start and stop, both at once. `done` says what happened, once.
@@ -968,6 +998,7 @@ public:
             done(false, "Horizon does not command this card there.");
             return;
         }
+        const bool rebuilding = recovering(card->stableId);
         if (m_cardOrders) m_cardOrders(card->stableId, start);
         observeDeviceControl(card->stableId, card->snapshot);
         DeviceControlState& state = m_deviceControls[card->stableId];
@@ -990,7 +1021,9 @@ public:
         if (!start && starting) answerOrder(card->stableId, false, "Asked to stop meanwhile.");
         // Its miner still ends while nobody wants it on: "Already mining" would be wrong a second later.
         const bool ending = start && state.enabled && m_minerIntent && intent == pgn::ui::MinerIntent::Off;
-        if (!state.known || ending || (state.status == FrontierDeviceControlStatus::Pending && (start || !starting))) {
+        if (!start && rebuilding && !on) {
+            done(true, "Stopped."); // Recovery ends with the order said above; its miner is off or ends already
+        } else if (!state.known || ending || (state.status == FrontierDeviceControlStatus::Pending && (start || !starting))) {
             done(false, "This card is changing. Try again in a moment.");
         } else if (start == on) {
             done(true, !start ? "Already stopped." : waiting ? "Already waiting to start." : "Already mining.");
@@ -3777,14 +3810,15 @@ private:
                                                               : QStringLiteral("MINER RUNNING"))
                          // Without its Start or Stop band the label above already says so.
                          : !hasBand(stableDeviceId, lane.raw) ? QString()
-                         : control.enabled ? QStringLiteral("STARTING") : QStringLiteral("STOPPED"))));
+                         : control.enabled ? QStringLiteral("STARTING")
+                         : recovering(stableDeviceId) ? QStringLiteral("RECOVERY RUNNING") : QStringLiteral("STOPPED"))));
         if (lane.raw.value("pgn_cpu_inventory").isObject()) {
             state=pgn::ui::cpuActivityCaption(lane.raw.value("pgn_cpu_status").toObject(),lane.raw.value("pgn_cpu_control").toBool(),property("pgn_cpu_audit_network_status").toString());
 
         }
         const auto nativeMinimum=lane.raw.value("pgn_native_min_gap").toString();
         if(!nativeMinimum.isEmpty())state+=(state.isEmpty()?QString():QStringLiteral(" · "))+QStringLiteral("MIN GAP %1").arg(nativeMinimum);if(lane.raw.value("pgn_native_profile_k").toInt()>0)state+=QString(" · K%1").arg(lane.raw.value("pgn_native_profile_k").toInt());
-        const QString asked = remote ? QString{} : askedElsewhere(stableDeviceId, control);
+        const QString asked = remote || recovering(stableDeviceId) ? QString{} : askedElsewhere(stableDeviceId, control);
         if(!asked.isEmpty()){
             const QRectF line(pod.left()+12,pod.top()+27,pod.width()-24,12);
             painter.setPen(QColor("#ffad4a"));
@@ -4574,9 +4608,10 @@ private:
         const auto& control = m_deviceControls[card.stableId];
         const auto* remote = remoteCard(card.stableId);
         const bool reached = commandable(card.stableId, card.snapshot.raw); // its computer may be silent
-        const bool pending = control.status == FrontierDeviceControlStatus::Pending;
+        const bool rebuilding = recovering(card.stableId) && !control.enabled;
+        const bool pending = control.status == FrontierDeviceControlStatus::Pending && (remote || !rebuilding);
         const bool refused = control.status == FrontierDeviceControlStatus::Rejected && !control.detail.isEmpty();
-        const bool on = control.known && control.enabled;
+        const bool on = (control.known && control.enabled) || rebuilding;
         const bool start = reached && control.known && !on && !pending;
         const QColor color = !reached || !control.known ? QColor("#739da8") : pending ? QColor("#ffad4a") : refused ? QColor("#ff7e91") : card.color;
         painter.save();
@@ -4597,12 +4632,13 @@ private:
         painter.setBrush(color);
         if (reached && control.known) {
             const QRectF sign(middle.x() - 9, middle.y() - 23, 18, 18);
-            if (pending ? on : !on) {
+            if (pending ? control.enabled : !on) {
                 painter.setPen(QPen(color, 2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
                 painter.drawPolygon(QPolygonF{sign.topLeft() + QPointF(2, 0), sign.bottomLeft() + QPointF(2, 0), QPointF(sign.right(), sign.center().y())});
             } else painter.drawRoundedRect(sign, 3, 3);
         }
-        const auto caption = reached ? startCaption(control) : QStringLiteral("OFFLINE");
+        const auto caption = !reached ? QStringLiteral("OFFLINE") : !rebuilding || (remote && pending) ? startCaption(control)
+            : !remote && m_recoveryEnding ? QStringLiteral("STOPPING") : QStringLiteral("STOP");
         painter.setFont(Font(caption.size() > 5 ? 7 : 11, QFont::DemiBold, true));
         painter.setPen(color);
         painter.drawText(QRectF(pod.right(), reached && control.known ? middle.y() + 3 : middle.y() - 10, width, 20), Qt::AlignCenter, caption);
@@ -6236,6 +6272,8 @@ private:
     struct AskedElsewhere { QString by; bool start; QDateTime at; bool done{false}; };
     QHash<QString, AskedElsewhere> m_askedElsewhere;  // the last order of another computer, until this one decides
     std::function<void(const QString&, bool)> m_cardOrders;
+    QString m_recoveryCard;
+    bool m_recoveryEnding{false};
     std::vector<pgn::ui::RemoteCard> m_remoteCards;
     QSet<QString> m_ownCards;  // every card this computer has had since Horizon opened
     QTimer* m_remoteAge{};
@@ -6456,6 +6494,7 @@ void obeyMiningOrder(QWidget* widget,const QString& card,bool start,const QStrin
  static_cast<ObservatoryCanvas*>(widget)->obeyOrder(card,start,by,std::move(done));
 }
 void bindCardOrders(QWidget* widget,std::function<void(const QString&,bool)> said){static_cast<ObservatoryCanvas*>(widget)->setCardOrders(std::move(said));}
+void presentRecoveryCard(QWidget* widget,const QString& card,bool ending){static_cast<ObservatoryCanvas*>(widget)->setRecoveryCard(card,ending);}
 void tellCardOrder(QWidget* widget,const QString& card,bool on){static_cast<ObservatoryCanvas*>(widget)->tellCardOrder(card,on);}
 bool obeyingRemoteOrder(QWidget* widget){return static_cast<ObservatoryCanvas*>(widget)->obeyingOrder();}
 void bindRemoteMiningControls(QWidget* widget,std::function<void(const QString&,const QString&,const QString&,bool)> handler){

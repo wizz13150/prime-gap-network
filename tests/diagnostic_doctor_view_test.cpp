@@ -133,6 +133,12 @@ int main(int argc, char** argv)
         list.insert(1, make("SYS-01", CheckGroup::System, CheckState::Watch, "20 s late compared with the nodes.", "open_date_time"));
         pgn::ui::presentDiagnosticChecks(d, list, "Full Node", 0);
         need(d->property("pgn_doctor_tone").toString() == "amber" && text(d, "pgn-doctor-title") == "Mining works · 1 point to watch", "amber");
+        for (auto& each : list) if (each.id == "ENG-03") { each.state = CheckState::NotApplicable; each.evidence = "Mining is off."; }
+        pgn::ui::presentDiagnosticChecks(d, list, "Full Node", 0);
+        need(text(d, "pgn-doctor-title") == QString::fromUtf8("No problem found · 1 point to watch"), "nothing mines: mining is not said to work");
+        list = healthy();
+        list.insert(1, make("SYS-01", CheckGroup::System, CheckState::Watch, "20 s late compared with the nodes.", "open_date_time"));
+        pgn::ui::presentDiagnosticChecks(d, list, "Full Node", 0);
         // Its group is open: the rows lie on the plate of the opened part, with no darker square of their own.
         d->resize(1180, 1280);
         const auto page = d->grab().toImage();
