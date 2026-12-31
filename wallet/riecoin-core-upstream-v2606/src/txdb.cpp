@@ -80,6 +80,7 @@ class CCoinsViewDB::PgnHeadWrite
     {
         const std::lock_guard lock{m_view.m_pgn_head_mutex};
         m_view.m_pgn_head.reset();
+        m_view.m_pgn_facts_read.clear();
         ++m_view.m_pgn_head_writes;
     }
 
@@ -311,7 +312,19 @@ std::optional<pgn::core::FactHistoryTrail> CCoinsViewDB::GetPendingPgnFactHistor
 std::optional<pgn::core::FactClaim> CCoinsViewDB::GetPgnFact(const uint256& fact) const
 {
     if (!GetPgnFactHead()) throw dbwrapper_error("PGN fact registry not enrolled");
-    return ReadFact(*m_db, fact);
+    uint64_t writes;
+    {
+        const std::lock_guard lock{m_pgn_head_mutex};
+        if (const auto known = m_pgn_facts_read.find(fact); known != m_pgn_facts_read.end()) return known->second;
+        writes = m_pgn_head_writes;
+    }
+    auto claim = ReadFact(*m_db, fact);
+    const std::lock_guard lock{m_pgn_head_mutex};
+    if (writes == m_pgn_head_writes) {
+        if (m_pgn_facts_read.size() >= PgnFactsKept) m_pgn_facts_read.clear();
+        m_pgn_facts_read.emplace(fact, claim);
+    }
+    return claim;
 }
 
 std::optional<pgn::core::IssuanceSnapshot> CCoinsViewDB::GetPgnIssuanceHistoryAnchor() const

@@ -46,10 +46,14 @@ inline void WarmBlockProofs(const CBlock& block, const uint256& chain, const Nat
     if (count < 2) return;
     const WireBudget deposit_wire{budget.maximum_payload_bytes, budget.maximum_coinbase_outputs, budget.signature};
     const WireBudget receipt_wire{budget.maximum_script_bytes, 1, budget.signature};
+    const auto rules = GoldChainRulesFor(chain);
     const auto warm = [&](size_t index) {
         if (index < deposits.size()) {
             const auto report = ReadAutonomousDeposit(*deposits[index], deposit_wire);
-            return report && VerifyAutonomousReportSignature(chain, *report, deposit_wire.scripts);
+            return report && VerifyAutonomousReportSignature(chain, *report, deposit_wire.scripts) &&
+                (!rules.SelfReservation() || !report->lease ||
+                 VerifyGoldSelfReservation(chain, rules, report->request, report->range, report->owner, *report->lease,
+                                           deposit_wire.scripts));
         }
         const auto receipt = DecodeCompactEarlyReceipt(receipts[index - deposits.size()], receipt_wire);
         if (!receipt || !receipt->autonomous) return receipt.has_value();

@@ -16,6 +16,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -45,6 +46,9 @@ protected:
     mutable std::mutex m_pgn_head_mutex;
     mutable std::optional<pgn::core::FactHead> m_pgn_head;
     mutable uint64_t m_pgn_head_writes{0};
+    // What the database answered since that write: one block asks for the same facts several times.
+    static constexpr size_t PgnFactsKept{1 << 15};
+    mutable std::map<uint256, std::optional<pgn::core::FactClaim>> m_pgn_facts_read;
     std::optional<pgn::core::FactHead> ReadPgnFactHead() const;
 public:
     explicit CCoinsViewDB(DBParams db_params, CoinsViewOptions options);
