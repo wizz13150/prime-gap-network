@@ -43,12 +43,11 @@ int main(int argc,char** argv){
  if(args.size()==3&&args[1]=="--self-application-close-bridge")return self(args[2]);
  try{
   NativeBridge bridge;QTemporaryDir temp;require(temp.isValid(),"own SELF audit directory");
-  QJsonArray frozen,inventory;QStringList refusedStarts,dispatches,moduleErrors;int deviceSamples=0;bool noPhysicalAck=true,noDispatchAccepted=true;QString callbackError;
+  QJsonArray frozen,inventory;QStringList refusedStarts,dispatches;int deviceSamples=0;bool noPhysicalAck=true,noDispatchAccepted=true;QString callbackError;
   bridge.onApplicationCloseFrozen=[&](const QString& request,bool accepted,const QString& error){frozen.append(QJsonObject{{"id",request},{"accepted",accepted},{"error",error}});};
   bridge.onApplicationCloseInventory=[&](const QString&,const QJsonObject& packet){inventory.append(packet);};
   bridge.onControl=[&](const QString&,const QString& request,bool applied,const QString&){noPhysicalAck=noPhysicalAck&&!applied;refusedStarts.append(request);};
   bridge.onDispatch=[&](const QString& request,bool accepted,const QString&){noDispatchAccepted=noDispatchAccepted&&!accepted;dispatches.append(request);};
-  bridge.onModuleRegistry=[&](const QJsonObject& packet){if(packet.contains("error"))moduleErrors.append(packet["request_id"].toString());};
   bridge.onDevice=[&](const auto&){++deviceSamples;};
   require(!bridge.prepareApplicationClose("bad"),"invalid close ID rejected without starting process");
   require(!bridge.prepareApplicationClose(id),"unavailable runtime is not a successful freeze");
@@ -61,8 +60,6 @@ int main(int argc,char** argv){
    NativeBridgeTestAccess::receive(bridge,{{"type","application_close_inventory"},{"request_id",other},{"accepted",true}});
    require(inventory.isEmpty(),"stale inventory callback ignored");
    bridge.control(device,"blocked-start",true);bridge.dispatch("blocked-booking");
-   bridge.moduleAction({{"action","module_select"},{"request_id","blocked-module"}});
-   bridge.moduleAction({{"action","module_list"},{"request_id","permitted-read"}});
    bridge.control(device,"permitted-stop",false);
    require(!bridge.inspectApplicationClose(other,inventoryId)&&!bridge.inspectApplicationClose(id,"invalid")&&bridge.inspectApplicationClose(id,inventoryId),"inventory request requires same close epoch and canonical read nonce");
    NativeBridgeTestAccess::receive(bridge,{{"type","application_close_inventory"},{"request_id",id},{"inventory_id",other},{"accepted",true}});
@@ -76,14 +73,14 @@ int main(int argc,char** argv){
   require(finished,"own SELF subprocess finishes normally");
   require(callbackError.isEmpty(),"all callback admission checks passed without throwing through Qt");
   require(noPhysicalAck&&noDispatchAccepted,"informational close callbacks never invent physical ACK or accept dispatch");
-  require(refusedStarts.contains("blocked-start")&&dispatches==QStringList{"blocked-booking"}&&moduleErrors.contains("blocked-module"),"all new mutation refusals are correlated locally");
+  require(refusedStarts.contains("blocked-start")&&dispatches==QStringList{"blocked-booking"},"all new mutation refusals are correlated locally");
   require(inventory.size()==1&&!inventory[0].toObject()["inventory_known"].toBool()&&!deviceSamples,"unknown inventory remains unknown and does not fabricate telemetry");
   bool acceptedFreeze=false;for(const auto item:frozen)if(item.toObject()["id"]==id&&item.toObject()["accepted"].toBool())acceptedFreeze=true;
   require(acceptedFreeze,"matching backend freeze is delivered without asserting a stop");
   QFile audit(temp.filePath("stdin.json"));require(audit.open(QIODevice::ReadOnly),"read own SELF stdin audit");
   const auto actions=QJsonDocument::fromJson(audit.readAll()).array();QStringList names;
-  for(const auto action:actions){const auto object=action.toObject();names.append(object["action"].toString());require(object["action"]!="start"&&object["action"]!="dispatch"&&object["action"]!="module_select","frozen mutations send ZERO stdin bytes");}
-  require(names.count("application_close_prepare")==1&&names.count("application_close_inventory")==1&&names.count("stop")==1&&names.count("module_list")==2,"only freeze, explicit inventory, STOP and reads cross the local pipe");
+  for(const auto action:actions){const auto object=action.toObject();names.append(object["action"].toString());require(object["action"]!="start"&&object["action"]!="dispatch","frozen mutations send ZERO stdin bytes");}
+  require(names.count("application_close_prepare")==1&&names.count("application_close_inventory")==1&&names.count("stop")==1,"only freeze, explicit inventory, STOP and reads cross the local pipe");
   std::cout<<"Native application close bridge: "<<checks<<" checks / 0 failures; REAL own QProcess SELF, NO SSH/Node/GPU/UI/controller/quit\n";return 0;
  }catch(const std::exception& e){std::cerr<<"Native application close bridge failed after "<<checks<<" checks: "<<e.what()<<'\n';return 1;}
 }

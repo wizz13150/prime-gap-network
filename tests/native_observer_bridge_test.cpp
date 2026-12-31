@@ -59,7 +59,6 @@ int fixture(bool observer){
   for(const auto& line:input.split('\n')){
    if(line.isEmpty())continue;const auto command=QJsonDocument::fromJson(line).object();
    if(command.value("action")=="dispatch")output({{"type","dispatch"},{"booking_id",command.value("booking_id")},{"accepted",true},{"detail","SELF correlated dispatch receipt"}});
-   if(command.value("action")=="module_list")output({{"type","module_registry"},{"request_id",command.value("request_id")},{"applied",true},{"fixture_only",true}});
   }
  }
  return 0;
@@ -68,11 +67,10 @@ struct Control {QString device,id;bool applied;QString detail;};
 struct Dispatch {QString id;bool accepted;QString detail;};
 void scenario(bool observer,const QString& audit){
  NativeBridge bridge;auto& process=NativeBridgeTestAccess::process(bridge);QEventLoop loop;QTimer watchdog;watchdog.setSingleShot(true);
- QList<Control> controls;QList<Dispatch> dispatches;QList<QJsonObject> modules;QList<FrontierTelemetrySnapshot> samples;
+ QList<Control> controls;QList<Dispatch> dispatches;QList<FrontierTelemetrySnapshot> samples;
  bool issued=false,finished=false,timedOut=false,activeUnchanged=false;int exit=-1;QProcess::ExitStatus exitStatus=QProcess::CrashExit;
  bridge.onControl=[&](const auto& dev,const auto& id,bool applied,const auto& detail){controls.append({dev,id,applied,detail});};
  bridge.onDispatch=[&](const auto& id,bool accepted,const auto& detail){dispatches.append({id,accepted,detail});};
- bridge.onModuleRegistry=[&](const auto& packet){modules.append(packet);};
  bridge.onDevice=[&](const auto& sample){
   samples.append(sample);if(issued)return;issued=true;
   const auto pid=process.processId();const auto program=process.program();const auto arguments=process.arguments();
@@ -83,14 +81,11 @@ void scenario(bool observer,const QString& audit){
    bridge.start(QCoreApplication::applicationFilePath(),"--self-legacy-relay","UNUSED-ACTIVE-PATH",true,true);
    bridge.control(device,"observer-start",true);bridge.control(testDevice,"observer-test-stop",false);
    bridge.dispatch("observer-booking");
-   for(const auto& action:QStringList{"module_list","module_register","module_select","module_receipt"})
-    bridge.moduleAction({{"action",action},{"request_id","observer-"+action}});
    bridge.control(device,"observer-after-node-attempt",true);
   }else{
    // residentViewer must retain the OLD Node command contract; it is not the
    // new local observation-only mode.
    bridge.control(device,"legacy-start",true);bridge.dispatch("legacy-booking");
-   bridge.moduleAction({{"action","module_list"},{"request_id","legacy-module"}});
   }
   activeUnchanged=rejectedObserver&&NativeBridgeTestAccess::observer(bridge)==observer&&process.processId()==pid&&pid>0&&
    process.state()==QProcess::Running&&process.program()==program&&process.arguments()==arguments;
@@ -117,27 +112,21 @@ void scenario(bool observer,const QString& audit){
  QFile file(audit);require(file.open(QIODevice::ReadOnly),"SELF audit exists only in own temporary directory");
  const auto record=QJsonDocument::fromJson(file.readAll()).object();const auto input=record.value("stdin").toString().toUtf8();
  if(observer){
-  require(input.isEmpty(),"observer sends ZERO stdin bytes, including no automatic module_list");
+  require(input.isEmpty(),"observer sends ZERO stdin bytes");
   require(controls.size()==3,"three observer controls receive exactly one refusal each, never later RUNNING acknowledgement");
   QSet<QString> ids;for(const auto& result:controls){ids.insert(result.id);require(!result.applied&&(result.detail.contains("not submitted")||result.detail.contains("requires native admission")),"observer control refusal is explicit and never applied");}
   require(ids==QSet<QString>{"observer-start","observer-test-stop","observer-after-node-attempt"},"control request correlations are preserved");
   require(dispatches.size()==1&&dispatches[0].id=="observer-booking"&&!dispatches[0].accepted,"unsolicited accepted dispatch cannot override local correlated refusal");
-  require(modules.size()==4,"no automatic module preload callback in observer mode");
-  QSet<QString> moduleIds;for(const auto& result:modules){moduleIds.insert(result.value("request_id").toString());require(result.value("applied").isBool()&&!result.value("applied").toBool()&&result.contains("error"),"observer module service refusal is explicit");}
-  require(moduleIds==QSet<QString>{"observer-module_list","observer-module_register","observer-module_select","observer-module_receipt"},"all observer module request IDs retained");
   require(record.value("argv").toArray()==QJsonArray{"--self-native-observer",audit},"native observer uses exact separate argv");
  }else{
   QList<QJsonObject> commands;for(const auto& line:input.split('\n'))if(!line.isEmpty())commands.append(QJsonDocument::fromJson(line).object());
   // The later native-admission guard deliberately retired naked productive
   // START, also for the legacy relay. Never weaken that production guard to
   // preserve this earlier fixture's obsolete expectation.
-  require(commands.size()==3,"legacy relay cannot bypass mandatory native start admission");
-  require(commands[0].value("action")=="module_list"&&commands[0].value("request_id")=="initial-module-catalogue","legacy automatic module_list is unchanged");
-  require(commands[1].value("action")=="dispatch"&&commands[1].value("booking_id")=="legacy-booking","legacy booking command unchanged");
-  require(commands[2].value("request_id")=="legacy-module","legacy module request unchanged");
+  require(commands.size()==1,"legacy relay cannot bypass mandatory native start admission");
+  require(commands[0].value("action")=="dispatch"&&commands[0].value("booking_id")=="legacy-booking","legacy booking command unchanged");
   require(controls.size()==1&&!controls[0].applied&&controls[0].id=="legacy-start"&&controls[0].detail.contains("requires native admission"),"legacy naked START explicitly refused without a physical-control command");
   require(dispatches.size()==1&&dispatches[0].accepted&&dispatches[0].id=="legacy-booking","legacy correlated dispatch reply remains received");
-  require(modules.size()==2,"legacy preload and explicit module replies remain received");
   require(record.value("argv").toArray()==QJsonArray{"--self-legacy-relay",audit,"--indexed-native","--stream-native","--resident-viewer"},"legacy residentViewer flags remain exact, no automatic-advance flag added");
  }
 }

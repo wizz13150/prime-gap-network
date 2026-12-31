@@ -177,7 +177,7 @@ void scenario(const QString& name,bool expectedReady,const QString& drainMode={}
  if(name=="finite-unknown-retry"){close.requestClose();wait([&]{return close.status().startsWith("Close held:");});require(!close.readyToQuit()&&close.status().contains("unknown inventory"),"explicit retry cannot erase unknown finite STOP provenance");}
  process.closeWriteChannel();wait([&]{return process.state()==QProcess::NotRunning;});require(process.exitStatus()==QProcess::NormalExit&&process.exitCode()==0,"own SELF clean exit");
  const auto rows=actions(audit);int inventories=0,stops=0;QStringList stopDevices,nonces;QString closeId;
- for(const auto& row:rows){const auto action=row.value("action").toString();require(QStringList{"module_list","application_close_prepare","application_close_inventory","stop"}.contains(action),"no start/dispatch/advance/control extension submitted");
+ for(const auto& row:rows){const auto action=row.value("action").toString();require(QStringList{"application_close_prepare","application_close_inventory","stop"}.contains(action),"no start/dispatch/advance/control extension submitted");
   if(action=="application_close_prepare")closeId=row.value("request_id").toString();
   if(action=="stop"){++stops;stopDevices.append(row.value("device").toString());const auto id=row.value("request_id").toString();require(QUuid::fromString(id).toString(QUuid::WithoutBraces)==id,"STOP UUID canonical");}
   if(action=="application_close_inventory"){++inventories;const auto nonce=row.value("inventory_id").toString();require(QUuid::fromString(nonce).toString(QUuid::WithoutBraces)==nonce&&!nonces.contains(nonce),"fresh unique inventory nonce");nonces.append(nonce);}

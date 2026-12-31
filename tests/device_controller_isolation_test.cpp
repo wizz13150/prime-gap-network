@@ -33,11 +33,6 @@ int main(int argc,char** argv){
  int productionOverwrites=0;
  bridge.onDevice=[&](const FrontierTelemetrySnapshot&){++productionOverwrites;};
  bridge.onTestDevice=savedProduction;
- int modulePackets=0;bridge.onModuleRegistry=[&](const QJsonObject& packet){if(packet.value("request_id")!="module-inspect")std::abort();++modulePackets;};
- Access::send(bridge,{{"type","module_registry"},{"request_id","module-inspect"},{"state","RUNNING"},{"owned",true},{"observed_utc",utc},{"manifest",currentEpoch},{"raw",QJsonObject{{"pgn_e2e_positions_per_second",999.}}}});
- if(modulePackets!=1||productionOverwrites||applied||Access::pendingCount(bridge)!=1)return 10;
- bridge.moduleAction({{"action","module_list"},{"request_id","module-inspect"}});
- if(modulePackets!=2||productionOverwrites||applied||Access::pendingCount(bridge)!=1)return 11;
  Access::send(bridge,{{"type","device_control_snapshot"},{"snapshot",snapshot}});
  if(applied!=1||samples!=1||Access::pendingCount(bridge))return 3;
  Access::pending(bridge,test,"test-off",false);

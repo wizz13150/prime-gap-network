@@ -40,9 +40,6 @@ static std::optional<int> homogeneousRangeBits(const QString& start,const QStrin
  } catch(const std::invalid_argument&){return {};}
 }
 NativeBridge::NativeBridge(QObject* parent):QObject(parent) {
- connect(&relay_,&QProcess::started,this,[this]{
-  if(!observationOnly_&&onModuleRegistry)moduleAction(QJsonObject{{"action","module_list"},{"request_id","initial-module-catalogue"}});
- });
  connect(&relay_,&QProcess::readyReadStandardOutput,this,[this]{
   // Bound one protocol record, not the complete available replay stream.
   // A valid multi-megabyte history burst must not be silently discarded.
@@ -273,18 +270,6 @@ void NativeBridge::dispatch(const QString& bookingId){
   pendingDispatch_.remove(bookingId);if(onDispatch)onDispatch(bookingId,false,"Local command channel unavailable; no work confirmed");
  }
 }
-void NativeBridge::moduleAction(const QJsonObject& command){
- if(!applicationCloseId_.isEmpty()&&!QStringList{"module_list","module_receipt"}.contains(command.value("action").toString())){
-  if(onModuleRegistry)onModuleRegistry(QJsonObject{{"type","module_registry"},{"request_id",command.value("request_id")},{"error","Application is closing; module mutation not submitted"},{"applied",false}});return;
- }
- if(observationOnly_){if(onModuleRegistry)onModuleRegistry(QJsonObject{{"type","module_registry"},{"request_id",command.value("request_id")},{"error","Native observation-only relay has no module command service; request not submitted"},{"applied",false}});return;}
- const auto action=command.value("action").toString();
- if(!QStringList{"module_list","module_register","module_select","module_receipt"}.contains(action))return;
- if(!runtimeAvailable()){if(onModuleRegistry)onModuleRegistry(QJsonObject{{"type","module_registry"},{"request_id",command.value("request_id")},{"error","Module catalogue service unavailable; current source unchanged"},{"applied",false}});return;}
- const auto bytes=QJsonDocument(command).toJson(QJsonDocument::Compact);
- if(bytes.size()>65536){if(onModuleRegistry)onModuleRegistry(QJsonObject{{"type","module_registry"},{"request_id",command.value("request_id")},{"error","Module command oversized; no truncated submission"},{"applied",false}});return;}
- if(!writeCommand(bytes+'\n')&&onStatus)onStatus("Local module command unavailable; no change confirmed");
-}
 bool NativeBridge::prepareApplicationClose(const QString& requestId){
  const auto fail=[&](const QString& reason){if(onApplicationCloseFrozen)onApplicationCloseFrozen(requestId,false,reason);return false;};
  const auto parsed=QUuid::fromString(requestId);
@@ -414,16 +399,6 @@ void NativeBridge::receive(const QJsonObject& packet,std::optional<qint64> resou
  }
  if(type=="dispatch"){const auto id=packet.value("booking_id").toString();pendingDispatch_.remove(id);if(onDispatch)onDispatch(id,packet.value("accepted").toBool(),packet.value("accepted").toBool()?packet.value("detail").toString():packet.value("error").toString());return;}
  if(type=="native_index"){if(onNativeIndex)onNativeIndex(packet);return;}
- if(type=="module_registry"){
-  if(onModuleRegistry)onModuleRegistry(packet);return; // Never source counters or a device effect.
- }
- if(type=="module_capabilities"){
-  const auto observed=packet.value("observed_utc").toString(),artifact=packet.value("artifact_sha256").toString();
-  const auto declaration=packet.value("capabilities").toObject();
-  if(packet.value("evidence_scope")!="PRODUCER_DECLARATION_ONLY"||packet.value("gpu_control_calls").toInt(-1)!=0||
-   !QDateTime::fromString(observed,Qt::ISODateWithMs).isValid()||artifact.size()!=64||declaration.value("schema")!="pgn-engine-module-1")return;
-  if(onModuleCapabilities)onModuleCapabilities(declaration,observed,artifact);return;
- }
  if(type=="source_completion"){if(onSourceCompletion)onSourceCompletion(packet.value("receipt").toObject(),packet.value("community_updated").toBool());return;}
  if(type=="history_begin"){if(!historyBatchOpen_){historyBatchOpen_=true;if(onBatchBegin)onBatchBegin();}return;}
  if(type=="history_end"){if(historyBatchOpen_){historyBatchOpen_=false;if(onBatchEnd)onBatchEnd();}return;}

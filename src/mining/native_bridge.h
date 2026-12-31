@@ -59,9 +59,8 @@ public:
  // Consumers still validate scope/identity before persisting an origin.
  std::function<void(const QJsonObject&)> onSourceSnapshot;
  void dispatch(const QString& bookingId);
- void moduleAction(const QJsonObject& action);
  // Correlated local admission freeze/inventory only, never permission to quit.
- // STOP remains available; new starts/dispatch/module mutations are refused.
+ // STOP remains available; new starts and dispatches are refused.
  bool prepareApplicationClose(const QString& requestId);
  bool inspectApplicationClose(const QString& requestId,const QString& inventoryId);
  std::function<void(const QString&,bool,const QString&)> onApplicationCloseFrozen;
@@ -75,8 +74,6 @@ public:
  std::function<void(const QString&)> onStatus;
  std::function<void(const QJsonObject&)> onNativeIndex;
  std::function<void(const QJsonObject&,bool)> onSourceCompletion;
- std::function<void(const QJsonObject&,const QString&,const QString&)> onModuleCapabilities;
- std::function<void(const QJsonObject&)> onModuleRegistry;
  std::function<void()> onBatchBegin,onBatchEnd;
 private:
  void publishResources(const QJsonObject&,std::optional<qint64> resourceReceiptNs={});
