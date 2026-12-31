@@ -300,7 +300,7 @@ inline void startLocalCorpus(QObject* owner,wallet::CoreRuntime* core,QWidget* l
   bool ours{};       // the order being given to a card comes from here
   QString launched;  // the free card the last Start took
   QElapsedTimer launchedAt;
-  std::string launchedAfter; // what the service had refused before it
+  std::string launchedAfter,startedBefore; // what the service had refused and started before it
   bool launchSeen{};
   QString ending;    // the card whose Recovery was told to stop, until the service says it did
   RecoveryLoan loan; // the card that stops mining for Recovery, and mines again afterwards
@@ -314,7 +314,7 @@ inline void startLocalCorpus(QObject* owner,wallet::CoreRuntime* core,QWidget* l
   const bool working=state.phase==ui::RecoveryPhase::Running||state.phase==ui::RecoveryPhase::Resumed;
   if(!local->launched.isEmpty()){
    if(working)local->launchSeen=true;
-   else if(local->launchSeen||state.refusedCommand!=local->launchedAfter||local->launchedAt.elapsed()>=120000)local->launched.clear();
+   else if(local->launchSeen||state.refusedCommand!=local->launchedAfter||state.startedCommand!=local->startedBefore||local->launchedAt.elapsed()>=120000)local->launched.clear();
   }
   if(!working)local->ending.clear();
   ui::presentRecoveryCard(canvas,local->loan.works()?local->loan.card():working?QString::fromStdString(state.activeDevice):local->launched,
@@ -428,6 +428,7 @@ inline void startLocalCorpus(QObject* owner,wallet::CoreRuntime* core,QWidget* l
     local->launched=card?QString::fromStdString(card->id):QString();
     local->launchedAt.start();
     local->launchedAfter=local->snapshot.refusedCommand;
+    local->startedBefore=local->snapshot.startedCommand;
     local->launchSeen=false;
     launch(QString::fromStdString(wanted));
     shown();

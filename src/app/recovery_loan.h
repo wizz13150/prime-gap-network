@@ -96,6 +96,7 @@ public:
                 step_ = Step::Launching;
                 waited_ = 0;
                 refused_ = state.refusedCommand;
+                started_ = state.startedCommand;
                 if (const auto launch = std::exchange(launch_, {})) launch();
                 tell();
             } else if (++waited_ > StopSeconds) {
@@ -105,8 +106,8 @@ public:
             }
         } else if (step_ == Step::Launching) {
             if (working) step_ = Step::Rebuilding;
-            else if ((!state.refusedCommand.empty() && state.refusedCommand != refused_) || ++waited_ > LaunchSeconds)
-                step_ = Step::Returning, waited_ = 0; // refused, or nothing left to rebuild
+            else if ((!state.refusedCommand.empty() && state.refusedCommand != refused_) || state.startedCommand != started_ || ++waited_ > LaunchSeconds)
+                step_ = Step::Returning, waited_ = 0; // refused, over between two readings, or nothing left to rebuild
         } else if (step_ == Step::Rebuilding && !working) {
             step_ = Step::Returning;
             waited_ = 0;
@@ -152,7 +153,7 @@ private:
 
     Step step_{Step::None};
     QString card_, reason_;
-    std::string refused_; // what the service had refused before this start
+    std::string refused_, started_; // what the service had refused and started before this start
     std::function<void()> launch_;
     unsigned turn_{};
     int waited_{};

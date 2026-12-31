@@ -335,6 +335,23 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(service.phase, 'complete')
         self.assertEqual(self.f.coverage().verified, set(range(4)))
 
+    def test_a_start_whose_engine_ends_at_once_is_still_told(self):
+        service = self.f.service()
+
+        def compute(*_):
+            raise RuntimeError('The audit engine exited with code 1')
+
+        service.compute = compute
+        self.f.start(service)
+        for _ in range(100):
+            service.advance()
+            if service.phase == 'stopped':
+                break
+            time.sleep(.01)
+        state = json.loads(service.path.read_text(encoding='utf-8'))
+        self.assertEqual((state['phase'], state['startedCommand']), ('stopped', 'start-all'))
+        self.assertIn('exited with code 1', state['workStatus'])
+
     def test_service_is_inert_when_disabled_or_light(self):
         for flags in (['--role', 'full_node'], ['--role', 'light_miner', '--enabled']):
             path = self.folder / 'not-created' / 'state.json'

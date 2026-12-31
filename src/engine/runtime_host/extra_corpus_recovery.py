@@ -253,6 +253,7 @@ class RecoveryService:
         estimate = self.rates.get(_rate_key(estimate_gpu)) if estimate_gpu else None
         state = dict(self.state, phase=self.phase, work=self.work, workStatus=self.message,
                      device=device, devices=devices, lastCommand=self.last_command,
+                     startedCommand=self.job.get('command') if self.job else None,
                      canStart=self.inventory is not None,
                      measuredHundredthTime=estimate,
                      measuredHundredthTimeByDevice={card.lower(): millis for card, millis in self.rates.items()})

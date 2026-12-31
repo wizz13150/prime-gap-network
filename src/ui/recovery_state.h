@@ -107,6 +107,7 @@ struct RecoveryState {
     std::string stoppingCard;   // The card that stops mining for Recovery. Empty: none.
     std::string cardNote;       // Why a card could not be taken. Empty: nothing to say.
     std::string refusedCommand; // The last command, when the service refused it.
+    std::string startedCommand; // The last start or resume it carried out, even if its engine ended at once.
     bool operator==(const RecoveryState&) const = default;
 };
 

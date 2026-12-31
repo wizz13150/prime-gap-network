@@ -324,6 +324,19 @@ void checkLoan()
     check(orders.size() == 5 && orders.last() == "GPU-a on", "a refused start gives the card back at once");
     last(true, "on");
     state.refusedCommand.clear();
+
+    // The engine ends between two readings: Running is never seen, and the card does not wait two minutes for it.
+    state.startedCommand = "earlier";
+    loan.ask("GPU-a", true, [&] { ++launched; });
+    loan.look(state);
+    loan.look(state);
+    check(loan.holds() && orders.last() == "GPU-a off", "an earlier start is not this one's");
+    state.phase = RecoveryPhase::Stopped;
+    state.startedCommand = "this one";
+    loan.look(state);
+    check(orders.last() == "GPU-a on", "an engine that ends at once gives the card back at once");
+    last(true, "on");
+    state.phase = RecoveryPhase::Complete;
     launched = 1;
 
     state.devices[0].idle = false;

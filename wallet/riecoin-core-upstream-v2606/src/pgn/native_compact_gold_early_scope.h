@@ -11,6 +11,8 @@
 #include <deque>
 #include <map>
 #include <mutex>
+#include <utility>
+#include <vector>
 
 namespace pgn::core::compact_gold_audit {
 
@@ -131,9 +133,22 @@ inline std::optional<OpenGoldAudit> ReadOpenGoldAudit(const CCoinsView& view, co
     const auto fact = view.GetPgnFact(GoldPhysicalClaimKey(chain, claimed->range));
     if (!fact || fact->block != claimed_at.GetBlockHash()) return std::nullopt;
     const auto rules = GoldChainRulesFor(chain).draw;
+    const int32_t end = work_end > 0 ? std::min(work_end, claimed_at.nHeight) : claimed_at.nHeight;
+    const CScript& left_out = audited_owner ? *audited_owner : claimed->owner;
+    // The audits of one block share a few draws. A draw depends on nothing but these five: the block names every
+    // block below it, and with them their Golds.
+    struct Drawn { uint256 chain, claimed_at, beacon; int32_t end; CScript owner; GoldAuditDraw draw; };
+    thread_local std::vector<Drawn> recent;
+    thread_local size_t oldest{0};
+    for (const auto& known : recent) {
+        if (known.end == end && known.beacon == beacon && known.claimed_at == claimed_at.GetBlockHash() &&
+            known.owner == left_out && known.chain == chain) {
+            auto root = ReadReportBatchRoot(*carrier->Coinbase());
+            return OpenGoldAudit{std::move(*claimed), known.draw, std::move(root), &claimed_at};
+        }
+    }
     auto& owners = SharedGoldWorkOwners();
     std::vector<GoldWorkEntry> entries;
-    const int32_t end = work_end > 0 ? std::min(work_end, claimed_at.nHeight) : claimed_at.nHeight;
     for (int32_t height = std::max<int32_t>(1, end - rules.work_blocks); height < end; ++height) {
         const auto* index = claimed_at.GetAncestor(height);
         if (!index || !index->phashBlock) return std::nullopt;
@@ -148,8 +163,12 @@ inline std::optional<OpenGoldAudit> ReadOpenGoldAudit(const CCoinsView& view, co
         }
         if (!owner->empty()) entries.push_back({*owner, hash});
     }
-    auto draw = DrawGoldAuditors(entries, beacon, audited_owner ? *audited_owner : claimed->owner, rules);
+    auto draw = DrawGoldAuditors(entries, beacon, left_out, rules);
     SetSoloBootstrap(draw, claimed_at.nHeight);
+    Drawn drawn{chain, claimed_at.GetBlockHash(), beacon, end, left_out, draw};
+    constexpr size_t kept{32};
+    if (recent.size() < kept) recent.push_back(std::move(drawn));
+    else recent[std::exchange(oldest, (oldest + 1) % kept)] = std::move(drawn);
     return OpenGoldAudit{std::move(*claimed), std::move(draw), ReadReportBatchRoot(*carrier->Coinbase()), &claimed_at};
 }
 
