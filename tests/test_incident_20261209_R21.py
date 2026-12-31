@@ -20,6 +20,12 @@ class Framing(unittest.TestCase):
                 self.assertEqual(frame['narrow'], NARROW)
                 self.assertNotEqual(frame['manual'], ACTIVE)
 
+    def test_listener_is_never_nested_nor_lost(self):
+        for mode, frame in atlas().items():
+            with self.subTest(order=mode):
+                self.assertEqual(frame['deepest'], 1)
+                self.assertGreaterEqual(frame['callsAfterFailure'], 2)
+
     def test_user_zoom_wins_until_explicit_active_area(self):
         early = atlas()['manual']
         self.assertNotEqual(early['beforePage'], DOMAIN)

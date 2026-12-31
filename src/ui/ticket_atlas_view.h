@@ -10,6 +10,7 @@
 #include <QMouseEvent>
 #include <QWheelEvent>
 #include <QPointer>
+#include <QScopedValueRollback>
 #include <QTimer>
 #include <QHBoxLayout>
 #include <QPushButton>
@@ -166,7 +167,7 @@ private:
     Int at(qreal x)const{const auto p=plot();const int n=std::clamp(int((x-p.left())*1000000/std::max(1.,p.width())),0,1000000);if(bitScale_){const auto a=atlasBitCoordinate(first()),b=atlasBitCoordinate(last());return std::clamp(atlasBitInteger(a+(Int(b-a)*n/1000000).convert_to<qint64>()),first(),last());}return first()+(last()-first())*n/1000000;}
     // One listener call at a time. A listener that changes the view again is already reading the new view: calling it
     // back from inside itself is how the first framing filled the stack and closed Horizon (Beta 153 to 156).
-    void notifyViewport(){if(!onViewportChanged||notifying_)return;notifying_=true;onViewportChanged();notifying_=false;}
+    void notifyViewport(){if(!onViewportChanged||notifying_)return;const QScopedValueRollback<bool> once(notifying_,true);onViewportChanged();}
     void viewport(Int a,Int b,bool notify=true){
         if(snapshot_.isEmpty())return;
         const Int origin=pgn::wallet::atlasInteger(snapshot_.value("range_origin")),limit=pgn::wallet::atlasInteger(snapshot_.value("range_limit"));

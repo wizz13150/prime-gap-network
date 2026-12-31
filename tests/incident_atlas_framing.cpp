@@ -7,6 +7,7 @@
 #include <QSettings>
 #include <QJsonDocument>
 #include <iostream>
+#include <new>
 
 namespace {
 const QString origin="147573952589676412928",limit="39614081257132168796771975168";
@@ -79,5 +80,14 @@ int main(int argc,char** argv){
     out.insert("later",bounds());
     view.atlasCommand({{"action","active"}});
     out.insert("explicit",bounds());
+    // A listener that moves the view again is not called back from inside itself, and one that fails is still called next time.
+    const QJsonObject step{{"action","zoom"},{"steps",1},{"x_ppm",500000}};
+    int depth=0,deepest=0,calls=0;
+    bar->onViewportChanged=[&]{deepest=std::max(deepest,++depth);if(depth<4)bar->embeddedCommand(step);--depth;};
+    bar->embeddedCommand(step);
+    out.insert("deepest",deepest);
+    bar->onViewportChanged=[&]{++calls;throw std::bad_alloc();};
+    for(int i=0;i<2;++i)try{bar->embeddedCommand(step);}catch(const std::bad_alloc&){}
+    out.insert("callsAfterFailure",calls);
     std::cout<<QJsonDocument(out).toJson(QJsonDocument::Compact).constData()<<'\n';
 }
