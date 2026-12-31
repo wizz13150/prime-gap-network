@@ -575,5 +575,14 @@ int main(int argc,char** argv){
     const QJsonObject verifiedNewSnapshot{{"genesis",genesis},{"height",12},{"bestblockhash",QString(64,'e')}};
     runBranchRead(verifiedNewSnapshot);
     require(deliveries==3&&delivered==verifiedNewSnapshot,"Verified metrics at a different height must flow during catch-up");
+    // A node downloading the chain changes its tip many times a second: its lock is for the blocks, not for our counts.
+    for(int height=13;height<200;++height)branchHub.observeTip(genesis,QString::number(height,16).rightJustified(64,'0'),height,true);
+    branchHub.refresh();
+    require(branchReads.empty(),"A node that is catching up must not recount its chain at every block");
+    branchHub.observeTip(genesis,QString::number(199,16).rightJustified(64,'0'),199,false);
+    require(branchReads.size()==1,"A node that caught up reads its chain at once, on the same tip");
+    runBranchRead({{"genesis",genesis},{"height",199},{"bestblockhash",QString::number(199,16).rightJustified(64,'0')}});
+    branchHub.observeTip(genesis,QString::number(200,16).rightJustified(64,'0'),200,false);
+    require(branchReads.size()==1,"Every new block is read once the node is up to date");
     std::cout<<"PASS wallet network chart and graph hub: shared frame, three two-band wallet renders, exact painted bubble, every block of the header archive with a one-block spike kept, single blocks when zoomed, overview strip, 1 h / All periods, pointer-anchored zoom, live pan, smoothing and raw mode, readable value/time axes, exact-sample crosshair/leave/change,256point history,single/empty source, retained error frame, stale response, exclusive selection, destroyed subscriber\n";
 }

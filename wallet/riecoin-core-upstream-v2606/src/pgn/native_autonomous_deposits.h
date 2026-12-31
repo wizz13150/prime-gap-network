@@ -3,11 +3,13 @@
 
 #include <pgn/native_compact_gold_claim.h>
 #include <pubkey.h>
+#include <sync.h>
 
 #include <algorithm>
 #include <array>
 #include <bit>
 #include <optional>
+#include <set>
 #include <span>
 #include <string_view>
 #include <utility>
@@ -95,6 +97,35 @@ inline bool VerifyAutonomousReportSignature(const uint256& chain, const GoldClai
                             report.proof.owner_signature, budget).proof.has_value();
 }
 
+// The count roots whose hundred points this process has already checked. One deposit is read when its block arrives,
+// when it is connected and for every page that shows it, and each point costs a square root. The root commits to the
+// points themselves, so a known root says that these very points are valid. Only a success is kept.
+class ValidDepositPoints
+{
+public:
+    static constexpr size_t GENERATION{4096};
+    static ValidDepositPoints& Instance()
+    {
+        static ValidDepositPoints points;
+        return points;
+    }
+    bool Known(const Hash& root)
+    {
+        LOCK(m_mutex);
+        return m_recent.contains(root) || m_older.contains(root);
+    }
+    void Keep(const Hash& root)
+    {
+        LOCK(m_mutex);
+        if (m_recent.size() >= GENERATION) m_older = std::exchange(m_recent, {});
+        m_recent.insert(root);
+    }
+
+private:
+    Mutex m_mutex;
+    std::set<Hash> m_recent GUARDED_BY(m_mutex), m_older GUARDED_BY(m_mutex);
+};
+
 // A single canonical assigned claim script, prefixed with its CompactSize,
 // followed immediately by the 100 raw x-only points in partition order.
 inline std::optional<GoldClaim> ReadAutonomousDeposit(const CTxOut& output, WireBudget budget)
@@ -119,10 +150,8 @@ inline std::optional<GoldClaim> ReadAutonomousDeposit(const CTxOut& output, Wire
             !report->proof.report_path.empty()) return {};
 
         std::array<Hash, TreeWidth> level;
-        for (size_t i = 0; i < PartitionCount; ++i) {
-            stream >> level[i];
-            if (!XOnlyPubKey{level[i]}.IsFullyValid()) return {};
-        }
+        for (size_t i = 0; i < PartitionCount; ++i) stream >> level[i];
+        const auto points = level;
         const auto pad = detail::Final(detail::Domain("PGN/GOLD/AUDIT-PAD/1"));
         std::fill(level.begin() + PartitionCount, level.end(), pad);
         for (size_t width = TreeWidth; width > 1; width /= 2) {
@@ -130,6 +159,12 @@ inline std::optional<GoldClaim> ReadAutonomousDeposit(const CTxOut& output, Wire
                 level[i] = detail::Parent(level[2 * i], level[2 * i + 1]);
         }
         if (!stream.empty() || level.front() != report->proof.count_root) return {};
+        auto& checked = ValidDepositPoints::Instance();
+        if (!checked.Known(level.front())) {
+            for (size_t i = 0; i < PartitionCount; ++i)
+                if (!XOnlyPubKey{points[i]}.IsFullyValid()) return {};
+            checked.Keep(level.front());
+        }
         return report;
     } catch (const std::ios_base::failure&) {
         return {};

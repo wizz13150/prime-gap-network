@@ -56,8 +56,9 @@ void NetworkMetricsHub::setSpan(int seconds){
     if(seconds!=86400&&seconds!=604800&&!(seconds==3600&&finestSpan_<=3600))return;
     if(span_==seconds)return;span_=seconds;refresh();
 }
-void NetworkMetricsHub::observeTip(const QString& genesis,const QString& hash,qint64 height){
-    if(genesis==genesis_&&hash==tipHash_&&height==tipHeight_)return;
+void NetworkMetricsHub::observeTip(const QString& genesis,const QString& hash,qint64 height,bool catchingUp){
+    const bool caughtUp=std::exchange(catchingUp_,catchingUp)&&!catchingUp;
+    if(genesis==genesis_&&hash==tipHash_&&height==tipHeight_&&!caughtUp)return;
     const bool changedBranch=(!genesis_.isEmpty()&&genesis!=genesis_)||height<tipHeight_||
         (height==tipHeight_&&hash!=tipHash_)||
         (height==snapshot_.value("height").toInteger(-1)&&QJsonValue(hash)!=snapshot_.value("bestblockhash"));
@@ -72,6 +73,7 @@ void NetworkMetricsHub::observeTip(const QString& genesis,const QString& hash,qi
     refresh();
 }
 void NetworkMetricsHub::refresh(){
+    if(catchingUp_&&lastDispatch_.isValid()&&lastDispatch_.elapsed()<CatchingUpPauseMs)return;
     if(busy_){pending_=true;return;}
     lastDispatch_.start();busy_=true;const auto span=span_;const auto generation=branchGeneration_;
     const QPointer<NetworkMetricsHub> guard(this);

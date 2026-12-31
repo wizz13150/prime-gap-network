@@ -364,9 +364,15 @@ public:
    if(anchor&&goldStatus_.observe(*anchor))networkDone_.clear();
    if(observe)observe(anchor);
    if(anchor)networkExplorer_->nodeAnswered();
-   refreshBlockStorage(anchor);
-   if(anchor&&anchor->tipHash!=networkDone_&&!networkBusy_)refreshNetwork(anchor->owner);
-   if(anchor)metrics_->observeTip(anchor->genesis,anchor->tipHash,anchor->height);
+   const bool catchingUp=anchor&&anchor->synchronizing.value_or(false);
+   // The node downloads its blocks first: its pages are read now and then until it is up to date, then at every block.
+   const bool readPages=!catchingUp||!networkRead_.isValid()||networkRead_.elapsed()>=NetworkMetricsHub::CatchingUpPauseMs;
+   if(readPages){
+    networkRead_.start();
+    refreshBlockStorage(anchor);
+    if(anchor&&anchor->tipHash!=networkDone_&&!networkBusy_)refreshNetwork(anchor->owner);
+   }
+   if(anchor)metrics_->observeTip(anchor->genesis,anchor->tipHash,anchor->height,catchingUp);
    if(anchor)difficultyFeed_->observe(*anchor);
   };
   runtime_->onStatus=[this](const QString& text){const bool unconfigured=!QFileInfo::exists(runtime_->runtimeDirectory()+"/wallet-core.json");const auto setupError=management_->setupError();status_->setText(unconfigured?(!setupError.isEmpty()?setupError:setupOpen_?QString("Checking PGN Core files…"):QString("No wallet is connected yet. Open PGN Core in Wallet management to set up a node.")):text);status_->setStyleSheet(runtime_->connected()?"color:#69efc5;font:11px monospace":"color:#ffbd69;font:11px monospace");};
@@ -548,7 +554,7 @@ private:
   setProperty("pgn_wallet_embedded",accountPanel_->window()==window());setProperty("pgn_wallet_embedded_pid",runtime_->processId());setProperty("pgn_wallet_frontend_loaded",true);setProperty("pgn_wallet_genuine_page_count",accountPanel_->pageCount());
  }
  pgn::wallet::CoreRuntime* runtime_{};QLabel* status_{};QWidget* placeholder_{};
- BlockExplorerView* networkExplorer_{};WalletPeersView* networkPeers_{};QTabWidget* networkPages_{};bool networkBusy_{};QString networkDone_;
+ BlockExplorerView* networkExplorer_{};WalletPeersView* networkPeers_{};QTabWidget* networkPages_{};bool networkBusy_{};QString networkDone_;QElapsedTimer networkRead_;
  pgn::wallet::GoldBlockStatus goldStatus_;
  std::function<void()> openUpdates_;
  std::optional<QString> backupGenesis_;

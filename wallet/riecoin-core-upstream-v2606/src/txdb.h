@@ -17,6 +17,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <vector>
 
@@ -38,6 +39,13 @@ protected:
     DBParams m_db_params;
     CoinsViewOptions m_options;
     std::unique_ptr<CDBWrapper> m_db;
+    // Every fact read first proves that the registry is whole, with nine database reads. Nothing but this object writes
+    // the database, so the proof holds until its next write; a block reads hundreds of facts.
+    class PgnHeadWrite;
+    mutable std::mutex m_pgn_head_mutex;
+    mutable std::optional<pgn::core::FactHead> m_pgn_head;
+    mutable uint64_t m_pgn_head_writes{0};
+    std::optional<pgn::core::FactHead> ReadPgnFactHead() const;
 public:
     explicit CCoinsViewDB(DBParams db_params, CoinsViewOptions options);
 

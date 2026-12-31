@@ -23,7 +23,10 @@ public:
     ~NetworkMetricsHub() override;
     void subscribe(QWidget*,std::function<void(const QJsonObject&,const QString&)>);
     void refresh();
-    void observeTip(const QString& genesis,const QString& hash,qint64 height);
+    // While the node is catching up its tip changes many times a second, and each reading makes it recount the whole
+    // chain with its lock held: reading at every tip slowed the first download from minutes to more than ten.
+    static constexpr int CatchingUpPauseMs=30000;
+    void observeTip(const QString& genesis,const QString& hash,qint64 height,bool catchingUp=false);
     void observeGatewaySearch(const QString& hash,const QJsonObject& sample);
     void setSpan(int);
     int span()const{return span_;}
@@ -55,7 +58,7 @@ private:
     QString gatewaySearchTip_;
     QJsonObject gatewaySearch_;
     QString genesis_,tipHash_;
-    qint64 tipHeight_{-1};
+    qint64 tipHeight_{-1};bool catchingUp_{};
     quint64 branchGeneration_{};
     int span_{604800},finestSpan_{86400};bool busy_{},pending_{};
     qint64 chainSeconds_{-1};

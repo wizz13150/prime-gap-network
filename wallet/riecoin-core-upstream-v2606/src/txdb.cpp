@@ -72,8 +72,27 @@ CCoinsViewDB::CCoinsViewDB(DBParams db_params, CoinsViewOptions options) :
     m_options{std::move(options)},
     m_db{std::make_unique<CDBWrapper>(m_db_params)} { }
 
+// Drops the proved registry head before a write and again after it, so that no reader keeps what it read meanwhile.
+class CCoinsViewDB::PgnHeadWrite
+{
+    const CCoinsViewDB& m_view;
+    void Drop() const
+    {
+        const std::lock_guard lock{m_view.m_pgn_head_mutex};
+        m_view.m_pgn_head.reset();
+        ++m_view.m_pgn_head_writes;
+    }
+
+public:
+    explicit PgnHeadWrite(const CCoinsViewDB& view) : m_view{view} { Drop(); }
+    ~PgnHeadWrite() { Drop(); }
+    PgnHeadWrite(const PgnHeadWrite&) = delete;
+    PgnHeadWrite& operator=(const PgnHeadWrite&) = delete;
+};
+
 void CCoinsViewDB::ResizeCache(size_t new_cache_size)
 {
+    const PgnHeadWrite pgn_head{*this};
     // We can't do this operation with an in-memory DB since we'll lose all the coins upon
     // reset.
     if (!m_db_params.memory_only) {
@@ -243,6 +262,20 @@ HistoryMap CheckHistory(const CDBWrapper& db, const pgn::core::IssuanceSnapshot&
 
 std::optional<pgn::core::FactHead> CCoinsViewDB::GetPgnFactHead() const
 {
+    uint64_t writes;
+    {
+        const std::lock_guard lock{m_pgn_head_mutex};
+        if (m_pgn_head) return m_pgn_head;
+        writes = m_pgn_head_writes;
+    }
+    const auto head = ReadPgnFactHead();
+    const std::lock_guard lock{m_pgn_head_mutex};
+    if (writes == m_pgn_head_writes) m_pgn_head = head;
+    return head;
+}
+
+std::optional<pgn::core::FactHead> CCoinsViewDB::ReadPgnFactHead() const
+{
     const auto head = ReadIssuanceRecord<pgn::core::FactHead>(*m_db, DB_PGN_FACT_HEAD);
     const auto pending = GetPendingPgnFactCommit();
     const bool enrolled = ReadFactEnrolled(*m_db);
@@ -357,6 +390,7 @@ std::optional<pgn::core::IssuanceCommit> CCoinsViewDB::GetPendingPgnIssuanceComm
 
 void CCoinsViewDB::BatchWrite(CoinsViewCacheCursor& cursor, const uint256& block_hash)
 {
+    const PgnHeadWrite pgn_head{*this};
     // Compare ALL monetary state before cursor consumption, flags or DB writes.
     // A missing legacy record is not an implicit zero for an existing chain.
     const auto& issuance = cursor.PgnIssuanceCommit();

@@ -2339,9 +2339,9 @@ bool Chainstate::ConnectBlock(const CBlock& block,BlockValidationState& state,CB
 }
 
 bool Chainstate::ConnectScientificCandidateBlock(const CBlock& block,BlockValidationState& state,CBlockIndex* index,
-    CCoinsViewCache& view,const pgn::core::VerifiedNativeBlockScience& science,bool just_check)
+    CCoinsViewCache& view,const pgn::core::VerifiedNativeBlockScience& science,bool just_check,bool witness_checked)
 {
-    return ConnectBlockImpl(block,state,index,view,just_check,&science,nullptr);
+    return ConnectBlockImpl(block,state,index,view,just_check,&science,nullptr,witness_checked);
 }
 
 bool Chainstate::ConnectBootstrapCandidateBlock(const CBlock& block,BlockValidationState& state,CBlockIndex* index,
@@ -2353,7 +2353,8 @@ bool Chainstate::ConnectBootstrapCandidateBlock(const CBlock& block,BlockValidat
 bool Chainstate::ConnectBlockImpl(const CBlock& block, BlockValidationState& state, CBlockIndex* pindex,
                                CCoinsViewCache& view, bool fJustCheck,
                                const pgn::core::VerifiedNativeBlockScience* scientific_candidate,
-                               const pgn::core::VerifiedNativeBootstrapBlock* bootstrap_candidate)
+                               const pgn::core::VerifiedNativeBootstrapBlock* bootstrap_candidate,
+                               bool witness_checked)
 {
     AssertLockHeld(cs_main);
     if(scientific_candidate&&bootstrap_candidate)return state.Error("pgn-native-body-ambiguous-proof-kind");
@@ -2465,7 +2466,8 @@ bool Chainstate::ConnectBlockImpl(const CBlock& block, BlockValidationState& sta
             ContextualCheckBlock(body,state,m_chainman,pindex->pprev);
         if(body_valid){
             const auto& proof=block.vtx.front()->vin.front().scriptWitness.stack;
-            if (proof.size()==2 && pgn::core::compact_gold_audit::kzg_preview::IsCompactEarlyGoldWitness(proof[1])) {
+            // Checked a moment ago, against this same parent, when this very block was admitted.
+            if (!witness_checked && proof.size()==2 && pgn::core::compact_gold_audit::kzg_preview::IsCompactEarlyGoldWitness(proof[1])) {
                 const auto* archive=PgnRequestHistory();
                 if (!archive || !pgn::core::compact_gold_audit::kzg_preview::VerifyEarlyGoldWitness(
                         proof[1],*pindex->pprev,m_chainman,view,*archive))
@@ -3278,6 +3280,12 @@ pgn::core::MaturedSeedCheck Chainstate::MaturedPgnRequests(
     }
 }
 
+struct ChainstateManager::PgnAdmittedBlock {
+    std::shared_ptr<const CBlock> block;
+    std::optional<pgn::core::VerifiedNativeBlockScience> science;
+    std::optional<pgn::core::VerifiedNativeBootstrapBlock> bootstrap;
+};
+
 bool Chainstate::ConnectTip(
     BlockValidationState& state,
     CBlockIndex* pindexNew,
@@ -3315,6 +3323,7 @@ bool Chainstate::ConnectTip(
         std::optional<pgn::core::IssuanceHistoryStep> issuance_forward;
         std::optional<pgn::core::VerifiedNativeBlockScience> reconstructed_science;
         std::optional<pgn::core::VerifiedNativeBootstrapBlock> reconstructed_bootstrap;
+        bool witness_checked{false};
         const bool native_genesis=m_chainman.m_options.pgn_candidate_science_budget&&m_chainman.m_options.pgn_candidate_bootstrap_budget&&
             !pindexNew->pprev&&pindexNew->nHeight==0&&pindexNew->GetBlockHash()==m_chainman.GetConsensus().hashGenesisBlock;
         if(native_genesis&&(!view.GetBestBlock().IsNull()||view.GetPgnFactHead()||view.GetPgnIssuanceState()||
@@ -3345,7 +3354,15 @@ bool Chainstate::ConnectTip(
                 const auto* archive=PgnRequestHistory();
                 if(replay.verdict!=RequestReplayVerdict::AtParent||!registry||!archive)
                     return state.Error(strprintf("pgn-native-science-history-held (%d)",int(replay.verdict)));
-                if(!HasNativeCandidateBlockScienceEnvelope(*block_to_connect)&&m_chainman.m_options.pgn_candidate_bootstrap_budget){
+                auto admitted=std::exchange(m_chainman.m_pgn_admitted,{});
+                if(admitted&&admitted->block!=block_to_connect)admitted.reset();
+                if(admitted&&admitted->bootstrap){
+                    reconstructed_bootstrap=std::move(admitted->bootstrap);
+                }else if(admitted&&admitted->science){
+                    reconstructed_science=std::move(admitted->science);
+                    scientific_candidate=&*reconstructed_science;
+                    witness_checked=true;
+                }else if(!HasNativeCandidateBlockScienceEnvelope(*block_to_connect)&&m_chainman.m_options.pgn_candidate_bootstrap_budget){
                     auto bootstrap=VerifyNativeBootstrapBlock(view,*pindexNew->pprev,*archive,*block_to_connect,*m_chainman.m_options.pgn_candidate_bootstrap_budget,&*m_chainman.m_options.pgn_candidate_science_budget);
                     if(!bootstrap.candidate){
                         if(bootstrap.verdict==NativeBootstrapBlockVerdict::HistoryHeld||bootstrap.verdict==NativeBootstrapBlockVerdict::BudgetExceeded)return state.Error("pgn-native-bootstrap-connect-history-or-budget-held");
@@ -3410,7 +3427,7 @@ bool Chainstate::ConnectTip(
             return state.Error(strprintf("ConnectTip local fact preflight: %s",error.what()));
         }
         bool rv = reconstructed_bootstrap?ConnectBootstrapCandidateBlock(*block_to_connect,state,pindexNew,view,*reconstructed_bootstrap):
-            scientific_candidate?ConnectScientificCandidateBlock(*block_to_connect,state,pindexNew,view,*scientific_candidate):
+            scientific_candidate?ConnectScientificCandidateBlock(*block_to_connect,state,pindexNew,view,*scientific_candidate,false,witness_checked):
             ConnectBlock(*block_to_connect,state,pindexNew,view);
         if (m_chainman.m_options.signals) {
             m_chainman.m_options.signals->BlockChecked(block_to_connect, state);
@@ -4914,6 +4931,8 @@ bool ChainstateManager::AcceptBlock(const std::shared_ptr<const CBlock>& pblock,
 
     CheckBlockIndex();
 
+    if (own_science || own_bootstrap)
+        m_pgn_admitted = std::make_shared<PgnAdmittedBlock>(PgnAdmittedBlock{pblock, std::move(own_science), std::move(own_bootstrap)});
     return true;
 }
 

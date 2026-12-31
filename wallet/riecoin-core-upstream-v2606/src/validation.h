@@ -577,7 +577,7 @@ protected:
     bool m_pgn_request_archive_held{false};
     void CachePgnRequestHistory(const CBlockIndex&,const CBlock&) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
     bool ConnectBlockImpl(const CBlock&,BlockValidationState&,CBlockIndex*,CCoinsViewCache&,bool,
-        const pgn::core::VerifiedNativeBlockScience*,const pgn::core::VerifiedNativeBootstrapBlock*) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+        const pgn::core::VerifiedNativeBlockScience*,const pgn::core::VerifiedNativeBootstrapBlock*,bool witness_checked=false) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
     //! Cached result of LookupBlockIndex(*m_from_snapshot_blockhash)
     mutable const CBlockIndex* m_cached_snapshot_base GUARDED_BY(::cs_main){nullptr};
@@ -831,7 +831,7 @@ public:
     // context-free/contextual body, UTXO and input-script checks still execute.
     // This does NOT activate PGN headers, fork work, bootstrap or issuance.
     bool ConnectScientificCandidateBlock(const CBlock&,BlockValidationState&,CBlockIndex*,CCoinsViewCache&,
-        const pgn::core::VerifiedNativeBlockScience&,bool just_check=false) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+        const pgn::core::VerifiedNativeBlockScience&,bool just_check=false,bool witness_checked=false) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
     // Explicit zero-issuance bootstrap proof kind; not a skip-work boolean.
     bool ConnectBootstrapCandidateBlock(const CBlock&,BlockValidationState&,CBlockIndex*,CCoinsViewCache&,
         const pgn::core::VerifiedNativeBootstrapBlock&,bool just_check=false) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
@@ -1139,6 +1139,12 @@ public:
         In case of multiple best headers with the same work, it could point to any
         because CBlockIndexWorkComparator tiebreaker rules are not applied. */
     CBlockIndex* m_best_header GUARDED_BY(::cs_main){nullptr};
+
+    /** The proof of the last block admitted, kept with that very block object until it is connected or another one
+        arrives: ConnectTip then has nothing to verify a second time. The verdict depends only on the block and on the
+        state after its parent, so it never serves another body, another parent or a block read back from disk. */
+    struct PgnAdmittedBlock;
+    std::shared_ptr<PgnAdmittedBlock> m_pgn_admitted GUARDED_BY(::cs_main);
 
     //! The total number of bytes available for us to use across all in-memory
     //! coins caches. This will be split somehow across chainstates.
