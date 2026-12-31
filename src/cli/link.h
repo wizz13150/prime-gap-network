@@ -7,7 +7,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 
-// `pgn link`: "Your computers" without a screen. The same steps in the same order: a code, the same number read on both
+// `pgn link`: "Link your computers" without a screen. The same steps in the same order: a code, the same number read on both
 // computers, then what the other one may do here, card by card. Nothing is allowed unless this person says so.
 namespace pgn::cli {
 
@@ -23,7 +23,7 @@ inline std::optional<QJsonArray> askRights(const Talk& talk, const QString& othe
         const auto name = card.value("name").toString();
         const auto see = yes(talk, QStringLiteral("May %1 see %2?").arg(other, name), card.value("see").toBool());
         if (!see) return {};
-        const auto command = *see ? yes(talk, QStringLiteral("May %1 start %2, and stop it after its ticket?").arg(other, name), card.value("command").toBool()) : std::optional(false);
+        const auto command = *see ? yes(talk, QStringLiteral("May %1 start and stop %2?").arg(other, name), card.value("command").toBool()) : std::optional(false);
         if (!command) return {};
         out.append(QJsonObject{{"id", card.value("id")}, {"see", *see}, {"command", *command}});
     }
@@ -51,7 +51,7 @@ inline bool linkComputer(const Talk& talk, const LinkAsk& ask, const std::functi
     if (reach({{"op", "cancel"}}, "list").isEmpty()) return leave(QStringLiteral("Horizon does not answer. Nothing was linked."));
     auto now = reach({{"op", "add"}}, "code");
     if (now.isEmpty()) return leave(QStringLiteral("Horizon does not answer. Nothing was linked."));
-    if (code.isEmpty()) talk.say(QStringLiteral("On the other computer, run " PGN_COMMAND " link or open \"Your computers\" and add another computer. Type there: %1\nWaiting for it...\n").arg(now.value("code").toString()));
+    if (code.isEmpty()) talk.say(QStringLiteral("On the other computer, run " PGN_COMMAND " link or open \"Link your computers\" and add another computer. Type there: %1\nWaiting for it...\n").arg(now.value("code").toString()));
     else {
         ask({{"op", "join"}, {"code", code}});
         talk.say(QStringLiteral("Looking for the other computer...\n"));

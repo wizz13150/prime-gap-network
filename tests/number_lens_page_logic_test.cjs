@@ -48,7 +48,7 @@ vm.createContext(context);
 // What the page carries with it: its files to export are named and counted by the views.
 {
   const carried = shipped.split("\n").find(line => line.replace(/^<script[^>]*>/, "").startsWith('{"groups":'));
-  context.publishedBlocks = new Set(); context.publishedTickets = new Set();  // the blocks and the ranges this person mined, told by Horizon
+  context.goldTargets = new Map(); context.publishedBlocks = new Set(); context.publishedTickets = new Set();  // the blocks and the ranges this person mined, told by Horizon
   context.exports = JSON.parse(carried.slice(carried.indexOf("{"), carried.lastIndexOf("}") + 1)).exports;
 }
 for (const [name, words] of Object.entries(FIRST_WORDS)) {
@@ -322,9 +322,21 @@ win.pgnLensChannel({channel: "published", source: "chain", status: "ready", gene
     // Nobody known: the landscape of no ticket is drawn like the others.
     receive({channel: "gap-tickets-own", status: "unknown"}); view("own"); land("no ticket", []);
 
+    // A full node fetches what is missing: the ticket clicked, then the range. Nothing is drawn for it before its list is here.
+    const wanted = [], timers = [], clocks = {set: context.setTimeout, clear: context.clearTimeout};
+    Object.assign(context, {lensSend: (event, more) => event === "gap-wanted" && wanted.push(more.tickets.join()), setTimeout: f => timers.push(f), clearTimeout: id => { if (id) timers[id - 1] = null; }});
+    const wait = () => { for (const f of timers.splice(0)) f?.(); settle(); };
+    receive({channel: "gap-tickets-own", status: "ready", audited: 3, counted: 1, gaps: total([c]), runs: [7, 3], fetch: true});
+    view("one"); bodies["gp-strip"].onpointerdown({offsetX: 14 + 952, pointerId: 1}); settle(); check(read().startsWith(total([d]) + " gaps in ticket 11 "), "gap-wanted: a ticket already here reads " + read());
+    bodies["gp-strip"].onpointerdown({offsetX: 14 + 2 / 10 * 952, pointerId: 1}); wait(); check(wanted.join("|") === "3" && read().trim() === "Ticket 3 · no connected computer offers its complete list yet" || /getting its complete list/.test(read()), "gap-wanted: ticket 3 asks for " + wanted + " and reads " + read());
+    const three = {number: 3, owner: "c", sizes: [[980, 4]]};
+    receive(pack([three, b, c, d], {generation: 7, audited: 9, runs: [1, 1, 3, 1, 5, 7]})); check(read().startsWith("4 gaps in ticket 3 "), "gap-wanted: the list that arrives is not shown: " + read());
+    view("range"); wait(); check(wanted.at(-1) && !wanted.at(-1).split(",").some(n => [6, 9, 11].includes(+n)), "gap-wanted: the range asks for " + wanted.at(-1));
+    Object.assign(context, {setTimeout: clocks.set, clearTimeout: clocks.clear, lensSend: event => event === "gap-tickets" && asked.push(event)});
+
     // Every list gone: said again, no figure left.
-    view("all"); receive(pack([], {generation: 7, ...audited})); check(none() && read().trim() === "" && win.pgnGapPage.verdict === null, "gap-tickets: figures stay when no list is left: " + read());
-    receive(pack([a], {generation: 8, ...audited})); check(!none() && read() === "12 gaps in 1 of 10 audited tickets", "gap-tickets: the first list after none reads " + read());
+    view("all"); receive(pack([], {generation: 8, ...audited})); check(none() && read().trim() === "" && win.pgnGapPage.verdict === null, "gap-tickets: figures stay when no list is left: " + read());
+    receive(pack([a], {generation: 9, ...audited})); check(!none() && read() === "12 gaps in 1 of 10 audited tickets", "gap-tickets: the first list after none reads " + read());
     Object.assign(context, {requestAnimationFrame: kept.frame, lensSend: kept.send}); document.querySelectorAll = kept.all;
   }
 

@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from test_extra_corpus_chain import FixtureRpc, GENESIS, numbered_block, report
 from test_extra_corpus_verification import END, HEIGHT, NUMBER, OWNER, REQUEST, START, ranges, specimen
-from extra_corpus_runtime import _write_object, main, scan_local
+from extra_corpus_runtime import _write_object, main, read_only, scan_local
 from extra_corpus_store import CorpusStore
 
 
@@ -79,6 +79,36 @@ class CorpusRuntimeTests(unittest.TestCase):
         self.assertEqual(incomplete['tickets'], saved['tickets'])
         with CorpusStore(self.root, GENESIS) as store:
             self.assertEqual(store.load_inventory()[0], numbered_block(HEIGHT))
+
+    def test_only_the_wanted_lists_are_kept_and_the_chain_stays_whole(self):
+        """The Number Lens without the extra corpus: this person's tickets and those on screen, the latter first."""
+        rows = [report(number, settled=HEIGHT, include=HEIGHT, physical=numbered_block(100 + number),
+                       key=numbered_block(200 + number), a2=numbered_block(300 + number), owner=owner)
+                for number, owner in ((1, '51'), (2, '52'), (3, '51'), (4, '53'), (5, '52'))]
+        rpc = FixtureRpc(rows, height=HEIGHT)
+        numbers = lambda only: [ticket['id'] for ticket in self.scan(rpc, only=only)['tickets']]
+        everything = numbers(None)
+        self.assertEqual(everything, [1, 2, 3, 4, 5])
+        self.assertEqual(numbers((frozenset({'51'}), ())), [1, 3])
+        self.assertEqual(numbers((frozenset({'51'}), (4,))), [1, 3, 4])
+        self.assertEqual(numbers((frozenset(), ())), [])
+        with CorpusStore(self.root, GENESIS) as store:
+            self.assertEqual(len(store.load_inventory()[1]), 5)  # the chain itself is not cut
+        asked = []
+
+        class Replication:
+            def bind(self, inventory, _):
+                asked.append([kept.ticket_number for kept in inventory.reports.values()])
+
+        self.scan(rpc, only=(frozenset({'51'}), (2,)), replication=Replication())
+        self.assertEqual(asked, [[2, 3, 1]])
+
+    def test_a_missing_or_damaged_choice_keeps_nothing(self):
+        path = self.state.parent / 'only.json'
+        self.assertEqual(read_only(path), (frozenset(), ()))
+        path.parent.mkdir()
+        _write_object(path, {'owners': ['AB', 7], 'tickets': [3, 'x', True]})
+        self.assertEqual(read_only(path), (frozenset({'ab'}), (3,)))
 
     def test_disconnected_and_replaced_drive_preserve_last_snapshot(self):
         rpc = FixtureRpc([report(1)])

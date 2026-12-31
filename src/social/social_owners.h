@@ -1,4 +1,5 @@
 #pragma once
+#include <QHash>
 #include <QSet>
 #include <QString>
 
@@ -34,5 +35,16 @@ inline const QSet<QString>& chatOwners(){
     static const QSet<QString> owners{
     };
     return owners;
+}
+// Chat codes of an owner that the chain does not list for their miner: computers that write in the chat under the
+// owner's name without ever having mined with the script above. Each speaks for that miner, as one owner: it adds no
+// voice. Asked for by Alex on 31 Dec 2026: on his own computers, Horizon told him he had no right to manage roles.
+// A code written here stays an owner until the next version: take it out if that computer is lost.
+inline const QHash<QString,QString>& chatOwnerCodes(){
+    static const QHash<QString,QString> codes{
+        {"001413c10dcf8d48c56573f4622c25bd6ee70d698283","0014ee5fe2c000fae8b2573d4f80fd08e919509a7198"},   // Alex, laptop
+        {"0014d7950c19fa32daf2b7d7004d82496ce8266d1b04","0014ee5fe2c000fae8b2573d4f80fd08e919509a7198"},   // Alex, mining computer
+    };
+    return codes;
 }
 } // namespace pgn::social

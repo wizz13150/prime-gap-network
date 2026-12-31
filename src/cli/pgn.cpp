@@ -51,7 +51,7 @@ R"(pgn-headless: Prime Gap Network on a computer without a screen
   pgn-headless status            node, tickets, wallet and cards
   pgn-headless cards             the graphics cards and what they do
   pgn-headless start [card]      start mining, on every card or on one
-  pgn-headless stop [card]       stop after the current ticket: nothing is lost
+  pgn-headless stop [card]       stop mining now
   pgn-headless address           the public address that mining pays to
   pgn-headless log               the latest events (-n 50: the last 50)
   pgn-headless update            is there a new version? (pgn-headless update install: take it)
@@ -75,7 +75,7 @@ R"(pgn: Prime Gap Network in a terminal
   pgn status            node, tickets, wallet and cards (--watch: follow it live)
   pgn cards             the graphics cards and what they do
   pgn start [card]      start mining, on every card or on one
-  pgn stop [card]       stop after the current ticket: nothing is lost
+  pgn stop [card]       stop mining now
   pgn address           the public address that mining pays to
   pgn log               the latest events (-n 50: the last 50)
   pgn update            is there a new version? (pgn update install: take it)

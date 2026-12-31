@@ -1582,6 +1582,20 @@ void SocialView::setOwnMinersListener(std::function<void(QVector<social::Miner>)
     tellOwnMiners();
 }
 
+QJsonObject SocialView::ownTotals(social::Window window)const{
+    const auto& read=leaderboardCache_.at(static_cast<size_t>(window));
+    if(!read)return {};
+    std::array<qint64,5> sums{}; // Quint, Gold, Silver, Bronze, Rust
+    qint64 tickets=0;bool known=false;
+    for(const auto& m:read->miners)if(ownLeaderboardRow(m)){
+        if(!m.ticketsValidated.value)return {};
+        tickets+=m.ticketsValidated.value->toLongLong();known=true;
+        for(size_t tier=0;tier<sums.size();++tier){if(!m.rosettes[tier].value)return {};sums[tier]+=m.rosettes[tier].value->toLongLong();}
+    }
+    if(!known)return {};
+    return {{"mine",tickets},{"found",QJsonArray{sums[0]+sums[1],sums[2],sums[3],sums[4]}}};
+}
+
 void SocialView::tellOwnMiners(){
     const auto& today=leaderboardCache_.at(static_cast<size_t>(social::Window::Day));
     if(ownMinersListener_&&today){QVector<social::Miner> own;for(const auto& m:today->miners)if(ownLeaderboardRow(m))own.append(m);ownMinersListener_(own);}

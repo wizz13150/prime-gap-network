@@ -154,7 +154,7 @@ inline QStringList cardLines(const QJsonObject& state, const Style& style)
     for (const auto* list : {&cards, &others}) for (const auto& item : *list) width = std::max(width, item.toObject().value("name").toString().size());
     const auto line = [&](const QString& mark, const QJsonObject& card, const QString& rest) {
         const bool on = card.value("mining").toBool();
-        const auto said = card.value("stopping").toBool() ? QStringLiteral("Stops after its ticket") : on ? QStringLiteral("Mining")
+        const auto said = on ? QStringLiteral("Mining")
             : card.value("waiting").toBool() ? QStringLiteral("On, waiting for work") : rest;
         const auto now = on ? work(card) : QString{};
         const auto word = on ? style.good(said) : style.quiet(said);

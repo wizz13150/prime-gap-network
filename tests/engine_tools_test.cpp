@@ -17,13 +17,13 @@
 int main(int argc,char** argv){
  QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
  QApplication app(argc,argv);app.setStyleSheet(HorizonWorkspaceControlStyle());QTemporaryDir root;
- std::unique_ptr<QWidget> bench(pgn::ui::createBenchmarkView(root.path())),config(pgn::ui::createEngineConfigurationView(root.path()));
+ std::unique_ptr<QWidget> bench(pgn::ui::createBenchmarkView(root.path()));
  bench->resize(1280,720);bench->show();app.processEvents();
  auto* measure=bench->findChild<QPushButton*>("pgn-benchmark-measure");auto* cancel=bench->findChild<QPushButton*>("pgn-benchmark-cancel");
  FrontierTelemetrySnapshot source;source.authoritative=true;source.runId="actual-run";source.gpuUuid="actual-gpu";source.gpuName="RTX3060";source.domainStart="199999990000000000000";source.domainEnd="200000000000000000000";source.engineProfile="GPU WALK";source.engineId="pgn-native-walk";
  source.observedUtc=QDateTime::currentDateTimeUtc();source.rowsCompleted="100";source.cumulativeGapCandidates="10";
  source.raw={{"pgn_process_running",true},{"pgn_clock_namespace","test-source-clock"},{"pgn_source_time_ns","1000000000"},{"pgn_cumulative_tests","25"}};
- pgn::ui::presentEngineTools(bench.get(),source);pgn::ui::presentEngineTools(config.get(),source);
+ pgn::ui::presentEngineTools(bench.get(),source);
  auto* sourceTable=bench->findChild<QTableWidget*>("pgn-engine-source");auto* sourceCell=sourceTable->item(0,0);sourceTable->setCurrentCell(0,0);sourceTable->selectRow(0);pgn::ui::presentEngineTools(bench.get(),source);
  if(sourceCell!=sourceTable->item(0,0)||sourceTable->currentRow()!=0)return 15;
  const auto fieldLabel=[](const QString& key){return QHash<QString,QString>{{"start","Range start"},{"end","Range end"},{"version","Version"},{"number_bits","Size of the numbers (bits)"},{"engine_artifact_sha256","Engine file (SHA-256)"}}.value(key);};
@@ -82,15 +82,6 @@ int main(int argc,char** argv){
  FrontierResourceTelemetrySnapshot resources;resources.valid=true;resources.observedUtc=QDateTime::currentDateTimeUtc();FrontierResourceDevice d;d.name="RTX3060";d.deviceId="actual-gpu";d.smClockMhz=1800.;resources.devices.append(d);pgn::ui::presentBenchmarkResources(bench.get(),resources);
  auto* hardware=bench->findChild<QTableWidget*>("pgn-benchmark-hardware");if(hardware->rowCount()!=1||hardware->item(0,1)->text()!="1800"||hardware->item(0,2)->text()!="Unavailable")return 9;
  auto* hardwareCell=hardware->item(0,0);pgn::ui::presentBenchmarkResources(bench.get(),resources);if(hardwareCell!=hardware->item(0,0))return 16;
- const QJsonObject input{{"schema","pgn-source-profile-v1"},{"profile",QJsonObject{{"engine","pgn-native-walk"},{"start",source.domainStart},{"end",source.domainEnd},{"ssh_key","NEVER_IMPORT"},{"command","NOT_EXECUTABLE"}}}};
- const auto path=root.path()+"/input.json";QFile file(path);if(!file.open(QIODevice::WriteOnly))return 10;file.write(QJsonDocument(input).toJson());file.close();
- if(!pgn::ui::importEngineProfile(config.get(),path))return 11;const auto imported=config->property("pgn_engine_imported_profile").toJsonObject();
- if(imported.contains("ssh_key")||imported.contains("command")||config->property("pgn_engine_actual_run").toString()!="actual-run")return 12;
- auto* importedTable=config->findChild<QTableWidget*>("pgn-engine-imported-profile");bool found=false;
- for(int row=0;row<importedTable->rowCount();++row)if(importedTable->item(row,0)->text()=="Range start"){found=true;const auto text=importedTable->item(row,1)->text();if(!text.startsWith(source.domainStart+"\n")||!text.contains("2^"))return 28;}
- if(!found||imported.value("start").toString()!=source.domainStart||imported.value("end").toString()!=source.domainEnd)return 29;
-
- if(!file.open(QIODevice::WriteOnly|QIODevice::Truncate))return 13;file.write("{}");file.close();if(pgn::ui::importEngineProfile(config.get(),path))return 13;
  if(bench->minimumSizeHint().height()>600)return 14;
  if(!bench->findChild<QWidget*>("pgn-benchmark-cpu-page")||!bench->findChild<QWidget*>("pgn-benchmark-cpu-scroll"))return 93;
  // Exercise the actual export buttons and file-dialog acceptance. The test
@@ -103,14 +94,11 @@ int main(int argc,char** argv){
   return accepted&&QFile::exists(path);
  };
  auto* history=bench->findChild<QTableWidget*>("pgn-benchmark-history");history->selectRow(0);
- const auto benchmarkExport=root.path()+"/benchmark-export.json",profileExport=root.path()+"/profile-export.json";
- if(!exportThroughDialog(bench.get(),benchmarkExport)||!exportThroughDialog(config.get(),profileExport))return 19;
+ const auto benchmarkExport=root.path()+"/benchmark-export.json";
+ if(!exportThroughDialog(bench.get(),benchmarkExport))return 19;
  QFile exported(benchmarkExport);if(!exported.open(QIODevice::ReadOnly))return 20;
  const auto saved=QJsonDocument::fromJson(exported.readAll()).object();
  if(saved!=receipt)return 21;
- QFile exportedProfile(profileExport);if(!exportedProfile.open(QIODevice::ReadOnly))return 22;
- const auto savedProfile=QJsonDocument::fromJson(exportedProfile.readAll()).object();
- if(savedProfile.value("schema")!="pgn-source-profile-v1"||savedProfile.value("applied").toBool(true)||savedProfile.value("profile").toObject().contains("ssh_key"))return 23;
  if(argc>1){for(int width:{820,1380}){bench->resize(width,760);app.processEvents();bench->grab().save(QString::fromLocal8Bit(argv[1])+QString("/source-notation-%1.png").arg(width));}}
- std::cout<<"PASS actual30s raw source benchmark/save/identity guard/cancel/hardware unknown/import whitelist; no runtime mutation\n";return 0;
+ std::cout<<"PASS actual30s raw source benchmark/save/identity guard/cancel/hardware unknown; no runtime mutation\n";return 0;
 }

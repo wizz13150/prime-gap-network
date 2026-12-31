@@ -112,18 +112,17 @@ inline void header(Sheet& sheet, const QString& title, const QJsonObject& state,
     QStringList about;
     for (const auto& word : {state.value("version").toString(), state.value("network").toString(), state.value("node").toObject().value("mode").toString()})
         if (!word.isEmpty()) about << word;
-    int on = 0, waiting = 0, stopping = 0;
+    int on = 0, waiting = 0;
     for (const auto& item : state.value("cards").toArray()) {
         const auto card = item.toObject();
         on += card.value("mining").toBool();
         waiting += card.value("waiting").toBool();
-        stopping += card.value("stopping").toBool();
     }
     const auto clock = view.now.toString(QStringLiteral("HH:mm:ss"));
-    const auto word = state.isEmpty() ? QString{} : on && stopping == on ? QStringLiteral("STOPPING") : on ? QStringLiteral("MINING") : waiting ? QStringLiteral("WAITING FOR WORK") : QStringLiteral("NOT MINING");
+    const auto word = state.isEmpty() ? QString{} : on ? QStringLiteral("MINING") : waiting ? QStringLiteral("WAITING FOR WORK") : QStringLiteral("NOT MINING");
     const int end = sheet.width() - 2 - int(clock.size()) - 3 - int(word.size());
     sheet.put(x + 3, 1, about.join(QStringLiteral(" · ")), ink::Quiet, std::max(0, end - x - 5));
-    sheet.put(end, 1, word, on && stopping != on ? ink::GoodTitle : ink::Warn);
+    sheet.put(end, 1, word, on ? ink::GoodTitle : ink::Warn);
     sheet.right(sheet.width() - 2, 1, clock);
 }
 
@@ -182,7 +181,7 @@ inline void cards(Sheet& sheet, int y, int height, const QJsonObject& state, con
         sheet.put(3, row, i < own ? QString::number(i + 1) : QStringLiteral("-"), ink::Accent);
         sheet.put(6, row, app::shortCardName(card.value("name").toString()), on || chosen ? ink::Strong : ink::Plain, int(names));
         int x = 8 + int(names);
-        const auto word = card.value("stopping").toBool() ? QStringLiteral("Stops after its ticket") : on ? QStringLiteral("Mining")
+        const auto word = on ? QStringLiteral("Mining")
             : card.value("waiting").toBool() ? QStringLiteral("On, waiting for work")
             : i >= own && !card.value("answers").toBool() ? QStringLiteral("No answer from its computer") : QStringLiteral("Off");
         QStringList measured;
@@ -190,7 +189,7 @@ inline void cards(Sheet& sheet, int y, int height, const QJsonObject& state, con
         if (card.contains("watts")) measured << number(card.value("watts").toDouble()) + QStringLiteral(" W");
         if (card.contains("celsius")) measured << number(card.value("celsius").toDouble()) + QStringLiteral(" °C");
         const auto told = measured.join(QStringLiteral(" · "));
-        x = sheet.put(x, row, word, card.value("stopping").toBool() ? ink::Warn : on ? ink::GoodTitle : ink::Quiet);
+        x = sheet.put(x, row, word, on ? ink::GoodTitle : ink::Quiet);
         if (card.contains("ticket"))
             sheet.put(x, row, QStringLiteral(" · Ticket %1 · %2").arg(card.value("ticket").toString(), card.value("stage").toString()), ink::Plain, std::max(0, width - x - int(told.size()) - 5));
         sheet.right(width - 2, row, told, ink::Plain);
@@ -309,8 +308,8 @@ inline Sheet board(const QJsonObject& state, const View& view, int width, int he
     gaps(sheet, wide + 1, y, width - side - (three ? 1 : 0) - wide - 1, left, QStringLiteral("RECENT") + ticket, found.value("recent").toArray(), target, best);
     if (three) day(sheet, width - side, y, side, left, state);
 
-    const bool runs = card.value("mining").toBool() || card.value("waiting").toBool(), ends = card.value("stopping").toBool();
-    footer(sheet, {{runs || ends ? QStringLiteral("Stop after this ticket") : QStringLiteral("Start mining"), QStringLiteral("S"), QStringLiteral("switch"), !card.isEmpty() && !ends},
+    const bool runs = card.value("mining").toBool() || card.value("waiting").toBool();
+    footer(sheet, {{runs ? QStringLiteral("Stop mining") : QStringLiteral("Start mining"), QStringLiteral("S"), QStringLiteral("switch"), !card.isEmpty()},
                    {QStringLiteral("Menu"), QStringLiteral("M"), QStringLiteral("menu")}, {QStringLiteral("Events"), QStringLiteral("E"), QStringLiteral("events")},
                    {QStringLiteral("Leave"), QStringLiteral("Q"), QStringLiteral("leave")}}, view);
     return sheet;

@@ -1451,15 +1451,6 @@ add_executable(pgn-next-boundary-admission-test tests/next_boundary_admission_te
 target_link_libraries(pgn-next-boundary-admission-test PRIVATE pgn-booking SQLite3::SQLite3)
 add_test(NAME next-boundary-admission COMMAND pgn-next-boundary-admission-test)
 
-# Same EngineTools declarations/intents schema; no executor/control admission.
-add_library(pgn-engine-module-registry src/mining/engine_module_registry.cpp)
-target_include_directories(pgn-engine-module-registry PUBLIC src)
-target_compile_features(pgn-engine-module-registry PUBLIC cxx_std_20)
-target_link_libraries(pgn-engine-module-registry PUBLIC Qt6::Core PRIVATE SQLite3::SQLite3)
-add_executable(pgn-engine-module-registry-test tests/engine_module_registry_native_test.cpp)
-target_link_libraries(pgn-engine-module-registry-test PRIVATE pgn-engine-module-registry SQLite3::SQLite3)
-add_test(NAME engine-module-registry-native COMMAND pgn-engine-module-registry-test)
-
 # Explicit existing-reservation arm, private SQLite only; never launches work.
 add_executable(pgn-arm-queued-intent-test tests/arm_queued_intent_test.cpp)
 target_link_libraries(pgn-arm-queued-intent-test PRIVATE pgn-booking SQLite3::SQLite3)
@@ -2004,6 +1995,11 @@ target_include_directories(pgn-merit-series-test PRIVATE src)
 target_compile_features(pgn-merit-series-test PRIVATE cxx_std_20)
 target_link_libraries(pgn-merit-series-test PRIVATE Qt6::Core Qt6::Concurrent)
 add_test(NAME merit-series COMMAND pgn-merit-series-test)
+add_executable(pgn-quints-test tests/quints_test.cpp)
+target_include_directories(pgn-quints-test PRIVATE src)
+target_compile_features(pgn-quints-test PRIVATE cxx_std_20)
+target_link_libraries(pgn-quints-test PRIVATE Qt6::Core Qt6::Concurrent)
+add_test(NAME quints COMMAND pgn-quints-test)
 add_executable(pgn-your-gaps-test tests/your_gaps_test.cpp)
 target_include_directories(pgn-your-gaps-test PRIVATE src)
 target_compile_features(pgn-your-gaps-test PRIVATE cxx_std_20)

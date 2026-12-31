@@ -73,7 +73,8 @@ void ledger(const QString& file, qint64 midnight, int blocks)
         insert("summary", {{"height", h}, {"owner", "'" + owner + "'"}, {"gap", QString::number(1300 + height * 2)}, {"merit", QString::number(28 + height)}, {"coin", coins(18)}});
         for (int i = 0; i < height; ++i) {
             const auto request = QString("'r%1-%2'").arg(height).arg(i);
-            insert("report", {{"request", request}, {"ticket_request", "'t" + h + "-" + QString::number(i) + "'"}, {"height", h}, {"owner", "'" + owner + "'"}, {"ticket_number", "'" + QString::number(height * 10 + i) + "'"}});
+            insert("report", {{"request", request}, {"ticket_request", "'t" + h + "-" + QString::number(i) + "'"}, {"height", h}, {"owner", "'" + owner + "'"}, {"ticket_number", "'" + QString::number(height * 10 + i) + "'"},
+                {"target_height", h}, {"target", QString::number(i == 1 ? 27 * 65536 : 0)}});
         }
     }
     sqlite3_close(base);
@@ -111,6 +112,7 @@ try {
     // Alex, 26 Dec 2026: at midnight UTC the page was empty. Its window slides hour by hour instead.
     const auto hours = [&](int i) { return span(i).value("hours").toArray(); };
     check(chain.value("from").toInteger() == midnight - 75600 && hours(0).at(21) == 2 && hours(0).at(22) == 3 && hours(1).at(22) == 1, "each window from its first hour");
+    check(span(0).value("found").toArray() == QJsonArray{1, 0, 0, 0} && span(2).value("found").toArray() == QJsonArray{2, 0, 0, 0}, "what this person found, by rosette");
     check(hours(2).at(int(midnight / 3600 % 24)) == 2 && hours(2).at(int((midnight / 3600 + 1) % 24)) == 4, "all days by hour of the day");
     auto justAfter = question;
     justAfter.now = midnight + 60;
@@ -141,9 +143,15 @@ try {
         check(shorter.value(129) == 100 && shorter.value(130) == 6500 && shorter.value(131) == 100 && shorter.size() == 50, "the shorter wait frees what has waited enough");
         check(old.value(150) == 100 && old.value(37) == 100 && old.size() == 114, "a shorter wait since long ago");
         run(base, "DELETE FROM block");
-        chain(1800); // 75 hours: the page looks at the last 50, from block 50 on
-        const auto later = moves(36, now - 300 * 86400, 1800);
-        check(later.size() == 101 && later.value(50) == 100 && later.value(150) == 100, "days after the change, no reward is counted late");
+        chain(1800); // 75 hours: the last 50 are told block by block, what is older hour by hour
+        HomeLedger fresh;
+        qint64 total = 0, exact = 0;
+        for (const auto& one : fresh.read({wide, {me}, {me}, {}, now, 36, now - 300 * 86400}).value("matured").toArray()) {
+            const auto age = now - one.toArray().at(0).toInteger(), amount = one.toArray().at(1).toInteger();
+            total += amount;
+            if (age <= 50 * 3600) exact += age % 1800 == 0 && amount == 100;
+        }
+        check(total == 11400 && exact == 101, "the balance curve goes back to the first reward");
         sqlite3_close(base);
     }
     check(HomeLedger::blockHash(file, 2) == QString(64, '2') && HomeLedger::blockHash(file, 9).isEmpty(), "the block of a height");
@@ -151,6 +159,8 @@ try {
     check(person.value("ranges") == 4 && person.value("golds") == 2 && person.value("rosettes") == 0 && person.value("blocks").toArray().size() == 2 && person.value("blocks").toArray().contains(1) && person.value("blocks").toArray().contains(3), "what one person found, all days");
     check(person.value("tickets").toArray() == QJsonArray{10, 30, 31, 32}, "the ranges one person mined, none of another's");
     check(reader.identity({file, {me, other}, {me}, {}, now}).value("tickets").toArray() == QJsonArray{10, 20, 21, 30, 31, 32}, "one person on two computers, each with its address: the ranges of both");
+    const auto targets = person.value("targets").toArray();
+    check(targets.size() == 6 && targets.contains(QJsonArray{31, 27 * 65536}) && targets.contains(QJsonArray{20, 28 * 65536}), "the target of every ticket: its own, or the one of its block");
     check(person.value("longest").toObject().value("gap") == 1306 && person.value("best").toObject().value("merit") == 31, "its largest gap and its best merit");
     check(reader.identity({file, {}, {}, {}, now}).isEmpty() && reader.identity({folder.filePath("absent.sqlite"), {me}, {me}, {}, now}).isEmpty(), "nobody, or no file: nothing is said");
     check(reader.read({folder.filePath("absent.sqlite"), {me}, {me}, {}, now}).isEmpty(), "no file, no figure");
@@ -187,8 +197,8 @@ try {
     feed.corpus("On");
     check(feed.packet(at).value("node").toObject().value("extra") == "On", "the extra corpus of this node");
     using Card = pgn::app::HomeFeed::Card;
-    QVector<Card> cards{{"GPU-a", "RTX 3090", true, false, false, work(5253, "Searching", 1176, 25.3), 0.68, 100, {"Sent", "Sent"}},
-        {"GPU-b", "Wizz · RTX 3060", true, false, false, work(5261, "Searching", 1290, 28.4), 0.2, 600, {}}};
+    QVector<Card> cards{{"GPU-a", "RTX 3090", true, false, work(5253, "Searching", 1176, 25.3), 0.68, 100, {"Sent", "Sent"}},
+        {"GPU-b", "Wizz · RTX 3060", true, false, work(5261, "Searching", 1290, 28.4), 0.2, 600, {}}};
     const auto cardRows = [&] { return feed.packet(at).value("mining").toObject().value("cards").toArray(); };
     feed.mining(cards, "GPU-b", false);
     auto one = cardRows().at(0).toObject(), other = cardRows().at(1).toObject();
@@ -221,7 +231,7 @@ try {
     check(!one.contains("best") && !one.contains("progress") && !one.contains("eta"), "the best gap of another ticket, an impossible progress");
     check(other.value("late") == true && other.value("running") == false && !other.contains("eta"), "a computer that went silent is not said to be mining");
     cards = QVector<Card>(6, cards[1]);
-    cards[5] = {"GPU-f", "RTX 5090", true, false, false, work(5300, "Searching", 0, 0), 0.5, 100, {}};
+    cards[5] = {"GPU-f", "RTX 5090", true, false, work(5300, "Searching", 0, 0), 0.5, 100, {}};
     feed.mining(cards, "", false);
     check(cardRows().size() == 4 && cardRows().at(0).toObject().value("ticket") == "5300", "never more than four cards, those at work first");
     feed.mining({}, "", false);

@@ -16,7 +16,8 @@ MAX_REMOVALS = 64
 MAX_ORDERS = 1024
 FAREWELL_SECONDS = 30 * 86400    # a removed computer that never comes back is not looked for any longer
 CONFIRM_SECONDS = 600           # the other computer must agree within the time of the code
-ACTIONS = 'start', 'stop'       # stop: after the ticket and its audits. Power, fans and the rest are not orders.
+# recover: rebuild the lists missing from the extra corpus there, under the same permission as start.
+ACTIONS = 'start', 'stop', 'recover'  # each at once. Power, fans and the rest are not orders.
 STATES = 'asked', 'done', 'refused', 'unknown'
 
 

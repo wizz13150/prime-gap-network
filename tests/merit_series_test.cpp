@@ -140,6 +140,38 @@ int main(int argc, char** argv)
         }
         need(exact, "each point carries the exact length of its own gap, in the order of the lower primes");
     }
+    {   // The power of 2 chart (Robert, 30 Dec 2026): neighbours on the number line are combined, never neighbours in time.
+        need(ms::bestOfPairs({1, 5, 4, 2, 9}) == std::vector<double>({5, 4}), "the higher merit of each pair, a lone last ticket left out");
+        std::vector<double> v;
+        for (const auto& t : noise(1600, 11)) v.push_back(t.second);
+        const auto levels = ms::doublings(v);
+        need(levels.size() == 5 && levels[0].tickets == 1 && levels[4].tickets == 16, "five lines: 1, 2, 4, 8 and 16 tickets");
+        std::size_t in = 0, all = 0;
+        for (std::size_t k = 0; k < levels.size(); ++k) {
+            const auto& d = levels[k];
+            need(d.best.size() == 1600u >> k && d.low.size() == d.mean.size() && d.high.size() == d.mean.size(), "one band beside every line");
+            need(k == 0 || d.average > levels[k - 1].average, "more tickets, a higher best merit");
+            for (std::size_t i = 0; i < d.mean.size(); ++i, ++all) in += d.mean[i] >= d.low[i] && d.mean[i] <= d.high[i];
+        }
+        need(double(in) > 0.8 * double(all), "noise stays mostly inside the five bands");
+        need(ms::doublings(std::vector<double>(v.begin(), v.begin() + 40)).size() == 2, "a line needs 20 values");
+        // Blocks may publish the high merits first: the packet follows the places, not the blocks.
+        ExtremeInput late;
+        late.orderLabel = "Block of first publication";
+        for (int i = 0; i < 400; ++i) {
+            late.tickets.push_back({{1000}, std::nan(""), v[i] > 5 ? 1.0 : 700.0});
+            late.topMerits.push_back(v[i]);
+            late.topLowers.push_back(QString::number(1000 + i));
+            late.places.push_back(i + 1);
+        }
+        const auto p = meritsFor("chain", late, 49);
+        const auto points = p.value("points").toArray();
+        bool placed = points.size() == 400 && p.value("order_label") == "Ticket on the number line";
+        for (int i = 0; placed && i < 400; ++i) placed = points[i].toArray()[0].toInt() == i + 1 && points[i].toArray()[1].toDouble() == v[i];
+        need(placed, "every ticket at its place on the number line");
+        const auto lines = p.value("doublings").toArray();
+        need(lines.size() == 5 && lines[1].toObject().value("curve").toArray()[0].toArray().size() == 4, "the lines and bands reach the page");
+    }
     if (argc == 3 && std::string(argv[1]) == "--json") {  // for looking at the page with real primes
         QFile out(QString::fromLocal8Bit(argv[2]));
         if (out.open(QIODevice::WriteOnly)) out.write(QJsonDocument(meritsFor("chain", input)).toJson(QJsonDocument::Compact));

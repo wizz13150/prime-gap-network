@@ -51,6 +51,10 @@ from ticket_intent import _id, _script, _tagged_hash, assigned_ticket_challenge,
 HOUR = ONE_HOUR  # the shortest reservation; how long one lasts: reserved_seconds
 SKEW = 120
 POOL = 500  # Robert and Alex, 23 Dec 2026 (100 before)
+# Draws among the POOL, the oldest ticket kept (Robert and Alex, 31 Dec 2026). With two of 500 the oldest free ticket
+# fell about 1700 behind the newest; with five, about 760, under Robert's limit of 1250 for 99.7 % of the time (900,000 draws). The
+# same ticket drawn by two miners at once stays under half of what it was with a pool of 100: 0.56 % against 1.33 %.
+OLDEST_OF = 5
 STALE = "stale"
 KEPT = "kept"  # internal verdict of _judge_end_known: the very end is already kept here
 # The "local" column: how a stored piece reached this node.
@@ -1018,8 +1022,8 @@ class SelfReservations:
         ranges first and removed the reserved ones after: the pool shrank with every miner, and with 100
         live tickets the next miner got nothing.
 
-        Two equal-chance draws, the older (lower) range kept: the "pouce" draw Alex chose for the
-        issuer on 7 Dec 2026 (tirage_mode.py), so old tickets keep a slightly better chance here too.
+        OLDEST_OF equal-chance draws, the oldest (lowest) range kept: the "pouce" draw Alex chose for the
+        issuer on 7 Dec 2026 (tirage_mode.py), stronger since the pool holds 500: no old ticket is left behind.
         A range any miner already reported on is not free (rule 6); exclude: more ranges the
         owner says it already computed (a Light Miner that changed door).
         Ranges a neighbour says were searched (hinted) are drawn only when no other is left.
@@ -1033,7 +1037,7 @@ class SelfReservations:
         for candidates in ([number for number in free if number not in hinted], free):
             pool = candidates[:POOL]
             if pool:
-                return min(self.rng.choice(pool), self.rng.choice(pool))
+                return min(self.rng.choice(pool) for _ in range(OLDEST_OF))
         return None
 
     def reserve(self, signer, window, request_for, now=None, *, open_ranges=None, observed_places=None,

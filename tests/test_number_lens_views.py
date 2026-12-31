@@ -202,7 +202,8 @@ class NumberLensViews(unittest.TestCase):
         self.assertEqual(sorted(self.payload["data"]), ["firstPairs"], "only the exact sieve is embedded")
         self.assertEqual(sorted(self.payload["exports"]), ["firsts-csv"])
         self.assertNotIn("<iframe", self.markup)
-        for text in ("27,637", "27637", "Volume I", "Previous test chain", "ynthetic", "Not measurable", "data:image"):
+        for text in ("27,637", "27637", "Volume I", "Previous test chain", "ynthetic", "Not measurable",
+                     "data:image/png", "data:image/jpeg", "data:image/webp", "data:image/gif"):  # icons are drawn, pictures would be frozen
             with self.subTest(text=text):
                 self.assertNotIn(text, self.markup)
 

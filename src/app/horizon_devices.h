@@ -28,6 +28,7 @@
 #include <QSettings>
 #include <QSysInfo>
 #include <QTimer>
+#include <QUuid>
 
 #include <utility>
 
@@ -69,6 +70,15 @@ public:
         QStringList out;
         for (const auto& work : works_) if (rail_ && rail_->workSources().contains(work.card)) out << work.card;
         return out;
+    }
+
+    // Rebuild lists with a card of another computer: asked under the same permission as start.
+    std::function<void(const QString& card, const QString& from, std::function<void(bool, const QString&)>)> onRecover;
+    void recover(const QString& computer, const QString& card, std::function<void(bool, const QString&)> done)
+    {
+        const auto request = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        if (say({{"op", "order"}, {"device", computer}, {"card", cardToken(card, computer)}, {"action", "recover"}, {"id", request}})) recovering_.insert(request, std::move(done));
+        else done(false, "Your computers are not connected right now. Nothing was asked.");
     }
 
     void open()
@@ -322,9 +332,9 @@ private:
     void obey(const QJsonObject& line)
     {
         const auto id = line.value("id").toString(), card = cardIdentity(line.value("card").toString()), from = line.value("name").toString();
-        const bool start = line.value("action") == "start";
-        const auto settled = [weak = QPointer<HorizonDevices>(this), id, card, from, start](bool done, const QString& reason) {
-            diagnostics::recordEvent("remote_order", {{"device", card}, {"from", from}, {"action", start ? "start" : "stop after the ticket"}, {"done", done}, {"reason", reason}});
+        const bool recover = line.value("action") == "recover", start = recover || line.value("action") == "start";
+        const auto settled = [weak = QPointer<HorizonDevices>(this), id, card, from, what = line.value("action").toString()](bool done, const QString& reason) {
+            diagnostics::recordEvent("remote_order", {{"device", card}, {"from", from}, {"action", what}, {"done", done}, {"reason", reason}});
             if (weak) weak->say({{"op", "order_result"}, {"id", id}, {"done", done}, {"reason", reason}});
         };
         // The click is as old as the time this order waited here: a card never starts long after it.
@@ -332,11 +342,14 @@ private:
         if (refused()) settled(false, "Remote access is off on that computer.");
         else if (start && (waited < -5000 || waited > 45000)) settled(false, "Horizon did not answer in time on that computer. Nothing was started.");
         else if (window_->property("pgn_closing").toBool() || window_->property("pgn_update_shutdown").toBool()) settled(false, "Horizon is closing there.");
-        else ui::obeyMiningOrder(canvas_, card, start, from, settled);
+        else if (!recover) ui::obeyMiningOrder(canvas_, card, start, from, settled);
+        else if (onRecover) onRecover(card, from, settled);
+        else settled(false, "Recovery is not available on that computer.");
     }
 
     void answered(const QString& request, bool done, const QString& reason)
     {
+        if (const auto recovery = recovering_.take(request)) recovery(done, reason);
         const auto card = asked_.take(request);
         if (!card.isEmpty()) ui::resolveDeviceControl(canvas_, card, request, done, reason);
     }
@@ -345,6 +358,7 @@ private:
     {
         heard_.clear();
         if (code == 2) again_ = QDateTime::currentMSecsSinceEpoch() + 60000;  // the node of this computer has no such lane
+        for (const auto& recovery : std::exchange(recovering_, {})) recovery(false, "No answer from the other computer.");
         const auto lost = std::exchange(asked_, {});
         for (auto it = lost.cbegin(); it != lost.cend(); ++it)
             ui::resolveDeviceControl(canvas_, it.value(), it.key(), false, "No answer from the other computer. Its card shows its real state when it is back.");
@@ -425,7 +439,7 @@ private:
                 QString card = "a card";
                 for (const auto& each : one.allowed) if (each.id == asked.value("card").toString()) card = each.name;
                 const auto how = asked.value("state").toString();
-                one.asked = (asked.value("action") == "start" ? "start " : "stop ") + card + ", " + ui::localDateText(asked.value("at").toInteger())
+                one.asked = (asked.value("action") == "start" ? "start " : asked.value("action") == "recover" ? "rebuild lists on " : "stop ") + card + ", " + ui::localDateText(asked.value("at").toInteger())
                     + (how == "refused" ? QString::fromUtf8(" · refused") : how == "done" ? QString() : QString::fromUtf8(" · not confirmed"));
             }
             out.computers.append(one);
@@ -448,6 +462,7 @@ private:
     std::optional<bool> watching_;
     bool forbidden_{}, refusalSaid_{};
     QHash<QString, QString> asked_;       // request of tab 01 -> card of the other computer
+    QHash<QString, std::function<void(bool, const QString&)>> recovering_; // request -> its answer
     QHash<QString, QStringList> shown_;   // computer -> its cards in tab 01
     qint64 again_{};
     QPointer<ui::ComputersDialog> dialog_;

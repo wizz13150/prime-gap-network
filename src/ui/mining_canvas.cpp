@@ -753,6 +753,15 @@ public:
             if (card.device.deviceId.compare(id, Qt::CaseInsensitive) == 0) return &card;
         return nullptr;
     }
+    QJsonArray commandedCards() const
+    {
+        QJsonArray out;
+        for (const auto& card : m_remoteCards)
+            if (card.command && card.fresh())
+                out.append(QJsonObject{{"id", card.device.deviceId}, {"name", card.device.name}, {"computer", card.computer},
+                    {"computer_name", card.computerName}, {"mining", card.lane.raw.value("pgn_device_enabled").toBool()}});
+        return out;
+    }
     void setRemoteControlHandler(std::function<void(const QString&, const QString&, const QString&, bool)> handler) { m_remoteControlHandler = std::move(handler); }
 
     // What the other computers of this person may show of the cards of this one: exactly what is drawn here.
@@ -766,8 +775,8 @@ public:
             const FrontierResourceDevice* device = resourceDevice(card.stableId);
             if (!device) continue;
             out.append(QJsonObject{{"id", card.stableId}, {"name", device->name},
-                {"mining", card.snapshot.raw.value("pgn_device_enabled").toBool()}, {"stopping", card.snapshot.raw.value("pgn_device_draining").toBool()},
-                {"wanted", m_minerIntent && m_minerIntent(card.stableId) != pgn::ui::MinerIntent::Off},
+                {"mining", card.snapshot.raw.value("pgn_device_enabled").toBool()}, {"stopping", false}, // read by linked computers of older versions
+                {"wanted", askedToMine(card.stableId)},
                 {"view", pgn::ui::remoteCardView(card.snapshot, measured ? *device : FrontierResourceDevice{})}});
         }
         return out;
@@ -885,12 +894,6 @@ public:
 
     void setMinerIntent(std::function<pgn::ui::MinerIntent(const QString&)> read) { m_minerIntent = std::move(read); }
 
-    void setDeviceDrainHandler(std::function<bool(const QString&)> handler)
-    {
-        m_deviceDrainHandler = std::move(handler);
-        update();
-    }
-
     QRectF miningToggleRect(const QString& id) const {
         for (const auto& hit : m_deviceControlHits) if (hit.deviceId == id) return hit.toggle;
         return {};
@@ -920,14 +923,37 @@ public:
         iterator->status = applied ? FrontierDeviceControlStatus::Applied
                                    : FrontierDeviceControlStatus::Rejected;
         iterator->detail = detail;
-        // Another computer stops a card after its ticket: until then it mines.
-        if (applied && !iterator->enabled && remoteCard(deviceId)) iterator->enabled = iterator->draining = true;
         update();
     }
 
+private:
+    struct DeviceControlHit;
+public:
+    // The Start or Stop button of a card. A card that is starting stops at once too.
+    void pressStart(const DeviceControlHit& hit)
+    {
+        DeviceControlState& state = m_deviceControls[hit.deviceId];
+        const bool remote = remoteCard(hit.deviceId);
+        if (remote && state.status == FrontierDeviceControlStatus::Pending && !state.enabled) return; // already asked
+        if (hit.supported && (m_deviceControlHandler || remote)) {
+            state.enabledBeforeRequest = state.enabled;
+            state.enabled = !state.enabled;
+            state.toggleRequestPending = true;
+        }
+        requestDeviceControl(hit);
+    }
+    QRectF expandRect(const QString& id) const
+    {
+        for (const auto& hit : m_deviceCollapseHits) if (hit.deviceId == id) return hit.area;
+        return {};
+    }
+    bool expanded(const QString& id) const { return !m_collapsedDevices.value(id, true); }
+
     // An order of another computer of this person goes through the very doors of the clicks made here, and only two exist:
-    // start, and stop after the ticket. `done` says what happened, once.
+    // start and stop, both at once. `done` says what happened, once.
     bool obeyingOrder() const { return m_orderAsked; }
+    void tellCardOrder(const QString& card, bool on) const { if (m_cardOrders) m_cardOrders(card, on); }
+    void setCardOrders(std::function<void(const QString&, bool)> said) { m_cardOrders = std::move(said); }
     void obeyOrder(const QString& id, bool start, const QString& by, std::function<void(bool, const QString&)> answer)
     {
         // Whoever sits at this computer reads on the card itself who started or stopped it, and when.
@@ -942,6 +968,7 @@ public:
             done(false, "Horizon does not command this card there.");
             return;
         }
+        if (m_cardOrders) m_cardOrders(card->stableId, start);
         observeDeviceControl(card->stableId, card->snapshot);
         DeviceControlState& state = m_deviceControls[card->stableId];
         // A miner that starts, or waits to start again, computes nothing yet: it is on all the same.
@@ -952,7 +979,6 @@ public:
             state.enabledBeforeRequest = !enabled;
             state.enabled = enabled;
             state.toggleRequestPending = true;
-            state.draining = false;
             m_orders.insert(card->stableId.toLower(), done);
             m_orderAsked = true;
             requestDeviceControl({card->stableId, card->kind, {}, {}, true});
@@ -964,18 +990,10 @@ public:
         if (!start && starting) answerOrder(card->stableId, false, "Asked to stop meanwhile.");
         if (!state.known || (state.status == FrontierDeviceControlStatus::Pending && (start || !starting))) {
             done(false, "This card is changing. Try again in a moment.");
-        } else if (start && on && state.draining) {
-            done(false, "This card is finishing its ticket. Ask again once it has stopped.");
-        } else if (start == on && (start || !state.draining)) {
+        } else if (start == on) {
             done(true, !start ? "Already stopped." : waiting ? "Already waiting to start." : "Already mining.");
-        } else if (start) {
-            toggle(true);
-        } else if (waiting && !state.draining) {
-            toggle(false); // between two runs no ticket is being computed: off ends the wait
         } else {
-            if (state.draining || (m_deviceDrainHandler && (state.draining = m_deviceDrainHandler(card->stableId)))) done(true, "Stops after its ticket.");
-            else done(false, "This card cannot stop after its ticket right now. Try again in a moment.");
-            update();
+            toggle(start); // Off is off now, ticket or audit in hand included (Alex, 31 Dec 2026)
         }
     }
 
@@ -1088,7 +1106,7 @@ protected:
         if(event->button()==Qt::LeftButton&&m_cardSelectHandler&&!m_selectedCard.isEmpty()){
             // A click on a card's body selects it; its switch, slider, menu and chevron keep their own action.
             bool control=false;
-            for(const auto& hit:m_deviceControlHits)control|=hit.toggle.contains(event->position())||hit.slider.contains(event->position())||hit.menu.contains(event->position());
+            for(const auto& hit:m_deviceControlHits)control|=hit.toggle.contains(event->position())||hit.slider.contains(event->position());
             for(const DeviceCollapseHit& hit:m_deviceCollapseHits)control|=hit.area.contains(event->position());
             if(!control)for(const auto& hit:m_cardSelectHits)if(hit.first.contains(event->position())){
                 if(hit.second.compare(m_selectedCard,Qt::CaseInsensitive))m_cardSelectHandler(hit.second);
@@ -1186,30 +1204,9 @@ protected:
                     return;
                 }
             }
-            for(const auto& group:m_totalDrainHits)if(group.second.contains(event->position())){showTotalDrainMenu(group.first,QPointF(group.second.left(),group.second.bottom()-5));event->accept();return;}
-            for(const auto& group:m_totalGroupHits)if(group.second.contains(event->position())){const auto cards=miningLaneCards();bool allOn=true,pending=false;for(const auto& card:cards)if(card.kind==group.first&&pgn::ui::miningSourceManaged(this,card.stableId,card.snapshot.raw.value("pgn_cpu_control").toBool())){const auto c=m_deviceControls.value(card.stableId);allOn&=c.enabled;pending|=c.status==FrontierDeviceControlStatus::Pending;}if(!pending)for(const auto& card:cards)if(card.kind==group.first&&pgn::ui::miningSourceManaged(this,card.stableId,card.snapshot.raw.value("pgn_cpu_control").toBool())){auto& state=m_deviceControls[card.stableId];state.enabledBeforeRequest=state.enabled;state.enabled=!allOn;state.toggleRequestPending=true;requestDeviceControl({card.stableId,card.kind,{}, {},true});}event->accept();return;}
-            for (const DeviceControlHit& hit : m_deviceControlHits) {
-                if (hit.menu.contains(event->position()) && m_deviceControlHandler && hit.supported) {
-                    showDrainMenu(hit, QPointF(hit.menu.left(), hit.menu.bottom()));
-                    event->accept();
-                    return;
-                }
-            }
             for (const DeviceControlHit& hit : m_deviceControlHits) {
                 if (hit.toggle.contains(event->position())) {
-                    // A remote card that finishes its ticket was already asked: a second click has nothing to add.
-                    if (remoteCard(hit.deviceId) && (m_deviceControls[hit.deviceId].draining || m_deviceControls[hit.deviceId].status == FrontierDeviceControlStatus::Pending)) {
-                        event->accept();
-                        return;
-                    }
-                    if (hit.supported && (m_deviceControlHandler || remoteCard(hit.deviceId))) {
-                        DeviceControlState& state = m_deviceControls[hit.deviceId];
-                        state.enabledBeforeRequest = state.enabled;
-                        state.enabled = !state.enabled;
-                        state.toggleRequestPending = true;
-                        state.draining = false;
-                    }
-                    requestDeviceControl(hit);
+                    pressStart(hit);
                     event->accept();
                     return;
                 }
@@ -1509,9 +1506,9 @@ public:
         for (const auto& card : personLaneCards()) {
             if (card.kind != "GPU") continue;
             const auto& raw = card.snapshot.raw;
-            const bool on = raw.value("pgn_device_enabled").toBool();
+            const bool on = raw.value("pgn_device_enabled").toBool() || askedToMine(card.stableId);
             out.append({card.stableId, pgn::app::shortCardName(card.snapshot.gpuName.isEmpty() ? card.label : card.snapshot.gpuName),
-                        on, on && raw.value("pgn_device_draining").toBool(), remoteCard(card.stableId) && card.snapshot.stale});
+                        on, remoteCard(card.stableId) && card.snapshot.stale});
         }
         return out;
     }
@@ -1792,10 +1789,10 @@ private:
         FrontierDeviceControlStatus status{FrontierDeviceControlStatus::Idle};
         QString requestId;
         QString detail;
-        // Stop after this ticket was asked: the card keeps mining until its worker ends by itself.
-        bool draining{false};
-        bool drainAvailable{false};
     };
+
+    // The miner of a card of this computer was asked to mine, whatever it does right now.
+    bool askedToMine(const QString& id) const { return m_minerIntent && m_minerIntent(id) != pgn::ui::MinerIntent::Off; }
 
     void observeDeviceControl(const QString& id,const FrontierTelemetrySnapshot& lane) {
         auto& control=m_deviceControls[id];
@@ -1807,8 +1804,11 @@ private:
         if(lane.raw.contains("pgn_cpu_inventory")&&!lane.raw.value("pgn_cpu_control").toBool())return;
         const auto explicitState=lane.raw.value("pgn_device_enabled");
         const auto legacyState=lane.raw.value("legacy_miner_bound");
-        if(!explicitState.isBool()&&!legacyState.isBool())return;
-        const bool enabled=explicitState.toBool(legacyState.toBool());
+        // Asked to mine is on: before its first ticket (an opening that starts mining) and between two tries it computes nothing
+        // yet, and its band must offer Stop.
+        const bool asked=askedToMine(id);
+        if(!asked&&!explicitState.isBool()&&!legacyState.isBool())return;
+        const bool enabled=asked||explicitState.toBool(legacyState.toBool());
         // Repainting an older telemetry frame must not undo a newer command ACK.
         if(control.observationSeen&&control.observationSequence==lane.sequence&&
            control.observationUtc==lane.observedUtc&&control.observedEnabled==enabled)return;
@@ -1820,11 +1820,6 @@ private:
             if(enabled==asked->start)asked->done=true;
             else if(asked->done)m_askedElsewhere.erase(asked);
         }
-        // LAST TICKET follows the worker: Horizon publishes pgn_device_draining while it drains (Fable audit, S1).
-        // The menu item is offered only where the worker can take it (Fable audit 2, finding 4).
-        control.drainAvailable=lane.raw.value("pgn_device_drain_available").toBool();
-        if(lane.raw.contains("pgn_device_draining"))control.draining=enabled&&lane.raw.value("pgn_device_draining").toBool();
-        else if(!enabled)control.draining=false;
         const bool confirmedToggle = control.rejectedToggleTarget == enabled &&
             lane.authoritative && !lane.stale && lane.observedUtc.isValid() &&
             lane.observedUtc >= control.requestUtc && (!enabled || minerLaneLive(lane));
@@ -1837,12 +1832,11 @@ private:
         }
     }
 
-    static QString deviceControlCaption(const DeviceControlState& control) {
+    static QString startCaption(const DeviceControlState& control) {
         if(control.status==FrontierDeviceControlStatus::Pending)
             return control.enabled?QStringLiteral("STARTING"):QStringLiteral("STOPPING");
         if(!control.known)return QStringLiteral("WAIT");
-        if(control.enabled&&control.draining)return QStringLiteral("LAST TICKET");
-        return control.enabled?QStringLiteral("ON"):QStringLiteral("OFF");
+        return control.enabled?QStringLiteral("STOP"):QStringLiteral("START");
     }
 
     bool commandable(const QString& id, const QJsonObject& raw) const
@@ -1857,90 +1851,7 @@ private:
         QRectF toggle;
         QRectF slider;
         bool supported{false};
-        QRectF menu;
     };
-
-    // The arrow on a running card's pill: a small split zone at its right end, homogeneous with the pill.
-    bool offersDrain(const DeviceControlState& control) const
-    {
-        return m_deviceDrainHandler && control.drainAvailable && control.known && control.enabled && !control.draining
-            && control.status != FrontierDeviceControlStatus::Pending;
-    }
-
-    QRectF drawDrainArrow(QPainter& painter, const QRectF& pill, const QColor& color) const
-    {
-        const QRectF zone(pill.right() - 15, pill.top(), 15, pill.height());
-        painter.setPen(QPen(Alpha(color, 120), 1));
-        painter.drawLine(QPointF(zone.left(), pill.top() + 3), QPointF(zone.left(), pill.bottom() - 3));
-        const QPointF c = zone.center() + QPointF(0, 1);
-        QPainterPath arrow;
-        arrow.moveTo(c + QPointF(-3, -1.5));
-        arrow.lineTo(c + QPointF(3, -1.5));
-        arrow.lineTo(c + QPointF(0, 2));
-        arrow.closeSubpath();
-        painter.setPen(Qt::NoPen);
-        painter.setBrush(color);
-        painter.drawPath(arrow);
-        return zone;
-    }
-
-    // kind is copied: m_totalDrainHits is rebuilt by repaints during QMenu::exec (Fable audit 2, finding 3).
-    void showTotalDrainMenu(const QString kind, const QPointF at)
-    {
-        QMenu menu(this);
-        QAction* now = menu.addAction(QStringLiteral("Stop all %1s now").arg(kind));
-        QAction* later = menu.addAction(QStringLiteral("Stop all %1s after their ticket").arg(kind));
-        later->setToolTip(QStringLiteral("Each card finishes its range, sends its report and the audits it already took, "
-                                         "takes nothing new, then stops. No reservation is left waiting."));
-        menu.setToolTipsVisible(true);
-        QAction* chosen = menu.exec(mapToGlobal(at.toPoint()));
-        if (!chosen) return;
-        for (const auto& card : miningLaneCards()) {
-            if (card.kind != kind || !pgn::ui::miningSourceManaged(this, card.stableId,
-                    card.snapshot.raw.value("pgn_cpu_control").toBool())) continue;
-            DeviceControlState& state = m_deviceControls[card.stableId];
-            if (!state.known || !state.enabled) continue;
-            if (chosen == now) {
-                state.enabledBeforeRequest = true;
-                state.enabled = false;
-                state.toggleRequestPending = true;
-                state.draining = false;
-                requestDeviceControl({card.stableId, card.kind, {}, {}, true});
-            } else if (offersDrain(state)) {
-                state.draining = m_deviceDrainHandler(card.stableId);
-                m_askedElsewhere.remove(card.stableId.toLower());
-            }
-        }
-        update();
-    }
-
-    // The hit is copied: QMenu::exec runs a nested event loop whose repaints rebuild m_deviceControlHits (Fable audit, B3).
-    void showDrainMenu(const DeviceControlHit hit, const QPointF& at)
-    {
-        QMenu menu(this);
-        QAction* now = menu.addAction(QStringLiteral("Stop now"));
-        QAction* later = menu.addAction(QStringLiteral("Stop after this ticket"));
-        later->setToolTip(QStringLiteral("Finishes the range in progress, sends its report and the audits already taken, "
-                                         "takes nothing new, then stops. No reservation is left waiting."));
-        menu.setToolTipsVisible(true);
-        QAction* chosen = menu.exec(mapToGlobal(at.toPoint()));
-        if (!chosen || !m_deviceControls.contains(hit.deviceId)) return;
-        DeviceControlState& current = m_deviceControls[hit.deviceId];
-        if (!current.known || !current.enabled) return;  // the card stopped while the menu was open
-        if (chosen == now) {
-            DeviceControlState& state = current;
-            state.enabledBeforeRequest = state.enabled;
-            state.enabled = false;
-            state.toggleRequestPending = true;
-            state.draining = false;
-            requestDeviceControl(hit);
-        } else if (chosen == later && m_deviceDrainHandler && offersDrain(current)) {
-            // LAST TICKET only once Horizon sent the request; the worker's own state then keeps it (Fable audit, B4).
-            current.draining = m_deviceDrainHandler(hit.deviceId);
-            m_askedElsewhere.remove(hit.deviceId.toLower());
-            update();
-        }
-    }
 
     struct DeviceCollapseHit {
         QString deviceId;
@@ -2124,8 +2035,8 @@ private:
         const auto asked = m_askedElsewhere.constFind(id.toLower());
         if (asked == m_askedElsewhere.cend()) return {};
         const auto by = asked->by.toUpper(), at = asked->at.toString("HH:mm");
-        if (asked->start) return control.enabled && !control.draining && asked->at.secsTo(QDateTime::currentDateTime()) < 600 ? QString("STARTED BY %1 · %2").arg(by, at) : QString{};
-        return control.enabled && !control.draining ? QString{} : control.enabled ? QString("LAST TICKET · ASKED BY %1 · %2").arg(by, at) : QString("STOPPED BY %1 · %2").arg(by, at);
+        if (asked->start) return control.enabled && asked->at.secsTo(QDateTime::currentDateTime()) < 600 ? QString("STARTED BY %1 · %2").arg(by, at) : QString{};
+        return control.enabled ? QString{} : QString("STOPPED BY %1 · %2").arg(by, at);
     }
 
     void answerOrder(const QString& id, bool done, const QString& detail)
@@ -2135,9 +2046,11 @@ private:
 
     void requestDeviceControl(const DeviceControlHit& hit)
     {
+        m_hoveredUiTooltip.clear(); // it said what this click has just done
         if (!m_orderAsked) {
             answerOrder(hit.deviceId, false, "Somebody uses this card on that computer.");
             m_askedElsewhere.remove(hit.deviceId.toLower());
+            if (m_cardOrders && !remoteCard(hit.deviceId)) m_cardOrders(hit.deviceId, m_deviceControls[hit.deviceId].enabled);
         }
         DeviceControlState& state = m_deviceControls[hit.deviceId];
         state.requestId = QUuid::createUuid().toString(QUuid::WithoutBraces);
@@ -3804,43 +3717,26 @@ private:
         const bool managedDevice = remote ? controlConnected : pgn::ui::miningSourceManaged(this,stableDeviceId,lane.raw.value("pgn_cpu_control").toBool());
         // Gold (main.cpp sets pgn_gpu_only_control): the CPU only verifies audits, its card has no mining switch (19 Dec 2026).
         const bool goldCpu = !managedDevice && deviceKind=="CPU" && property("pgn_gpu_only_control").toBool();
-        const QRectF statePill(pod.right() - 103, pod.top() + 7, 66, 17);
-        const QColor stateColor = control.status == FrontierDeviceControlStatus::Pending
-            ? QColor(QStringLiteral("#ffad4a"))
-            : (control.status == FrontierDeviceControlStatus::Rejected
-                   ? QColor(QStringLiteral("#ff7e91"))
-                   : (control.enabled ? color : QColor(QStringLiteral("#739da8"))));
-        painter.setBrush(Alpha(stateColor, 42));
-        painter.setPen(QPen(Alpha(stateColor, 190), 1));
-        painter.drawRoundedRect(statePill, 8, 8);
-        painter.setFont(Font(7, QFont::DemiBold, true));
-        painter.setPen(stateColor);
-        const bool drainArrow = controlConnected && !remote && !labCrtTest && offersDrain(control);
-        painter.drawText(drainArrow ? statePill.adjusted(0, 0, -15, 0) : statePill, Qt::AlignCenter,
-                         !managedDevice ? (deviceKind=="CPU"?(goldCpu?QStringLiteral("AUDITS"):QStringLiteral("OFF")):remote&&!remote->fresh()?QStringLiteral("OFFLINE"):QStringLiteral("MONITOR")) : labCrtTest ? QStringLiteral("TEST") :
-                         deviceControlCaption(control));
-        const QRectF drainZone = drainArrow ? drawDrainArrow(painter, statePill, stateColor) : QRectF{};
-        if (controlConnected && !labCrtTest) {
-            const QRectF menuHit = drainArrow ? drainZone.adjusted(0, -5, 5, 5).intersected(m_deviceStripRect) : QRectF{};
-            m_deviceControlHits.append({controlId, deviceKind,
-                                        (drainArrow ? statePill.adjusted(-5, -5, -15, 5) : statePill.adjusted(-5, -5, 5, 5))
-                                            .intersected(m_deviceStripRect),
-                                        QRectF{}, true, menuHit});
-        }
-        m_uiTooltipHits.append({statePill.intersected(m_deviceStripRect),
-            labCrtTest ? QStringLiteral("External CRT laboratory test · read-only · no block submission") :
-            controlConnected && control.status == FrontierDeviceControlStatus::Rejected
-                ? control.detail : remote
-                ? (!remote->fresh() ? QStringLiteral("%1 has not answered for a while. These are its last values, %2.").arg(remote->computerName,remote->ageCaption())
-                    : !controlConnected ? QStringLiteral("%1 lets this computer see this card, not command it.").arg(remote->computerName)
-                    : control.enabled ? QStringLiteral("Ask %1 to stop this card after its ticket. Its ticket and the audits it took are finished first.").arg(remote->computerName)
-                                      : QStringLiteral("Ask %1 to start this card.").arg(remote->computerName))
-                : controlConnected
-                ? (lane.raw.value("pgn_test_only").toBool()
-                    ? QStringLiteral("Start or stop this bounded RTX 3060 science test. No continuous mining or network credit; state changes only after process acknowledgement.")
-                    : QStringLiteral("Turn this %1 mining resource ON or OFF; state changes only after process acknowledgement.").arg(deviceKind))
+        // A card with its Start or Stop band says there what this label said.
+        if (!hasBand(stableDeviceId, lane.raw)) {
+            const QRectF statePill(pod.right() - 103, pod.top() + 7, 66, 17);
+            const QColor stateColor = control.enabled ? color : QColor(QStringLiteral("#739da8"));
+            painter.setBrush(Alpha(stateColor, 42));
+            painter.setPen(QPen(Alpha(stateColor, 190), 1));
+            painter.drawRoundedRect(statePill, 8, 8);
+            painter.setFont(Font(7, QFont::DemiBold, true));
+            painter.setPen(stateColor);
+            painter.drawText(statePill, Qt::AlignCenter, labCrtTest ? QStringLiteral("TEST")
+                : deviceKind == "CPU" ? (goldCpu ? QStringLiteral("AUDITS") : QStringLiteral("OFF"))
+                : remote && !remote->fresh() ? QStringLiteral("OFFLINE")
+                : liveMiner ? QStringLiteral("MINING") : QStringLiteral("STOPPED"));
+            m_uiTooltipHits.append({statePill.intersected(m_deviceStripRect),
+                labCrtTest ? QStringLiteral("External CRT laboratory test · read-only · no block submission")
+                : remote ? (!remote->fresh() ? QStringLiteral("%1 has not answered for a while. These are its last values, %2.").arg(remote->computerName,remote->ageCaption())
+                                             : QStringLiteral("%1 lets this computer see this card, not command it.").arg(remote->computerName))
                 : goldCpu ? QStringLiteral("On the Gold testnet the CPU verifies audits; mining runs on the GPU only. This card has no mining switch.")
                 : QStringLiteral("Mining control backend unavailable")});
+        }
 
         painter.setFont(Font(9, QFont::DemiBold, true));
         painter.setPen(color);
@@ -3876,24 +3772,21 @@ private:
                    : (liveMiner ? (labCrtTest ? QStringLiteral("CRT TEST RUNNING · NO BLOCK SUBMISSION")
                                                 : diamondLane ? QStringLiteral("DIAMOND CRST RUNNING")
                                                               : QStringLiteral("MINER RUNNING"))
-                         : (deviceKind == QLatin1String("CPU")
-                                ? QStringLiteral("MINING DISABLED · TELEMETRY %1")
-                                      .arg(lane.stale ? QStringLiteral("STALE")
-                                                      : QStringLiteral("LIVE"))
-                                : QStringLiteral("MONITOR ONLY · %1")
-                                      .arg(lane.state.toUpper())))));
+                         // Without its Start or Stop band the label above already says so.
+                         : !hasBand(stableDeviceId, lane.raw) ? QString()
+                         : control.enabled ? QStringLiteral("STARTING") : QStringLiteral("STOPPED"))));
         if (lane.raw.value("pgn_cpu_inventory").isObject()) {
             state=pgn::ui::cpuActivityCaption(lane.raw.value("pgn_cpu_status").toObject(),lane.raw.value("pgn_cpu_control").toBool(),property("pgn_cpu_audit_network_status").toString());
 
         }
         const auto nativeMinimum=lane.raw.value("pgn_native_min_gap").toString();
-        if(!nativeMinimum.isEmpty())state+=QStringLiteral(" · MIN GAP %1").arg(nativeMinimum);if(lane.raw.value("pgn_native_profile_k").toInt()>0)state+=QString(" · K%1").arg(lane.raw.value("pgn_native_profile_k").toInt());
+        if(!nativeMinimum.isEmpty())state+=(state.isEmpty()?QString():QStringLiteral(" · "))+QStringLiteral("MIN GAP %1").arg(nativeMinimum);if(lane.raw.value("pgn_native_profile_k").toInt()>0)state+=QString(" · K%1").arg(lane.raw.value("pgn_native_profile_k").toInt());
         const QString asked = remote ? QString{} : askedElsewhere(stableDeviceId, control);
         if(!asked.isEmpty()){
             const QRectF line(pod.left()+12,pod.top()+27,pod.width()-24,12);
             painter.setPen(QColor("#ffad4a"));
             painter.drawText(line,Qt::AlignLeft|Qt::AlignVCenter,QFontMetrics(painter.font()).elidedText(asked,Qt::ElideRight,qFloor(line.width())));
-            m_uiTooltipHits.append({line.intersected(m_deviceStripRect),QStringLiteral("One of your other computers asked this, with your agreement. Your profile, Your computers: see or withdraw it.")});
+            m_uiTooltipHits.append({line.intersected(m_deviceStripRect),QStringLiteral("One of your other computers asked this, with your agreement. Your profile, Link your computers: see or withdraw it.")});
         }
         if(asked.isEmpty()&&(!control.enabled||deviceKind=="CPU"))painter.drawText(QRectF(pod.left() + 12, pod.top() + 27, pod.width() - 24, 13),
                          Qt::AlignLeft | Qt::AlignVCenter, state);
@@ -4100,22 +3993,8 @@ private:
         const auto* remote = remoteCard(stableDeviceId);
         const bool controlConnected = commandable(stableDeviceId,lane.raw);
         const bool managedDevice = remote ? controlConnected : pgn::ui::miningSourceManaged(this,stableDeviceId,lane.raw.value("pgn_cpu_control").toBool());
-        const QRectF statePill(pod.right() - 156, pod.top() + 7, 120, 17);
         const QColor controlColor = control.status == FrontierDeviceControlStatus::Pending ? QColor("#ffad4a")
             : (control.known && control.enabled ? color : QColor(QStringLiteral("#739da8")));
-        painter.setBrush(Alpha(controlColor, 42));
-        painter.setPen(QPen(Alpha(controlColor, 190), 1));
-        painter.drawRoundedRect(statePill, 8, 8);
-        painter.setFont(Font(7, QFont::DemiBold, true));
-        painter.setPen(controlColor);
-        painter.drawText(statePill, Qt::AlignCenter, deviceControlCaption(control));
-        if (!control.detail.isEmpty()) {
-            m_uiTooltipHits.append({statePill.intersected(m_deviceStripRect),
-                QStringLiteral("%1 · REQUEST %2")
-                    .arg(control.detail,
-                         control.requestId.isEmpty() ? QStringLiteral("NONE")
-                                                     : control.requestId)});
-        }
 
         painter.setFont(Font(8, QFont::DemiBold, true));
         painter.setPen(live ? color : QColor(QStringLiteral("#ff7e91")));
@@ -4473,10 +4352,6 @@ private:
              : QStringLiteral("PROCESS CONTROL · %1")
                     .arg(!control.known ? QStringLiteral("ENGINE WAIT")
                                         : control.enabled ? QStringLiteral("ENGINE ON") : QStringLiteral("ENGINE OFF")));
-         const auto visibleToggle = statePill.intersected(m_deviceStripRect);
-         if (controlConnected && !visibleToggle.isEmpty()) {
-             m_deviceControlHits.append({controlId, deviceKind, visibleToggle, {}, true});
-         }
         drawSparkline(painter, QRectF(pod.left() + 12, pod.bottom() - 13, pod.width() - 24, 8),
                       history, color, false);
         const auto historyArea = QRectF(pod.left() + 12, pod.bottom() - 18, pod.width() - 24, 15)
@@ -4492,7 +4367,6 @@ private:
                                "Latest observation: %1").arg(age)});
         }
         }else{
-            if(controlConnected)m_deviceControlHits.append({controlId,deviceKind,statePill.intersected(m_deviceStripRect),{},true});
             drawCpuThreadBudget(painter,pod,lane,stableDeviceId,color,controlConnected);
         }
         painter.restore();
@@ -4643,6 +4517,13 @@ private:
         }
         return cards;
     }
+    // The cards of processors are put away until their engine is worked on again (Alex, 31 Dec 2026): nothing draws them, what
+    // the processor does for audits goes on. Set this property to have them back.
+    QVector<LaneCard> shownCards() const {
+        auto cards = personLaneCards();
+        if (!property("pgn_cpu_cards").toBool()) cards.removeIf([](const LaneCard& card) { return card.kind == "CPU"; });
+        return cards;
+    }
     QVector<const FrontierTelemetrySnapshot*> personMinerLanes() const {
         auto lanes = minerLanes();
         for (const auto& remote : m_remoteCards) if (remote.fresh() && minerLaneLive(remote.lane)) lanes.append(&remote.lane);
@@ -4677,85 +4558,83 @@ private:
         if(!m_pgnBookingModel||m_pgnBookingModel->completedPositions().isEmpty()||sum.positions.isEmpty())return {};
         return pgn::booking::addUnsigned(m_pgnBookingModel->completedPositions(),sum.positions);
     }
-    void drawPgnTotalCard(QPainter& painter, const QRectF& pod) {
-        const auto sum = property("pgn_network_ticket_frame").isValid()?pgn::ui::summarizeLiveCardRates(personMinerLanes(),m_pgnFinishedRuns):m_pgnTotalRateWindow.observe(minerLanes(),m_pgnFinishedRuns);
-        const QColor accent = HorizonDeviceVisuals::totalCardAccent();
+    // The Start or Stop of a card is a band joined to its right side: beside the card, not in it, and all of it is the button.
+    // The card itself stays as it was; the band has the ink, the tint and the letters of its former ON label (Alex, 31 Dec 2026).
+    static constexpr qreal BandWidth = 68, NarrowBandWidth = 54;
+    bool hasBand(const QString& id, const QJsonObject& raw) const {
+        if (raw.value("lab_highshift").toBool()) return false;
+        if (const auto* remote = remoteCard(id)) return remote->command && m_remoteControlHandler;
+        return commandable(id, raw);
+    }
+    bool hasBand(const LaneCard& card) const { return hasBand(card.stableId, card.snapshot.raw); }
+    void drawStartBand(QPainter& painter, const QRectF& pod, qreal width, const LaneCard& card) {
+        const auto& control = m_deviceControls[card.stableId];
+        const auto* remote = remoteCard(card.stableId);
+        const bool reached = commandable(card.stableId, card.snapshot.raw); // its computer may be silent
+        const bool pending = control.status == FrontierDeviceControlStatus::Pending;
+        const bool refused = control.status == FrontierDeviceControlStatus::Rejected && !control.detail.isEmpty();
+        const bool on = control.known && control.enabled;
+        const bool start = reached && control.known && !on && !pending;
+        const QColor color = !reached || !control.known ? QColor("#739da8") : pending ? QColor("#ffad4a") : refused ? QColor("#ff7e91") : card.color;
         painter.save();
-        painter.setBrush(m_cardGround=QColor(3, 28, 34));
-        painter.setPen(QPen(accent, 2));
-        painter.drawRoundedRect(pod.adjusted(1, 1, -1, -1), 14, 14);
-        const bool expanded=!m_collapsedDevices.value("@total",true);const QRectF expand(pod.right()-27,pod.top()+7,17,17);painter.setBrush(QColor(4,24,31));painter.setPen(QPen(accent,1));painter.drawRoundedRect(expand,7,7);painter.setFont(Font(9,QFont::DemiBold,true));painter.drawText(expand,Qt::AlignCenter,expanded?"−":"+");m_deviceCollapseHits.append({"@total",expand.adjusted(-5,-5,5,5)});setProperty("pgn_total_expanded",expanded);setProperty("pgn_total_expand_rectangle",expand);
-        const auto cards=personLaneCards();
-        for(int i=0;i<2;++i){
-            const QString kind=i?"CPU":"GPU";int count=0,on=0,pending=0,unknown=0,draining=0,drainable=0;
-            for(const auto& card:cards)if(card.kind==kind&&pgn::ui::miningSourceManaged(this,card.stableId,card.snapshot.raw.value("pgn_cpu_control").toBool())){
-                ++count;const auto control=m_deviceControls.value(card.stableId);
-                on+=control.known&&control.enabled;unknown+=!control.known;
-                draining+=control.known&&control.enabled&&control.draining;drainable+=offersDrain(control);
-                pending+=control.status==FrontierDeviceControlStatus::Pending;
+        // Only what stands out of the card is painted: a dimmed card lets nothing show through.
+        QPainterPath outside, body;
+        outside.addRect(QRectF(pod.right() - 17, pod.top() - 2, width + 21, pod.height() + 4));
+        body.addRoundedRect(pod, 17, 17);
+        painter.setClipPath(outside.subtracted(body), Qt::IntersectClip);
+        const QRectF band(pod.right() - 40, pod.top() + .5, width + 39.5, pod.height() - 1);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(QColor(4, 24, 31));
+        painter.drawRoundedRect(band, 14, 14);
+        painter.setBrush(Alpha(color, start ? 74 : 30));
+        painter.setPen(QPen(Alpha(color, 190), 1));
+        painter.drawRoundedRect(band, 14, 14);
+        const QPointF middle(pod.right() + width / 2, pod.center().y());
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(color);
+        if (reached && control.known) {
+            const QRectF sign(middle.x() - 9, middle.y() - 23, 18, 18);
+            if (pending ? on : !on) {
+                painter.setPen(QPen(color, 2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+                painter.drawPolygon(QPolygonF{sign.topLeft() + QPointF(2, 0), sign.bottomLeft() + QPointF(2, 0), QPointF(sign.right(), sign.center().y())});
+            } else painter.drawRoundedRect(sign, 3, 3);
+        }
+        const auto caption = reached ? startCaption(control) : QStringLiteral("OFFLINE");
+        painter.setFont(Font(caption.size() > 5 ? 7 : 11, QFont::DemiBold, true));
+        painter.setPen(color);
+        painter.drawText(QRectF(pod.right(), reached && control.known ? middle.y() + 3 : middle.y() - 10, width, 20), Qt::AlignCenter, caption);
+        painter.restore();
+        const auto area = QRectF(pod.right(), pod.top(), width, pod.height()).intersected(m_deviceStripRect);
+        if (area.isEmpty()) return;
+        const auto name = card.kind == "GPU" ? pgn::app::shortCardName(card.snapshot.gpuName) : card.snapshot.gpuName;
+        m_uiTooltipHits.append({area, !reached ? (remote ? QStringLiteral("%1 has not answered for a while. These are its last values, %2.").arg(remote->computerName, remote->ageCaption()) : name)
+            : refused ? control.detail : pending || !control.known ? name : (on ? QStringLiteral("Stop %1 now") : QStringLiteral("Start %1")).arg(name)});
+        if (reached) m_deviceControlHits.append({card.stableId, card.kind, area, {}, true});
+    }
+    // What all the cards do together, for the readings that need it.
+    void observeTotals() {
+        const auto sum = property("pgn_network_ticket_frame").isValid()?pgn::ui::summarizeLiveCardRates(personMinerLanes(),m_pgnFinishedRuns):m_pgnTotalRateWindow.observe(minerLanes(),m_pgnFinishedRuns);
+        const auto cards = personLaneCards();
+        for (const QString kind : {"GPU", "CPU"}) {
+            int count = 0, on = 0, pending = 0, unknown = 0;
+            for (const auto& card : cards) if (card.kind == kind && pgn::ui::miningSourceManaged(this, card.stableId, card.snapshot.raw.value("pgn_cpu_control").toBool())) {
+                const auto control = m_deviceControls.value(card.stableId);
+                ++count;
+                on += control.known && control.enabled;
+                unknown += !control.known;
+                pending += control.status == FrontierDeviceControlStatus::Pending;
             }
-            const QRectF button(pod.right()-175+i*71,pod.top()+7,66,17);const QByteArray prefix=("pgn_total_"+kind.toLower()).toLatin1();
-            setProperty((prefix+"_toggle_rect").constData(),button);
-            setProperty((prefix+"_state").constData(),!count?"unavailable":pending?"pending":unknown?"unknown":on==count?"on":on?"mixed":"off");
-            const auto color=!count||unknown?QColor("#657f85"):pending?QColor("#ffbd69"):on==count?QColor("#69efc5"):accent;
-            painter.setBrush(Alpha(color,28));painter.setPen(QPen(Alpha(color,180),1));painter.drawRoundedRect(button,7,7);painter.setFont(Font(7,QFont::DemiBold,true));
-            // Off menu on the total card too: the arrow stops every running card of this kind after its ticket.
-            const bool totalArrow=count&&m_deviceControlHandler&&!pending&&!unknown&&drainable>0;
-            painter.drawText(totalArrow?button.adjusted(0,0,-15,0):button,Qt::AlignCenter,kind+(!count?" —":pending?" …":unknown?" WAIT":draining&&draining==on?" LAST":on==count?" ON":on?" MIX":" OFF"));
-            if(totalArrow)m_totalDrainHits.append({kind,drawDrainArrow(painter,button,color).adjusted(0,-5,5,5)});
-            if(count&&m_deviceControlHandler)m_totalGroupHits.append({kind,totalArrow?button.adjusted(0,0,-15,0):button});
-            m_uiTooltipHits.append({button,QString("%1 registered %2 device(s). Click to start all, or stop all when all are ON. Status waits for each backend acknowledgement.").arg(count).arg(kind)});
+            setProperty(("pgn_total_" + kind.toLower() + "_state").toLatin1().constData(),
+                        !count ? "unavailable" : pending ? "pending" : unknown ? "unknown" : on == count ? "on" : on ? "mixed" : "off");
         }
-        painter.setFont(Font(10,QFont::DemiBold,true));painter.setPen(accent);const bool compactCard=property("pgn_compact_mining").toBool();painter.drawText(pod.adjusted(12,7,-182,-7),Qt::AlignTop|Qt::AlignLeft,QString("TOTAL · %1").arg(sum.running));
-        painter.setFont(Font(8, QFont::Normal, true));
-        if(expanded||!compactCard)painter.drawText(QPointF(pod.left() + 12, pod.top() + 36),
-                         compactCard&&!sum.running?QStringLiteral("IDLE · no active calculation"):QString("%1 active · %2").arg(sum.running).arg(sum.rateCaption));
-        const auto gapRate = sum.processedRate;
-        const QVector<std::optional<double>> values{sum.positionsRate, sum.testsRate, gapRate};
-        const QStringList labels= sum.searchRatesOnly?QStringList{"pos/s","tests/s*","gaps/s*"}:QStringList{"pos/s", "tests/s", "gaps/s"};
-        const auto bands=pgn::ui::deviceCardBands(pod,expanded?1:0,2,24.);
-        for (int i = 0; i < values.size(); ++i) {
-            const bool compact=!expanded;
-            const auto geometry = FrontierGaugeGeometryForCard(pod.left(), pod.width(), i, values.size(), bands.centerY,bands.radius);
-            const QString caption = pgn::ui::compactCardMetricCaption(values[i]);
-            drawGauge(painter, QPointF(geometry.centerX,bands.centerY), geometry.radius,
-                      rateGaugeFraction("@total:"+labels[i],sum.displayClockIdentity,sum.sourceTimeNs,values[i]),
-                      accent, caption, labels[i], geometry.meterWidth - 4.0, accent, "@total", values[i].has_value());
-        }
-        painter.setFont(Font(7,QFont::Normal,true));painter.setPen(accent);
-        if(expanded){std::optional<double> watts,temp;double gpuRate=0;bool hasRate=false;if(resourceSampleFresh())for(const auto& device:m_resourceTelemetry.devices)if(device.kind=="GPU"){if(device.powerWatts)watts=watts.value_or(0)+*device.powerWatts;if(device.temperatureC)temp=std::max(temp.value_or(0),*device.temperatureC);}for(const auto& remote:m_remoteCards)if(remote.fresh()){if(remote.device.powerWatts)watts=watts.value_or(0)+*remote.device.powerWatts;if(remote.device.temperatureC)temp=std::max(temp.value_or(0),*remote.device.temperatureC);}for(const auto& card:cards)if(card.kind=="GPU"&&minerLaneLive(card.snapshot)&&card.snapshot.e2ePositionsPerSecond){gpuRate+=*card.snapshot.e2ePositionsPerSecond;hasRate=true;}const auto efficiency=watts&&*watts>0&&hasRate?std::optional<double>(gpuRate/ *watts/1e9):std::nullopt;painter.drawText(QRectF(pod.left()+12,pod.top()+126,pod.width()-24,12),Qt::AlignLeft,QString("GPU power %1 W · Max %2 °C").arg(watts?QString::number(*watts,'f',0):QString("—"),temp?QString::number(*temp,'f',0):QString("—")));painter.drawText(QRectF(pod.left()+12,pod.top()+140,pod.width()-24,12),Qt::AlignLeft,QString("GPU efficiency %1 Gpos/J").arg(efficiency?QString::number(*efficiency,'f',2):QString("—")));setProperty("pgn_total_gpu_watts",watts?QVariant(*watts):QVariant{});setProperty("pgn_total_gpu_efficiency",efficiency?QVariant(*efficiency):QVariant{});}
-        if(!expanded){
-            // The positions done on the ticket of the chosen card, here or on a linked computer.
-            QString lines[2];
-            const auto chosen=std::find_if(cards.cbegin(),cards.cend(),[&](const auto& card){return card.kind=="GPU"&&card.stableId.compare(m_selectedCard,Qt::CaseInsensitive)==0;});
-            if(chosen!=cards.cend()||property("pgn_network_ticket_frame").isValid()){
-                const auto done=chosen!=cards.cend()?chosen->snapshot.rowsCompleted:property("pgn_network_ticket_frame").toJsonObject().value("positions").toString();
-                if(!done.isEmpty()){
-                    const auto text=pgn::ui::positionFormats(done);
-                    lines[0]="Range · "+pgn::ui::cardMetricText(text.human)+" · "+pgn::ui::cardMetricText(text.decimal);
-                    lines[1]=pgn::ui::cardMetricText(text.binary)+" positions";
-                }
-            }else if(compactCard){
-                lines[0]="Current device calculation rates";lines[1]="Range results below";
-            }else{
-                lines[0]="KNOWN POSITIONS · "+pgn::ui::cardMetricText(pgnKnownPositions(sum));
-                lines[1]="ARCHIVED SOURCE GAPS · "+(m_nativeAllCatalog&&m_nativeAllCatalog->ready()?QString::number(m_nativeAllCatalog->lengthBounds().points):QString("—"));
-            }
-            for(int i=0;i<2;++i)painter.drawText(QPointF(pod.left()+12,pod.bottom()-20+12*i),lines[i]);
-        }
-        m_uiTooltipHits.append({pod,sum.displayRateEstimate?QString("Total positions/s sums fresh search and CPU audit device rates, estimated over their own measurement windows. Search tests/s and gaps/s describe search output only; CPU audits do not report these counters. Missing/stale readings remain unavailable; no absent CPU counter is treated as zero. Exact source-clock totals and original device observations are preserved."):QString("TOTAL integrates cumulative position, test and gap deltas over the displayed source-clock window, up to 60 seconds. Device observations, exact counts and source age are unchanged. Missing data never becomes zero.")});
-        setProperty("pgn_total_card_first", true);
         setProperty("pgn_display_rate_caption",sum.rateCaption);
         setProperty("pgn_display_rate_span_ns",sum.intervalNs);
         setProperty("pgn_display_positions_per_second",sum.positionsRate?QVariant(*sum.positionsRate):QVariant{});
         setProperty("pgn_display_tests_per_second",sum.testsRate?QVariant(*sum.testsRate):QVariant{});
-        setProperty("pgn_display_gaps_per_second",gapRate?QVariant(*gapRate):QVariant{});
+        setProperty("pgn_display_gaps_per_second",sum.processedRate?QVariant(*sum.processedRate):QVariant{});
         setProperty("pgn_total_only_mean",!sum.displayRateEstimate);
         setProperty("pgn_total_search_metrics_only",sum.searchRatesOnly);
         setProperty("pgn_total_positions", pgnKnownPositions(sum));
-        setProperty("pgn_total_card_accent", accent.name(QColor::HexRgb));
-        setProperty("pgn_total_card_gauges", labels);
-        painter.restore();
     }
     void drawPgnCentral(QPainter& painter){
         m_pgnSummaryPages.clear();const auto all=minerLanes();QVector<const FrontierTelemetrySnapshot*> active;
@@ -4850,7 +4729,7 @@ private:
         setProperty("pgn_gauge_label_rects",QJsonArray{});
         setProperty("pgn_cpu_footer_geometry",QJsonObject{});
         m_deviceControlHits.clear();
-        m_deviceCollapseHits.clear();m_totalGroupHits.clear();m_totalDrainHits.clear();
+        m_deviceCollapseHits.clear();
         const QColor mint(QStringLiteral("#69efc5"));
         const QColor cyan(QStringLiteral("#46c8ee"));
         // Derive this frame's strip before drawing its dependent central area.
@@ -4878,7 +4757,7 @@ private:
                 m_responsiveSectionHits.append({button,i});
             }
         }
-        const auto cards=personLaneCards();
+        const auto cards=shownCards();
         // Synchronize every device before painting TOTAL, which precedes them.
         // A first source frame must never show the previous/default aggregate.
         for(const auto& card:cards)observeDeviceControl(card.stableId,card.snapshot);
@@ -4888,7 +4767,7 @@ private:
             ? std::clamp(scene.width()*0.42,504.0,544.0)
             : std::clamp(scene.width()*0.34,400.0,440.0);
         constexpr qreal compactWidth = 270.0;
-        bool expandedCard=!m_collapsedDevices.value("@total",true);if(compact)for(const auto& card:cards)if(!m_collapsedDevices.value(card.stableId,true))expandedCard=true;
+        bool expandedCard=false;if(compact)for(const auto& card:cards)if(!m_collapsedDevices.value(card.stableId,true))expandedCard=true;
         bool cpuBudgetCard=false;for(const auto& card:cards)cpuBudgetCard|=pgn::ui::hasCpuThreadBudget(card.kind,card.snapshot.raw);
         const qreal podHeight = compact&&!expandedCard?(cpuBudgetCard?128.0:124.0):m_pgnBookingModel ? 154.0 : 142.0;
         if(compact){layout.cards.setHeight(podHeight);const int required=int(podHeight)+16;if(height()!=required)QTimer::singleShot(0,this,[this,required]{setFixedHeight(required);});}
@@ -4897,15 +4776,20 @@ private:
         if(!compact&&(!layout.sections||m_responsiveSection==1))drawSearchSpace(painter);
         if(!layout.sections||m_responsiveSection==0){
         QVector<qreal> cardWidths;
-        const qreal summaryWidth=m_pgnBookingModel?compactWidth:0;
-        qreal totalWidth = summaryWidth>0?summaryWidth+(cards.isEmpty()?0:cardGap):0;
+        if(m_pgnBookingModel)observeTotals();
+        qreal totalWidth = 0;
+        int bands = 0;
         for (const LaneCard& card : cards) {
             const qreal width = m_collapsedDevices.value(card.stableId, true)
                 ? compactWidth : podWidth;
             cardWidths.append(width);
             totalWidth += width;
+            bands += hasBand(card);
         }
         if (!cards.isEmpty()) totalWidth += cardGap * (cards.size() - 1);
+        // The bands give way before the strip has to slide: four closed cards stay whole on a small screen.
+        const qreal bandWidth = bands ? std::clamp((m_deviceStripRect.width() - totalWidth) / bands, NarrowBandWidth, BandWidth) : 0;
+        totalWidth += bandWidth * bands;
         // A single centered strip: all devices retain their native gauges and
         // controls. Overflow scrolls, while quiet edges allow bounded play.
         m_deviceScrollMaximum=std::max(0.,totalWidth-m_deviceStripRect.width());
@@ -4925,7 +4809,7 @@ private:
         const bool publishCardLayout=property("pgn_card_layout_audit").toBool()||property("pgn_card_geometry_enabled").toBool();
         const auto recordCard=[&](const QString& id,const QString& kind,const QRectF& rect,bool expanded){
             if(!publishCardLayout)return;
-            const auto bands=pgn::ui::deviceCardBands(rect,kind=="TOTAL"?(expanded?1:0):(expanded?2:1),kind=="TOTAL"?2:(expanded||kind=="CPU"&&rect.height()>112?2:0),24.);
+            const auto bands=pgn::ui::deviceCardBands(rect,expanded?2:1,expanded||kind=="CPU"&&rect.height()>112?2:0,24.);
             cardLayout.append(QJsonObject{{"id",id},{"kind",kind},{"expanded",expanded},
                 {"rect",QJsonArray{rect.x(),rect.y(),rect.width(),rect.height()}},
                 {"visible",rect.intersects(m_deviceStripRect)},{"header_end",bands.headerEnd},
@@ -4934,12 +4818,11 @@ private:
         };
         qreal cardX=startX;
         m_cardSelectHits.clear();
-        if(summaryWidth>0)recordCard("@total","TOTAL",QRectF(cardX,m_deviceStripRect.top(),summaryWidth,compact?(m_collapsedDevices.value("@total",true)?124.:154.):podHeight),!m_collapsedDevices.value("@total",true));
-        if(summaryWidth>0){drawPgnTotalCard(painter,QRectF(cardX,m_deviceStripRect.top(),summaryWidth,compact?(m_collapsedDevices.value("@total",true)?124.:154.):podHeight));cardX+=summaryWidth+(cards.isEmpty()?0:cardGap);}
         for(int i=0;i<cards.size();++i){const auto& card=cards[i];
             const QRectF cardRect(cardX,m_deviceStripRect.top(),cardWidths[i],compact?(m_collapsedDevices.value(card.stableId,true)?(pgn::ui::hasCpuThreadBudget(card.kind,card.snapshot.raw)?128.:112.):154.):podHeight);
             recordCard(card.stableId,card.kind,cardRect,!m_collapsedDevices.value(card.stableId,true));
-            if(cardRect.intersects(m_deviceStripRect)){
+            const qreal band=hasBand(card)?bandWidth:0;
+            if(cardRect.adjusted(0,0,band,0).intersects(m_deviceStripRect)){
                 const bool selectable=card.kind=="GPU"&&!m_selectedCard.isEmpty();
                 if(selectable)m_cardSelectHits.append({cardRect.intersected(m_deviceStripRect),card.stableId});
                 const bool dimmed=selectable&&card.stableId.compare(m_selectedCard,Qt::CaseInsensitive);
@@ -4950,8 +4833,9 @@ private:
                     drawCompactLanePod(painter,cardRect,card.snapshot,card.label,card.color,card.kind,card.stableId);
                 else drawHybridLanePod(painter,cardRect,card.snapshot,card.history,card.label,card.color,card.kind,card.stableId);
                 if(dimmed||gone)painter.restore();
+                if(band>0)drawStartBand(painter,cardRect,band,card);
             }
-            cardX+=cardWidths[i]+cardGap;
+            cardX+=cardWidths[i]+band+cardGap;
         }
         if(publishCardLayout)setProperty("pgn_card_layout",cardLayout);
         painter.restore();
@@ -5233,9 +5117,8 @@ private:
             if (lane && minerLaneLive(*lane)) activeLanes.append(lane);
         }
         if (activeLanes.isEmpty()) return;
-        // Animation represents emitted mining work only.  Physical resources
-        // in MONITOR state used to generate the misleading CPU-MONITOR glyphs
-        // behind every label in the centre.  More than two active workers are
+        // Animation represents emitted mining work only.  Cards that were not
+        // mining used to draw misleading glyphs behind every label in the centre.  More than two active workers are
         // segmented horizontally rather than stealing vertical space.
         const int laneCount = activeLanes.size();
         const int rowCount = std::min(2, laneCount);
@@ -6330,7 +6213,7 @@ private:
     QHash<QString, qint64> m_legacyRunStartedUtcMs;
     qint64 m_lastLegacyRunStartedUtcMs{-1};
     pgn::ui::GaugeSlides m_slides{this};pgn::ui::StartupOutline m_startupOutline{this};QBrush m_cardGround;
-    QHash<QString,pgn::ui::RateGaugeScale> m_rateGaugeScales;QHash<QString,QString> m_rateGaugeEpochs;QVector<QPair<QString,QRectF>> m_totalGroupHits,m_totalDrainHits;
+    QHash<QString,pgn::ui::RateGaugeScale> m_rateGaugeScales;QHash<QString,QString> m_rateGaugeEpochs;
     QHash<QString, double> m_devicePositionRatePeaks;
     QHash<QString, double> m_devicePairRatePeaks;
     QHash<QString, pgn::ui::GapDisplayFilter> m_gapDisplayFilters;
@@ -6343,13 +6226,13 @@ private:
     QVector<DeviceCollapseHit> m_deviceCollapseHits;
     QVector<UiTooltipHit> m_uiTooltipHits;
     std::function<void(const FrontierDeviceControlCommand&)> m_deviceControlHandler;
-    std::function<bool(const QString&)> m_deviceDrainHandler;
     std::function<pgn::ui::MinerIntent(const QString&)> m_minerIntent;
     std::function<void(const QString&, const QString&, const QString&, bool)> m_remoteControlHandler;
     QHash<QString, std::function<void(bool, const QString&)>> m_orders;
     bool m_orderAsked{false};
     struct AskedElsewhere { QString by; bool start; QDateTime at; bool done{false}; };
     QHash<QString, AskedElsewhere> m_askedElsewhere;  // the last order of another computer, until this one decides
+    std::function<void(const QString&, bool)> m_cardOrders;
     std::vector<pgn::ui::RemoteCard> m_remoteCards;
     QSet<QString> m_ownCards;  // every card this computer has had since Horizon opened
     QTimer* m_remoteAge{};
@@ -6564,10 +6447,13 @@ void presentRemoteCards(QWidget* widget,const QString& computer,const QString& n
 }
 bool remoteMiningCard(QWidget* widget,const QString& computer,const QString& id){const auto* card=static_cast<ObservatoryCanvas*>(widget)->remoteCard(id);return card&&card->computer==computer;}
 QJsonObject miningCardMeasures(QWidget* widget){return static_cast<ObservatoryCanvas*>(widget)->cardMeasures();}
+QJsonArray commandedCards(QWidget* widget){return static_cast<ObservatoryCanvas*>(widget)->commandedCards();}
 QJsonArray miningCardsOfThisComputer(QWidget* widget){return static_cast<ObservatoryCanvas*>(widget)->cardsOfThisComputer();}
 void obeyMiningOrder(QWidget* widget,const QString& card,bool start,const QString& by,std::function<void(bool,const QString&)> done){
  static_cast<ObservatoryCanvas*>(widget)->obeyOrder(card,start,by,std::move(done));
 }
+void bindCardOrders(QWidget* widget,std::function<void(const QString&,bool)> said){static_cast<ObservatoryCanvas*>(widget)->setCardOrders(std::move(said));}
+void tellCardOrder(QWidget* widget,const QString& card,bool on){static_cast<ObservatoryCanvas*>(widget)->tellCardOrder(card,on);}
 bool obeyingRemoteOrder(QWidget* widget){return static_cast<ObservatoryCanvas*>(widget)->obeyingOrder();}
 void bindRemoteMiningControls(QWidget* widget,std::function<void(const QString&,const QString&,const QString&,bool)> handler){
  static_cast<ObservatoryCanvas*>(widget)->setRemoteControlHandler(std::move(handler));
@@ -6635,9 +6521,6 @@ void bindMiningCardSelection(QWidget* widget,std::function<void(const QString&)>
 void bindMinerIntent(QWidget* widget, std::function<MinerIntent(const QString&)> read) {
  static_cast<ObservatoryCanvas*>(widget)->setMinerIntent(std::move(read));
 }
-void bindMiningDrain(QWidget* widget, std::function<bool(const QString&)> handler) {
- static_cast<ObservatoryCanvas*>(widget)->setDeviceDrainHandler(std::move(handler));
-}
 void bindMiningControls(QWidget* widget, std::function<void(const QString&, const QString&, bool)> handler) {
 static_cast<ObservatoryCanvas*>(widget)->setDeviceControlHandler(
  [handler=std::move(handler)](const auto& c) { handler(c.deviceId,c.requestId,c.enabled); }); }
@@ -6648,6 +6531,8 @@ QVector<pgn::ui::ManagedCard> managedCards(QWidget* widget) { return static_cast
 QVariantList miningCardStates(QWidget* widget) {
 return static_cast<ObservatoryCanvas*>(widget)->miningCardStates(); }
 QJsonArray miningDeviceRates(QWidget* widget){return static_cast<ObservatoryCanvas*>(widget)->miningDeviceRates();}
+QRectF miningExpandRect(QWidget* widget,const QString& id) {return static_cast<ObservatoryCanvas*>(widget)->expandRect(id);}
+bool miningExpanded(QWidget* widget,const QString& id) {return static_cast<ObservatoryCanvas*>(widget)->expanded(id);}
 QRectF miningToggleRect(QWidget* widget,const QString& id) {return static_cast<ObservatoryCanvas*>(widget)->miningToggleRect(id);}
 QRectF miningBudgetRect(QWidget* widget,const QString& id){return static_cast<ObservatoryCanvas*>(widget)->miningBudgetRect(id);}
 void scrollMiningDevicesEnd(QWidget* widget){widget->update();widget->repaint();}

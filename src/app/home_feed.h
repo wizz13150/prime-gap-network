@@ -190,7 +190,7 @@ public:
     // A graphics card this person manages, on this computer or on a linked one.
     struct Card {
         QString id, name;
-        bool on{}, ending{}, late{}; // late: its computer no longer says how it stands
+        bool on{}, late{}; // late: its computer no longer says how it stands
         QJsonObject frame;           // of the ticket it works on
         std::optional<double> progress, eta;
         QJsonArray audits;           // in words, in their order
@@ -209,7 +209,7 @@ public:
             const auto number = card.frame.value("ticket_number");
             const auto ticket = number.isString() ? number.toString() : number.toInteger(-1) >= 0 ? QString::number(number.toInteger()) : QString{};
             QJsonObject row{{"id", card.id}, {"device", card.name}, {"running", works(card)}, {"ticket", ticket}, {"audits", card.audits},
-                {"stage", card.ending ? QStringLiteral("Last ticket") : card.frame.value("phase").toString()}};
+                {"stage", card.frame.value("phase").toString()}};
             if (card.late) row["late"] = true;
             const bool stale = card.frame.value("source_stale") == true || card.frame.value("sample_stale") == true;
             if (stale) row["stale"] = true;
@@ -264,22 +264,69 @@ public:
         immature_ = pgn::wallet::exactAtomicField(sums, "immature");
         if (reset || transfersOf_.lock() != history) {
             transfersOf_ = history;
-            transfers_ = history ? transfers(history->rows, QDateTime::currentSecsSinceEpoch() - Recent) : QJsonArray{};
+            const auto now = QDateTime::currentSecsSinceEpoch();
+            transfers_ = history ? transfers(history->rows, now - Recent) : QJsonArray{};
+            exchanged_.clear();
+            rewards_.clear();
+            if (history) {
+                for (const auto& item : transfers(history->rows, 0, 20000))
+                    exchanged_[ui::HomeLedger::moment(item.toObject().value("time").toInteger(), now)] += item.toObject().value("amount").toInteger();
+                if (!fullNode) rewards_ = rewards(history->rows);
+            }
         }
         if (!reset) answered(QStringLiteral("wallet"));
         schedule();
     }
 
+    // Every movement of the balance, in hundredths of a coin: [when, how much].
+    QJsonArray movements(qint64 now) const
+    {
+        auto moves = chain_.value("matured").toArray();
+        const auto add = [&](const QMap<qint64, qint64>& some) { for (auto it = some.cbegin(); it != some.cend(); ++it) moves.append(QJsonArray{it.key(), it.value()}); };
+        add(exchanged_);
+        if (!rewards_.isEmpty()) add(matured(rewards_, series_, ui::walletRewardConfirmations() - 1, ui::walletRewardConfirmationsSince(), now));
+        return moves;
+    }
+
+    // A Light Miner keeps no chain: its wallet tells the rewards, and the blocks its gateway told, when each one joined
+    // the balance.
+    template<class Rows>
+    static QList<std::pair<qint64, qint64>> rewards(const Rows& rows)
+    {
+        QList<std::pair<qint64, qint64>> out;
+        size_t read = 0;
+        for (const auto& line : rows) {
+            if (++read > 20000) break;
+            if (line.when <= 0 || line.entry.value("category").toString() != "generate") continue;
+            if (const auto amount = pgn::wallet::exactAtomicField(line.entry, "amount")) out.append({line.when, ui::HomeLedger::cents(*amount)});
+        }
+        return out;
+    }
+    static QMap<qint64, qint64> matured(const QList<std::pair<qint64, qint64>>& rewards, const QJsonArray& series, int wait, qint64 waitSince, qint64 now)
+    {
+        QList<qint64> times;
+        for (const auto& item : series) times.append(item.toArray().at(0).toInteger());
+        std::sort(times.begin(), times.end());
+        const int shorter = waitSince ? int(std::lower_bound(times.cbegin(), times.cend(), waitSince) - times.cbegin()) : int(times.size());
+        QMap<qint64, qint64> out;
+        for (const auto& [time, amount] : rewards) {
+            const int block = int(std::lower_bound(times.cbegin(), times.cend(), time) - times.cbegin());
+            const int joins = ui::HomeLedger::joined(block, wait, shorter);
+            if (joins < times.size()) out[ui::HomeLedger::moment(times.at(joins), now)] += amount;
+        }
+        return out;
+    }
+
     // Payments between people. The rewards come from the chain.
     template<class Rows>
-    static QJsonArray transfers(const Rows& rows, qint64 since)
+    static QJsonArray transfers(const Rows& rows, qint64 since, size_t most = 5000)
     {
         QJsonArray out;
         QHash<QString, int> places;
         size_t read = 0;
         for (const auto& line : rows) {
             const QJsonObject& row = line.entry;
-            if (++read > 5000 || (line.when > 0 && line.when < since && out.size() >= 12)) break;
+            if (++read > most || (line.when > 0 && line.when < since && out.size() >= 12)) break;
             const auto category = row.value("category").toString(), id = row.value("txid").toString();
             const auto amount = pgn::wallet::exactAtomicField(row, "amount");
             const bool sent = category == "send";
@@ -308,8 +355,21 @@ public:
         if (fullNode) return;
         series_ = rows;
         const auto now = QDateTime::currentSecsSinceEpoch();
-        chain_ = {{"spans", spans(rows, now)}, {"from", ui::HomeLedger::windowStart(now)}};
+        auto periods = spans(rows, now);
+        if (periods.size() == 3 && !own_.isEmpty()) {
+            auto all = periods.at(2).toObject();
+            all["mine"] = own_.value("mine"); all["found"] = own_.value("found");
+            periods[2] = all;
+        }
+        chain_ = {{"spans", periods}, {"from", ui::HomeLedger::windowStart(now)}};
         schedule();
+    }
+    // What the ranking of the network says of this person since the first block, for a Light Miner.
+    void receiveOwn(const QJsonObject& totals)
+    {
+        if (fullNode || totals.isEmpty() || totals == own_) return;
+        own_ = totals;
+        if (!series_.isEmpty()) receiveTickets(QJsonArray(series_));
     }
     static QJsonArray spans(const QJsonArray& rows, qint64 now)
     {
@@ -373,12 +433,7 @@ public:
             wallet["balance"] = ui::HomeLedger::cents(*balance_);
             if (immature_) wallet["immature"] = ui::HomeLedger::cents(*immature_);
             wallet["wait"] = ui::walletRewardConfirmations() - 1;
-            auto moves = chain_.value("matured").toArray();
-            for (const auto& item : std::as_const(transfers_)) {
-                const auto row = item.toObject();
-                if (row.value("time").toInteger() >= now - Recent) moves.append(QJsonArray{row.value("time"), row.value("amount")});
-            }
-            wallet["moves"] = moves;
+            wallet["moves"] = movements(now);
             payments = joined(chain_.value("payments").toArray(), transfers_);
         }
         QJsonObject out{{"now", now}, {"unit", unit_.isEmpty() ? QStringLiteral("PGN") : unit_}, {"mining", mining_}, {"node", node},
@@ -410,7 +465,7 @@ private:
     }
     QString corpus_;
     QHash<QString, Best> best_; // kept while the card computes the audits of the same ticket
-    static constexpr qint64 Recent = 50 * 3600; // what the balance curve needs
+    static constexpr qint64 Recent = 50 * 3600; // the payments told one by one
 
     static QJsonArray joined(const QJsonArray& rewards, const QJsonArray& transfers)
     {
@@ -457,6 +512,9 @@ private:
     ui::HomeState state_;
     QJsonObject chain_, mining_, notice_, candidate_;
     QJsonArray transfers_, series_;
+    QMap<qint64, qint64> exchanged_; // every payment between people, for the balance curve
+    QList<std::pair<qint64, qint64>> rewards_; // of a Light Miner: when, how much
+    QJsonObject own_;
     QJsonValue light_;
     std::weak_ptr<const void> transfersOf_;
     std::optional<qint64> balance_, immature_;

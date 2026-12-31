@@ -38,6 +38,15 @@ public:
 
     // Amounts are in hundredths of a coin, exact in a page's numbers for the whole life of the chain.
     static qint64 cents(qint64 atomic) { return atomic / (wallet::AtomicUnitsPerCoin / 100); }
+    // The balance curve goes back to the first reward: the older a movement, the wider the slice of time it is told in.
+    static qint64 moment(qint64 time, qint64 now)
+    {
+        const auto age = now - time;
+        const qint64 slice = age <= 50 * 3600 ? 1 : age <= 8 * 86400 ? 3600 : age <= 60 * 86400 ? 6 * 3600 : 86400;
+        return time - time % slice + slice - 1;
+    }
+    // The block at which a reward joins the balance: its hundredth above, or the end of the shorter wait once it holds.
+    static int joined(int reward, int wait, int shorter) { return std::min(reward + 100, std::max(reward + wait, shorter)); }
 
     // The block of a height, for the Explorer.
     static QString blockHash(const QString& file, int height)
@@ -73,6 +82,14 @@ public:
             {"tickets", numbers("SELECT ticket_number FROM report WHERE ticket_number<>'' AND ")}};
         if (const auto row = oneFact(base, ask, "grp<2 AND " + mine + " ORDER BY gap DESC,merit DESC", own)) out["longest"] = *row;
         if (const auto row = oneFact(base, ask, "grp<2 AND " + mine + " ORDER BY merit DESC,gap DESC", own)) out["best"] = *row;
+        // The Gold target of every ticket, x 65536: a rosette is Silver, Bronze or Rust by its distance below it.
+        QJsonArray targets;
+        Query t(base);
+        if (t.exec("SELECT ticket_number,CASE WHEN target>0 THEN target ELSE (SELECT b.target FROM block b WHERE b.height=target_height) END "
+                   "FROM report WHERE ticket_number<>''"))
+            while (t.next())
+                if (t.value(1).toLongLong() > 0) targets.append(QJsonArray{t.value(0).toLongLong(), t.value(1).toLongLong()});
+        out["targets"] = targets;
         // The time of each block, by height: the Lens says a delay in minutes, never in blocks.
         QJsonArray times;
         Query q(base);
@@ -114,12 +131,14 @@ private:
     struct Span {
         QHash<QString, qint64> ranges;
         std::array<qint64, 24> hours{};
+        std::array<qint64, 4> found{}; // Golds, Silvers, Bronzes and Rusts of this person
         qint64 issued{}, earned{}, blocks{}, proofs{};
         Best gap, personal;
         void add(const Span& other)
         {
             for (auto it = other.ranges.cbegin(); it != other.ranges.cend(); ++it) ranges[it.key()] += it.value();
             for (size_t i = 0; i < hours.size(); ++i) hours[i] += other.hours[i];
+            for (size_t i = 0; i < found.size(); ++i) found[i] += other.found[i];
             issued += other.issued; earned += other.earned; blocks += other.blocks; proofs += other.proofs;
             if (other.gap.gap > gap.gap) gap = other.gap;
             if (other.personal.gap > personal.gap) personal = other.personal;
@@ -190,8 +209,10 @@ private:
         q.addBindValue(start); q.addBindValue(from); q.addBindValue(to);
         if (q.exec()) while (q.next()) {
             const auto n = q.value(2).toLongLong();
-            out.ranges[q.value(0).toString()] += n;
-            out.hours[size_t(std::clamp(q.value(1).toInt(), 0, 23))] += n;
+            const auto owner = q.value(0).toString();
+            const auto hour = size_t(std::clamp(q.value(1).toInt(), 0, 23));
+            out.ranges[owner] += n;
+            out.hours[hour] += n;
         }
         const auto best = [&](const QString& owner) {
             Best found;
@@ -207,6 +228,10 @@ private:
         for (const auto& owner : ask.own) {
             out.earned += number(base, "SELECT SUM(coin) FROM award WHERE owner=? AND height>=? AND height<?", {owner, from, to});
             if (auto mine = best(owner); mine.gap > out.personal.gap) out.personal = std::move(mine);
+            Query tiers(base);
+            tiers.prepare("SELECT kind,COUNT(*) FROM award WHERE owner=? AND height>=? AND height<? AND grp<2 AND kind<5 GROUP BY kind");
+            tiers.addBindValue(owner); tiers.addBindValue(from); tiers.addBindValue(to);
+            if (tiers.exec()) while (tiers.next()) out.found[size_t(std::clamp(tiers.value(0).toInt() - 1, 0, 3))] += tiers.value(1).toLongLong();
         }
         return out;
     }
@@ -217,11 +242,12 @@ private:
             ranges += it.value();
             if (ask.own.contains(it.key())) mine += it.value();
         }
-        QJsonArray hours;
+        QJsonArray hours, found;
         for (const auto value : span.hours) hours.append(value);
+        for (const auto value : span.found) found.append(value);
         QJsonObject out{{"ranges", ranges}, {"miners", people(ask, span.ranges)}, {"issued", cents(span.issued)},
             {"blocks", span.blocks}, {"proofs", span.proofs}, {"hours", hours}};
-        if (!ask.own.isEmpty()) { out["mine"] = mine; out["earned"] = cents(span.earned); }
+        if (!ask.own.isEmpty()) { out["mine"] = mine; out["found"] = found; out["earned"] = cents(span.earned); }
         if (span.gap.gap) out["gap"] = span.gap.row;
         if (span.personal.gap) out["personal"] = span.personal.row;
         return out;
@@ -237,8 +263,6 @@ private:
         }
         return height + 1;
     }
-    // The block at which a reward joins the balance: its hundredth above, or the end of the shorter wait once it holds.
-    static int joined(int reward, int wait, int shorter) { return std::min(reward + 100, std::max(reward + wait, shorter)); }
     static int firstSince(const rewards::SqlBase& base, qint64 time, int none)
     {
         Query q(base);
@@ -354,11 +378,11 @@ private:
         };
         std::vector<QJsonObject> rows;
         QHash<qint64, qint64> matured;
-        const int matureFrom = firstSince(base, ask.now - 50 * 3600, height + 1);
+        constexpr int matureFrom = 1;
         QHash<int, qint64> times;
         Query blocks(base);
         blocks.prepare("SELECT height,time FROM block WHERE height>=?");
-        blocks.addBindValue(matureFrom - 11);
+        blocks.addBindValue(0);
         if (blocks.exec()) while (blocks.next()) times[blocks.value(0).toInt()] = blocks.value(1).toLongLong();
         // Held before the first block looked at, the shorter wait is that of every reward here.
         int shorter = ask.waitSince ? firstMedianSince(times, matureFrom - 1, height, ask.waitSince) : height + 1;
@@ -373,7 +397,7 @@ private:
             q.addBindValue(owner); q.addBindValue(matureFrom - 100); q.addBindValue(height - ask.wait);
             if (q.exec()) while (q.next())
                 if (const auto joins = joined(q.value(0).toInt(), ask.wait, shorter); joins >= matureFrom && joins <= height)
-                    matured[times.value(joins)] += cents(q.value(1).toLongLong());
+                    matured[moment(times.value(joins), ask.now)] += cents(q.value(1).toLongLong());
         }
         std::stable_sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) { return a.value("block").toInt() > b.value("block").toInt(); });
         QJsonArray paid, moves;

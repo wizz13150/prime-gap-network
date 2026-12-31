@@ -79,7 +79,7 @@ inline std::optional<app::FirstRunAnswers> askSetup(const Talk& talk, app::First
     const auto mine = yes(talk, QStringLiteral("Start mining as soon as Horizon is ready?"), used ? answers.autoMine : true);
     if (!mine) return {};
     answers.autoMine = *mine;
-    const auto always = yes(talk, QStringLiteral("At every opening, mine again on the cards that were mining?"), answers.mineAtEveryOpening);
+    const auto always = yes(talk, QStringLiteral("Start mining by itself every time Horizon opens?"), answers.mineAtEveryOpening);
     if (!always) return {};
     answers.mineAtEveryOpening = *always;
     return answers;

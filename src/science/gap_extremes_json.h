@@ -48,6 +48,7 @@ struct ExtremeInput {
     // The merit (gap / ln p) of each ticket's largest gap, in the order of `tickets`, for Merit over your tickets.
     std::vector<double> topMerits;
     std::vector<QString> topLowers;  // the exact lower prime of each ticket's largest gap, same order
+    std::vector<double> places;  // each ticket's number on the number line, same order (published gaps only)
     // The 100 positional counts of each own report (large gaps per hundredth of the ticket), for Rhythms (step 10).
     std::vector<std::vector<double>> positional;
     // For each row of `positional`, how many integers coprime to 30030 each hundredth holds (empty when unknown).
@@ -144,6 +145,13 @@ inline ExtremeInput chainExtremeInput(const PublishedGapSnapshot& snapshot, cons
     std::map<cpp_int, Group> groups;
     quint64 smallest = 0;
     int outside = 0;
+    QSet<QString> winners;
+    int others = 0;  // the first block that published a ticket without a Gold: before it, the chain shows winners only
+    for (const auto& gap : snapshot.gaps)
+        if (gap.kind == PublishedGap::Kind::Gold) winners.insert(gap.request);
+    for (const auto& gap : snapshot.gaps)
+        if (!winners.contains(gap.request) && (others == 0 || gap.height < others)) others = gap.height;
+    input.counts.insert("winners_only_until", std::max(0, others - 1));
     for (const auto& gap : snapshot.gaps) {
         if (!decimal(gap.lower) || gap.gap == 0) continue;
         const cpp_int lower(gap.lower.toStdString());
@@ -196,6 +204,7 @@ inline ExtremeInput chainExtremeInput(const PublishedGapSnapshot& snapshot, cons
         input.tickets.push_back({group.gaps, floor, double(group.first), group.selected});
         input.topMerits.push_back(group.logLower > 0 ? group.gaps.front() / group.logLower : extremes::NaN);
         input.topLowers.push_back(group.topLower);
+        input.places.push_back(cpp_int(index + 1).convert_to<double>());
         input.pairs.insert(input.pairs.end(), group.pairs.begin(), group.pairs.end());
         std::vector<double> placed;
         const cpp_int ticketStart = base + index * unit;

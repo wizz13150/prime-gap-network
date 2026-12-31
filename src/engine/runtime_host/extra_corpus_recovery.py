@@ -192,7 +192,7 @@ class _BlockOnce:
 
 class RecoveryService:
     def __init__(self, path, root, genesis, rpc, scan, compute, *, clock=time.monotonic,
-                 replication=None, executor=None, closing=None, local_roots=()):
+                 replication=None, executor=None, closing=None, local_roots=(), only=None):
         self.path, self.root, self.genesis = Path(path), Path(root), genesis
         self.rpc, self.scan, self.compute, self.clock = rpc, scan, compute, clock
         self.own_blocks = _BlockOnce(rpc)
@@ -228,6 +228,7 @@ class RecoveryService:
         self._encoded_rows = {}
         self._ticket_bytes = self._last_header = None
         self._command_check_at = self._nodes_at = 0
+        self.only, self._only_seen = only, None  # the file that names the wanted lists; None: all of them
 
     def show_nodes(self):
         """What the other nodes hold and send, read once a second at most."""
@@ -745,6 +746,7 @@ class RecoveryService:
         devices = None
         while not self.closing.is_set():
             self.read_commands()
+            self.look_only()
             exchanges = self.replication and (self.replication.pending or self.replication.replies)
             now = self.clock()
             scan_due = now >= next_scan and (not exchanges or now >= next_scan + 15)
@@ -783,6 +785,17 @@ class RecoveryService:
                     next_view = self.clock() + 0.5
             self.closing.wait(0.05 if self.active or exchanges or self.phase in _RUNNING else 0.1)
 
+    def look_only(self):
+        """Another choice of lists is compared at once."""
+        if self.only is None:
+            return
+        try:
+            seen = os.stat(self.only).st_mtime_ns
+        except OSError:
+            seen = None
+        if seen != self._only_seen:
+            self._only_seen, self.refresh_requested = seen, True
+
     def close_store(self):
         if self.store is not None:
             self.store.close()
@@ -807,7 +820,7 @@ def closing_with_horizon():
     return closing
 
 
-def serve(path, root, genesis, rpc, scan, bundle, local_roots=(), closing=None):
+def serve(path, root, genesis, rpc, scan, bundle, local_roots=(), closing=None, only=None):
     from extra_corpus_compute import NativeRecoveryCompute
     from extra_corpus_miner import RetainedMinerReports
     from extra_corpus_replication import Replication
@@ -820,7 +833,7 @@ def serve(path, root, genesis, rpc, scan, bundle, local_roots=(), closing=None):
             with ThreadPoolExecutor(max_workers=1) as executor:
                 service = RecoveryService(path, root, genesis, rpc, scan, compute.compute,
                                           replication=replication, executor=executor, closing=closing,
-                                          local_roots=local_roots)
+                                          local_roots=local_roots, only=only)
                 try:
                     service.run()
                 finally:

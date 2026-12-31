@@ -32,7 +32,6 @@ static const Case cases[] = {
     {"Searching", "Light Miner calculating the ticket", "ready", "", ""},
     {"Searching", "Gold audit needs attention", "gpu_unavailable", "Local runtime discovery/preparation timed out", ""},
     {"Paused", "Light Miner stopped", "ready", "", ""},
-    {"Paused", "Light Miner ready to start", "monitor_only", "GPU telemetry from WIZZ · monitor only", ""},
     {"Starting", "Starting Light Miner", "ready", "", ""},
     {"Starting", "Light Miner preparing the ticket", "ready", "", ""},
     {"Report ready", "Light Miner report received by the full node", "ready", "", ""},

@@ -39,9 +39,10 @@ MAX_RESERVATIONS = 256
 MAX_PER_PEER = 10
 SIZE = Struct('!I')
 COMPRESSED = 1 << 31
-# Version 4 adds OpenCL card tokens, version 3 adds extra corpus state.
+# Version 5 adds the order to rebuild lists, version 4 adds OpenCL card tokens, version 3 adds extra corpus state.
 OPENCL_CARD_VERSION = 4
-ALPN = {'pgn-dev/4': OPENCL_CARD_VERSION, 'pgn-dev/3': 3, 'pgn-dev/2': 2}
+RECOVER_VERSION = 5
+ALPN = {'pgn-dev/5': RECOVER_VERSION, 'pgn-dev/4': OPENCL_CARD_VERSION, 'pgn-dev/3': 3, 'pgn-dev/2': 2}
 JSON_MARKS = re.compile(rb'\\.|["{}\[\],:]')
 
 

@@ -1,5 +1,6 @@
 #include "ui/recovery_view.h"
 #include "app/horizon_recovery_state.h"
+#include "app/recovery_loan.h"
 
 #include "ui/explorer_widgets.h"
 #include "ui/render/horizon_workspace_style.h"
@@ -8,6 +9,7 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QImage>
+#include <QLabel>
 #include <QLineEdit>
 #include <QFrame>
 #include <QPushButton>
@@ -224,12 +226,176 @@ void checkRuntimeProjection()
     check(startedDevice == "GPU-b" && resumed == 0, "Start uses the new GPU independently of Resume");
 }
 
+// Robert and Alex, 31 Dec 2026: "no graphics card" stayed on the screen of computers that have one.
+void checkCards()
+{
+    int starts = 0, stops = 0;
+    RecoveryView view({preview, [&](const auto&) { ++starts; }, [&] { ++stops; }, {}, {}, {}});
+    view.show();
+    auto* start = control<QPushButton>(view, "recoveryStart");
+    auto* stop = control<QPushButton>(view, "recoveryStop");
+    const auto says = [&](const char* words) {
+        return std::ranges::any_of(view.findChildren<QLabel*>(), [&](auto* each) { return each->text().contains(QString::fromUtf8(words)); });
+    };
+    auto state = audited();
+    state.canStart = true;
+    state.deviceAdmissionKnown = true;
+    state.devices.clear();
+    state.devicesRead = false;
+    view.present(state);
+    check(says("Looking for your graphics cards") && !says("No supported") && !start->isEnabled(), "no verdict before the cards were read");
+    state.devices = {{"GPU-a", "NVIDIA GeForce RTX 5070 Ti", false, {}}};
+    view.present(state);
+    check(says("Your card is mining") && !says("Looking for") && start->isEnabled(), "a card found later replaces the first message, and Start works while it mines");
+    start->click();
+    check(starts == 1, "Start on a card that mines");
+    state.stoppingCard = "RTX 5070 Ti";
+    view.present(state);
+    check(says("stops mining and rebuilds") && start->isHidden() && !stop->isHidden() && stop->isEnabled() && stop->text() == "Cancel", "the card changes hands");
+    stop->click();
+    check(stops == 1, "Cancel");
+    state.stoppingCard.clear();
+    state.devices[0].idle = true;
+    view.present(state);
+    check(says("Nothing starts before") && start->isEnabled(), "a free card");
+    state.devices.clear();
+    state.devicesRead = true;
+    view.present(state);
+    check(says("No supported graphics card") && !start->isEnabled(), "no card at all");
+    state.devices = {{"GPU-w", "RTX 3090 · Wizz", false, {}, true}};
+    view.present(state);
+    check(says("RTX 3090 · Wizz rebuilds the lists") && !says("No supported") && start->isEnabled()
+          && !control<QPushButton>(view, "recoveryZone")->isEnabled(), "the card of a linked computer, for everything it lacks");
+    start->click();
+    check(starts == 2, "Start on the card of a linked computer");
+}
+
+// A card that mines is taken at once and always given back.
+void checkLoan()
+{
+    using pgn::app::RecoveryLoan;
+    RecoveryState state;
+    state.phase = RecoveryPhase::Idle;
+    state.devices = {{"GPU-a", "RTX 3090", false, {}}, {"GPU-b", "RTX 3060", true, {}}};
+    check(pgn::app::recoveryCard(state, "")->id == "GPU-b" && pgn::app::recoveryCard(state, "GPU-a")->id == "GPU-a"
+          && !pgn::app::recoveryCard(state, "GPU-c"), "any card: a free one first");
+    state.devices.push_back({"GPU-w", "RTX 3090 · Wizz", true, {}, true});
+    state.devices[1].idle = false;
+    check(pgn::app::recoveryCard(state, "")->id != "GPU-w" && pgn::app::recoveryCard(state, "gpu-w")->elsewhere, "any card: this computer before a linked one");
+    state.devices.pop_back();
+    state.devices.pop_back();
+    check(pgn::app::recoveryCard(state, "")->id == "GPU-a", "any card: else one that mines");
+    QStringList orders;
+    RecoveryLoan::Answer last;
+    RecoveryLoan loan;
+    loan.mine = [&](const QString& card, bool on, RecoveryLoan::Answer answer) { orders << card + (on ? " on" : " off"); last = std::move(answer); };
+    int launched = 0;
+    check(loan.ask("GPU-a", true, [&] { ++launched; }) && orders == QStringList{"GPU-a off"} && loan.stopping(), "mining stops at once");
+    check(!loan.ask("GPU-a", true, [&] { ++launched; }), "asked once");
+    last(true, "Mining is stopped");
+    loan.look(state);
+    check(!launched, "not before the card is free");
+    state.devices[0].idle = true;
+    loan.look(state);
+    loan.look(state);
+    check(launched == 1 && !loan.stopping() && loan.holds(), "Recovery starts once");
+    state.phase = RecoveryPhase::Running;
+    loan.look(state);
+    check(orders.size() == 1, "mining waits for the end of Recovery");
+    state.phase = RecoveryPhase::Complete;
+    loan.look(state);
+    check(orders.last() == "GPU-a on", "the card mines again by itself");
+    last(false, "This card is changing. Try again in a moment.");
+    loan.look(state);
+    check(orders.size() == 3 && loan.holds(), "asked again until it mines");
+    last(true, "on");
+    check(!loan.holds(), "given back");
+    loan.look(state);
+    check(orders.size() == 3, "nothing more is asked");
+
+    state.devices[0].idle = false;
+    loan.ask("GPU-a", true, [&] { ++launched; });
+    last(false, "Horizon does not command this card there.");
+    check(!loan.holds() && !loan.reason().isEmpty() && launched == 1, "a refusal is said, and nothing starts");
+    loan.ask("GPU-a", true, [&] { ++launched; });
+    check(loan.reason().isEmpty(), "a new request forgets the old refusal");
+    loan.cancel();
+    loan.look(state);
+    check(orders.last() == "GPU-a on" && launched == 1, "Cancel gives the card back to mining");
+    last(true, "on");
+
+    // The person's own ON or OFF wins over Recovery, and a card already off stays off.
+    QStringList held;
+    loan.held = [&](const QString& card) { held << card; };
+    state.devices[0].idle = true;
+    loan.ask("GPU-a", true, [&] { ++launched; });
+    last(true, "off");
+    loan.look(state);
+    state.phase = RecoveryPhase::Running;
+    loan.look(state);
+    const auto before = orders.size();
+    loan.forget();
+    state.phase = RecoveryPhase::Stopped;
+    for (int i = 0; i < 5; ++i) loan.look(state);
+    check(orders.size() == before && !loan.holds() && held == QStringList({"GPU-a", ""}), "a card switched off during Recovery is never started again");
+    state.devices[0].idle = false;
+    loan.ask("GPU-a", false, [&] { ++launched; });
+    check(orders.size() == before && loan.stopping(), "a card just switched off is only waited for");
+    state.devices[0].idle = true;
+    loan.look(state);
+    state.phase = RecoveryPhase::Running;
+    loan.look(state);
+    state.phase = RecoveryPhase::Complete;
+    loan.look(state);
+    check(orders.size() == before && !loan.holds() && launched == 3, "and it stays off afterwards");
+
+    // Switched off while it was starting again after Recovery: the late answer changes nothing.
+    loan.ask("GPU-a", true, [&] { ++launched; });
+    last(true, "off");
+    loan.look(state);
+    loan.cancel();
+    loan.look(state);
+    check(orders.last() == "GPU-a on", "given back");
+    const auto late = last;
+    loan.forget();
+    late(false, "Somebody uses this card on that computer.");
+    const auto after = orders.size();
+    loan.look(state);
+    check(orders.size() == after, "OFF is not undone");
+
+    // ON while its miner is still ending: it mines again, even when it was off before Recovery.
+    for (const bool mined : {true, false}) {
+        state.devices[0].idle = false;
+        loan.ask("GPU-a", mined, [&] { ++launched; });
+        const auto count = launched;
+        loan.forget(true);
+        loan.look(state);
+        check(orders.last() == "GPU-a on" && held.last() == "GPU-a" && launched == count, "ON is not lost while Recovery takes the card");
+        for (int i = 0; i < 300; ++i) loan.look(state);
+        check(loan.holds() && loan.reason().isEmpty(), "an accepted ON may wait for its first ticket");
+        last(true, "on");
+        check(!loan.holds() && held.last().isEmpty(), "and then the loan is over");
+    }
+
+    // A lasting refusal ends, and says so.
+    loan.ask("GPU-a", true, [&] { ++launched; });
+    last(true, "off");
+    loan.cancel();
+    for (int i = 0; i < 400 && loan.holds(); ++i) {
+        loan.look(state);
+        last(false, "no");
+    }
+    check(!loan.holds() && loan.reason().contains("Press Start"), "no endless retry");
+}
+
 int main(int argc, char** argv)
 {
     QApplication app(argc, argv);
     QApplication::setStyle("Fusion");
     app.setStyleSheet("QWidget{background:#010b10;color:#c9eee7;}" + HorizonWorkspaceControlStyle());  // as the window dresses it
     checkRuntimeProjection();
+    checkCards();
+    checkLoan();
     check(app.arguments().size() == 2, "usage: pgn-recovery-view-test <image-directory>");
     const QDir output(app.arguments().at(1));
     check(QDir().mkpath(output.absolutePath()), "create output directory");
@@ -301,8 +467,15 @@ int main(int argc, char** argv)
     proof.settle();
     state.work->saved = 37;
     state.work->current = 38;
+    const auto held = state.work;
+    state.work.reset();
+    view.present(state);
+    check(stat("recoveryStatus").startsWith(QStringLiteral("Receiving the lists other computers have.")),
+          "a card that waits for the lists of others does not say it rebuilds");
+    state.work = held;
     state.work->step = RecoveryStep::Compute;
     view.present(state);
+    check(stat("recoveryStatus").startsWith(QStringLiteral("Rebuilding on this")), "a card at work says so");
     check(stat("recoverySaved") == "37 of 100" && table->rowCount() == 28, "a saved hundredth keeps the ticket hole");
     proof.frames(QStringLiteral("49a-04-saved-hundredth"));
     proof.png(QStringLiteral("04-running"));

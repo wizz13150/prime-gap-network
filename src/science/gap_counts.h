@@ -73,6 +73,7 @@ struct Places {
     QString corpusFile;
     QStringList minerRoots;
     QString keptFile;
+    QString listsFile;  // same form as the corpus: the lists of this person, kept for this page without the extra corpus
 };
 
 // What is known here of one audited range.
@@ -560,10 +561,11 @@ inline Result count(const Places& places, const QJsonObject& disclosures, const 
         });
     }
 
-    std::unique_ptr<Corpus> corpus;
-    if (!places.corpusFile.isEmpty() && QFileInfo(places.corpusFile).isFile()) {
+    std::vector<std::unique_ptr<Corpus>> corpora;
+    for (const auto& file : {places.corpusFile, places.listsFile}) {
+        if (file.isEmpty() || !QFileInfo(file).isFile()) continue;
         try {
-            corpus = std::make_unique<Corpus>(places.corpusFile);
+            corpora.push_back(std::make_unique<Corpus>(file));
         } catch (const std::exception& why) {
             result.corpusError = QString::fromUtf8(why.what());
         }
@@ -581,12 +583,13 @@ inline Result count(const Places& places, const QJsonObject& disclosures, const 
             result.cancelled = true;
             break;
         }
-        if (result.list[i].counted() || (!corpus && folders.isEmpty())) continue;
+        if (result.list[i].counted() || (corpora.empty() && folders.isEmpty())) continue;
         List list;
         const Report* counted = nullptr;
         bool own = false, partial = false, unusable = false;
+        for (const auto& corpus : corpora)
         for (const auto& report : ranges[i].reports) {
-            if (!corpus) break;
+            if (counted) break;
             try {
                 const auto found = corpus->read(ranges[i], report, list);
                 if (found == Corpus::Found::Whole) {

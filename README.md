@@ -96,7 +96,7 @@ A card new in Beta 154 first searches ranges whose gaps are known. It mines only
 ## Known limits
 
 - **No mining on the processor.** Mining needs one of the graphics cards above. A computer without one can still run a Full Node.
-- **One Horizon for each computer that mines.** Install it on each of them. **Your computers**, in the profile menu, then links them. Each computer decides, card by card, whether the others may see it, start it, or stop it after its ticket.
+- **One Horizon for each computer that mines.** Install it on each of them. **Link your computers**, in the profile menu, then links them. Each computer decides, card by card, whether the others may see it, start it, or stop it at once.
 - **No mining on older cards.** GeForce GTX 1060 and below, GTX 900, Radeon RX 5600 XT and below, and the graphics built into a processor are not supported.
 
 ## Prime Gap Scout

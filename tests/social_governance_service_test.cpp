@@ -307,6 +307,7 @@ int main(int argc,char** argv){
  {
   expect(chatOwnerMiners().size()==3&&chatOwners().isEmpty(),"Horizon ships with three owner miners and no owner code of its own");
   for(const auto& script:chatOwnerMiners())expect(gov::memberText(script)&&script.startsWith("0014")&&script.size()==44,"An owner miner is not written as a mining script");
+  for(auto it=chatOwnerCodes().cbegin();it!=chatOwnerCodes().cend();++it)expect(gov::memberText(it.key())&&it.key().size()==44&&chatOwnerMiners().contains(it.value())&&!chatOwnerMiners().contains(it.key()),"An owner's chat code speaks for nobody");
   Node fresh;QTemporaryDir place;expect(place.isValid(),"No folder for the owner miners");
   const QString anchor="0014"+QString(40,'e'),renewed="0014"+QString(40,'f'),miner=QString(64,'1'),another=QString(64,'2');
   auto mined=context;mined.owners.clear();mined.ownerMiners={anchor};mined.decisionsFile=place.filePath("miners/decisions.json");
@@ -331,6 +332,29 @@ int main(int argc,char** argv){
    expect(asked>0&&g->owner(anchor)&&g->ownerOf(owner)==anchor&&!g->owner(stranger)&&!g->owner(og),"The owners are not exactly the codes of the miner written in Horizon");
    expect(asks(service,me,{gov::ops::role({"og","OG","#f2c94c",50,{},true})}).accepted&&govern(service,me,{gov::ops::role({"og","OG","#f2c94c",50,{},true})}).accepted,"An owner miner's chat code cannot decide");
    expect(waitFor([&]{return chat(service,me).governance->roles.contains("og");}),"An owner miner's decision is not applied");
+   service.stop();
+  }
+  // A computer of the owner that never mined: its code, written in Horizon, decides as the same person
+  // once the chain has named the owners, and never before: known alone, it would judge the decisions of the others.
+  {
+   auto second=mined;second.decisionsFile=place.filePath("second/decisions.json");second.ownerCodes={{owner,anchor},{stranger,QString("0014")+QString(40,'9')}};
+   listed=false;registry[miner]={anchor};const int before=asked;
+   {CoreSocialService service(second,fresh.crypto(),fresh.rpc(),place.filePath("outbox-early.json"));service.leaderboard=ranking;service.start();
+    expect(waitFor([&]{const auto v=chat(service,me);return asked>before&&v.authenticated&&v.governance;})&&!chat(service,me).governance->owner(owner),"A written code decides before the chain has named the owners");
+    service.stop();}
+   listed=true;
+   CoreSocialService service(second,fresh.crypto(),fresh.rpc(),place.filePath("outbox-second.json"));service.leaderboard=ranking;service.start();
+   expect(waitFor([&]{const auto v=chat(service,me);return v.authenticated&&v.governance&&v.governance->owner(owner);}),"The code of an owner's other computer is not an owner");
+   const auto g=chat(service,me).governance;
+   expect(g->ownerOf(owner)==anchor&&!g->owner(stranger),"A written code has a voice of its own, or speaks for a miner that is no owner");
+   expect(asks(service,me,{gov::ops::role({"team","Team","#f2c94c",50,{},true})}).accepted,"An owner's other computer cannot manage the roles");
+   service.stop();
+  }
+  {
+   auto second=mined;second.decisionsFile=place.filePath("third/decisions.json");second.ownerCodes={{owner,anchor}};
+   CoreSocialService service(second,fresh.crypto(),fresh.rpc(),place.filePath("outbox-third.json"));service.leaderboard=ranking;service.start();
+   expect(waitFor([&]{const auto v=chat(service,me);return v.authenticated&&v.governance&&v.governance->owner(anchor);})&&chat(service,me).governance->owner(owner),"The chain's list takes the owner's other computer away");
+   registry[miner]={anchor,owner};
    service.stop();
   }
   // Horizon starts while the node cannot say who the miners are: the owners known last time still hold.

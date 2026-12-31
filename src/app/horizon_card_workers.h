@@ -182,12 +182,6 @@ public:
         if (onChanged) onChanged(device);
     }
 
-    bool drain(const QString& device)
-    {
-        const auto at = m_workers.find(key(device));
-        return at != m_workers.end() && at->second.worker->canDrain() && at->second.worker->requestDrain();
-    }
-
     void stopAll()
     {
         for (const auto& [id, card] : m_workers) card.worker->requestStop();

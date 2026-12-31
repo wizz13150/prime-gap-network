@@ -80,8 +80,9 @@ struct RecoveryTransfer {
 struct RecoveryDevice {
     std::string id;
     std::string name;
-    bool idle{};
+    bool idle{}; // Otherwise it mines: Start takes it at once, then mining goes on.
     std::optional<std::chrono::milliseconds> hundredthTime;
+    bool elsewhere{}; // On a linked computer: it rebuilds every list it lacks, and this node receives them.
     bool operator==(const RecoveryDevice&) const = default;
 };
 
@@ -102,6 +103,9 @@ struct RecoveryState {
     std::vector<RecoveryDevice> devices;
     std::string activeDevice;
     bool deviceAdmissionKnown{};
+    bool devicesRead{true};     // False until Horizon has looked for the graphics cards of this computer.
+    std::string stoppingCard;   // The card that stops mining for Recovery. Empty: none.
+    std::string cardNote;       // Why a card could not be taken. Empty: nothing to say.
     bool operator==(const RecoveryState&) const = default;
 };
 

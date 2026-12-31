@@ -12,6 +12,7 @@
 //    Light Miner choice takes effect as soon as the chain allows that role.
 #include "app/horizon_first_run.h"
 #include "app/horizon_first_run_core.h"
+#include "app/mining_at_opening.h"
 
 #include <QCoreApplication>
 #include <QEventLoop>
@@ -385,6 +386,28 @@ void currentChoicesKept()
         const auto current = currentFirstRunAnswers(*settings, HorizonRole::FullNode, false);
         applyFirstRun(current, *settings, used.rolePath, "completed", {}, &current);
         need(content(used.rolePath) == roleFile, "an unchanged role is not written again");
+    }
+    {
+        // "Start mining every time Horizon opens": each opening finds the last cards that mined.
+        Installation used;
+        const QString data = QFileInfo(used.rolePath).absolutePath(), chain(64, 'a'), other(64, 'b');
+        const QJsonObject one{{"kind", "gpu"}, {"device", "GPU-1"}}, two{{"kind", "gpu"}, {"device", "GPU-2"}};
+        QDir().mkpath(data);
+        need(miningAtOpening(data, chain).isEmpty(), "nothing has mined yet");
+        rememberMiningStart(data, chain, {one});
+        rememberMiningStart(data, chain, {one, two});
+        rememberMiningStart(data, chain, {two});  // Stop on the first card
+        rememberMiningStart(data, chain, {});     // Stop on the second one
+        saveMiningAtOpening(data, chain, {});     // closed while nothing mines
+        need(miningAtOpening(data, chain) == QJsonArray({one, two}), "a Stop before the close leaves the next opening without mining");
+        need(miningAtOpening(data, chain).size() == 2, "the second opening in a row does not mine");
+        need(miningAtOpening(data, other).isEmpty(), "the cards of another chain");
+        saveMiningAtOpening(data, chain, {two});  // closed while one card mines
+        need(miningAtOpening(data, chain) == QJsonArray({two}), "the cards mining at the close");
+        QFile damaged(miningOpeningPath(data));
+        need(damaged.open(QIODevice::WriteOnly) && damaged.write("{") == 1, "damage");
+        damaged.close();
+        need(miningAtOpening(data, chain).isEmpty(), "a damaged file");
     }
     {
         // Was mining: cut off, closed normally, or still waiting for its first start.

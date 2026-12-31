@@ -74,6 +74,8 @@ public:
     // The identities of this person's miners in every period read, with each address they signed with. Today's ranking alone
     // forgets a linked computer that has not mined since midnight. Empty until the ranking of all time is read.
     QStringList ownMinerIdentities()const;
+    // The tickets and rosettes of this person in one period of the ranking; empty while it is not read whole.
+    QJsonObject ownTotals(social::Window window)const;
     void refreshPublicNames();
     void refresh();void selectSection(social::Section section);bool saveDrafts();
     void refreshExpiredLeaderboardWindow(qint64 nowMs=QDateTime::currentMSecsSinceEpoch());

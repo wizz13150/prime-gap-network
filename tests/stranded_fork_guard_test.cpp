@@ -1,4 +1,5 @@
 // Fake Core RPC only: no Core, network, wallet or chain folder.
+#include "wallet/refused_branch_guard.h"
 #include "wallet/stranded_fork_guard.h"
 #include <QCoreApplication>
 #include <QFile>
@@ -173,9 +174,57 @@ void cases(){
   check(guard,Gold,240,core);need(core.invalidated.isEmpty(),"invalidated without a one-time marker");
  }
 }
+// A branch refused by a Core older than the 36 confirmations.
+void refused(){
+ using pgn::wallet::RefusedBranchGuard;
+ const QString paid(64,'a'),later(64,'b'),core(64,'1'),nextCore(64,'2');
+ struct Node {QJsonArray tips;QString error;QStringList calls,reconsidered;} node;
+ const auto tip=[](qint64 height,const QString& hash,const char* status){return QJsonObject{{"height",height},{"hash",hash},{"status",status}};};
+ const StrandedForkGuard::Rpc rpc=[&](const QString& method,const QJsonArray& params,int timeoutMs,StrandedForkGuard::Reply reply){
+  node.calls.append(method);
+  if(method=="getchaintips"){need(timeoutMs<=3000,"getchaintips before Ready may wait more than 3 s");reply(node.error.isEmpty()?QJsonValue(node.tips):QJsonValue(),node.error);return;}
+  need(method=="reconsiderblock"&&params.size()==1&&timeoutMs>=60000,"unexpected RPC");
+  node.reconsidered.append(params[0].toString());reply({},{});
+ };
+ const auto run=[&](RefusedBranchGuard& guard,qint64 height,const QString& genesis=Gold){
+  int done=0;QStringList log;
+  guard.check(genesis,height,rpc,[&](const QString& text){log.append(text);},[&]{++done;});
+  need(done==1,"done not called exactly once");return log;
+ };
+ QTemporaryDir dir;
+ {  // A computer up to date: one reading, nothing done. Its own old branches and lower refusals are left alone.
+  node={{tip(1900,QString(64,'c'),"active"),tip(237,Fork,"invalid"),tip(1880,paid,"invalid"),tip(1901,later,"valid-fork")},{},{},{}};
+  RefusedBranchGuard guard(dir.path(),core);run(guard,1900);run(guard,1900);
+  need(node.calls==QStringList{"getchaintips"}&&guard.settled(),"a healthy Core was touched or read twice");
+ }
+ {  // Stuck at 1860: the highest branch that Core refuses, once.
+  node={{tip(1860,QString(64,'c'),"active"),tip(1861,paid,"invalid")},{},{},{}};
+  {RefusedBranchGuard guard(dir.path(),core);const auto log=run(guard,1860);
+   need(node.reconsidered==QStringList{paid}&&log.size()==2&&log[0].contains(paid)&&log[1].contains("reconsidered"),"refused block not reconsidered once");}
+  {RefusedBranchGuard guard(dir.path(),core);run(guard,1860);need(node.reconsidered.size()==1,"reconsidered again by the same Core");}
+  node.tips.append(tip(1870,later,"invalid"));
+  {RefusedBranchGuard guard(dir.path(),core);run(guard,1860);need(node.reconsidered==QStringList({paid,later}),"another refused branch was ignored");}
+  {RefusedBranchGuard guard(dir.path(),nextCore);run(guard,1860);need(node.reconsidered.size()==3&&node.reconsidered.last()==later,"a later Core did not look again");}
+ }
+ {  // Unreadable: nothing, and read again 30 s later. Another chain, or a refusal before the change: nothing.
+  QTemporaryDir other;qint64 now=1000;node={{tip(1861,paid,"invalid")},"Core RPC read failed",{},{}};
+  RefusedBranchGuard guard(other.path(),core);guard.setClockForTest([&]{return now;});
+  run(guard,1860);need(!guard.settled()&&node.reconsidered.isEmpty(),"acted on an unreadable reply");
+  node.error.clear();run(guard,1860);need(node.calls.size()==1,"read again within 30 s");
+  now+=StrandedForkGuard::RetryAfterErrorMs;run(guard,1860);need(node.reconsidered.size()==1,"not reconsidered once readable");
+  node={{tip(1861,paid,"invalid"),tip(1500,later,"invalid")},{},{},{}};
+  RefusedBranchGuard foreign(other.path(),nextCore);run(foreign,1860,QString(64,'b'));need(node.calls.isEmpty(),"another chain was read");
+  node.tips={tip(1500,later,"invalid")};
+  RefusedBranchGuard early(other.path(),nextCore);run(early,1490);need(node.reconsidered.isEmpty(),"a refusal from before the change was lifted");
+ }
+ {  // No marker, no action.
+  node={{tip(1861,paid,"invalid")},{},{},{}};RefusedBranchGuard guard(dir.path()+"/missing/sub",core);run(guard,1860);
+  need(node.reconsidered.isEmpty(),"reconsidered without a one-time marker");
+ }
+}
 }
 int main(int argc,char** argv){
  QCoreApplication application(argc,argv);
- try{cases();std::cout<<"PASS "<<assertions<<" stranded-fork assertions; fake Core RPC only\n";}
+ try{cases();refused();std::cout<<"PASS "<<assertions<<" stranded-fork assertions; fake Core RPC only\n";}
  catch(const std::exception& error){std::cerr<<"FAIL: "<<error.what()<<"\n";return 1;}
 }

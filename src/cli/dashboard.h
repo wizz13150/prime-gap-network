@@ -238,7 +238,7 @@ private:
         const auto& name = view_.page;
         if (name == "menu") {
             out.title = QStringLiteral("Menu");
-            item(QStringLiteral("page:cards"), QStringLiteral("Graphics cards"), QStringLiteral("Start or stop each card. A card always finishes its ticket."));
+            item(QStringLiteral("page:cards"), QStringLiteral("Graphics cards"), QStringLiteral("Start or stop each card. Both are immediate."));
             item(QStringLiteral("page:wallet"), QStringLiteral("Wallet"), QStringLiteral("Balance, the public address that mining pays to, a checked copy of the wallet."));
             item(QStringLiteral("page:computers"), QStringLiteral("My computers"), QStringLiteral("Link this computer with another of yours, and choose which may give orders."));
             item(QStringLiteral("page:corpus"), QStringLiteral("Extra corpus"), QStringLiteral("Keep every large gap of every audited ticket, for research."));
@@ -254,13 +254,12 @@ private:
                 on += runs;
                 const auto now = work(card);
                 item(orderFor(card), app::shortCardName(card.value("name").toString()),
-                     card.value("stopping").toBool() ? QStringLiteral("Stops after its ticket.")
-                     : runs ? (now.isEmpty() ? QStringLiteral("On, waiting for work.") : now + '.') + QStringLiteral(" Open: stop it after this ticket.")
+                     runs ? (now.isEmpty() ? QStringLiteral("On, waiting for work.") : now + '.') + QStringLiteral(" Open: stop it now.")
                             : QStringLiteral("Off. Open: start mining with it."));
             }
             if (cards().isEmpty()) text(QStringLiteral("No graphics card found on this computer."), ink::Quiet);
             if (cards().size() > 1 && on < cards().size()) item(QStringLiteral("start"), QStringLiteral("Start all"), QStringLiteral("Every card of this computer mines."));
-            if (cards().size() > 1 && on > 0) item(QStringLiteral("stop"), QStringLiteral("Stop all"), QStringLiteral("Each card finishes its ticket first: nothing is lost."));
+            if (cards().size() > 1 && on > 0) item(QStringLiteral("stop"), QStringLiteral("Stop all"), QStringLiteral("Every card stops now."));
         } else if (name == "wallet") {
             out.title = QStringLiteral("Wallet");
             const auto wallet = state_.value("wallet").toObject();
@@ -280,7 +279,7 @@ private:
                     const auto one = each.toObject();
                     const auto called = one.value("name").toString();
                     if (one.value("here").toBool()) continue;
-                    item(QStringLiteral("allow:") + called, QStringLiteral("What %1 may do here").arg(called), QStringLiteral("See each card, or also start it and stop it after its ticket."));
+                    item(QStringLiteral("allow:") + called, QStringLiteral("What %1 may do here").arg(called), QStringLiteral("See each card, or also start it and stop it."));
                     item(QStringLiteral("remove:") + called, QStringLiteral("Unlink %1").arg(called), QStringLiteral("Both computers forget each other. Asked once more before it is done."));
                 }
                 if (links_.value("off").toBool()) item(QStringLiteral("access:on"), QStringLiteral("Allow remote access again"), QStringLiteral("With the rights given before."));
@@ -411,11 +410,10 @@ private:
             if (rest.isEmpty()) return;
             const auto card = cards().at(place(rest)).toObject();
             if (card.isEmpty()) return note(QStringLiteral("This card is no longer there."), true);
-            if (card.value("stopping").toBool()) return;
             const bool runs = word == "card-stop";
-            return order({runs ? QStringLiteral("stop") : QStringLiteral("start"), rest}, runs ? QStringLiteral("Asking it to stop after its ticket...") : QStringLiteral("Starting..."));
+            return order({runs ? QStringLiteral("stop") : QStringLiteral("start"), rest}, runs ? QStringLiteral("Stopping...") : QStringLiteral("Starting..."));
         }
-        if (key == "start" || key == "stop") return order({key}, key == "start" ? QStringLiteral("Starting every card...") : QStringLiteral("Asking every card to stop after its ticket..."));
+        if (key == "start" || key == "stop") return order({key}, key == "start" ? QStringLiteral("Starting every card...") : QStringLiteral("Stopping every card..."));
         if (key == "backup") return order({key}, QStringLiteral("Saving and checking the copy..."));
         if (word == "corpus") return order({word, rest}, rest == "on" ? QStringLiteral("Turning it on...") : QStringLiteral("Turning it off..."));
         if (word == "access") return order({QStringLiteral("link"), rest}, QStringLiteral("One moment..."));

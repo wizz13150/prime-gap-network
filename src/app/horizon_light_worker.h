@@ -100,7 +100,7 @@ public:
                 }
                 if (onDiagnostic) onDiagnostic(QStringLiteral("packet"), packet);
                 const auto message = packet.value(QStringLiteral("message")).toString();
-                if (!message.isEmpty() && message.size() <= 256 && !m_stopping && !m_draining) m_summary->setText(message);
+                if (!message.isEmpty() && message.size() <= 256 && !m_stopping) m_summary->setText(message);
                 if (packet.contains(QStringLiteral("phase"))) m_progressUtc = QDateTime::currentDateTimeUtc();
                 if (onObservation) onObservation(packet);
             }
@@ -131,12 +131,12 @@ public:
             const auto detail = m_summary->text();
             if (clean) {
                 finish(m_stopping ? QStringLiteral("Light Miner stopped")
-                       : m_draining ? QStringLiteral("Light Miner stopped after its ticket") : detail);
+                       : detail);
                 return;
             }
             const auto problem = exitProblem(detail, code, status);
             // Admission requires a new request after a refusal.
-            if (m_requested && !m_stopping && !m_draining && !m_admissionRefused) restartLater(problem);
+            if (m_requested && !m_stopping && !m_admissionRefused) restartLater(problem);
             else finish(failurePrefix() + problem);
         });
         m_restart.setSingleShot(true);
@@ -157,7 +157,6 @@ public:
     bool configured() const { return !m_process.program().isEmpty(); }
     bool running() const { return m_process.state() != QProcess::NotRunning; }
     bool stopping() const { return m_stopping; }
-    bool draining() const { return m_draining; }
     bool requested() const { return m_requested; }
     bool reconnecting() const { return m_reconnecting; }
     bool restarting() const { return m_restart.isActive(); }
@@ -171,8 +170,7 @@ public:
 
     bool start()
     {
-        // ON while it stops after its ticket: refused, so the OFF intent stays true (Fable audit 2, finding 5).
-        if (running()) return !m_stopping && !m_draining;
+        if (running()) return !m_stopping;
         if (restarting()) return restartNow();
         if (m_reconnecting) return true;
         m_failures = 0;
@@ -190,35 +188,20 @@ public:
         m_stopping = true;
         if (onDiagnostic) onDiagnostic(QStringLiteral("stop_requested"), {});
         m_toggle->setEnabled(false);
-        m_summary->setText(QStringLiteral("Finishing the current Light Miner step"));
+        m_summary->setText(QStringLiteral("Stopping"));
         if (onStopping) onStopping();
         m_process.write("stop\n");
     }
 
-    // Off menu, "Stop after the current ticket" (19 Dec 2026): the worker finishes and publishes the ticket in
-    // hand, computes the audits it already took, takes nothing new, then ends by itself. "Stop now" stays available.
-    bool canDrain() const { return !m_reconnecting && running() && !m_stopping; }
     // What the card of this miner says of itself in tab 01: the same answer for every card of this computer.
     QJsonObject cardState(const QJsonObject& observed, const QString& epoch, bool followed, bool computing) const
     {
         return {{"pgn_work_role", observed.value("work_role") == "audit" ? "audit" : "search"},
-                {"pgn_device_enabled", m_reconnecting || ((computing || m_stopping || m_draining) && followed)},
-                {"pgn_device_draining", m_draining}, {"pgn_device_drain_available", canDrain()},
+                {"pgn_device_enabled", m_reconnecting || ((computing || m_stopping) && followed)},
                 {"pgn_process_running", computing}, {"pgn_cumulative_tests", observed.value("tests")},
                 {"pgn_source_time_ns", observed.value("compute_time_ns")}, {"pgn_compute_epoch", epoch},
                 {"pgn_clock_namespace", observed.value("ticket_id")}};
     }
-    bool requestDrain()
-    {
-        if (!canDrain()) return false;
-        if (m_draining) return true;
-        if (m_process.write("drain\n") != 6) return false;
-        m_draining = true;
-        if (onDiagnostic) onDiagnostic(QStringLiteral("drain_requested"), {});
-        m_summary->setText(QStringLiteral("Stopping after the current ticket"));
-        return true;
-    }
-
     // While the user keeps mining ON, an unexpected end only pauses it. The delay
     // doubles up to a minute and starts over after a run that lasted.
     int firstRestartMs{2000};
@@ -406,7 +389,6 @@ private:
         m_toggle->setText(QStringLiteral("Start mining"));
         m_summary->setText(message);
         m_stopping = false;
-        m_draining = false;
         if (onFinished) onFinished();
     }
 
@@ -423,7 +405,6 @@ private:
     int m_failures{0};
     bool discardLine_{false};
     bool m_stopping{false};
-    bool m_draining{false};
     bool m_requested{false};
     bool m_reconnecting{false};
     bool m_preparing{false};

@@ -22,6 +22,7 @@ struct CoreSocialContext {
     QString decisionsFile{};
     // The most the file of the conversations may weigh on this computer; beyond it, its oldest quarter leaves.
     qint64 historyBytes{96LL*1024*1024};
+    QHash<QString,QString> ownerCodes{chatOwnerCodes()};  // codes of these miners that the chain does not list
 };
 enum class CoreSocialCall { SubmitEvent, ReadEvents, ReadPeers };
 using CoreSocialRpcReply=std::function<void(QJsonValue,QString)>;

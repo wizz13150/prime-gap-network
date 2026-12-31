@@ -757,8 +757,10 @@ void RecoveryView::Display::setState(RecoveryState next)
         || (previous.work && state.work && previous.work->ticket != state.work->ticket);
     const bool peersChanged = previous.peers != state.peers;
     const bool rateChanged = previous.measuredHundredthTime != state.measuredHundredthTime;
-    if (previous.devices != state.devices || previous.deviceAdmissionKnown != state.deviceAdmissionKnown
-        || previous.activeDevice != state.activeDevice || phaseChanged) showDevices();
+    const bool cardsChanged = previous.devices != state.devices || previous.deviceAdmissionKnown != state.deviceAdmissionKnown
+        || previous.activeDevice != state.activeDevice || previous.devicesRead != state.devicesRead
+        || previous.stoppingCard != state.stoppingCard || previous.cardNote != state.cardNote;
+    if (cardsChanged || phaseChanged) showDevices();
     Changes event;
     if (ticketsChanged) {
         choosing.finish();
@@ -787,16 +789,16 @@ void RecoveryView::Display::setState(RecoveryState next)
         if (!lastTransfer || transfer.serial > *lastTransfer) lastTransfer = transfer.serial;
     hasReading = true;
 
-    if (ticketsChanged || phaseChanged || issueChanged || peersChanged || rateChanged
+    if (ticketsChanged || markChanged || peersChanged || rateChanged
         || previous.devices != state.devices || previous.activeDevice != state.activeDevice
         || previous.freeBytes != state.freeBytes || previous.refreshStep != state.refreshStep
-        || previous.ownLists != state.ownLists || previous.status != state.status || previous.workStatus != state.workStatus) showFacts();
+        || previous.stoppingCard != state.stoppingCard || previous.ownLists != state.ownLists || previous.status != state.status || previous.workStatus != state.workStatus) showFacts();
     if (ticketsChanged) showHoles();
     else if (workChanged) updateWorkRows(previous.work);
     if (peersChanged
         || (ticketsChanged && (!previous.tickets || !state.tickets || previous.tickets->size() != state.tickets->size())))
         showPeers();
-    if (ticketsChanged || workChanged || rateChanged) showWork();
+    if (ticketsChanged || workChanged || rateChanged || cardsChanged) showWork(); // its text names the cards
     showPlan(false);
     loading->observe();
     if (ticketsChanged || markChanged) band->update();
@@ -840,12 +842,19 @@ void RecoveryView::Display::showFacts()
     } else if (mismatch(state.work)) {
         message = QStringLiteral("Fingerprint differs.");
         tone = rust;
+    } else if (!state.stoppingCard.empty()) {
+        message = QStringLiteral("Taking %1 from mining.").arg(text(state.stoppingCard));
+        tone = blue;
     } else if (!state.workStatus.empty()) {
         message = text(state.workStatus);
         tone = amber;
     } else if (state.phase == RecoveryPhase::Stopped) {
         message = QStringLiteral("Recovery is paused. Finished work is kept.");
         tone = amber;
+    } else if (running(state) && !state.work) {
+        // The lists other computers have come first: the card has nothing to compute yet (seen 31 Dec 2026).
+        message = QStringLiteral("Receiving the lists other computers have. This %1 then rebuilds the rest.").arg(cardName(state.activeDevice));
+        tone = blue;
     } else if (state.phase == RecoveryPhase::Resumed) {
         message = QStringLiteral("Recovery resumed.");
         tone = mint;
@@ -1095,11 +1104,16 @@ void RecoveryView::Display::showWork()
         const bool complete = allCompared && here == state.tickets->size();
         workEmpty->setText(complete ? QStringLiteral("Nothing to rebuild.")
             : state.phase == RecoveryPhase::Complete ? QStringLiteral("Plan complete.")
-            : running(state) ? unknown
-            : !state.deviceAdmissionKnown || std::ranges::any_of(state.devices, &RecoveryDevice::idle)
+            : running(state) ? QStringLiteral("Your card starts when no other computer has the next list.")
+            : !state.stoppingCard.empty() ? QStringLiteral("%1 stops mining and rebuilds the lists.\nThen it mines again by itself.").arg(text(state.stoppingCard))
+            : !state.cardNote.empty() ? text(state.cardNote)
+            : !state.deviceAdmissionKnown || std::ranges::any_of(state.devices, [](const auto& each) { return each.idle && !each.elsewhere; })
                 ? QStringLiteral("Nothing starts before you press Start.")
-            : state.devices.empty() ? QStringLiteral("This computer has no graphics card able to rebuild lists.\nThe other nodes send you theirs by themselves.")
-                                    : QStringLiteral("Your graphics cards are busy.\nStart is possible as soon as one is free."));
+            : std::ranges::all_of(state.devices, &RecoveryDevice::elsewhere) && !state.devices.empty()
+                ? QStringLiteral("Press Start: %1 rebuilds the lists,\nand they arrive here by themselves.").arg(text(state.devices.front().name))
+            : !state.devices.empty() ? QStringLiteral("Your card is mining. Press Start: it rebuilds the lists now, then mines again by itself.")
+            : !state.devicesRead ? QStringLiteral("Looking for your graphics cards…")
+                                 : QStringLiteral("No supported graphics card in this computer.\nLists that another node has still arrive by themselves."));
         return;
     }
     fingerprint(expected, state.work->expected);
@@ -1164,14 +1178,14 @@ void RecoveryView::Display::showDevices()
 {
     const QSignalBlocker blocker(device);
     device->setVisible(state.deviceAdmissionKnown);
-    device->setEnabled(!running(state));
+    device->setEnabled(!running(state) && state.stoppingCard.empty());
     device->clear();
-    device->addItem(state.devices.empty() ? QStringLiteral("No card") : QStringLiteral("Any idle GPU"), QString{});
+    device->addItem(!state.devices.empty() ? QStringLiteral("Any card") : state.devicesRead ? QStringLiteral("No card") : QStringLiteral("Looking for cards…"), QString{});
     for (const auto& candidate : state.devices) {
         const auto id = text(candidate.id);
         auto name = candidate.name.empty() ? id : cardName(candidate.id);
         if (std::ranges::count(state.devices, candidate.name, &RecoveryDevice::name) > 1) name += QStringLiteral(" · ") + id.right(8);
-        if (!candidate.idle) name += QStringLiteral(" · busy");
+        if (!candidate.idle) name += QStringLiteral(" · mining");
         device->addItem(name, id);
     }
     const auto selected = running(state) ? state.activeDevice : selection.device;
@@ -1253,21 +1267,30 @@ void RecoveryView::Display::updateActions()
 {
     refresh->setEnabled(bool(actions.refresh));
     const bool stopped = state.phase == RecoveryPhase::Stopped;
-    const auto idle = [this](const std::string& id) {
-        return !state.deviceAdmissionKnown || std::ranges::any_of(state.devices, [&id](const auto& candidate) {
-            return candidate.idle && (id.empty() || candidate.id == id);
-        });
+    // A card that mines can be asked too: Start stops its mining at once.
+    const bool waiting = !state.stoppingCard.empty();
+    const auto usable = [this, waiting](const std::string& id) {
+        return !waiting && (!state.deviceAdmissionKnown || std::ranges::any_of(state.devices, [&id](const auto& candidate) {
+            return id.empty() || candidate.id == id;
+        }));
     };
-    const bool canStart = state.canStart && idle(selection.device) && bool(actions.start) && !running(state)
+    // A linked computer rebuilds what it lacks itself: only "Recover all" can be asked there.
+    const bool elsewhere = !state.devices.empty() && std::ranges::all_of(state.devices, [this](const auto& each) {
+        return each.elsewhere || (!selection.device.empty() && each.id != selection.device);
+    });
+    for (std::size_t i = 1; i < choices.size(); ++i) choices[i]->setEnabled(!elsewhere);
+    const bool canStart = state.canStart && usable(selection.device) && bool(actions.start) && !running(state)
+        && (!elsewhere || selection.scope == RecoveryScope::All)
         && valid(selection) && (plan.startWithoutEstimate || (plan.tickets && !plan.tickets->empty()));
-    const bool canResume = state.canStart && idle(state.activeDevice) && bool(actions.resume);
+    const bool canResume = state.canStart && usable(state.activeDevice) && bool(actions.resume);
     start->setText(stopped ? QStringLiteral("Resume") : QStringLiteral("Start"));
     start->setEnabled(!asked && (stopped ? canResume : canStart));
     newStart->setVisible(stopped && state.deviceAdmissionKnown);
     newStart->setEnabled(!asked && canStart);
-    stop->setEnabled(bool(actions.stop) && running(state));
-    stop->setVisible(running(state));
-    start->setVisible(!running(state));
+    stop->setText(waiting ? QStringLiteral("Cancel") : QStringLiteral("Pause"));
+    stop->setEnabled(bool(actions.stop) && (waiting || running(state)));
+    stop->setVisible(waiting || running(state));
+    start->setVisible(!waiting && !running(state));
 }
 
 void RecoveryView::Display::repaintDashboard()

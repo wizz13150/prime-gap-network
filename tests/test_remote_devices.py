@@ -139,21 +139,21 @@ class RemoteOpenCLCardTokens(unittest.TestCase):
         self.assertEqual(tuple(worker.cards), tokens)
         for index, token in enumerate(tokens):
             service.card_row(dict(worker.cards[token], command=True, revision=worker.revisions[token]))
-            for offset, action in enumerate(('start', 'stop')):
-                order = dict(id=f'{2 * index + offset:032x}', card=token, action=action, revision=worker.revisions[token])
+            for offset, action in enumerate(('start', 'stop', 'recover')):
+                order = dict(id=f'{3 * index + offset:032x}', card=token, action=action, revision=worker.revisions[token])
                 self.assertEqual(worker._obey(computer, order)['state'], 'asked')
                 self.assertEqual((events[-1]['card'], events[-1]['action']), (token, action))
                 self.assertEqual(store.order(order['id'])['card'], token)
         store.allow(computer, [(tokens[-1], False)])
         self.assertEqual(worker._obey(computer, dict(order, id='e1' * 16))['state'], 'refused')
-        self.assertEqual(len(events), 6)
+        self.assertEqual(len(events), 9)
         for invalid in ('OPENCL-PCI-0000-03-1f-7', 'opencl-pci-0000:03:1f.7', 'opencl-pci-0000-03-20-0'):
             with self.assertRaises(ValueError):
                 DeviceService._check_order(dict(order, card=invalid))
 
 
     def test_existing_peers_keep_cuda_card_updates_and_orders(self):
-        self.assertEqual(list(ALPN.items()), [('pgn-dev/4', 4), ('pgn-dev/3', 3), ('pgn-dev/2', 2)])
+        self.assertEqual(list(ALPN.items()), [('pgn-dev/5', 5), ('pgn-dev/4', 4), ('pgn-dev/3', 3), ('pgn-dev/2', 2)])
         pci = 'opencl-pci-0000-03-1f-7'
         tokens = (A_CARD, pci)
         computer = 'd1' * 32
@@ -747,6 +747,39 @@ class RemoteDevices(unittest.TestCase):
         self.assertTrue(all('changed meanwhile' in refused[action] for action in ('start', 'stop')))
         world.run(1.1)
         self.assertEqual([each['action'] for each in self.ask(world, 'stop', seconds=0.25)], ['stop'])
+
+    def test_lists_are_rebuilt_there_only_where_it_is_allowed(self):
+        world = self.world()
+        _, wizz = self.pair(world)
+        self.look(world)
+        orders = self.ask(world, 'recover', seconds=0.25)
+        self.assertEqual([(each['card'], each['action'], each['name']) for each in orders], [(A_CARD, 'recover', 'ALEX')])
+        world.wizz.service.command(dict(op='order_result', id=orders[0]['id'], done=True, reason='Rebuilding.'))
+        world.run(0.25)
+        self.assertEqual((last(world.alex, 'receipt')['state'], last(world.alex, 'receipt')['reason']), ('done', 'Rebuilding.'))
+        here = world.alex.service.me
+        self.assertTrue(world.wizz.service.store.rights(here)[A_CARD])
+        world.wizz.service.store.allow(here, [(A_CARD, False)])
+        order = dict(id='e2' * 16, card=A_CARD, action='recover', revision=world.wizz.service.revisions[A_CARD])
+        self.assertEqual(world.wizz.service._obey(here, order)['state'], 'refused')
+
+    def test_a_computer_of_an_older_version_is_never_asked_to_rebuild(self):
+        world = self.world()
+        older = world.wizz.service.credential
+
+        def spoken(credential, pem, *, server):
+            with patch.dict('remote_device_wire.ALPN', {'pgn-dev/4': 4} if credential is older else {}, clear=credential is older):
+                return PinnedTLS(credential, pem, server=server)
+
+        with patch.object(service, 'PinnedTLS', spoken):
+            self.pair(world)
+            self.look(world, 40)
+            self.assertEqual(self.ask(world, 'recover'), [])
+            self.assertEqual((last(world.alex, 'receipt')['state'], last(world.alex, 'receipt')['reason']),
+                             ('refused', 'Update Horizon on that computer first.'))
+            self.assertEqual([each['action'] for each in self.ask(world, 'stop')], ['stop'])
+        with self.assertRaises(ValueError):
+            DeviceService._check_order(dict(id='e3' * 16, card=A_CARD, action='recover', revision='00' * 8), recover=False)
 
     def test_an_order_without_a_watcher_opens_an_exchange(self):
         world = self.world()

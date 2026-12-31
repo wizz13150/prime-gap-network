@@ -4,7 +4,7 @@
 
 Horizon writes one JSON object a line on its standard input (what the person in front of it did, and what its cards do) and
 reads one a line on its standard output. There is no port and no file to write an order into. From the network it accepts
-frames of the Core lane, from linked computers only, and two orders: start a card, stop it after its ticket.
+frames of the Core lane, from linked computers only, and two orders: start a card, stop it.
 """
 import argparse
 from collections import deque
@@ -23,7 +23,7 @@ import time
 
 from horizon_core_rpc import CoreRpc, CoreRpcError, CoreRpcUnavailable
 from remote_device_wire import (ACCEPT, CIRCUIT_BYTES, CIRCUIT_SECONDS, CLOSE, DATA, FRAGMENT, LOCAL, LOCAL_CIRCUIT_BYTES,
-                                LOCAL_CIRCUIT_SECONDS, MAX_APP, MAX_DOCUMENT, OFFER, OPEN, OPENCL_CARD_VERSION, REGISTER,
+                                LOCAL_CIRCUIT_SECONDS, MAX_APP, MAX_DOCUMENT, OFFER, OPEN, RECOVER_VERSION, OPENCL_CARD_VERSION, REGISTER,
                                 SIZE, DeviceCredential,
                                 DeviceRelay, PinnedTLS, Pulse, canonical, certificate_fingerprint,
                                 elapsed_seconds, exact_fields, frame, hex_token, invalid_endpoint, parse_canonical, parse_frame)
@@ -1209,6 +1209,10 @@ class DeviceService:
 
     def _send_orders(self, exchange, now):
         awaiting = self.outgoing.get(exchange.device, {})
+        if exchange.tls.version < RECOVER_VERSION:
+            for identity in [each for each, row in awaiting.items() if row['order']['action'] == 'recover']:
+                self.emit(dict(event='receipt', id=awaiting.pop(identity)['local'], state='refused',
+                               reason='Update Horizon on that computer first.'))
         orders = [row['order'] for identity, row in awaiting.items() if identity not in exchange.asks
                   and now - row['since'] < SILENCE_SECONDS
                   and valid_card_token(row['order']['card'], opencl=exchange.opencl_cards)][:4]  # later, the view that was clicked is grey
@@ -1221,10 +1225,11 @@ class DeviceService:
             awaiting[identity]['sent'] = True
 
     @staticmethod
-    def _check_order(order, *, opencl=True):
+    def _check_order(order, *, opencl=True, recover=True):
         if (not exact_fields(order, 'id card action revision') or not hex_token(order['id'], 16)
                 or not valid_card_token(order['card'], opencl=opencl)
-                or order['action'] not in ACTIONS or not hex_token(order['revision'], 8)):
+                or order['action'] not in ACTIONS or order['action'] == 'recover' and not recover
+                or not hex_token(order['revision'], 8)):
             raise ValueError('Invalid order')
 
     def _receive_orders(self, exchange, value, now):
@@ -1232,7 +1237,7 @@ class DeviceService:
                 or type(value['orders']) is not list or not 1 <= len(value['orders']) <= 4):
             raise ValueError('Invalid orders')
         for order in value['orders']:
-            self._check_order(order, opencl=exchange.opencl_cards)
+            self._check_order(order, opencl=exchange.opencl_cards, recover=exchange.tls.version >= RECOVER_VERSION)
         fresh = any(lease == value['lease'] and now - since < SILENCE_SECONDS for lease, since in exchange.leases)
         receipts = []
         for order in value['orders']:
@@ -1265,7 +1270,7 @@ class DeviceService:
             return dict(id=identity, state=known['state'], reason=known['reason'])
         if card not in self.cards:
             return refused('This card is not there any more.')
-        if action == 'start' and self.elapsed() - self.cards_at > HORIZON_SECONDS:
+        if action != 'stop' and self.elapsed() - self.cards_at > HORIZON_SECONDS:
             return refused('Horizon does not answer on that computer right now.')
         if order['revision'] != self.revisions[card]:
             return refused('The card changed meanwhile. Look at it, then ask again.')

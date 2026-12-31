@@ -252,7 +252,7 @@ Said say(const QString& kind, const QJsonObject& d)
                   {"allow", "change what one may do here"}, {"remove", "unlink one"}, {"off", "refuse every remote access"}, {"on", "allow remote access again"}}.value(text(d, "wish"), QStringLiteral("something unknown")))
             : action == "update" ? QStringLiteral("The command line asked for the update")
             : action == "corpus" ? text(d, "wish") == "on" ? QStringLiteral("The command line turned the extra corpus on") : QStringLiteral("The command line turned the extra corpus off")
-            : QStringLiteral("The command line asked %1 to %2").arg(card(text(d, "device")), action == "start" ? QStringLiteral("start") : QStringLiteral("stop after its ticket"));
+            : QStringLiteral("The command line asked %1 to %2").arg(card(text(d, "device")), action == "start" ? QStringLiteral("start") : QStringLiteral("stop"));
         return d.value("done").toBool() ? Said{G::Engine, Tone::Normal, order} : Said{G::Engine, Tone::Watch, with(order + QStringLiteral(": not done"), text(d, "reason"))};
     }
     if (kind == "remote_devices_problem")

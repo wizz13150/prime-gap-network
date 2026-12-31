@@ -1,5 +1,5 @@
 #pragma once
-// "Your computers": which computers are one person, which cards each may see or command here, and how a new one joins.
+// "Link your computers": which computers are one person, which cards each may see or command here, and how a new one joins.
 // Both computers agree, each on its own screen (the comparison of ZRTP, RFC 6189, and of Matrix); nothing is ticked for
 // the person; "Stop all remote access" needs neither the network nor the other computer.
 #include "ui/computers_state.h"
@@ -145,7 +145,7 @@ public:
     ComputersDialog(ComputersActions actions, QWidget* parent) : QDialog(parent), actions_(std::move(actions))
     {
         setObjectName("pgn-computers");
-        setWindowTitle("Your computers");
+        setWindowTitle("Link your computers");
         setAttribute(Qt::WA_DeleteOnClose);
         setFixedWidth(640);
         setStyleSheet(dialogStyle() + QStringLiteral(
@@ -416,7 +416,7 @@ private:
             break;
         }
         case Step::Code: {
-            say("Add another computer", "On the other computer, open Horizon, click your profile, then Your computers and Add another computer.");
+            say("Add another computer", "On the other computer, open Horizon, click your profile, then Link your computers and Add another computer.");
             auto* give = panel();
             auto* line = new QVBoxLayout(give);
             line->setContentsMargins(16, 12, 16, 12);

@@ -1869,14 +1869,19 @@ void CoreRuntime::inspect(){
     // check and any work request): leave a stranded old-rule branch at 232.
     if(!forkGuard_||forkGuardGeneration_!=ownerEpoch.generation){
      forkGuard_=std::make_unique<StrandedForkGuard>(runtimeDirectory_);forkGuardGeneration_=ownerEpoch.generation;
+     refusedGuard_=std::make_unique<RefusedBranchGuard>(runtimeDirectory_,profile_.executableSha256);
     }
-    forkGuard_->check(profile_.genesisHash,projected.observation->height,
-     [this,ownerEpoch](const QString& method,const QJsonArray& params,int timeoutMs,StrandedForkGuard::Reply reply){
-      if(!ownerEpoch.matches(epoch()))return;
-      inspectRpc(method,params,[reply=std::move(reply)](CoreRpcResult result){reply(result.value,result.error);},timeoutMs);
-     },
-     [this](const QString& text){repairJournal(text);report(text);},
-     [this,ownerEpoch,proceed]{if(ownerEpoch.matches(epoch())&&processAlive())proceed();});
+    const StrandedForkGuard::Rpc rpc=[this,ownerEpoch](const QString& method,const QJsonArray& params,int timeoutMs,StrandedForkGuard::Reply reply){
+     if(!ownerEpoch.matches(epoch()))return;
+     inspectRpc(method,params,[reply=std::move(reply)](CoreRpcResult result){reply(result.value,result.error);},timeoutMs);
+    };
+    const std::function<void(const QString&)> journal=[this](const QString& text){repairJournal(text);report(text);};
+    const auto height=projected.observation->height;
+    forkGuard_->check(profile_.genesisHash,height,rpc,journal,[this,ownerEpoch,proceed,rpc,journal,height]{
+     if(!ownerEpoch.matches(epoch())||!processAlive())return;
+     // Then a branch an older Core refused, as the first blocks paid after 36 confirmations.
+     refusedGuard_->check(profile_.genesisHash,height,rpc,journal,[this,ownerEpoch,proceed]{if(ownerEpoch.matches(epoch())&&processAlive())proceed();});
+    });
   });
  });
 }

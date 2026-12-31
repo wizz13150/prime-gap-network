@@ -20,7 +20,6 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
-#include <QComboBox>
 #include <QTableWidget>
 #include <QHeaderView>
 #include <QScrollArea>
@@ -34,7 +33,6 @@
 #include <QCryptographicHash>
 #include <QUuid>
 #include <QTimer>
-#include <QRegularExpression>
 #include <optional>
 
 namespace pgn::ui { namespace {
@@ -120,35 +118,25 @@ void measurementRow(QTableWidget* t,const QJsonObject& r){
 constexpr auto NotMining="Mining is not running on this computer. Start it in tab 01, then come back to measure 30 seconds of it.";
 class Tools final:public QWidget {
 public:
- Tools(QString root,bool bench,QWidget* parent):QWidget(parent),root_(std::move(root)),bench_(bench){
-  setObjectName(bench?"pgn-benchmark-workspace":"pgn-engine-configuration-workspace");setStyleSheet(dataPanelStyle()+WalletAccountStyle());
+ Tools(QString root,QWidget* parent):QWidget(parent),root_(std::move(root)){
+  setObjectName("pgn-benchmark-workspace");setStyleSheet(dataPanelStyle()+WalletAccountStyle());
   auto* box=new QVBoxLayout(this);box->setContentsMargins(16,10,16,10);box->setSpacing(8);
-  auto* title=new QLabel(bench?"BENCHMARK · THIS COMPUTER":"ENGINE CONFIGURATION · CURRENT SOURCE");title->setStyleSheet("font:700 18px 'Segoe UI';color:#e9fffb");box->addWidget(title);
-  auto* notice=new QLabel(bench?"How fast your cards and your processor search. Mining goes on during a measurement, and nothing is sent to the network.":
-   "These settings identify the actual running source. Import/export is a local profile operation: it does not change CUDA, clocks, a reservation or a running job.");notice->setWordWrap(true);box->addWidget(notice);
-  status_=new QLabel(bench?NotMining:"Waiting for the running engine",this);status_->setObjectName("pgn-tools-status");status_->setWordWrap(true);if(!bench)box->addWidget(status_);
-  actions_=new QWidget(this);actions_->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Fixed);auto* actions=new QHBoxLayout(actions_);actions->setContentsMargins(0,0,0,0);if(!bench)box->addWidget(actions_);
-  if(bench){
-   seconds_=new screens::SecondsTrack(30,this);
-   measure_=new QPushButton("Measure 30 seconds");measure_->setObjectName("pgn-benchmark-measure");measure_->setProperty("pgn_primary",true);measure_->setEnabled(false);measure_->setToolTip("Reads the counters of the running GPU for 30 seconds. Mining goes on.");actions->addWidget(measure_);
-   cancel_=new QPushButton("Cancel");cancel_->setObjectName("pgn-benchmark-cancel");cancel_->setEnabled(false);cancel_->hide();actions->addWidget(cancel_);actions->addStretch();
-   connect(measure_,&QPushButton::clicked,this,[this]{begin();});connect(cancel_,&QPushButton::clicked,this,[this]{finishError("Measurement cancelled. Mining is unchanged.");});
-   auto* refresh=new QPushButton("Refresh");refresh->setObjectName("pgn-benchmark-refresh");dressRefreshButton(refresh);refresh->setToolTip("Read the measurements saved on this computer again");actions->addWidget(refresh);connect(refresh,&QPushButton::clicked,this,[this]{history();});new LoadingOutline(refresh,[]{return QString{};});  // read at once: the click alone is answered
-  }else{
-   auto* load=new QPushButton("Import profile…");load->setObjectName("pgn-engine-import");actions->addWidget(load);
-   connect(load,&QPushButton::clicked,this,[this]{auto path=QFileDialog::getOpenFileName(this,"Import PGN source profile",{},"PGN profile(*.json)");if(!path.isEmpty())import(path);});
-   auto* moduleLoad=new QPushButton("Inspect module capabilities…");moduleLoad->setObjectName("pgn-engine-module-import");actions->addWidget(moduleLoad);
-   connect(moduleLoad,&QPushButton::clicked,this,[this]{const auto path=QFileDialog::getOpenFileName(this,"Inspect PGN module capabilities",{},"JSON(*.json)");if(path.isEmpty())return;QString error;const auto input=readSmall(path,error);if(!error.isEmpty())status_->setText("Module inspection rejected: "+error);else module(input,{},{});});
-   auto* addModule=new QPushButton("Add module descriptor…");addModule->setObjectName("pgn-engine-module-add");actions->addWidget(addModule);
-   connect(addModule,&QPushButton::clicked,this,[this]{const auto path=QFileDialog::getOpenFileName(this,"Add PGN engine module descriptor",{},"JSON(*.json)");if(!path.isEmpty())addModuleFile(path);});
-  }
-  auto* exportButton=new QPushButton(bench?"Export…":"Export current profile…");exportButton->setObjectName("pgn-tools-export");actions->addWidget(exportButton);
+  auto* title=new QLabel("BENCHMARK · THIS COMPUTER");title->setStyleSheet("font:700 18px 'Segoe UI';color:#e9fffb");box->addWidget(title);
+  auto* notice=new QLabel("How fast your cards and your processor search. Mining goes on during a measurement, and nothing is sent to the network.");notice->setWordWrap(true);box->addWidget(notice);
+  status_=new QLabel(NotMining,this);status_->setObjectName("pgn-tools-status");status_->setWordWrap(true);
+  actions_=new QWidget(this);actions_->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Fixed);auto* actions=new QHBoxLayout(actions_);actions->setContentsMargins(0,0,0,0);
+  seconds_=new screens::SecondsTrack(30,this);
+  measure_=new QPushButton("Measure 30 seconds");measure_->setObjectName("pgn-benchmark-measure");measure_->setProperty("pgn_primary",true);measure_->setEnabled(false);measure_->setToolTip("Reads the counters of the running GPU for 30 seconds. Mining goes on.");actions->addWidget(measure_);
+  cancel_=new QPushButton("Cancel");cancel_->setObjectName("pgn-benchmark-cancel");cancel_->setEnabled(false);cancel_->hide();actions->addWidget(cancel_);actions->addStretch();
+  connect(measure_,&QPushButton::clicked,this,[this]{begin();});connect(cancel_,&QPushButton::clicked,this,[this]{finishError("Measurement cancelled. Mining is unchanged.");});
+  auto* refresh=new QPushButton("Refresh");refresh->setObjectName("pgn-benchmark-refresh");dressRefreshButton(refresh);refresh->setToolTip("Read the measurements saved on this computer again");actions->addWidget(refresh);connect(refresh,&QPushButton::clicked,this,[this]{history();});new LoadingOutline(refresh,[]{return QString{};});  // read at once: the click alone is answered
+  auto* exportButton=new QPushButton("Export…");exportButton->setObjectName("pgn-tools-export");actions->addWidget(exportButton);
   connect(exportButton,&QPushButton::clicked,this,[this]{exportSelected();});
   tabs_=new QTabWidget;tabs_->setObjectName("pgn-engine-tools-tabs");
   // CPU score first: the PGN Mark W1 benchmark of this processor (plan step 6); then the saved measurements in
   // plain words (study of 9 Dec 2026, section 1). Every earlier page stays, after them.
-  if(bench){auto* cpuScroll=new QScrollArea;cpuScroll->setObjectName("pgn-benchmark-cpu-scroll");cpuScroll->setFrameShape(QFrame::NoFrame);cpuScroll->setWidgetResizable(true);cpuScroll->setStyleSheet("QScrollArea{background:transparent;border:0}");cpuScroll->viewport()->setAutoFillBackground(false);cpuScroll->setWidget(createBenchmarkCpuPage(root_,{},{},cpuScroll));tabs_->addTab(cpuScroll,"CPU score");}  // scrolls inside the tab: the Benchmark view keeps its small minimum height
-  if(bench){overview_=table(this,{"Card","Engine","Measurements","Typical rate","Steadiness","Latest"});overview_->setObjectName("pgn-benchmark-overview");
+  {auto* cpuScroll=new QScrollArea;cpuScroll->setObjectName("pgn-benchmark-cpu-scroll");cpuScroll->setFrameShape(QFrame::NoFrame);cpuScroll->setWidgetResizable(true);cpuScroll->setStyleSheet("QScrollArea{background:transparent;border:0}");cpuScroll->viewport()->setAutoFillBackground(false);cpuScroll->setWidget(createBenchmarkCpuPage(root_,{},{},cpuScroll));tabs_->addTab(cpuScroll,"CPU score");}  // scrolls inside the tab: the Benchmark view keeps its small minimum height
+  {overview_=table(this,{"Card","Engine","Measurements","Typical rate","Steadiness","Latest"});overview_->setObjectName("pgn-benchmark-overview");
    auto* page=new QWidget;auto* column=new QVBoxLayout(page);column->setContentsMargins(0,0,0,0);column->setSpacing(8);
    note_=new QFrame;note_->setObjectName("pgn-benchmark-note");note_->setStyleSheet("QFrame#pgn-benchmark-note{background:#07191f;border:1px solid #1d4a55;border-radius:8px}");auto* line=new QHBoxLayout(note_);line->setContentsMargins(20,12,20,12);line->setSpacing(22);
    mark_=new QLabel;mark_->setObjectName("pgn-benchmark-mark");line->addWidget(mark_);auto* words=new QVBoxLayout;words->setSpacing(3);line->addLayout(words,1);
@@ -162,40 +150,20 @@ public:
    chips_=new QHBoxLayout;chips_->setSpacing(6);chooser->addLayout(chips_);chooser->addStretch();column->addLayout(chooser);
    speeds_=new BenchmarkSpeedChart;column->addWidget(speeds_,3);column->addWidget(overview_,2);tabs_->addTab(page,"Overview");}
   source_=table(this,{"","What the running engine says"});source_->setObjectName("pgn-engine-source");tabs_->addTab(source_,"Source");
-  if(bench){hardware_=table(this,{"Card","Core MHz","Busy %","Memory busy %","Power W","Temperature °C","Read"});hardware_->setObjectName("pgn-benchmark-hardware");tabs_->addTab(hardware_,"Hardware");
-   history_=table(this,{"Measured","Card","Speed","Primality tests","Positions searched","Gaps kept","Length","Engine"});history_->setObjectName("pgn-benchmark-history");tabs_->addTab(history_,"Measurements");
-   memory_=createMemoryBenchmarkView(root_,this);tabs_->addTab(memory_,"Memory search");
-   box->addWidget(HorizonCoinNavigation(tabs_,{{"00 CPU SCORE","YOUR PROCESSOR",TabIcon::Processor},{"01 OVERVIEW","YOUR CARDS",TabIcon::Benchmark},{"02 SOURCE","THE RUNNING ENGINE",TabIcon::Engine},{"03 HARDWARE","LIVE FROM THE DRIVER",TabIcon::Card},{"04 MEASUREMENTS","SAVED ON THIS PC",TabIcon::List},{"05 MEMORY SEARCH","BEST MEMORY SPEED",TabIcon::Memory}},this));history();
-   new EmptyHint(source_,"The running GPU describes itself here: engine, version, range. It appears as soon as mining starts.");
-   new EmptyHint(hardware_,"No graphics card is read yet. Its clocks, power and temperature appear here as soon as the driver answers.");
-   new EmptyHint(history_,"No measurement yet. While mining runs, press Measure 30 seconds: its result stays here.");
-   // The four buttons measure the running GPU: the two pages with a measure of their own do not show them.
-   const auto own=[this]{const bool shown=tabs_->currentIndex()!=0&&tabs_->currentWidget()!=memory_;actions_->setVisible(shown);status_->setVisible(shown);seconds_->setVisible(shown);
-    tabs_->setMinimumHeight(shown?240:0);};  // on a low window the list gives way, not the words of the buttons
-   connect(tabs_,&QTabWidget::currentChanged,this,own);tabs_->setCurrentIndex(1);own();
-  }else{imported_=table(this,{"Property","Imported local profile"});imported_->setObjectName("pgn-engine-imported-profile");tabs_->addTab(imported_,"Imported profile");
-   module_=table(this,{"Property","Module declaration / observation"});module_->setObjectName("pgn-engine-module-capabilities");tabs_->addTab(module_,"Module capabilities");
-   stableRows(module_,{{"status","No module capabilities received"},{"applied","No application evidence received"}});
-   auto* catalogue=new QHBoxLayout;moduleSelector_=new QComboBox;moduleSelector_->setObjectName("pgn-engine-module-selector");moduleSelector_->setMinimumContentsLength(18);catalogue->addWidget(moduleSelector_,1);
-   auto* reload=new QPushButton("Reload module catalogue");reload->setObjectName("pgn-engine-module-reload");catalogue->addWidget(reload);
-   new LoadingOutline(reload,[this]{return modulePending_.values().contains("module_list")?QStringLiteral("Reading the catalogue\u2026"):QString{};});
-   auto* more=new QPushButton("Next page");more->setObjectName("pgn-engine-module-next-page");more->setEnabled(false);catalogue->addWidget(more);
-   box->addLayout(catalogue);auto* moduleActions=new QHBoxLayout;
-   auto* request=new QPushButton("Request for next job");request->setObjectName("pgn-engine-module-select");moduleActions->addWidget(request);
-   auto* receipt=new QPushButton("Inspect last request");receipt->setObjectName("pgn-engine-module-receipt");receipt->setEnabled(false);moduleActions->addWidget(receipt);moduleActions->addStretch();box->addLayout(moduleActions);
-   moduleStatus_=new QLabel("Module catalogue not loaded. Current source unchanged.");moduleStatus_->setObjectName("pgn-engine-module-status");moduleStatus_->setWordWrap(true);box->addWidget(moduleStatus_);
-   connect(reload,&QPushButton::clicked,this,[this]{moduleCommand({{"action","module_list"}});});
-   connect(more,&QPushButton::clicked,this,[this]{if(!moduleNextCursor_.isEmpty())moduleCommand({{"action","module_list"},{"after",moduleNextCursor_}});});
-   connect(receipt,&QPushButton::clicked,this,[this]{if(!moduleLastSelection_.isEmpty())moduleCommand({{"action","module_receipt"},{"selection_id",moduleLastSelection_}});});
-   connect(request,&QPushButton::clicked,this,[this]{
-    if(moduleSelector_->currentData().toString().isEmpty()||latest_.runId.isEmpty()||latest_.gpuUuid.isEmpty()){moduleStatus_->setText("Choose a registered module and wait for the actual source epoch. No request sent.");return;}
-    moduleCommand({{"action","module_select"},{"module_key",moduleSelector_->currentData().toString()},{"device_id",latest_.gpuUuid},
-      {"owner","LOCAL_UI_OPERATOR"},{"expected_run",latest_.runId}});
-   });
-   box->addWidget(HorizonCoinNavigation(tabs_,{{"01 CURRENT","ACTUAL ENGINE"},{"02 IMPORTED","LOCAL PROFILE ONLY"},{"03 MODULE","DECLARED CAPABILITIES"}},this));}
+  hardware_=table(this,{"Card","Core MHz","Busy %","Memory busy %","Power W","Temperature °C","Read"});hardware_->setObjectName("pgn-benchmark-hardware");tabs_->addTab(hardware_,"Hardware");
+  history_=table(this,{"Measured","Card","Speed","Primality tests","Positions searched","Gaps kept","Length","Engine"});history_->setObjectName("pgn-benchmark-history");tabs_->addTab(history_,"Measurements");
+  memory_=createMemoryBenchmarkView(root_,this);tabs_->addTab(memory_,"Memory search");
+  box->addWidget(HorizonCoinNavigation(tabs_,{{"00 CPU SCORE","YOUR PROCESSOR",TabIcon::Processor},{"01 OVERVIEW","YOUR CARDS",TabIcon::Benchmark},{"02 SOURCE","THE RUNNING ENGINE",TabIcon::Engine},{"03 HARDWARE","LIVE FROM THE DRIVER",TabIcon::Card},{"04 MEASUREMENTS","SAVED ON THIS PC",TabIcon::List},{"05 MEMORY SEARCH","BEST MEMORY SPEED",TabIcon::Memory}},this));history();
+  new EmptyHint(source_,"The running GPU describes itself here: engine, version, range. It appears as soon as mining starts.");
+  new EmptyHint(hardware_,"No graphics card is read yet. Its clocks, power and temperature appear here as soon as the driver answers.");
+  new EmptyHint(history_,"No measurement yet. While mining runs, press Measure 30 seconds: its result stays here.");
+  // The four buttons measure the running GPU: the two pages with a measure of their own do not show them.
+  const auto own=[this]{const bool shown=tabs_->currentIndex()!=0&&tabs_->currentWidget()!=memory_;actions_->setVisible(shown);status_->setVisible(shown);seconds_->setVisible(shown);
+   tabs_->setMinimumHeight(shown?240:0);};  // on a low window the list gives way, not the words of the buttons
+  connect(tabs_,&QTabWidget::currentChanged,this,own);tabs_->setCurrentIndex(1);own();
   box->addWidget(tabs_,1);
   // Under the page they act on, so that the tabs never move from one page to the next.
-  if(bench){box->addWidget(status_);box->addWidget(seconds_);box->addWidget(actions_);}
+  box->addWidget(status_);box->addWidget(seconds_);box->addWidget(actions_);
   timeout_=new QTimer(this);timeout_->setSingleShot(true);connect(timeout_,&QTimer::timeout,this,[this]{finishError("30 full seconds could not be measured: mining paused or stopped meanwhile. Nothing was saved.");});
  }
  void device(const FrontierTelemetrySnapshot& v){
@@ -204,7 +172,7 @@ public:
   if(memory_)presentMemoryBenchmarkSource(memory_,v);
   latest_=v;const auto p=profile(v);QList<QStringList> profileRows;for(const auto* key:{"gpu_name","gpu_uuid","engine","version","engine_artifact_sha256","profile","start","end","number_bits","source_observed_utc"})profileRows.append({fieldName(key),profileText(key,p)});stableRows(source_,profileRows);
   setProperty("pgn_engine_actual_run",v.runId);setProperty("pgn_engine_profile",p);
-  const auto next=counter(v);if(!first_){if(bench_)measure_->setEnabled(bool(next));if(!property("pgn_benchmark_last_receipt").isValid()&&!property("pgn_benchmark_error").isValid())status_->setText(!bench_?(next?"The running engine answers":"Waiting for the running engine"):next?QString("The %1 is mining: a measurement takes 30 seconds and does not stop it.").arg(app::shortCardName(v.gpuName)):v.raw.value("pgn_process_running").toBool()&&v.raw.value("pgn_work_role")=="audit"?QString("The %1 is computing an audit. It can be measured as soon as it searches again.").arg(app::shortCardName(v.gpuName)):v.raw.value("pgn_process_running").toBool()?"Mining is running. Its counters are late: the measurement waits for them.":NotMining);return;}
+  const auto next=counter(v);if(!first_){measure_->setEnabled(bool(next));if(!property("pgn_benchmark_last_receipt").isValid()&&!property("pgn_benchmark_error").isValid())status_->setText(next?QString("The %1 is mining: a measurement takes 30 seconds and does not stop it.").arg(app::shortCardName(v.gpuName)):v.raw.value("pgn_process_running").toBool()&&v.raw.value("pgn_work_role")=="audit"?QString("The %1 is computing an audit. It can be measured as soon as it searches again.").arg(app::shortCardName(v.gpuName)):v.raw.value("pgn_process_running").toBool()?"Mining is running. Its counters are late: the measurement waits for them.":NotMining);return;}
   if(!next){
    // An audit between two ranges is not a stop: the measurement waits for the search that follows.
    if(v.raw.value("pgn_process_running").toBool()&&v.raw.value("pgn_work_role")=="audit"&&!v.stale){timeout_->start(45000);status_->setText(QString("The %1 is computing an audit. The 30 seconds start again with its next range.").arg(app::shortCardName(v.gpuName)));}
@@ -227,80 +195,10 @@ public:
   if(!QDir().mkpath(directory)||!save(directory+"/"+QUuid::createUuid().toString(QUuid::WithoutBraces)+".json",receipt,error)){finishError("Measurement was complete but could not be saved: "+error);return;}
   first_.reset();timeout_->stop();cancel_->setEnabled(false);cancel_->hide();measure_->setEnabled(true);setProperty("pgn_benchmark_last_receipt",receipt);status_->setText(QString("Saved: %1 over %2 seconds. Kept on this computer only.").arg(benchmarkSpeedText(double(positions)/seconds)).arg(seconds,0,'f',1));chosen_=v.gpuUuid;history(true);tabs_->setCurrentIndex(1);
  }
- void resources(const FrontierResourceTelemetrySnapshot& v){if(!bench_)return;QJsonArray devices;QList<QStringList> hardwareRows;
+ void resources(const FrontierResourceTelemetrySnapshot& v){QJsonArray devices;QList<QStringList> hardwareRows;
   for(const auto& d:v.devices){hardwareRows.append({app::shortCardName(d.name),optionalText(d.smClockMhz),optionalText(d.utilizationPercent),optionalText(d.memoryUtilizationPercent),d.powerWatts?QString::number(*d.powerWatts,'f',0):optionalText(d.powerWatts),optionalText(d.temperatureC),localDateText(v.observedUtc.toSecsSinceEpoch(),true)});
    devices.append(QJsonObject{{"device",d.deviceId},{"name",d.name},{"sm_mhz",d.smClockMhz?QJsonValue(*d.smClockMhz):QJsonValue()},{"gpu_percent",d.utilizationPercent?QJsonValue(*d.utilizationPercent):QJsonValue()},{"memory_percent",d.memoryUtilizationPercent?QJsonValue(*d.memoryUtilizationPercent):QJsonValue()},{"temperature_c",d.temperatureC?QJsonValue(*d.temperatureC):QJsonValue()},{"power_watts",d.powerWatts?QJsonValue(*d.powerWatts):QJsonValue()},{"throttle_class",d.throttleClass}});}
   stableRows(hardware_,hardwareRows);hardwareSnapshot_={{"valid",v.valid},{"stale",v.stale},{"observed_utc",v.observedUtc.toUTC().toString(Qt::ISODateWithMs)},{"devices",devices}};
- }
- bool import(const QString& path){if(!imported_){status_->setText("Profile import is available in Engine Configuration only.");return false;}QString error;const auto input=readSmall(path,error);
-  if(input.value("schema").toString()!="pgn-source-profile-v1"||!input.value("profile").isObject()){status_->setText("Profile import rejected: "+(error.isEmpty()?QString("Expected pgn-source-profile-v1"):error));return false;}
-  // Whitelist data fields; imported executable paths, process identities and
-  // Credentials can never become a runtime command or an applied setting.
-  const auto source=input.value("profile").toObject();importedProfile_={};
-  for(const auto* key:{"engine","profile","version","gpu_uuid","gpu_name","start","end","number_bits","engine_artifact_sha256","source_observed_utc"})if(source.contains(key))importedProfile_.insert(key,source.value(key));
-  imported_->setRowCount(0);for(auto i=importedProfile_.begin();i!=importedProfile_.end();++i)row(imported_,{fieldName(i.key()),profileText(i.key(),importedProfile_)});
-  setProperty("pgn_engine_imported_profile",importedProfile_);status_->setText("Local profile imported for comparison. Running engine and next reservation are unchanged.");tabs_->setCurrentWidget(imported_);return true;
- }
- bool module(const QJsonObject& input,const QString& observedUtc,const QString& artifact){
-  if(!module_)return false;
-  QString error;
-  if(input.value("schema")!="pgn-engine-module-1")error="Expected pgn-engine-module-1";
-  for(const auto* key:{"id","protocol"})if(!input.value(key).isString()||input.value(key).toString().trimmed().isEmpty())error=QString("Missing module %1").arg(key);
-  for(const auto* key:{"host_refill","host_verification","whole_job_gpu_owned"})if(!input.value(key).isBool())error=QString("Expected boolean %1").arg(key);
-  if(input.contains("single_low64_window")&&!input.value("single_low64_window").isBool())error="Expected boolean single_low64_window";
-  if(input.contains("supported_high_word")){const auto value=input.value("supported_high_word");bool ok=false;const auto text=value.toString();text.toULongLong(&ok);const auto n=value.toDouble(-1);
-   const bool stringValid=value.isString()&&ok&&QRegularExpression("^(0|[1-9][0-9]*)$").match(text).hasMatch();
-   const bool numberValid=value.isDouble()&&n>=0&&n<=9007199254740991.&&n==double(quint64(n));
-   if(!stringValid&&!numberValid)error="Invalid supported_high_word";}
-  if(!error.isEmpty()){setProperty("pgn_engine_module_error",error);status_->setText("Module inspection rejected: "+error);return false;}
-  QList<QStringList> rows{{"evidence_scope","Producer declaration only; not qualification or application"},{"observed_utc",observedUtc.isEmpty()?QString("Unavailable"):observedUtc},{"artifact_sha256",artifact.isEmpty()?QString("Unavailable"):artifact},{"applied","No application evidence received"}};
-  for(auto i=input.begin();i!=input.end();++i)rows.append({"declared."+i.key(),jsonText(i.value())});stableRows(module_,rows);
-  setProperty("pgn_engine_module_capabilities",input);setProperty("pgn_engine_module_observed_utc",observedUtc);setProperty("pgn_engine_module_artifact_sha256",artifact);setProperty("pgn_engine_module_error",QVariant());
-  status_->setText("Module declaration inspected. No engine switch requested or applied; running source is unchanged.");tabs_->setCurrentWidget(module_);return true;
- }
- void bindModuleActions(std::function<void(const QJsonObject&)> handler){moduleHandler_=std::move(handler);if(moduleSelector_)moduleCommand({{"action","module_list"}});}
- bool addModuleFile(const QString& path){
-  if(!module_||!moduleHandler_)return false;
-  QString error;const auto input=readSmall(path,error);
-  const auto capabilities=input.value("schema")=="pgn-engine-package-1"?input.value("capabilities").toObject():input;
-  if(!error.isEmpty()||!module(capabilities,{},{})){moduleStatus_->setText("Module registration refused: "+(error.isEmpty()?QString("Invalid declaration"):error));return false;}
-  moduleCommand({{"action","module_register"},{"package",input},{"source_ref",path}});return true;
- }
- void moduleRegistry(const QJsonObject& packet){
-  if(!moduleSelector_)return;
-  const auto id=packet.value("request_id").toString();
-  const auto action=modulePending_.take(id);
-  // The 5s hint retires bounded pending entries, not the last page UUID.
-  // A queued native read may finish later; accept only that exact latest
-  // page/error, never an unknown UUID or an older page replaced by Reload.
-  const bool latestPageReply=!id.isEmpty()&&id==moduleLatestPage_&&
-   (packet.value("page").isObject()||!packet.value("error").toString().isEmpty());
-  if(action.isEmpty()&&id!="initial-module-catalogue"&&!latestPageReply)return;
-  if(packet.contains("page")&&id=="initial-module-catalogue"&&!modulePending_.isEmpty())return;
-  if(packet.contains("page")&&!moduleLatestPage_.isEmpty()&&id!=moduleLatestPage_&&id!="initial-module-catalogue")return;
-  setProperty("pgn_engine_module_registry",packet);
-  if(!packet.value("error").toString().isEmpty()){moduleStatus_->setText("Module catalogue refused: "+packet.value("error").toString()+" · current source unchanged");return;}
-  if(packet.contains("page")){
-   const auto page=packet.value("page").toObject();moduleSelector_->clear();
-   for(const auto value:page.value("items").toArray()){
-    const auto item=value.toObject();moduleSelector_->addItem(item.value("module_id").toString()+" · "+item.value("descriptor_sha256").toString().left(8)+" · declaration only",item.value("module_key").toString());
-   }
-   moduleNextCursor_=page.value("next_cursor").toString();
-   findChild<QPushButton*>("pgn-engine-module-next-page")->setEnabled(!moduleNextCursor_.isEmpty());
-   setProperty("pgn_engine_module_page_size",moduleSelector_->count());
-   setProperty("pgn_engine_module_catalogue_loaded",true);
-   const auto last=page.value("latest_request").toObject();
-   if(!last.isEmpty()){
-    moduleLastSelection_=last.value("request_id").toString();
-    findChild<QPushButton*>("pgn-engine-module-receipt")->setEnabled(!moduleLastSelection_.isEmpty());
-    setProperty("pgn_engine_module_selection_receipt",last);
-   }
-   moduleStatus_->setText("Local module declarations loaded. They are not qualified executors or applied switches.");
-  }
-  if(packet.contains("selection")){
-   setProperty("pgn_engine_module_selection_receipt",packet.value("selection").toObject());
-   moduleStatus_->setText("Module request saved: controller qualification/admission required. No engine, GPU or reservation was changed.");
-  }
  }
 private:
  // The chips follow the cards measured here; the one shown stays shown.
@@ -313,22 +211,9 @@ private:
   speeds_->show(shown?*shown:BenchmarkCard{},fresh);
   for(int i=0;i<chips_->count();++i)if(auto* chip=qobject_cast<QPushButton*>(chips_->itemAt(i)->widget()))chip->setChecked(shown&&chip->property("pgn_card").toString()==shown->id);
  }
- void moduleCommand(QJsonObject command){
-  if(!moduleHandler_){if(moduleStatus_)moduleStatus_->setText("Module catalogue service unavailable; current source unchanged");return;}
-  if(modulePending_.size()>=16){moduleStatus_->setText("Waiting for module service replies. No additional request sent; current source unchanged.");return;}
-  const auto id=QUuid::createUuid().toString(QUuid::WithoutBraces),action=command.value("action").toString();
-  command.insert("request_id",id);modulePending_.insert(id,action);
-  if(action=="module_select"){
-   moduleLastSelection_=id;findChild<QPushButton*>("pgn-engine-module-receipt")->setEnabled(true);
-   setProperty("pgn_engine_module_selection_request_id",id);
-  }
-  if(action=="module_list"||action=="module_register")moduleLatestPage_=id;
-  QTimer::singleShot(5000,this,[this,id]{if(!modulePending_.take(id).isEmpty())moduleStatus_->setText("Module request outcome unconfirmed · "+id+" · reload or inspect its receipt before retrying. Current source unchanged.");});
-  moduleStatus_->setText("Module request pending · "+id+" · current source unchanged");moduleHandler_(command);
- }
  void begin(){const auto s=counter(latest_);if(!s){status_->setText("Mining does not give its counters yet: the measurement did not start. Try again in a few seconds.");return;}setProperty("pgn_benchmark_error",QVariant());first_=s;firstHardware_=hardwareSnapshot_;seconds_->begin();measure_->setEnabled(false);cancel_->show();cancel_->setEnabled(true);timeout_->start(45000);status_->setText("Measuring for 30 seconds. The GPU keeps its current job.");}
- void finishError(const QString& error){first_.reset();timeout_->stop();if(bench_){seconds_->stop();cancel_->setEnabled(false);cancel_->hide();measure_->setEnabled(bool(counter(latest_)));}status_->setText(error);setProperty("pgn_benchmark_error",error);}
- void history(bool fresh=false){if(!bench_)return;history_->setRowCount(0);receipts_={};QDir directory(pgn::app::mutableDataRoot(root_)+"/runtime/benchmarks");const auto files=directory.entryInfoList({"*.json"},QDir::Files,QDir::Time);
+ void finishError(const QString& error){first_.reset();timeout_->stop();seconds_->stop();cancel_->setEnabled(false);cancel_->hide();measure_->setEnabled(bool(counter(latest_)));status_->setText(error);setProperty("pgn_benchmark_error",error);}
+ void history(bool fresh=false){history_->setRowCount(0);receipts_={};QDir directory(pgn::app::mutableDataRoot(root_)+"/runtime/benchmarks");const auto files=directory.entryInfoList({"*.json"},QDir::Files,QDir::Time);
   for(int n=0;n<std::min(int(files.size()),200);++n){QString error;const auto r=readSmall(files[n].absoluteFilePath(),error);if(r.value("schema")!="pgn-source-window-benchmark-v1")continue;receipts_.append(r);measurementRow(history_,r);}
   setProperty("pgn_benchmark_saved_count",receipts_.size());
   auto overview=pgn::ui::benchmarkOverview(receipts_);
@@ -338,23 +223,15 @@ private:
   known_=benchmarkCards(receipts_);cards_->show(known_);cards_->setVisible(known_.size()>1);chooseCard(fresh);
   stableRows(overview_,overview);overview_->setVisible(!known_.isEmpty());setProperty("pgn_benchmark_overview_rows",int(overview.size()));
  }
- void exportSelected(){QJsonObject object;if(bench_){const int selected=history_->currentRow();if(selected<0||selected>=receipts_.size()){status_->setText("Select a saved measurement to export.");return;}object=receipts_[selected].toObject();}
-  else{if(latest_.runId.isEmpty()){status_->setText("No source profile available to export.");return;}object={{"schema","pgn-source-profile-v1"},{"profile",profile(latest_)},{"applied",false}};}
+ void exportSelected(){const int selected=history_->currentRow();if(selected<0||selected>=receipts_.size()){status_->setText("Select a saved measurement to export.");return;}const auto object=receipts_[selected].toObject();
   const QString path=QFileDialog::getSaveFileName(this,"Export exact PGN source evidence",{},"JSON(*.json)");if(path.isEmpty())return;QString error;if(!save(path,object,error)){status_->setText("Export failed: "+error);return;}status_->setText("Export saved. Runtime and mining are unchanged.");
  }
- QString root_;bool bench_;QWidget* actions_{};QLabel *status_{},*mark_{},*verdict_{},*compared_{};QFrame* note_{};QTableWidget *overview_{},*source_{},*hardware_{},*history_{},*imported_{},*module_{};QTabWidget* tabs_{};QWidget* memory_{};QPushButton *measure_{},*cancel_{};QTimer* timeout_{};screens::SecondsTrack* seconds_{};
+ QString root_;QWidget* actions_{};QLabel *status_{},*mark_{},*verdict_{},*compared_{};QFrame* note_{};QTableWidget *overview_{},*source_{},*hardware_{},*history_{};QTabWidget* tabs_{};QWidget* memory_{};QPushButton *measure_{},*cancel_{};QTimer* timeout_{};screens::SecondsTrack* seconds_{};
  BenchmarkCardBars* cards_{};BenchmarkSpeedChart* speeds_{};QHBoxLayout* chips_{};QList<BenchmarkCard> known_;QStringList chipsFor_;QString chosen_;
- FrontierTelemetrySnapshot latest_;std::optional<Sample> first_;QJsonObject hardwareSnapshot_,firstHardware_,importedProfile_;QJsonArray receipts_;
- QComboBox* moduleSelector_{};QLabel* moduleStatus_{};QString moduleNextCursor_,moduleLatestPage_,moduleLastSelection_;QHash<QString,QString> modulePending_;std::function<void(const QJsonObject&)> moduleHandler_;
+ FrontierTelemetrySnapshot latest_;std::optional<Sample> first_;QJsonObject hardwareSnapshot_,firstHardware_;QJsonArray receipts_;
 };
 }
-QWidget* createBenchmarkView(const QString& root,QWidget* p){return new Tools(root,true,p);}
-QWidget* createEngineConfigurationView(const QString& root,QWidget* p){return new Tools(root,false,p);}
+QWidget* createBenchmarkView(const QString& root,QWidget* p){return new Tools(root,p);}
 void presentEngineTools(QWidget* w,const FrontierTelemetrySnapshot& v){if(auto* t=dynamic_cast<Tools*>(w))t->device(v);}
 void presentBenchmarkResources(QWidget* w,const FrontierResourceTelemetrySnapshot& v){if(auto* t=dynamic_cast<Tools*>(w))t->resources(v);}
-bool importEngineProfile(QWidget* w,const QString& path){if(auto* t=dynamic_cast<Tools*>(w))return t->import(path);return false;}
-bool presentEngineModuleCapabilities(QWidget* w,const QJsonObject& capabilities,const QString& observedUtc,const QString& artifact){if(auto* t=dynamic_cast<Tools*>(w))return t->module(capabilities,observedUtc,artifact);return false;}
-void bindEngineModuleActions(QWidget* w,std::function<void(const QJsonObject&)> handler){if(auto* t=dynamic_cast<Tools*>(w))t->bindModuleActions(std::move(handler));}
-bool addEngineModuleDescriptor(QWidget* w,const QString& path){if(auto* t=dynamic_cast<Tools*>(w))return t->addModuleFile(path);return false;}
-void presentEngineModuleRegistry(QWidget* w,const QJsonObject& receipt){if(auto* t=dynamic_cast<Tools*>(w))t->moduleRegistry(receipt);}
 }

@@ -1,6 +1,7 @@
 """Local inventory, import and user-initiated Recovery for an opted-in full node."""
 import argparse
 from contextlib import closing
+from dataclasses import replace
 from http.client import HTTPException
 import json
 import os
@@ -90,9 +91,32 @@ class BackgroundCore:
             self.ready_at = now + min(0.25, now - began)
 
 
+def read_only(path):
+    """The lists a Lens without the extra corpus asks for: every ticket paid to these scripts, and these tickets."""
+    try:
+        value = _read_object(path)
+    except (OSError, ValueError):
+        return frozenset(), ()
+    owners, tickets = value.get('owners'), value.get('tickets')
+    owners = frozenset(o.lower() for o in owners if isinstance(o, str)) if isinstance(owners, list) else frozenset()
+    tickets = tuple(t for t in tickets if type(t) is int) if isinstance(tickets, list) else ()
+    return owners, tickets
+
+
+def _restricted(inventory, only, held):
+    """The same chain, with those reports alone: the tickets on screen first, then the newest. What is held stays offered."""
+    owners, tickets = only
+    seen = set(tickets)
+    chosen = [(key, report) for key, report in inventory.reports.items()
+              if report.ticket_number in seen or key.owner.lower() in owners
+              or (key.physical_request, key.owner, key.a2) in held]
+    chosen.sort(key=lambda item: (item[1].ticket_number not in seen, -item[1].ticket_number))
+    return replace(inventory, reports=dict(chosen))
+
+
 def scan_local(root, genesis, state_file, rpc, publish, *, create_default=False, unavailable_location=False,
-               replication=None, progress=None):
-    """Compare the chain with the lists on the disk."""
+               replication=None, progress=None, only=None):
+    """Compare the chain with the lists on the disk. `only`: what read_only() returned, None for every ticket."""
     from extra_corpus_chain import Inventory, ScanIncomplete, read_inventory
     from extra_corpus_store import CorpusDriveUnavailable, CorpusStore, CorpusWriterBusy
 
@@ -132,15 +156,18 @@ def scan_local(root, genesis, state_file, rpc, publish, *, create_default=False,
                     previous = None
             inventory = read_inventory(rpc, genesis, previous=previous, progress=progress)
             coverage = _stored_coverage(store)
+            whole = inventory
+            if only is not None:
+                inventory = _restricted(whole, only, {key for key, found in coverage.items() if found[0]})
             state_tickets = [
                 _ticket_state(report, *coverage.get((key.physical_request, key.owner, key.a2), ()))
                 for key, report in inventory.reports.items()]
             state_tickets.sort(key=lambda row: (row['id'], row['report']))
             store.assert_available()
             free_bytes = shutil.disk_usage(root).free
-            store.save_inventory(inventory.tip,
-                                 {key: report.metadata for key, report in inventory.reports.items()},
-                                 inventory.events, check_tip=lambda: inventory.is_current(rpc))
+            store.save_inventory(whole.tip,
+                                 {key: report.metadata for key, report in whole.reports.items()},
+                                 whole.events, check_tip=lambda: whole.is_current(rpc))
             if replication is not None:
                 replication.bind(inventory, store)
             publish(_snapshot(state_tickets, free_bytes=free_bytes), inventory)
@@ -210,6 +237,7 @@ def main(argv):
     parser.add_argument('--local-root', action='append', type=Path, default=[])
     parser.add_argument('--confirmation')
     parser.add_argument('--bundle', type=Path)
+    parser.add_argument('--only', type=Path)
     args = parser.parse_args(argv)
     if args.action == 'serve':
         if args.role != 'full_node' or not args.enabled:
@@ -225,11 +253,12 @@ def main(argv):
             background_rpc = BackgroundCore(rpc)
             def scan(publish, **known):
                 scan_local(args.root, args.genesis, args.state, background_rpc, publish,
-                           create_default=args.create_default, unavailable_location=args.unavailable, **known)
+                           create_default=args.create_default, unavailable_location=args.unavailable,
+                           only=read_only(args.only) if args.only is not None else None, **known)
 
             from extra_corpus_recovery import closing_with_horizon, serve
             serve(args.state, args.root, args.genesis, background_rpc, scan, args.bundle, args.local_root,
-                  closing=closing_with_horizon())
+                  closing=closing_with_horizon(), only=args.only)
         finally:
             rpc.cancel_all()
         return 0

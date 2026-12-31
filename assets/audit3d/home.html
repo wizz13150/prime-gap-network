@@ -35,6 +35,21 @@ b,strong,h1,h2,h3{font-weight:600}small,.sm{font-size:13px;color:var(--dim)}
 .btn:hover,.tab:hover{border-color:var(--mint)}
 .btn.primary{background:var(--mint);color:#04161b;border-color:var(--mint);padding:0 22px}
 .btn.primary:hover{background:#94ffdb;color:#03191b}
+/* What this person's miner found: no graph, nothing of the network (Alex, 31 Dec 2026). */
+.yours{min-height:0;border-top:1px solid #20444c;display:flex;flex-direction:column;padding-top:clamp(7px,calc(var(--vh)*1.23),14px)}
+.yoursOf{font-size:14px;color:#ceeae8}
+.finds{flex:1;min-height:0;display:grid;grid-template-columns:repeat(4,1fr) 1.35fr;align-items:center}
+.find{display:flex;align-items:center;gap:clamp(8px,1vw,14px);min-width:0;position:relative;overflow:hidden;height:min(100%,84px)}
+.find+.find{padding-left:clamp(8px,1vw,16px);border-left:1px solid #1a3b43}
+.find>svg{flex-shrink:0;height:clamp(26px,calc(var(--vh)*3.7),38px);width:auto}.find.tickets>svg{height:26px;width:26px;color:var(--mint)}
+.find strong{display:block;font-size:clamp(21px,calc(var(--vh)*2.9),30px);line-height:1.15;letter-spacing:-.4px}
+.find small{font-size:13px;color:#b4d7da;white-space:nowrap}
+.fact{display:inline-flex;align-items:center;gap:6px;padding:3px 8px;font-size:13px;color:#aed2d5;white-space:nowrap}.fact b{color:#9edcff;font-weight:600}
+[data-open=target].fact{font-size:13px;padding:3px 8px}
+.nodeView{height:150px;position:relative;margin-bottom:8px}.nodeView svg{height:100%;width:100%}
+/* The way into Mining and into the wallet: the plainest buttons of the page (Alex, 31 Dec 2026). They take no height from it. */
+.panel .btn.enter{min-height:40px;margin-block:-6px;padding:0 13px 0 17px;font-size:15px;font-weight:700;gap:9px;box-shadow:0 0 0 4px #69efc524}
+.btn.enter svg.ico{width:18px;height:18px}.btn.enter svg.ico:last-child{width:16px;height:16px}
 .btn svg.ico,.tool svg.ico,.tag svg.ico{width:15px;height:15px}
 .chip{padding:4px 14px;min-height:28px;border:1px solid #30717b;border-radius:18px;background:#08242d;font-size:13px;color:#c9eee7}
 .chip[aria-pressed=true],.tool[aria-pressed=true]{color:#e8fffb;background:#124742;border-color:var(--mint);font-weight:600}
@@ -46,7 +61,6 @@ header,.foot{flex:none}
 .tools{display:flex;gap:6px;align-items:center;margin:auto}
 .tool{height:25px;padding:0 10px;justify-content:center;background:#061920;border:1px solid #244850;gap:6px;color:#ccedec;font-size:12px}
 .tool.example{color:#ffce90;border-color:#785c33;background:#211d15;font-weight:600}
-.segment{display:flex;gap:0}.segment button{border-radius:0}.segment button:first-child{border-radius:6px 0 0 6px}.segment button:last-child{border-radius:0 6px 6px 0}
 .chrome{display:flex;gap:34px;padding:0 4px 0 16px;color:#7f9497;font:14px "Segoe UI Symbol",sans-serif}
 .nav{height:46px;padding:4px 9px 6px;border-bottom:1px solid #165362;background:#01070b;gap:8px}
 .tab{height:35px;width:clamp(124px,11vw,150px);border:1px solid #154550;border-radius:9px;padding:0 12px;display:flex;align-items:center;gap:9px;color:#8dcbd6;background:#03151c;text-align:left;font:700 10px/1.05 "Bahnschrift Condensed","Bahnschrift","Segoe UI",sans-serif}
@@ -82,12 +96,7 @@ h1,h2{display:flex;align-items:center;gap:9px;color:var(--mint);font-size:16px;l
 .stat:is(:hover,:focus-visible) .mark{opacity:1}
 .mine-body{flex:1;display:grid;grid-template-rows:minmax(0,1.22fr) minmax(0,1fr);min-height:0}
 .focus-area{display:flex;align-items:center;gap:clamp(12px,1.5vw,25px);min-height:0;margin-block:5px}
-.focus-area .diagram{height:100%;flex:0 0 33%;display:grid;place-items:center;min-width:0}
 .diagram svg{width:100%;height:100%;max-height:160px;position:absolute;inset:0;margin:auto}
-.localstats{flex:1;display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;align-self:stretch;gap:3px 8px;align-items:center}
-.localstats button{padding:3px 10px;display:flex;flex-direction:column;justify-content:center;gap:2px}
-.localstats strong{font:600 clamp(23px,calc(var(--vh)*3.04),32px)/1.26 "Segoe UI",sans-serif}
-.localstats small{font-size:14px;white-space:nowrap}
 .ring{height:100%;aspect-ratio:1;max-width:26%;display:grid;place-items:center}
 .ring>svg{height:100%;width:100%;position:absolute;inset:0;margin:auto}
 .ring strong{position:relative;font-size:clamp(23px,calc(var(--vh)*3),32px);letter-spacing:-1px}
@@ -109,11 +118,6 @@ h1,h2{display:flex;align-items:center;gap:9px;color:var(--mint);font-size:16px;l
 .card .checks span{display:inline-flex;align-items:center;gap:5px}.card .checks .ico{width:14px;height:14px}
 .four .card .ring{height:100%}.four .card .ring strong{font-size:16px}.four .card .about{gap:1px;line-height:1.22}.four .card .t-name{font-size:18px}
 .four .card .checks{display:none}
-.chart{min-height:0;border-top:1px solid #20444c;display:flex;flex-direction:column;padding-top:clamp(7px,calc(var(--vh)*1.23),14px)}
-.chart .between{padding-bottom:5px}.chart .between b{font-size:14px;color:#ceeae8}.readout{font:13px var(--mono);color:var(--mint)}
-.hist button{display:flex;align-items:end;justify-content:center;min-width:0;border-radius:3px}
-.hist i{display:block;width:100%;border-radius:3px 3px 1px 1px;background:linear-gradient(#2c9389,#196059);border-top:1px solid #46b9a2}
-.hist .selected i,.hist button:hover i,.hist button:focus-visible i{background:linear-gradient(#95f7ce,#48c9a5);border-color:#bcffe1}
 .axis{font:12px/1.4 var(--mono);color:var(--dim);display:flex;justify-content:space-between;margin-top:4px}
 .funds{display:flex;align-items:center;gap:12px;margin:4px 0;flex:1.18;min-height:0}
 .amount{font-size:clamp(28px,min(2.62vw,calc(var(--vh)*3.9)),38px);font-weight:600;letter-spacing:-.9px;line-height:1.28;display:block;white-space:nowrap}
@@ -146,8 +150,6 @@ h1,h2{display:flex;align-items:center;gap:9px;color:var(--mint);font-size:16px;l
 .story:before{content:"";position:absolute;top:-1px;left:0;width:38px;height:2px;background:#6292a0}
 .story[data-open=payout]:before,.story[data-open=record]:before{background:#d7b93d}
 .story[data-open=minegap]:before,.story[data-open=first]:before{background:#56cbae}
-.localstats small{line-height:1.26}.localstats strong{font-variant-numeric:tabular-nums}
-.localstats .scope{color:#89b5b9;font-size:12px}
 @media(max-width:1130px){.tab[aria-current]{padding-inline:6px}.nav .tab{min-width:127px}.stat .mark{display:none}}
 .foot{height:37px;padding:0 9px 0 12px;border-top:1px solid #24606b;background:#061820;font:12px var(--mono);color:var(--mint)}
 .foot .dot{width:6px;height:6px;box-shadow:0 0 7px #69efc588;margin-right:7px}
@@ -195,15 +197,8 @@ dialog::backdrop{background:#00090db8}
 #notice{min-width:120px}.tool[aria-pressed=true]:hover{background:#185456}
 #sourceLabel{color:#8ab9be;margin-inline:4px;font-size:12px}
 #frame{height:clamp(768px,calc(var(--vh)*100),1080px)}
-.modes{display:flex;align-items:center;margin-left:auto;gap:6px}
-.modes .tool{height:28px;font-size:13px;border-color:#30717b;color:#b8dadd}
-.modes .tool[aria-pressed=true]{color:var(--mint);border-color:#69efc5;background:#0e3938}
-.modes .tool:hover{border-color:var(--mint)}
 .mine .heading{gap:9px}.mine-body{grid-template-rows:minmax(0,1.14fr) minmax(0,1fr)}
 .focus-area{position:relative}.diagram small{position:absolute;bottom:0}
-.localstats button{padding-block:1px}.localstats strong{font-size:clamp(20px,calc(var(--vh)*2.85),30px)}
-.localstats small{font-size:13px}.localstats{position:relative;padding-bottom:24px}
-.localstats .extra{position:absolute;inset:auto 0 0;display:flex;flex-direction:row;align-items:center;justify-content:flex-start;gap:6px;color:var(--dim);font-size:12px;padding-block:2px}
 .extra .ico{width:14px;height:14px}.extra .right{font:12px var(--mono);color:#abcccd}
 #modePanel .ring{flex-shrink:0}#modePanel .ring>div{z-index:1;display:grid;place-items:center}
 #modePanel .ring small{font-size:12px;line-height:1.1}.stage.idle,.stage.idle .dot{color:var(--dim)}.stage.idle .dot{background:var(--dim)}
@@ -212,15 +207,9 @@ dialog::backdrop{background:#00090db8}
 #silverBadge{right:auto;left:4%}
 #dialBadge svg,#silverBadge svg{display:block;width:27px;height:31px}
 @media(max-height:840px){#dialBadge svg,#silverBadge svg{width:21px;height:24px}}
-.chart{padding-top:clamp(6px,calc(var(--vh)*1),12px)}
-.chart .between{padding-bottom:8px}.chart .between b{font-size:13px}
 .plot{position:relative;flex:1;min-height:0;margin:3px 0 0 32px;border-bottom:1px solid #42737c;border-left:1px solid #42737c}
 .tick{position:absolute;left:0;right:0;height:1px;background:#1a3b43;pointer-events:none}
 .tick span{position:absolute;right:calc(100% + 8px);transform:translateY(-50%);white-space:nowrap;color:#a6c9cc;font:12px var(--mono)}
-.hist{position:absolute;inset:0;display:grid;grid-template-columns:repeat(24,1fr);gap:clamp(3px,.36vw,6px);padding-inline:3px}
-.hist button{align-items:flex-end}.hist button.selected:before{content:"";position:absolute;inset:0 auto 0 50%;border-left:1px dashed #7ccfbd}
-.hist button i{z-index:1;position:relative;transform-origin:bottom}
-.hist button.selected i:after{content:"";position:absolute;left:50%;top:0;transform:translate(-50%,-55%);width:5px;height:5px;border:1px solid #002728;border-radius:50%;background:#c9fff0}
 .chart .axis{margin-left:31px}.axis{margin-top:5px;line-height:1.15}
 [data-open=target]{font-size:12px;color:#aed2d5;white-space:nowrap;padding:1px 5px}
 [data-open=target] b{color:#ffdc91}
@@ -228,7 +217,12 @@ dialog::backdrop{background:#00090db8}
 .spark{position:relative;flex:1;min-width:0;height:100%;display:flex;flex-direction:column;justify-content:center;gap:4px;max-height:111px;padding:1px 0 0}
 .spark .plot{margin:5px 5px 0 47px;min-height:36px}.spark .axis{margin:2px 0 0 46px;font-size:11px}
 .spark .axis{position:relative;margin-right:5px}
-.spark .axis span:nth-child(2){position:absolute;left:51.72414%;transform:translateX(-50%)}
+.holding{flex-shrink:0}
+.curveBox{flex:1;min-width:0;height:100%;display:flex;flex-direction:column;justify-content:flex-end;gap:3px;padding-top:15px}.curveBox .spark{min-height:0}
+.curveBox .spans{justify-content:flex-end;padding-right:5px}
+#curveInfo{position:absolute;left:6px;top:2px;z-index:2;padding:1px 6px;border-radius:5px;background:#061b22d9}
+.spans{display:flex;gap:5px}.spans .chip{padding:1px 9px;min-height:22px;font-size:12px;border-radius:12px}
+.spark .axis span:nth-child(2){position:absolute;transform:translateX(-50%)}
 .spark .tick span{font-size:11px;right:calc(100% + 6px)}
 .spark .readout{font-size:12px;text-align:right;white-space:nowrap;line-height:1.15}
 .trace{display:block;position:absolute;inset:0;width:100%;height:100%;overflow:visible}
@@ -251,11 +245,6 @@ dialog::backdrop{background:#00090db8}
 .story strong,.story small,.feature .kicker{display:flex;align-items:center;gap:6px}
 .story .textgroup{line-height:1.2;overflow:hidden}
 .story strong,.feature strong{position:relative;overflow:hidden}
-#glance{display:flex;align-items:center;gap:6px;color:#a6cbd3;font-size:12px;white-space:nowrap;line-height:1.2}
-#glance .wire{stroke-width:4;stroke-dasharray:none}#glance .bead circle:first-child{stroke-width:5}
-#glance>svg{width:42px;height:26px}#glance:empty{display:none}
-#glance b{color:#9edcff}#glance .rosette{width:16px;height:20px}
-@media(max-width:1140px){#glance{gap:3px;font-size:11px}#glance>svg{width:32px}#glance .optional{display:none}}
 .kicker .rosette{flex:none}
 .foot{position:relative;gap:8px}.foot .chain{width:244px;margin:0;position:relative;overflow:hidden;height:34px;gap:0;display:block}
 .chain .block{position:absolute;top:4px;left:0;will-change:auto;transform-origin:center;border-radius:6px;background:linear-gradient(#103740,#0a262e,#071d25);box-shadow:inset 0 2px #ffffff10,0 2px 3px #0005}
@@ -386,7 +375,9 @@ function medal(tier='Gold',size=22){
 const action=(id,label,cls='btn',tip='')=>`<button data-open="${id}" class="${cls}" ${tip?`title="${tip}"`:''}>${label}</button>`;
 const post=message=>window.chrome?.webview?.postMessage(JSON.stringify({event:'atlas',...message}));
 const open=(target,id='')=>post({action:'open',target,id:String(id)});
-const periodNames=['Last 24 h','24 h before','All days'];
+const periodNames=['Last 24 hours','The day before','Since the beginning'];
+// Whole sentences: a reader never has to guess the words between two dots (Alex, 31 Dec 2026).
+const periodWords=['in the last 24 hours','the day before','since the beginning'];
 const months=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 const two=n=>String(n).padStart(2,'0');
 const day=s=>{const d=new Date(s*1000);return `${d.getUTCDate()} ${months[d.getUTCMonth()]} ${d.getUTCFullYear()}`};
@@ -396,15 +387,14 @@ const since=()=>D.from||Math.floor(D.now/3600)*3600-23*3600;
 // The hour within them, the day before.
 const when=s=>s>=since()?clock(s):day(s).slice(0,-5);
 const dayHour=s=>day(s).slice(0,-5)+', '+clock(s);
-const dayOf=i=>i===2?'Through '+day(D.now):i?dayHour(since()-86400)+' to '+dayHour(since()):'Since '+dayHour(since());
+const dayOf=i=>i===2?'Up to '+day(D.now):i?dayHour(since()-86400)+' to '+dayHour(since()):'Since '+dayHour(since());
 
 // What Horizon last said. A reading without a value shows a dash, never a zero.
 const blank=()=>({now:Math.floor(Date.now()/1000),spans:[{},{},{}],mining:{audits:[],cards:[]},node:{},wallet:{},payments:[],ranks:[],unit:'PGN'});
 let D=blank(),started=false;
-// The view follows this computer: Mining while it mines, Full node otherwise. A click shows the other one until mining starts or stops.
-const state={other:false,period:0,get mode(){return !!D.mining.running!==this.other?'gpu':'node'}};
+const light=(d=D)=>d.node.full===false;
+const state={period:0,curve:2};
 const span=(i=state.period)=>D.spans[i]||{};
-const hours=(i=state.period)=>span(i).hours||null;
 const sum=a=>a.reduce((x,y)=>x+(y??0),0);
 const plural=(n,one,many=one+'s')=>`${fmt(n)} ${n===1?one:many}`;
 const merit=n=>known(n)?Number(n).toFixed(2):none;
@@ -430,16 +420,18 @@ function stats(){
  const d=span(),gap=d.gap||{},mine=d.personal||{};
  return [
  ['ranges',ic('range'),'Ranges mined',fmt(d.ranges),known(d.mine)?`${fmt(d.mine)} by you`:'Confirmed by the chain',''],
- ['largest',medal('Gold',19),'Largest gap, project',fmt(gap.gap),known(gap.merit)?`Merit ${merit(gap.merit)}`:'None yet','gold'],
- ['personal',medal(mine.tier||'Silver',19),'Largest gap, you',fmt(mine.gap),known(mine.merit)?`Merit ${merit(mine.merit)}`:'None yet','mint'],
+ ['largest',medal('Gold',19),'Project&#39;s largest gap',fmt(gap.gap),known(gap.merit)?`Merit ${merit(gap.merit)}`:'None yet','gold'],
+ ['personal',medal(mine.tier||'Silver',19),'Your largest gap',fmt(mine.gap),known(mine.merit)?`Merit ${merit(mine.merit)}`:'None yet','mint'],
  ['issued',ic('coins'),'Coins issued',coins(d.issued),known(d.earned)?`${coins(d.earned)} to you`:'By the chain',''],
  ['miners',ic('peer'),'Miners',fmt(d.miners),minersCaption(),'']
  ];
 }
+// This computer on the network. It stands with the figures of the network: the Mining card speaks of this person only
+// (Alex, 31 Dec 2026).
+const nodeWords=()=>`${dot(!D.node.peers)}${light()?'Light Miner':'Full node'} · <b id="local-peers">${fmt(D.node.peers)}</b> ${D.node.peers===1?'peer':'peers'}`;
 function strip(){
  return `<section class="panel today"><div class="heading"><h1>${ic('calendar')}${periodNames[state.period]}</h1>
- <span class="meta">${dayOf(state.period)} · UTC</span><div class="row right">
- ${periodNames.map((name,i)=>`<button class="chip" data-period="${i}" aria-pressed="${i===state.period}">${name}</button>`).join('')}
+ <span class="meta">${dayOf(state.period)} · UTC</span>${action('peers',nodeWords(),'fact','This computer on the network')}${action('target',`Difficulty <b id="difficulty">${difficulty()}</b>`,'fact','Network target')}<div class="row right">
  <button class="btn" id="refresh">${refGlyph()}Refresh</button></div></div>
  <div class="stats">${stats().map(([id,icon,label,value,caption,col])=>action(id,`<span class="label">${icon}${label}</span>
  <span class="num ${col}">${value}</span><span class="caption">${caption}</span>${id==='miners'?`<span class="rankbox" aria-label="Seven day leaderboard">${ranks()}</span>`:ic('arrow','mark')}`,'stat',`View ${label.toLowerCase()} · ${periodNames[state.period]}`)).join('')}</div></section>`;
@@ -471,7 +463,6 @@ function nodeDiagram(){
 }
 const scope=()=>periodNames[state.period].toLowerCase();
 const extra=()=>D.node.full===false?'Full nodes only':safe(D.node.extra||'Off');
-const nodes=()=>[['verified',span().blocks,'Blocks verified','mint'],['checks',span().proofs,'Audit proofs checked',''],['light',D.node.light,'Light Miners served','mint'],['peers',D.node.peers,'Peers now','blue']];
 // `c`: a graphics card; alone, its figures are those of D.mining itself.
 const stage=(c=D.mining)=>c.late?'No signal':c.running?(c.stage||'Starting'):'Idle';
 const auditText=(n,c=D.mining)=>c.audits?.[n-1]||(c.running?'After the range':'Idle');
@@ -498,9 +489,6 @@ const cardCell=c=>`<button class="card" data-open="card:${safe(c.id)}"><span cla
  <span class="between"><strong class="t-name">${ticketName(c)}</strong><span class="top">Best &nbsp;<b class="mint">${fmt(c.best)}</b></span></span><span class="between"><span class="when">${left(c)}</span><span class="rare">${bestMerit(c)}</span></span><span class="checks">${cardChecks(c)}</span></span></button>`;
 const cardOf=id=>$(`.card[data-open="card:${CSS.escape(id)}"]`);
 function computer(){
- if(state.mode==='node')return `<div class="focus-area" id="modePanel">${action('peers',nodeDiagram()+`<span class="sr">${fmt(D.node.peers)} peers and ${fmt(D.node.light)} Light Miner connections</span>`,'diagram','Inspect connections')}
- <div class="localstats">${nodes().map(([id,n,label,col])=>action(id,`<strong id="local-${id}" class="${col}">${fmt(n)}</strong><small>${label}${['checks','verified'].includes(id)?` <span class="scope">· ${scope()}</span>`:''}</small>`,'',label)).join('')}
- ${action('extra',ic('range')+`Extra corpus <span class="right">${extra()}</span>`,'extra')}</div></div>`;
  if(several())return `<div class="cards${D.mining.cards.length>2?' four':''}" id="modePanel">${D.mining.cards.map(cardCell).join('')}</div>`;
  const p=percent();
  const tier=D.mining.tier;
@@ -509,52 +497,47 @@ function computer(){
  ${action('eta',left(),'')}${action('best',`Best gap &nbsp; <b id="best" class="mint">${fmt(D.mining.best)}</b> <span id="bestMerit">${rareAfter()}</span>`,'right')}
  <div class="audits">Service audits${[1,2].map(n=>action('audit'+n,(passed(n)?checkMark():ic('audit'))+`Audit ${n} · <span>${safe(auditText(n))}</span>`,passed(n)?'mint':'')).join('')}</div></div></div>`;
 }
-// All days are told by hour of the day; a window of 24 hours from its own first hour.
-const hour=i=>state.period===2?two(i%24)+':00':clock(since()+3600*i);
-const bartext=i=>`${hour(i)} · ${fmt(hours()?.[i])}`;
-// Two equal steps, read at a glance.
-function nice(top){
- if(!(top>0))return 10;
- const unit=10**Math.floor(Math.log10(top/2)),step=[1,1.5,2,2.5,3,4,5,7.5,10].map(m=>m*unit).find(s=>s*2>=top);
- return Math.max(2,Math.ceil(step)*2);
+// What this person's miner has done in the period: nothing of the network here.
+const tiers=['Gold','Silver','Bronze','Rust'];
+// A Light Miner keeps no chain: the ranking of the network tells it what its person found, all days together.
+const yoursIn=()=>light()?2:state.period;
+const foundNow=()=>span(yoursIn()).found||[];
+function yours(){
+ return `<div class="yours"><b class="yoursOf">What you found ${periodWords[yoursIn()]}</b>
+ <div class="finds">${tiers.map((tier,i)=>`<span class="find ${tier.toLowerCase()}">${medal(tier,34)}<span><strong id="found-${i}">${fmt(foundNow()[i])}</strong><small>${tier}</small></span></span>`).join('')}
+ <span class="find tickets">${ic('check')}<span><strong id="found-tickets">${fmt(span(yoursIn()).mine)}</strong><small>Tickets finished</small></span></span></div></div>`;
 }
-const scaleTop=(i=state.period)=>nice(Math.max(...(hours(i)||[0]).map(v=>v||0)));
-function ticks(vals){return vals.map((v,i)=>`<span class="tick" style="bottom:${100*i/(vals.length-1)}%"><span>${fmt(v)}</span></span>`).join('')}
-let barIndex=null;
-function chart(){
- const a=hours(),top=scaleTop(),last=a?a.findLastIndex(v=>v!==null):-1;
- const chosen=barIndex!==null&&known(a?.[barIndex])?barIndex:last;
- return `<div class="chart"><div class="between"><b>Tickets settled · ${periodNames[state.period].toLowerCase()} · UTC</b>
- ${action('target',`Difficulty <b id="difficulty">${difficulty()}</b>`,'','Network target')}<output class="readout" id="barinfo">${chosen<0?none:bartext(chosen)}</output></div>
- <div class="plot">${ticks([0,top/2,top])}${a?`<div class="hist" role="group" aria-label="Settled tickets. Use arrow keys to inspect each bar.">${a.map((v,i)=>v===null?'<span></span>':`<button data-hour="${i}" class="${i===chosen?'selected':''}" tabindex="${i===chosen?0:-1}" aria-label="${bartext(i)} tickets"><i style="height:${v/top*100}%"></i></button>`).join('')}</div>`:waiting()}</div>
- <div class="axis">${[0,6,12,18,24].map(i=>state.period===2?two(i)+':00':i===24&&!state.period?'Now':hour(i)).map(t=>`<span>${t}</span>`).join('')}</div></div>`;
-}
-const waiting=()=>`<div class="empty">${D.node.full===false?'Read by a full node':'Reading the chain…'}</div>`;
-const miniProgress=()=>(several()?D.mining.cards.filter(c=>c.running):[D.mining]).map(c=>known(percent(c))?percent(c)+'%':none).join(' · ');
+const waiting=()=>`<div class="empty">${light()?'Read by a full node':'Reading the chain…'}</div>`;
 const rosettes=[undefined,null,'Rust','Bronze','Silver','Gold'];
-const bestTier=(d=D)=>rosettes[Math.max(0,...(several(d)?d.mining.cards:[d.mining]).map(c=>rosettes.indexOf(c.tier)))];
-function glance(){
- if(state.mode==='gpu')return `<button id="glance" data-open="peers" title="Connected peers">${svg('0 0 238 154','<g id="connections">'+peerSymbols()+'</g><circle cx="119" cy="75" r="13" fill="#6eefc4"/>')}<span><b id="local-peers">${fmt(D.node.peers)}</b> peers</span></button>`;
- if(!D.mining.running)return '<span id="glance"></span>';
- return `<button id="glance" data-open="ticket"><span class="optional">${several()?'':ticketName()}</span><b id="miniProgress">${miniProgress()}</b><span id="miniAudit" class="mint">${!several()&&(passed(1)||passed(2))?'✓':''}</span><span id="miniFound">${bestTier()?medal(bestTier()):''}</span></button>`;
-}
 function modeLabel(){
- if(state.mode==='node')return 'Full node';
  if(!D.mining.running)return D.mining.cards?.some(c=>c.late)?'No signal':'Miner idle';
  const all=D.mining.cards,on=all.filter(c=>c.running).length;
  return several()?on===all.length?`${on} cards mining`:`${on} of ${all.length} cards mining`:safe(D.mining.device||'Mining');
 }
 function mining(){
- return `<section class="panel mine"><div class="heading"><h2>${ic('mine')}Mining</h2><span class="meta" id="modeLabel">${dot(!D.mining.running&&state.mode==='gpu')}${modeLabel()}</span>${glance()}
- <div class="modes" role="group" aria-label="Computer view"><div class="segment"><button class="tool" data-mode="gpu" aria-pressed="${state.mode==='gpu'}">Mining</button><button class="tool" data-mode="node" aria-pressed="${state.mode==='node'}">Full node</button></div></div><button class="btn" data-go="mining">Open Mining</button></div>
- <div class="mine-body">${computer()}${chart()}</div></section>`;
+ return `<section class="panel mine"><div class="heading"><h2>${ic('mine')}Mining</h2><span class="meta" id="modeLabel">${dot(!D.mining.running)}${modeLabel()}</span>
+ <button class="btn primary enter right" data-go="mining">${ic('mine')}Open Mining${ic('arrow')}</button></div>
+ <div class="mine-body">${computer()}${yours()}</div></section>`;
 }
 
 // The balance is known now; each movement since then gives it back at every hour before.
-const samples=()=>{const out=[];for(let t=since();t<D.now;t+=3600)out.push(t);out.push(D.now);return out};
-const balanceAt=t=>known(D.wallet.balance)?D.wallet.balance-sum((D.wallet.moves||[]).filter(m=>m[0]>t).map(m=>m[1])):null;
+// The curve covers a month unless the reader asks for less, or for all of it.
+const curves=[['24 h','in the last 24 hours',1],['Week','in the last week',7],['Month','in the last month',30],['All','since the first payment',0]];
+const moves=()=>D.wallet.moves||[];
+function curveStart(){
+ const days=curves[state.curve][2];
+ if(days===1)return since();
+ const first=moves().length?Math.min(...moves().map(m=>m[0]))-3600:since(),from=days?Math.max(first,D.now-days*86400):first;
+ return Math.min(since(),from-from%3600);
+}
+const curveStep=(from=curveStart())=>Math.max(1,Math.ceil((D.now-from)/3600/60))*3600;
+const samples=()=>{const out=[],from=curveStart(),step=curveStep(from);for(let t=from;t<D.now;t+=step)out.push(t);out.push(D.now);return out};
+const atTime=t=>state.curve?`${day(t).slice(0,-5)}, ${clock(t)}`:clock(t);
+const atMark=t=>state.curve?day(t).slice(0,-5):clock(t);
+const balanceAt=t=>known(D.wallet.balance)?D.wallet.balance-sum(moves().filter(m=>m[0]>t).map(m=>m[1])):null;
 const curve=()=>samples().map(balanceAt);
-const gained=()=>known(D.wallet.balance)?D.wallet.balance-balanceAt(since()):null;
+const gained=()=>known(D.wallet.balance)?D.wallet.balance-balanceAt(curveStart()):null;
+const gainedWords=()=>known(gained())?signed(gained())+' '+curves[state.curve][1]:'';
 function curveScale(a=curve()){
  // Two equal steps with the curve in their middle.
  const low=Math.min(...a),high=Math.max(...a),room=Math.max(1000,high-low),unit=10**Math.floor(Math.log10(room/2));
@@ -564,7 +547,7 @@ function curveScale(a=curve()){
  base=Math.max(0,base);
  return [base,base+step,base+2*step];
 }
-const walletX=t=>100*(t-since())/(D.now-since());
+const walletX=t=>100*(t-curveStart())/(D.now-curveStart());
 const walletY=(n,scale)=>100*(scale[2]-n)/(scale[2]-scale[0]);
 const tickMoney=n=>n>=100000?fmt(Math.round(n/100)):(n/100).toLocaleString('en-US',{maximumFractionDigits:2});
 function pathFor(a=curve(),scale=curveScale(a)){
@@ -575,18 +558,18 @@ function spark(){
  if(!known(D.wallet.balance))return `<span class="spark"><span class="empty">${D.wallet.hidden?'Amounts are hidden':'Waiting for the wallet'}</span></span>`;
  const a=curve(),t=samples(),scale=curveScale(a),line=pathFor(a,scale),i=pointIndex===null?a.length-1:Math.min(pointIndex,a.length-1),middle=t[Math.floor((t.length-1)/2)];
  return `<button class="spark" id="balanceGraph" aria-label="Available balance in ${D.unit}. Use arrow keys for samples. Enter for details." data-open="curve">
- <output id="curveInfo" class="readout">${clock(t[i])} UTC · ${money(a[i])} ${D.unit}</output>
- <span class="plot">${scale.map((v,k)=>`<span class="tick" style="bottom:${50*k}%"><span>${tickMoney(v)}</span></span>`).join('')}
+ <span class="plot"><output id="curveInfo" class="readout"${pointIndex===null?' hidden':''}>${atTime(t[i])} UTC · ${money(a[i])} ${D.unit}</output>${scale.map((v,k)=>`<span class="tick" style="bottom:${50*k}%"><span>${tickMoney(v)}</span></span>`).join('')}
  ${svg('0 0 100 100',`<defs><linearGradient id="tint" x1="0" x2="0" y1="0" y2="1"><stop stop-color="#4fdfb3" stop-opacity=".33"/><stop offset="1" stop-color="#4fdfb3" stop-opacity=".01"/></linearGradient></defs>
  <path id="walletArea" d="${line} V100H0Z" fill="url(#tint)"/><path id="walletLine" d="${line}" fill="none" stroke="#69efc5" stroke-width="2.1" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`,'trace','preserveAspectRatio="none"')}
  <span class="cross" style="left:${walletX(t[i])}%;--y:${walletY(a[i],scale)}%"></span></span>
- <span class="axis"><span>${clock(t[0])}</span><span>${clock(middle)}</span><span>Now</span></span></button>`;
+ <span class="axis"><span>${atMark(t[0])}</span><span style="left:${walletX(middle)}%">${atMark(middle)}</span><span>Now</span></span></button>`;
 }
 function inspectBalance(i){
  const a=curve(),t=samples(),cross=$('.spark .cross');if(!cross)return;
  const at=Math.max(0,Math.min(a.length-1,i));pointIndex=at===a.length-1?null:at;
  cross.style.left=walletX(t[at])+'%';cross.style.setProperty('--y',walletY(a[at],curveScale(a))+'%');
- $('#curveInfo').textContent=clock(t[at])+' UTC · '+money(a[at])+' '+D.unit;
+ $('#curveInfo').hidden=pointIndex===null;
+ $('#curveInfo').textContent=atTime(t[at])+' UTC · '+money(a[at])+' '+D.unit;
 }
 const payIcon=k=>k==='Audit'?ic('audit','blue'):k==='Received'?ic('receive','mint'):k==='Sent'?ic('send','dim'):medal(k);
 const payName=p=>p.tier==='Received'||p.tier==='Sent'?'Transfer':p.ticket?'Ticket '+safe(p.ticket):'Block '+p.block;
@@ -594,9 +577,10 @@ const payTitle=p=>p.tier+(p.count>1?' × '+p.count:'')+' · '+payName(p);
 const pay=p=>action('pay:'+p.key,`${payIcon(p.tier)}<span>${payTitle(p)}</span><time class="right">${when(p.time)}</time><b>${signed(p.amount)}</b>`,'payment',`View ${p.tier.toLowerCase()} payment`);
 const paymentRows=()=>(D.payments||[]).slice(0,3).map(pay).join('')||`<div class="empty">${D.wallet.hidden?'Payments are hidden with the amounts.':known(D.wallet.balance)?'No recent payments to show.':'Waiting for the wallet'}</div>`;
 function wallet(){
- return `<section class="panel wallet"><div class="heading"><h2>${ic('wallet')}Wallet</h2><span class="meta">Available</span><button class="btn right" data-go="wallet">Open wallet</button></div>
- <div class="funds">${action('wallet',`<span class="amount"><span id="digits">${D.wallet.hidden?'•••':money(D.wallet.balance)}</span> <span class="unit">${D.unit}</span></span><span class="pair mint"><span id="change">${known(gained())?signed(gained())+' in 24 h':''}</span><span id="credit"></span></span>`,'money','Available balance and change over the last 24 hours')}
- ${spark()}</div>
+ return `<section class="panel wallet"><div class="heading"><h2>${ic('wallet')}Wallet</h2><span class="meta">Available</span><button class="btn primary enter right" data-go="wallet">${ic('wallet')}Open wallet${ic('arrow')}</button></div>
+ <div class="funds"><div class="holding">${action('wallet',`<span class="amount"><span id="digits">${D.wallet.hidden?'•••':money(D.wallet.balance)}</span> <span class="unit">${D.unit}</span></span><span class="pair mint"><span id="change">${gainedWords()}</span><span id="credit"></span></span>`,'money','Available balance')}</div>
+ <div class="curveBox"><div class="spans" role="group" aria-label="Dates of the curve">${curves.map(([name,words],i)=>`<button class="chip" data-curve="${i}" aria-pressed="${i===state.curve}" title="Your balance ${words}">${name}</button>`).join('')}</div>
+ ${spark()}</div></div>
  <div class="trans"><div class="between"><b>Latest payments</b><span>UTC · ${D.unit}</span></div>${paymentRows()}</div>
  <div class="actions"><button class="btn primary" data-go="send">${ic('send')}Send</button><button class="btn" data-go="receive">${ic('receive')}Receive</button>
  ${action('immature',`<b>${coins(D.wallet.immature)}</b> not spendable yet`,'right','View immature rewards')}</div></section>`;
@@ -610,11 +594,11 @@ function measure(gap){
 function headlines(){
  const d=span(0),out=[];
  const gap=d.gap||span(1).gap,old=!d.gap;
- if(gap)out.push({slot:'featured',key:'featured:'+gap.lower,fact:gap,old,line:`Largest gap ${old?'of the 24 h before':'in 24 h'} · ${fmt(gap.gap)} · Merit ${merit(gap.merit)}`});
+ if(gap)out.push({slot:'featured',key:'featured:'+gap.lower,fact:gap,old,line:`Largest gap ${old?'the day before':'in the last 24 hours'}: ${fmt(gap.gap)} · Merit ${merit(gap.merit)}`});
  const paid=D.paid;
  if(paid)out.push({slot:'payout',key:'payout:'+paid.block,title:`Block ${paid.block} paid ${paid.mine?'your':'a'} ${paid.tier}`,sub:`${when(paid.time)} · ${paid.ticket?'Ticket '+safe(paid.ticket):paid.mine?paid.tier:safe(who(paid))} · ${paid.mine?'+':''}${money(paid.amount)} ${D.unit}`,icon:ic('block','gold'),go:['block',paid.block]});
  const mine=d.personal;
- if(mine)out.push({slot:'minegap',key:'minegap:'+mine.lower,title:`Your best in 24 h · ${fmt(mine.gap)}`,line:`Your best in 24 h · ${fmt(mine.gap)} · Merit ${merit(mine.merit)}`,sub:`${when(mine.time)} · ${mine.tier} · Merit ${merit(mine.merit)}`,icon:medal(mine.tier)});
+ if(mine)out.push({slot:'minegap',key:'minegap:'+mine.lower,title:`Your largest gap in 24 hours: ${fmt(mine.gap)}`,line:`Your largest gap in the last 24 hours: ${fmt(mine.gap)} · Merit ${merit(mine.merit)}`,sub:`${when(mine.time)} · ${mine.tier} · Merit ${merit(mine.merit)}`,icon:medal(mine.tier)});
  const candidate=D.candidate;
  if(candidate)out.push({slot:'candidate',key:'candidate:'+candidate.gap,title:`Record to submit · ${fmt(candidate.gap)}`,line:`Record to submit · ${fmt(candidate.gap)} · Merit ${merit(candidate.merit)}`,sub:`Merit ${merit(candidate.merit)} · ${safe(D.name||'You')} · Local verification passed`,icon:medal('Gold')});
  const best=D.record;
@@ -626,7 +610,7 @@ function headlines(){
  return out;
 }
 function headlineBody(h){
- if(h.slot==='featured'){const d=h.fact;return `<span class="kicker">${medal('Gold')} Largest gap ${h.old?'of the 24 h before':'in 24 h'}<time>${clock(d.time)} UTC</time></span>
+ if(h.slot==='featured'){const d=h.fact;return `<span class="kicker">${medal('Gold')} Largest gap ${h.old?'the day before':'in the last 24 hours'}<time>${clock(d.time)} UTC</time></span>
  <strong>${fmt(d.gap)} <em>· Merit ${merit(d.merit)}</em></strong>${measure(d.gap)}
  <small>${safe(who(d))} · ${d.ticket?`Ticket ${safe(d.ticket)} · Both audits passed`:`Block ${d.block}`}</small>`}
  return `${h.icon}<span class="textgroup"><strong>${h.title}</strong><small>${h.sub}</small></span>${ic('arrow','chev')}`;
@@ -745,32 +729,9 @@ function openMedal(el,ms=900){
   ribbon.style.opacity=.85*part(u,.6,1);
  });
 }
-function peerChange(id,joining){
- const host=$('#connections');if(!host)return;
- const key='peer'+id;finish(key);
- if(joining)host.insertAdjacentHTML('beforeend',peerSymbol(id));
- const g=host.querySelector(`[data-peer="${id}"]`);if(!g)return;
- const wire=g.querySelector('.wire'),bead=g.querySelector('.bead'),[x,y]=coords[id-1];
- const at=p=>`${119+(x-119)*p} ${75+(y-75)*p}`;
- g.insertAdjacentHTML('beforeend','<circle r="2.9" fill="#c9eee7" class="reply"/>');
- const reply=g.lastElementChild;
- animate(key,joining?3500:2500,(u,t)=>{
-  const open=joining?soft(part(t,650,1130)):1-soft(part(t,0,520));
-  wire.setAttribute('d',joining?`M${at(0)}L${at(open)}`:`M${at(0)}L${at(.5*open)} M${at(1-.5*open)}L${at(1)}`);
-  const form=joining?enter(part(t,0,2600)):1-soft(part(t,520,2500));
-  bead.setAttribute('transform',`translate(${x} ${y}) scale(${form})`);bead.style.opacity=form;
-  const ping=t<1650?part(t,1200,1620):part(t,1650,2070);
-  reply.style.opacity=joining&&ping>0&&ping<1?1:0;reply.setAttribute('transform',`translate(${at(t<1650?soft(ping):1-soft(ping))})`);
- },()=>{if(!joining)g.remove();else reply.remove()});
-}
 function finding(tier){
  const isGold=tier==='Gold',dial=$(isGold?'#dialBadge':'#silverBadge');
- if(!dial){
-  const found=$('#miniFound');
-  if(found){found.innerHTML=medal(tier);openMedal(found.lastChild)}
-  if(state.mode==='node')sweep($('[data-mode=gpu]'),900,true);
-  return;
- }
+ if(!dial)return;
  dial.innerHTML=medal(tier,28);if(!isGold)openMedal(dial.firstChild);
  if(!isGold||reduced())return;
  const el=document.createElement('div');el.className='gem';el.setAttribute('aria-hidden','true');
@@ -789,16 +750,9 @@ function finding(tier){
   paths.forEach((p,i)=>p.style.visibility=(i===0?opening>=.6:i<=Math.round(32*part(opening,0,.8)))?'':'hidden');
  },()=>{dial.style.visibility='';el.remove()});
 }
-function setMode(mode){
- if(mode===state.mode)return;
- state.other=!state.other;updatePanel();
- say(mode==='gpu'?'Mining':'Full node');
-}
 function updatePanel(){
- finish('found');coords.forEach((_,i)=>finish('peer'+(i+1)));
- $('#glance').outerHTML=glance();
- $('#modePanel').outerHTML=computer();$('#modeLabel').innerHTML=dot(!D.mining.running&&state.mode==='gpu')+modeLabel();
- $$('[data-mode]').forEach(b=>b.setAttribute('aria-pressed',String(state.mode===b.dataset.mode)));
+ finish('found');
+ $('#modePanel').outerHTML=computer();$('#modeLabel').innerHTML=dot(!D.mining.running)+modeLabel();
 }
 // Horizon reads its sources again: busy until the new reading is on screen.
 function refreshLabel(){
@@ -858,7 +812,6 @@ function turnDial(path,label,before,next){
 }
 function progress(before){
  if($('#progress'))turnDial($('#progress'),$('#pct'),before,percent());
- else roll($('#miniProgress'),miniProgress(),340);
 }
 // Each card moves by itself: the others stay still.
 function updateCards(old){
@@ -874,7 +827,8 @@ const cardsShown=d=>d.mining.cards.map(c=>[c.id,c.running,c.late,c.ticket].join(
 // Each reading is compared with the one before: a movement always follows a change the chain, the node, the wallet or
 // the miner reported. The same reading twice moves nothing.
 function updateStrip(old){
- if(old.day!==since()){const focused=document.activeElement?.dataset?.period;$('.today').outerHTML=strip();refreshLabel();if(read)busyLabel();if(focused)$(`[data-period="${focused}"]`)?.focus({preventScroll:true});return}
+ if(old.day!==since()){$('.today').outerHTML=strip();refreshLabel();if(read)busyLabel();return}
+ fill($('.today [data-open=peers]'),nodeWords());roll($('#difficulty'),difficulty());
  for(const [id,,,value,caption] of stats()){
   const el=dash.querySelector(`.stat[data-open="${id}"]`);
   roll(el.querySelector('.num'),value);swap(el.querySelector('.caption'),caption);
@@ -885,56 +839,36 @@ function updateStrip(old){
  if(up)rankChange(up);else $('.rankbox').innerHTML=next;
 }
 function updateMine(old){
- const same=old.mode===state.mode&&cardsShown(old.data)===cardsShown(D);
- if(!same){
+ if(cardsShown(old.data)!==cardsShown(D)){
   updatePanel();
   if(old.data.mining.running!==D.mining.running)sweep($('.mine .heading'),900);
-  else if(state.mode==='gpu')for(const c of D.mining.cards)
+  else for(const c of D.mining.cards)
    if(old.data.mining.cards.find(was=>was.id===c.id)?.ticket!==c.ticket)reveal((cardOf(c.id)||dash).querySelector('.t-name'),620,true);
  }else{
-  fill($('#modeLabel'),dot(!D.mining.running&&state.mode==='gpu')+modeLabel());
-  if(state.mode==='gpu'&&several())updateCards(old);
-  else progress(percent(old.data.mining));
-  if(state.mode==='gpu'&&!several()){
+  fill($('#modeLabel'),dot(!D.mining.running)+modeLabel());
+  if(several())updateCards(old);
+  else{
+   progress(percent(old.data.mining));
    swap($('#stage'),stage());
    fill($('[data-open=eta]'),left());
    if(percent()===100&&percent(old.data.mining)!==100)sweep($('.ticket'),1200);
    roll($('#best'),fmt(D.mining.best));fill($('#bestMerit'),rareAfter());
-  }
-  if(!several()){
    if(rosettes.indexOf(D.mining.tier)>Math.max(1,rosettes.indexOf(old.data.mining.tier)))finding(D.mining.tier);
    for(const n of [1,2])if(auditText(n)!==(old.audits[n-1]))confirmAudit(n);
-  }else if(state.mode==='node'&&rosettes.indexOf(bestTier())>Math.max(1,rosettes.indexOf(bestTier(old.data))))finding(bestTier());
+  }
  }
- if(state.mode==='node'){
-  for(const [id,n] of nodes())if(id!=='peers')roll($('#local-'+id),fmt(n));
-  fill($('#modePanel [data-open=extra] .right'),extra());
-  const lights=$('#lamps');if(lights&&old.lamps!==lampsShown())lights.innerHTML=lampSymbols();
- }
- const before=peersShown(old.data),now=peersShown();
- if(same)for(let id=before+1;id<=now;id++)peerChange(id,true);
- if(same)for(let id=before;id>now;id--)peerChange(id,false);
- if(same&&before!==now&&state.mode==='gpu')sweep($('#glance'),now>before?3500:2500);
- roll($('#local-peers'),fmt(D.node.peers));
- updateChart(old);
-}
-function updateChart(old){
- const a=hours();roll($('#difficulty'),difficulty());
- if(old.day!==since()||!a||!old.hours||old.top!==scaleTop()){
-  const focused=document.activeElement?.dataset?.hour;$('.chart').outerHTML=chart();if(focused)$(`[data-hour="${focused}"]`)?.focus({preventScroll:true});return;
- }
- a.forEach((v,i)=>{
-  const from=old.hours[i];if(v===from)return;
-  const bar=$(`[data-hour="${i}"]`),mark=bar.querySelector('i');bar.setAttribute('aria-label',bartext(i)+' tickets');
-  if(bar.classList.contains('selected'))$('#barinfo').textContent=bartext(i);
-  animate('bar'+i,420,u=>mark.style.height=lerp(from,v,standard(u))/old.top*100+'%');
+ const before=old.data.spans[yoursIn()]?.found||[];
+ tiers.forEach((_,i)=>{
+  roll($('#found-'+i),fmt(foundNow()[i]));
+  if(known(before[i])&&foundNow()[i]>before[i])sweep($('#found-'+i).closest('.find'),1500,i===0);
  });
+ roll($('#found-tickets'),fmt(span(yoursIn()).mine));
 }
 function updateWallet(old){
  const before=old.data.wallet;
  if(before.hidden!==D.wallet.hidden||known(before.balance)!==known(D.wallet.balance)||D.unit!==old.data.unit||old.day!==since()){$('.wallet').outerHTML=wallet();return}
  if(!known(D.wallet.balance))return;
- roll($('#digits'),money(D.wallet.balance),620);swap($('#change'),signed(gained())+' in 24 h');
+ roll($('#digits'),money(D.wallet.balance),620);swap($('#change'),gainedWords());
  const line=$('#walletLine'),held=$('.spark').matches(':hover');
  if(line&&!held&&spark()!==old.spark)$('.spark').outerHTML=spark();
  const more=$('[data-open=immature] b');roll(more,coins(D.wallet.immature));
@@ -983,7 +917,7 @@ function updateNotice(old){
  else{swap($('#message'),D.notice.text);$('.banner .right').innerHTML=noticeSource()}
  sweep($('.banner'),400,true);
 }
-const remember=()=>({data:D,spark:known(D.wallet.balance)?spark():'',day:since(),mode:state.mode,hours:hours(),top:scaleTop(),ranks:ranks(),place:(D.ranks||[]).find(r=>r.mine)?.rank,audits:[auditText(1),auditText(2)],lamps:lampsShown(),slots:front().map(r=>r.slot).join(),keys:front().map(r=>r.key),heads:Object.fromEntries(front().map(r=>[r.slot,headlineBody(r)]))});
+const remember=()=>({data:D,spark:known(D.wallet.balance)?spark():'',day:since(),ranks:ranks(),place:(D.ranks||[]).find(r=>r.mine)?.rank,audits:[auditText(1),auditText(2)],slots:front().map(r=>r.slot).join(),keys:front().map(r=>r.key),heads:Object.fromEntries(front().map(r=>[r.slot,headlineBody(r)]))});
 let chain={};
 window.pgnAuditApply=next=>{
  // Nothing is drawn before the chain has answered.
@@ -1015,10 +949,6 @@ const cardInfo=c=>['Mining',ticketName(c),table([['Graphics card',c.device&&safe
 function inspector(key){
  if(key.startsWith('card:'))return cardInfo(D.mining.cards.find(c=>'card:'+c.id===key)||D.mining);
  const d=span(),name=periodNames[state.period];
- if(key.startsWith('hour')){
-  const i=+key.slice(4),v=hours()?.[i],total=sum(hours()||[]);
-  return ['Network work · '+name,hour(i)+' UTC'+(state.period===2?' · All days':''),table([['Settled tickets',fmt(v)],['Period total',fmt(total)],['Share of period',total?(100*v/total).toFixed(1)+'%':none],['Counted at','Settlement by a block']])+visit('ticket','Open Network work')];
- }
  if(key.startsWith('pay:')){
   const p=(D.payments||[]).find(x=>'pay:'+x.key===key);
   if(!p)return ['Wallet','Payment','<p>This payment is no longer among the latest ones.</p>'];
@@ -1033,7 +963,7 @@ function inspector(key){
   case 'issued':return [name,'Coins issued',table([['New coins',money(d.issued)+' '+D.unit],['Paid to you',money(d.earned)+' '+D.unit]])+'<p>Rewards are grouped by the time of the block that pays them. A payment may still be immature. Transfers create no coins.</p>'+visit('block','Open Block explorer')];
   case 'miners':return ['Last 7 days','Leaderboard',(D.ranks||[]).map(r=>kv(`#${r.rank} &nbsp; ${safe(who(r))}`,`${plural(r.golds,'Gold')} · ${plural(r.ranges,'range')}`)).join('')+`<p>${fmt(d.miners)} with a validated range · ${name.toLowerCase()}. One miner can use several computers.</p>`+visit('miners','Open leaderboard')];
   case 'ticket':case 'eta':case 'best':case 'audit1':case 'audit2':return cardInfo(D.mining);
-  case 'wallet':case 'curve':return ['Wallet','Available balance',table([['Available',money(D.wallet.balance)+' '+D.unit],['In the last 24 h',signed(gained())],['Not spendable yet',money(D.wallet.immature)+' '+D.unit]])+(known(D.wallet.balance)?samples().map((t,i)=>kv(clock(t)+' UTC',money(curve()[i]))).reverse().join(''):'')+visit('wallet','Open wallet')];
+  case 'wallet':case 'curve':return ['Wallet','Available balance',table([['Available',money(D.wallet.balance)+' '+D.unit],[curves[state.curve][1].replace(/^./,c=>c.toUpperCase()),signed(gained())],['Not spendable yet',money(D.wallet.immature)+' '+D.unit]])+(known(D.wallet.balance)?(all=>samples().map((t,i)=>kv(atTime(t)+' UTC',money(all[i]))))(curve()).reverse().join(''):'')+visit('wallet','Open wallet')];
   case 'immature':return ['Wallet','Immature rewards',kv('Not spendable yet',money(D.wallet.immature)+' '+D.unit)+'<p>A reward can be spent after '+(D.wallet.wait||100)+' confirmations. It then joins the available balance.</p>'+visit('wallet','Open wallet')];
   case 'payout':return D.paid?['Block explorer','Block '+D.paid.block,table([['Paid',D.paid.tier],['Miner',safe(who(D.paid))],['Ticket',D.paid.ticket&&safe(D.paid.ticket)],['Amount',money(D.paid.amount)+' '+D.unit],['Time',`${day(D.paid.time)} · ${clock(D.paid.time)} UTC`]])+blockLink(D.paid.block)]:['Block explorer','Latest payment','<p>None yet.</p>'];
   case 'record':return ['Merit record','New merit record · '+merit(D.record?.merit),table([['Miner',safe(who(D.record))],['Gap',fmt(D.record?.gap)],['Previous highest merit',merit(D.record?.best)+(D.record?.bestGap?' · Gap '+fmt(D.record.bestGap):'')],['Time',`${day(D.record.time)} · ${clock(D.record.time)} UTC`]])+blockLink(D.record.block)];
@@ -1043,7 +973,7 @@ function inspector(key){
   case 'allnews':return ['Chain news','All news',headlines().map(h=>jump(h.slot,h.line||h.title)).join('')+(D.golds||[]).map(g=>`<button class="listrow" data-go="block" data-id="${g.block}">${medal('Gold')}<span>Block ${g.block} · ${safe(who(g))}</span><span class="value">Gap ${fmt(g.gap)} · Merit ${merit(g.merit)} · ${when(g.time)}</span></button>`).join('')];
   case 'target':return ['Network','Difficulty '+difficulty(),table([['Merit a Gold must reach',difficulty()],['Chain height',fmt(D.height)]])+'<p>The chain sets it so that Golds keep their pace.</p>'+visit('ticket','Open Network work')];
   case 'extra':return ['Full node','Extra corpus',kv('On this computer',extra())+'<p>The exact place and size of every large gap of the audited tickets, kept by the full nodes that choose to and shared between them.</p>'+(D.node.full===false?'':visit('recovery','Open Recovery'))];
-  case 'verified':case 'checks':case 'light':case 'peers':return ['Full node · '+(D.node.chain||'PGN'),D.node.sync||'This node',table([['Chain height',fmt(D.height)],['Blocks verified · '+scope(),fmt(d.blocks)],['Audit proofs checked · '+scope(),fmt(d.proofs)],['Peers now',fmt(D.node.peers)],['Light Miners served',fmt(D.node.light)]])+visit('network','Open Peers')];
+  case 'verified':case 'checks':case 'light':case 'peers':return ['Full node · '+(D.node.chain||'PGN'),D.node.sync||'This node',`<div class="nodeView">${nodeDiagram()}</div>`+table([['Chain height',fmt(D.height)],['Blocks verified · '+scope(),fmt(d.blocks)],['Audit proofs checked · '+scope(),fmt(d.proofs)],['Peers now',fmt(D.node.peers)],['Light Miners served',fmt(D.node.light)],['Extra corpus',extra()]])+visit('network','Open Peers')];
   case 'announcement':return ['Announcement','PGN team',(D.notice?[D.notice,...(D.notice.others||[])]:[]).map(n=>`<p>${safe(n.text)}</p>`+(n.link?visit('notice',safe(n.linkLabel||'Open'),n.link):'')).join('')];
   default:return ['Home','Home','<p>Select a figure to see what it is made of.</p>'];
  }
@@ -1071,18 +1001,10 @@ function refreshDetail(){
  body.innerHTML=next;body.dataset.shown=next;body.scrollTop=at;
 }
 detail.addEventListener('close',()=>{if(returnFocus)$(`[data-open="${CSS.escape(returnFocus)}"]`)?.focus({preventScroll:true})});
-function changePeriod(n){
- if(state.period===n)return;
- state.period=n;barIndex=null;
- $('.today').outerHTML=strip();$('.chart').outerHTML=chart();
- if(state.mode==='node')for(const [id,v] of nodes()){const el=$('#local-'+id);roll(el,fmt(v));const s=el.parentElement.querySelector('.scope');if(s)s.textContent='· '+scope()}
- refreshLabel();if(read)busyLabel();
- $('[data-period="'+n+'"]').focus({preventScroll:true});say(periodNames[n]+' · UTC');
-}
-function selectBar(b){
- if(!b)return;
- $$('[data-hour]').forEach(x=>{x.classList.toggle('selected',x===b);x.tabIndex=x===b?0:-1});
- const i=+b.dataset.hour;barIndex=i===hours().findLastIndex(v=>v!==null)?null:i;$('#barinfo').textContent=bartext(i);
+function changeCurve(n){
+ if(state.curve===n)return;
+ state.curve=n;pointIndex=null;$('.wallet').outerHTML=wallet();
+ $('[data-curve="'+n+'"]').focus({preventScroll:true});say('Your balance '+curves[n][1]);
 }
 document.addEventListener('click',e=>{
  const b=e.target.closest('button');
@@ -1092,31 +1014,27 @@ document.addEventListener('click',e=>{
  if(data.back!==undefined){historyKeys.pop();show(historyKeys.at(-1).key,true);return}
  if(data.go){if(detail.open)detail.close();open(data.go,data.id);return}
  if(data.open){show(data.open);return}
- if(data.hour!=null){selectBar(b);show('hour'+data.hour);return}
  if(b.id==='refresh'){refresh();return}
- if(data.mode){setMode(data.mode);return}
- if(data.period!=null)changePeriod(+data.period);
+ if(data.curve!=null)changeCurve(+data.curve);
 });
 document.addEventListener('pointermove',e=>{
- const graph=e.target.closest('.spark,.hist');if(!graph)return;
- if(graph.classList.contains('hist')){const bar=e.target.closest('[data-hour]');if(bar&&!bar.classList.contains('selected'))selectBar(bar);return}
+ const graph=e.target.closest('.spark');if(!graph)return;
  const plot=graph.querySelector('.plot');if(!plot)return;
- const rect=plot.getBoundingClientRect(),at=clamp((e.clientX-rect.left)/rect.width)*(D.now-since())+since(),t=samples();
+ const rect=plot.getBoundingClientRect(),at=clamp((e.clientX-rect.left)/rect.width)*(D.now-curveStart())+curveStart(),t=samples();
  let near=0;t.forEach((v,i)=>{if(Math.abs(v-at)<Math.abs(t[near]-at))near=i});
  inspectBalance(near);
 });
 document.addEventListener('pointerout',e=>{if(e.target.closest?.('.spark')&&!e.relatedTarget?.closest?.('.spark'))inspectBalance(Infinity)});
-document.addEventListener('focusin',e=>{if(e.target.matches('[data-hour]'))selectBar(e.target)});
 document.addEventListener('keydown',e=>{
  if(!detail.open&&e.target.id==='balanceGraph'&&['ArrowLeft','ArrowRight','ArrowDown','ArrowUp','Home','End'].includes(e.key)){
   const last=samples().length-1,at=pointIndex??last;
   e.preventDefault();inspectBalance(e.key==='Home'?0:e.key==='End'?last:at+(['ArrowLeft','ArrowDown'].includes(e.key)?-1:1));return;
  }
- const group=['[data-hour]','[data-period]','[data-mode]'].find(s=>e.target.matches?.(s));
+ const group=['[data-curve]'].find(s=>e.target.matches?.(s));
  if(!group||!['ArrowRight','ArrowLeft','ArrowUp','ArrowDown','Home','End'].includes(e.key))return;
  e.preventDefault();const a=$$(group),index=a.indexOf(e.target),sign=['ArrowLeft','ArrowUp'].includes(e.key)?-1:1;
  const next=a[e.key==='Home'?0:e.key==='End'?a.length-1:(index+sign+a.length)%a.length];
- next.focus();if(group==='[data-mode]')next.click();
+ next.focus();
 });
 window.chrome?.webview?.postMessage('{"event":"ready"}');
 </script>

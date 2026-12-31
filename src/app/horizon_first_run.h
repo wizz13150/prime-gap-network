@@ -47,7 +47,7 @@ inline constexpr auto directory = "onboarding/first_run_directory";
 inline constexpr auto miningAtClose = "onboarding/mining_at_close";
 inline constexpr auto autoMine = "onboarding/auto_mine";
 inline constexpr auto autoMinePending = "onboarding/auto_mine_pending";
-// Alex 20 Dec 2026 (Robert): mining restarts at every opening, as it was at the last close.
+// Alex 20 Dec 2026 (Robert): mining starts at every opening, on the last devices that mined.
 inline constexpr auto mineAtEveryOpening = "mining/start_at_every_opening";
 inline constexpr auto extraCorpusWanted = "storage/extra_corpus_wanted";
 }
@@ -62,7 +62,7 @@ struct FirstRunAnswers {
     QString name;                // as typed; empty or invalid: no name is saved
     bool publishName{};          // explicit agreement: a published name is permanent
     bool autoMine{true};
-    bool mineAtEveryOpening{};   // every later opening resumes the devices that mined at the close
+    bool mineAtEveryOpening{};   // every later opening starts the last devices that mined
 };
 
 inline FirstRunAnswers firstRunDefaults()

@@ -143,6 +143,8 @@ int main(int argc, char** argv)
             static_cast<audit3d::Surface*>(page->focusProxy())->capture(QString::fromLocal8Bit(argv[1]) + (page == home ? "/news-home.png" : "/news-page.png"), [&](bool) { saved = true; });
             for (int i = 0; i < 400 && !saved; ++i) wait(5);
         }
+#else
+        for (auto* page : {editor, home}) page->grab().save(QString::fromLocal8Bit(argv[1]) + (page == home ? "/news-home.png" : "/news-page.png"));
 #endif
     }
     network.rows.first().removed = true;

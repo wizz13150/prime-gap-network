@@ -1,7 +1,8 @@
 #pragma once
 // Bridge for "Merit over your tickets" (channel "merits"): computed from the same tickets as Extremes per ticket
-// (the chain's published gaps, in the order of their blocks, or this computer's own reports, along the number
-// line), off the interface thread.
+// (the chain's published gaps, or this computer's own reports), along the number line, off the interface thread.
+// Never in the order of the blocks: the first 668 published only the tickets with a Gold and the others came later,
+// so that order starts with a step the numbers do not have.
 
 #include "science/gap_extremes_json.h"
 #include "science/merit_series.h"
@@ -18,19 +19,22 @@
 
 namespace pgn::science {
 
+inline constexpr std::size_t MeritCurvePoints = 600;
+
 inline QJsonObject meritsFor(const QString& source, const ExtremeInput& input, int worlds = 199,
                              std::uint64_t seed = merits::DefaultSeed)
 {
-    QJsonObject packet{{"channel", "merits"}, {"source", source}, {"counts", input.counts}, {"order_label", input.orderLabel}};
+    QJsonObject packet{{"channel", "merits"}, {"source", source}, {"counts", input.counts}, {"order_label", input.places.empty() ? input.orderLabel : QStringLiteral("Ticket on the number line")}};
     if (source == "own") packet.insert("label", OwnReportLabel);
     if (!input.error.isEmpty()) {
         packet.insert("status", "unavailable");
         packet.insert("error", input.error.left(300));
         return packet;
     }
+    const auto place = [&](std::size_t i) { return i < input.places.size() ? input.places[i] : input.tickets[i].order; };
     std::vector<std::pair<double, double>> tickets;
     for (std::size_t i = 0; i < input.tickets.size() && i < input.topMerits.size(); ++i)
-        tickets.emplace_back(input.tickets[i].order, input.topMerits[i]);
+        tickets.emplace_back(place(i), input.topMerits[i]);
     const auto r = merits::analyse(tickets, worlds, seed);
     packet.insert("schema", "PGN_NUMBER_LENS_MERITS_V1");
     packet.insert("tickets", int(r.merit.size()));
@@ -43,7 +47,7 @@ inline QJsonObject meritsFor(const QString& source, const ExtremeInput& input, i
     {
         std::vector<std::tuple<double, double, QString, double>> rows;
         for (std::size_t i = 0; i < input.tickets.size() && i < input.topMerits.size(); ++i)
-            rows.emplace_back(input.tickets[i].order, input.topMerits[i], i < input.topLowers.size() ? input.topLowers[i] : QString(),
+            rows.emplace_back(place(i), input.topMerits[i], i < input.topLowers.size() ? input.topLowers[i] : QString(),
                               input.tickets[i].gaps.empty() ? extremes::NaN : input.tickets[i].gaps.front());
         rows.erase(std::remove_if(rows.begin(), rows.end(), [](const auto& t) {
                        return !std::isfinite(std::get<0>(t)) || !std::isfinite(std::get<1>(t)) || std::get<1>(t) <= 0; }),
@@ -91,6 +95,18 @@ inline QJsonObject meritsFor(const QString& source, const ExtremeInput& input, i
     packet.insert("worlds", worlds);
     packet.insert("seed", QString::number(seed));
     packet.insert("model", "The same merits in a shuffled order");
+    const auto levels = merits::doublings(r.merit, worlds, seed);
+    QJsonArray doublings;
+    for (const auto& d : levels) {
+        QJsonArray curve;  // ranges read so far, rolling mean, band
+        for (const auto i : extremes_detail::thin(d.mean.size(), MeritCurvePoints))
+            curve.append(QJsonArray{double((i + d.window) * d.tickets), finiteOrNull(d.mean[i]), finiteOrNull(d.low[i]), finiteOrNull(d.high[i])});
+        doublings.append(QJsonObject{{"tickets", int(d.tickets)}, {"values", int(d.best.size())}, {"window", int(d.window)},
+                                     {"average", finiteOrNull(d.average)}, {"curve", curve}});
+    }
+    packet.insert("doublings", doublings);
+    if (levels.size() > 1)
+        packet.insert("doubling_step", finiteOrNull((levels.back().average - levels.front().average) / double(levels.size() - 1)));
     return packet;
 }
 

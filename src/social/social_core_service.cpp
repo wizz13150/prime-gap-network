@@ -260,8 +260,16 @@ QMap<QString,QVector<Waiting>> waiting;
    for(const auto& code:*codes){next.insert(code);groups.insert(code,miner);}}
   seek.wanted=false;ownersAre(std::move(next),std::move(groups));
  }
+ // The codes written in Horizon for an owner miner. They count once the chain has named the owners, never before: with
+ // one owner known out of three, the decisions of the two others would be read as a stranger's.
+ void addOwnerCodes(QSet<QString>& next,QHash<QString,QString>& groups)const{
+  for(auto it=context.ownerCodes.cbegin();it!=context.ownerCodes.cend();++it)
+   if(context.ownerMiners.contains(it.value())){next.insert(it.key());groups.insert(it.key(),it.value());}
+ }
  void ownersAre(QSet<QString> next,QHash<QString,QString> groups){
-  if(groups.isEmpty()||(next==owners&&groups==ownerGroups))return;
+  if(groups.isEmpty())return;
+  addOwnerCodes(next,groups);
+  if(next==owners&&groups==ownerGroups)return;
   owners=std::move(next);ownerGroups=std::move(groups);if(owner->diagnostic)owner->diagnostic(QString("Chat owners: %1 codes named by the chain").arg(owners.size()));
   saveDecisions();resolveDecisions();
  }

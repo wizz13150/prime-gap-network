@@ -5,7 +5,7 @@ from incident_gpu_compatibility import observe, prepare
 
 
 class OlderDeviceAdmission(unittest.TestCase):
-    def test_monitor_only_on_both_current_architectures(self):
+    def test_older_cards_are_seen_and_never_started_on_both_architectures(self):
         facts = observe()
         for key, cc in [('pascal','6.1'),('volta','7.0'),('turing','7.5'),('unknown','N/A')]:
             with self.subTest(model=key):

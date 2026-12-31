@@ -35,6 +35,7 @@ struct NumberLensSources {
     // Gaps found for each size: where the complete lists of the audited ranges may be on this computer. The folder of the
     // extra corpus can change while Horizon runs, hence a question.
     std::function<QString()> extraCorpusFile;
+    QString listsFile;           // the lists of this person and of the tickets looked at, kept without the extra corpus
     QStringList minerRoots;      // every miner folder of this computer
     QString countsFile;          // the counts, kept between two starts
 };

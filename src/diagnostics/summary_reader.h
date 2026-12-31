@@ -313,7 +313,7 @@ public:
     MiningVerdict miningVerdict()
     {
         const auto stage = control.value("stage").toString();
-        if (!sample.isEmpty() && !stage.isEmpty() && stage != "ready" && stage != "network" && stage != "monitor_only") {
+        if (!sample.isEmpty() && !stage.isEmpty() && stage != "ready" && stage != "network") {
             return {MiningVerdict::CannotStart, "Mining cannot start: " + sentence(control.value("detail").toString())};
         }
         const auto exit = lastEvent("miner_process", "event", "exited");

@@ -300,6 +300,14 @@ void own(const QString& folder)
     got = counts::count(places, view);
     same(got, {light, onCard, torn}, "corpus and own reports");
     require(got.corpus == 2 && got.own == 1, "a range is counted from both places");
+
+    // The lists kept for the Lens alone, without the extra corpus: read the same way, each range once.
+    places.listsFile = places.corpusFile;
+    require(counts::count(places, view).corpus == 2, "a range is counted twice");
+    places.corpusFile.clear();
+    got = counts::count(places, view);
+    same(got, {light, onCard, torn}, "the lists of the Lens");
+    require(got.corpus == 2 && got.own == 1, "the lists of the Lens are not read");
 }
 
 void resume(const QString& folder)

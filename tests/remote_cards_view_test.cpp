@@ -38,14 +38,14 @@ int main(int argc, char** argv)
         one.smClockMhz = 1500; one.memoryClockMhz = 5001; one.memoryUsedBytes = "9663676416"; one.memoryTotalBytes = "25769803776";
         return one;
     };
-    const auto lane = [](const FrontierResourceDevice& device, bool on, bool draining = false) {
+    const auto lane = [](const FrontierResourceDevice& device, bool on) {
         FrontierTelemetrySnapshot one;
         one.authoritative = true; one.runId = "ticket-41"; one.gpuUuid = device.deviceId; one.gpuName = device.name; one.engineId = "gold";
         one.state = on ? "running" : "idle"; one.observedUtc = QDateTime::currentDateTimeUtc(); one.sequence = one.observedUtc.toMSecsSinceEpoch();
         one.gpuSmUtilPercent = on ? 98 : 0; one.gpuPowerWatts = device.powerWatts; one.gpuTemperatureC = device.temperatureC;
         one.domainStart = "149000000000000000000"; one.domainEnd = "149000500000000000000"; one.rowsTotal = "500000000000000"; one.rowsCompleted = "200000000000000";
         if (on) { one.e2ePositionsPerSecond = 1.18e12; one.powmPerSecond = 3.4e9; one.gapPairsTestedPerSecond = 5.8; }
-        one.raw = {{"pgn_process_running", on}, {"pgn_device_enabled", on}, {"pgn_device_draining", draining}, {"pgn_device_drain_available", on && !draining}, {"legacy_miner_bound", on}};
+        one.raw = {{"pgn_process_running", on}, {"pgn_device_enabled", on}, {"legacy_miner_bound", on}};
         return one;
     };
     std::unique_ptr<QWidget> canvas(pgn::ui::createMiningCanvas());
@@ -56,14 +56,14 @@ int main(int argc, char** argv)
 
     QStringList asked;
     int local = 0;
+    bool localStart = true;
     bool slow = false; // the program has not answered yet
     pgn::ui::bindMiningResourceControls(canvas.get(), [&](const QString& id, const QString& request, bool on, int) {
         ++local;
+        localStart = on;
         check(id == here, "a local click commands a local card");
         if (!slow || !on) pgn::ui::resolveDeviceControl(canvas.get(), id, request, true, on ? "on" : "off");
     });
-    int drained = 0;
-    pgn::ui::bindMiningDrain(canvas.get(), [&](const QString&) { return ++drained > 0; });
     pgn::ui::registerMiningSourceDevice(canvas.get(), here);
     pgn::ui::bindRemoteMiningControls(canvas.get(), [&](const QString& computer, const QString& card, const QString& request, bool on) {
         asked = {computer, card, request, on ? "start" : "stop"};
@@ -71,12 +71,12 @@ int main(int argc, char** argv)
     FrontierResourceTelemetrySnapshot sample;
     sample.valid = true;
     const auto mine = device(here, "NVIDIA GeForce RTX 4070", 180, 200);
-    const auto measure = [&](bool on, bool draining = false) {
+    const auto measure = [&](bool on) {
         sample.observedUtc = QDateTime::currentDateTimeUtc();
         sample.sequence = sample.observedUtc.toMSecsSinceEpoch();
         sample.devices = {mine};
         pgn::ui::presentResources(canvas.get(), sample);
-        pgn::ui::presentDevice(canvas.get(), lane(mine, on, draining));
+        pgn::ui::presentDevice(canvas.get(), lane(mine, on));
     };
     measure(true);
     canvas->show();
@@ -85,12 +85,12 @@ int main(int argc, char** argv)
     check(sent.size() == 1 && sent[0].toObject()["id"] == here && sent[0].toObject()["mining"].toBool(), "this computer tells its own cards");
 
     const auto far1 = device(first, "NVIDIA GeForce RTX 3090", 301, 350), far2 = device(second, "NVIDIA GeForce RTX 3060", 88, 90);
-    const auto remote = [&](bool on, bool draining, qint64 age, bool command = true) {
+    const auto remote = [&](bool on, qint64 age, bool command = true) {
         pgn::ui::presentRemoteCards(canvas.get(), "wizz", "WIZZ", age, {
-            QJsonObject{{"id", first}, {"name", "RTX 3090"}, {"command", command}, {"view", pgn::ui::remoteCardView(lane(far1, on, draining), far1)}},
+            QJsonObject{{"id", first}, {"name", "RTX 3090"}, {"command", command}, {"view", pgn::ui::remoteCardView(lane(far1, on), far1)}},
             QJsonObject{{"id", second}, {"name", "RTX 3060"}, {"command", false}, {"view", pgn::ui::remoteCardView(lane(far2, true), far2)}}});
     };
-    remote(true, false, 800);
+    remote(true, 800);
     photo("02-with-wizz");
     // A card slowed by heat says so on its tile, here as from another computer; the mouse gets it in one sentence.
     auto hot = far1;
@@ -100,8 +100,8 @@ int main(int argc, char** argv)
         QJsonObject{{"id", second}, {"name", "RTX 3060"}, {"command", false}, {"view", pgn::ui::remoteCardView(lane(far2, true), far2)}}});
     canvas->resize(1376, 420); app.processEvents();
     {
-        const auto toggle = pgn::ui::miningToggleRect(canvas.get(), first);
-        const QPointF at(toggle.left() - 60, toggle.bottom() + 9);
+        const auto corner = pgn::ui::miningExpandRect(canvas.get(), first);
+        const QPointF at(corner.center().x() - 145, corner.bottom() + 9);
         QMouseEvent over(QEvent::MouseMove, at, canvas->mapToGlobal(at), Qt::NoButton, Qt::NoButton, {});
         QApplication::sendEvent(canvas.get(), &over);
     }
@@ -111,7 +111,7 @@ int main(int argc, char** argv)
         QApplication::sendEvent(canvas.get(), &away);
     }
     canvas->resize(1376, 170);
-    remote(true, false, 800);
+    remote(true, 800);
     check(pgn::ui::miningCardsOfThisComputer(canvas.get()).size() == 1, "cards of another computer are never told as ours");
     check(pgn::ui::remoteMiningCard(canvas.get(), "wizz", first) && !pgn::ui::remoteMiningCard(canvas.get(), "wizz", here), "who owns what");
 
@@ -140,17 +140,13 @@ int main(int argc, char** argv)
     const auto once = asked;
     click(first);
     check(asked == once, "one order at a time");
-    pgn::ui::resolveDeviceControl(canvas.get(), first, asked[2], true, "Stops after its ticket.");
-    remote(true, true, 700);
-    photo("04-last-ticket");
-    click(first);
-    check(asked == once, "a card that ends its ticket was already asked");
-    remote(false, false, 700);
+    pgn::ui::resolveDeviceControl(canvas.get(), first, asked[2], true, "off");
+    remote(false, 700);
     photo("05-off");
     check(click(first) && asked.last() == "start", "start");
     pgn::ui::resolveDeviceControl(canvas.get(), first, asked[2], false, "The other computer cannot be reached. Nothing was asked.");
     photo("06-refused");
-    remote(true, false, 65000);
+    remote(true, 65000);
     photo("07-old");
     check(pgn::ui::miningToggleRect(canvas.get(), first).isEmpty(), "nobody commands what they cannot see now");
 
@@ -165,22 +161,19 @@ int main(int argc, char** argv)
     app.processEvents();
     check(obey(first, true).startsWith("no") && obey("GPU-x", true).startsWith("no"), "only a card of this computer");
     check(obey(here, true) == "done: Already mining." && !local, "already mining");
-    check(obey(here, false).startsWith("done") && drained == 1 && !local, "stop is after the ticket, never at once");
-    measure(true, true);
-    app.processEvents();
-    check(obey(here, true).startsWith("no") && !local, "not while it ends its ticket");
-    photo("09-last-ticket-asked");
+    check(obey(here, false) == "done: off" && local == 1, "stop goes through the local door at once, ticket in hand or not");
+    photo("09-stopped-at-once");
     measure(false);
     app.processEvents();
     check(obey(here, false) == "done: Already stopped.", "already stopped");
     photo("10-stopped-by");
-    const auto notice = [&] { app.processEvents(); return canvas->grab(QRect(276, 34, 210, 13)).toImage(); };
+    const auto notice = [&] { app.processEvents(); return canvas->grab(QRect(int(pgn::ui::miningExpandRect(canvas.get(), here).right()) - 240, 34, 210, 13)).toImage(); };
     const auto said = notice();
     measure(true);
     notice();
     measure(false);
     check(notice() != said, "a stop decided here later is not said to be the other computer's");
-    check(obey(here, true).startsWith("done") && local == 1, "start goes through the local door");
+    check(obey(here, true).startsWith("done") && local == 2, "start goes through the local door");
 
     // Its program starts, or waits to start again: nothing is computed yet, and the order counts all the same.
     const auto starting = [&](bool waiting) {
@@ -189,20 +182,28 @@ int main(int argc, char** argv)
         pgn::ui::bindMinerIntent(canvas.get(), [=](const QString&) { return waiting ? pgn::ui::MinerIntent::WaitsToStart : pgn::ui::MinerIntent::On; });
     };
     starting(false);
-    check(obey(here, true) == "done: Already mining." && local == 1, "a program that starts is not started again");
-    check(obey(here, false).startsWith("done: Stops") && drained == 2 && local == 1, "a program that starts stops too");
+    check(obey(here, true) == "done: Already mining." && local == 2, "a program that starts is not started again");
+    check(obey(here, false) == "done: off" && local == 3, "a program that starts stops too");
     starting(true);
-    check(obey(here, true) == "done: Already waiting to start." && local == 1, "a start asked meanwhile changes nothing");
-    check(obey(here, false) == "done: off" && drained == 2 && local == 2, "a stop ends the wait before the next start");
+    check(obey(here, true) == "done: Already waiting to start." && local == 3, "a start asked meanwhile changes nothing");
+    check(obey(here, false) == "done: off" && local == 4, "a stop ends the wait before the next start");
+    // The same wait, after an opening that starts mining: nobody clicked, no ticket came yet. The band offers Stop, not Start.
+    pgn::ui::bindMinerIntent(canvas.get(), {});
+    measure(false);
+    app.processEvents();
+    starting(true);
+    photo("11-asked-no-ticket-yet");
+    check(pgn::ui::miningCardsOfThisComputer(canvas.get())[0].toObject()["wanted"].toBool(), "the card is asked to mine");
+    check(click(here) && local == 5 && !localStart, "a click on a card that waits for its first ticket stops it");
+    local = 4;
     pgn::ui::bindMinerIntent(canvas.get(), {});
     measure(false);
     app.processEvents();
     slow = true;
-    check(obey(here, true) == "none" && local == 3, "a start without work is answered later");
-    check(obey(here, true).startsWith("no: This card is changing") && local == 3, "it is not started twice");
+    check(obey(here, true) == "none" && local == 5, "a start without work is answered later");
+    check(obey(here, true).startsWith("no: This card is changing") && local == 5, "it is not started twice");
     pgn::ui::bindMinerIntent(canvas.get(), [](const QString&) { return pgn::ui::MinerIntent::On; });
-    check(obey(here, false) == "done: Stops after its ticket." && drained == 3 && local == 3, "a miner that starts may hold a ticket: never stopped at once");
-    check(obey(here, false) == "done: Stops after its ticket." && drained == 3 && local == 3, "asked once");
+    check(obey(here, false) == "done: off" && local == 6, "a miner that starts stops at once");
     slow = false;
 
     // The inventory of this computer stops: its last numbers are not told as present ones.
@@ -217,6 +218,36 @@ int main(int argc, char** argv)
     pgn::ui::presentRemoteCards(canvas.get(), "wizz", {}, 0, {});
     photo("08-removed");
     check(!pgn::ui::remoteMiningCard(canvas.get(), "wizz", first), "a removed computer leaves nothing");
+
+    // Each card this person may start carries its own button; four of them stay whole on a small screen.
+    canvas->resize(1376, 170);
+    measure(false);
+    QJsonArray many;
+    QStringList ids{here};
+    for (int i = 0; i < 3; ++i) {
+        ids += QString("GPU-dddddddd-dddd-dddd-dddd-ddddddddddd%1").arg(i);
+        const auto one = device(ids.last(), QString("NVIDIA GeForce RTX 409%1").arg(i), 300, 450);
+        many.append(QJsonObject{{"id", ids.last()}, {"name", QString("RTX 409%1").arg(i)}, {"command", true}, {"view", pgn::ui::remoteCardView(lane(one, i % 2), one)}});
+    }
+    pgn::ui::presentRemoteCards(canvas.get(), "farm", "FARM", 500, many);
+    photo("11-four");
+    for (const auto& id : ids) check(pgn::ui::miningToggleRect(canvas.get(), id).width() >= 54, "a button on every card");
+    check(canvas->property("pgn_device_strip_scroll_maximum").toDouble() == 0, "four cards without sliding");
+    for (const auto& id : ids) for (const auto& other : ids)
+        check(id == other || !pgn::ui::miningToggleRect(canvas.get(), id).intersects(pgn::ui::miningToggleRect(canvas.get(), other)), "no button over another");
+    slow = true;
+    click(here);
+    photo("12-starting");
+    slow = false;
+    {
+        const auto corner = pgn::ui::miningExpandRect(canvas.get(), ids[2]).center();
+        QMouseEvent open(QEvent::MouseButtonPress, corner, canvas->mapToGlobal(corner), Qt::LeftButton, Qt::LeftButton, {});
+        QApplication::sendEvent(canvas.get(), &open);
+        app.processEvents();
+        canvas->resize(1376, 420);
+        photo("13-open");
+        check(pgn::ui::miningExpanded(canvas.get(), ids[2]), "the plus opens the card, not the button");
+    }
 
     // What another computer writes never enters elsewhere than in the known fields.
     const auto odd = pgn::ui::readRemoteCard(first, "X\n<b>", {{"watts", -4}, {"celsius", "hot"}, {"done", "12a"}, {"run", QString(500, 'r')}, {"secret", 1}}, 1);

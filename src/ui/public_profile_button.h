@@ -145,9 +145,10 @@ private:
 
 // The profile window has a fixed width, so every field knows its size before the window opens:
 // nothing can grow afterwards and overlap the next line.
-inline constexpr int profilePanelWidth = 380;
-inline constexpr int profilePanelMargin = 16;
-inline constexpr int profileContentWidth = profilePanelWidth - 2 * profilePanelMargin;
+inline constexpr int profilePanelWidth = 402;
+inline constexpr int profilePanelMargin = 12;
+inline constexpr int profileCardPadding = 14; // the border of a card included
+inline constexpr int profileContentWidth = profilePanelWidth - 2 * (profilePanelMargin + profileCardPadding);
 inline constexpr int profileSideButtonWidth = 72;
 
 inline QFont profileCodeFont() {
@@ -166,6 +167,7 @@ inline QHBoxLayout* profileSectionTitle(QWidget* parent, const QString& title, b
     auto* tag = new QLabel(everyoneSees ? QStringLiteral("PUBLIC") : QStringLiteral("PRIVATE"), parent);
     tag->setObjectName(everyoneSees ? "pgn-profile-public-tag" : "pgn-profile-private-tag");
     tag->setProperty("profileRole", everyoneSees ? "public" : "private");
+    tag->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     auto* note = new QLabel(everyoneSees ? QStringLiteral("visible to everyone") : QStringLiteral("never share it"), parent);
     note->setProperty("profileRole", everyoneSees ? "publicNote" : "privateNote");
     row->addWidget(label);
@@ -180,6 +182,20 @@ inline QFrame* profileDivider(QWidget* parent) {
     line->setFixedHeight(1);
     line->setStyleSheet("background:#1f3c44;border:0;");
     return line;
+}
+
+// One card for one subject, so that nobody mistakes what everyone sees for what must stay secret (Alex, 31 Dec 2026).
+inline QVBoxLayout* profileCard(QWidget* panel, QVBoxLayout* into, const QString& name, bool everyoneSees = true) {
+    auto* card = new QFrame(panel);
+    card->setObjectName(name);
+    card->setAttribute(Qt::WA_StyledBackground);
+    card->setStyleSheet(QStringLiteral("QFrame#%1{background:%2;border:1px solid %3;border-radius:10px;}")
+        .arg(name, everyoneSees ? QStringLiteral("#0d232b") : QStringLiteral("#1b171d"), everyoneSees ? QStringLiteral("#274a53") : QStringLiteral("#7c3a42")));
+    auto* inside = new QVBoxLayout(card);
+    inside->setContentsMargins(profileCardPadding, 12, profileCardPadding, 13);
+    inside->setSpacing(8);
+    into->addWidget(card);
+    return inside;
 }
 
 // Read-only public value. A mining address fits on one line, at the height of the button beside it;
@@ -396,11 +412,9 @@ QPushButton[pgnRole="act"]:hover {background:#1b5a50;border-color:#69efc5;}
 )QSS"));
 }
 
-inline void addPortableProfileControls(QMenu* menu,QWidget* panel,QVBoxLayout* layout,app::PortableSocialProfile* profile) {
+inline void addPortableProfileControls(QMenu* menu,QWidget* panel,QVBoxLayout* cards,app::PortableSocialProfile* profile) {
     if(!profile||!profile->available())return;
-    layout->addSpacing(6);
-    layout->addWidget(profileDivider(panel));
-    layout->addSpacing(6);
+    auto* layout=profileCard(panel,cards,"pgn-profile-card-code",false);
     layout->addLayout(profileSectionTitle(panel,"PRIVATE PROFILE CODE",false));
     auto* display=new PrivateCodeField(panel);
     layout->addWidget(display);
@@ -697,9 +711,10 @@ inline QPushButton* createPublicProfileButton(QWidget* parent,app::PortableSocia
 
     panel->setFixedWidth(profilePanelWidth);
     auto* layout = new QVBoxLayout(panel);
-    layout->setContentsMargins(profilePanelMargin,14,profilePanelMargin,16); layout->setSpacing(7);
+    layout->setContentsMargins(profilePanelMargin,12,profilePanelMargin,12); layout->setSpacing(10);
 
-    layout->addLayout(profileSectionTitle(panel,"PUBLIC NAME",true));
+    auto* nameCard=profileCard(panel,layout,"pgn-profile-card-name");
+    nameCard->addLayout(profileSectionTitle(panel,"PUBLIC NAME",true));
     auto* row = new QHBoxLayout; row->setSpacing(8);
     auto* field = new QLineEdit(panel);
     field->setObjectName("pgn-public-profile-name");
@@ -708,25 +723,25 @@ inline QPushButton* createPublicProfileButton(QWidget* parent,app::PortableSocia
     // Alex, 10 Dec: the name is published by itself; the button says what it does.
     auto* save = new QPushButton("Publish",panel);
     save->setObjectName("pgn-public-profile-save"); save->setFixedWidth(profileSideButtonWidth);
-    row->addWidget(field,1); row->addWidget(save); layout->addLayout(row);
+    row->addWidget(field,1); row->addWidget(save); nameCard->addLayout(row);
     auto* hint = new QLabel("Shown on reports, in Chat and on the leaderboard. Published when you press Enter, "
                             "press Publish or close this window. You can change a published name; your history stays.",panel);
-    hint->setProperty("profileRole","hint"); hint->setWordWrap(true); layout->addWidget(hint);
+    hint->setProperty("profileRole","hint"); hint->setWordWrap(true); nameCard->addWidget(hint);
     auto* state = new QLabel(panel); state->setObjectName("pgn-public-profile-save-state"); state->setWordWrap(true);
     auto* registration = new QLabel(panel);registration->hide();
     registration->setObjectName("pgn-public-profile-registration"); registration->setWordWrap(true);
-    layout->addWidget(state); layout->addWidget(registration);
+    nameCard->addWidget(state); nameCard->addWidget(registration);
 
-    layout->addSpacing(8);
-    layout->addLayout(profileSectionTitle(panel,"PUBLIC MINING ADDRESS",true));
+    auto* addressCard=profileCard(panel,layout,"pgn-profile-card-address");
+    addressCard->addLayout(profileSectionTitle(panel,"PUBLIC MINING ADDRESS",true));
     auto* auditRow=new QHBoxLayout; auditRow->setSpacing(8);
     auto* auditAddress=new ReadOnlyProfileField(panel,"pgn-public-audit-address");
     auditAddress->setAccessibleName("Public mining address");
     auditAddress->setPlainText("Mining address unavailable");
     auto* auditCopy=new QPushButton("Copy",panel);auditCopy->setObjectName("pgn-public-audit-copy");
     auditCopy->setFixedWidth(profileSideButtonWidth);auditCopy->setEnabled(false);
-    auditRow->addWidget(auditAddress,1);auditRow->addWidget(auditCopy,0,Qt::AlignTop);layout->addLayout(auditRow);
-    auto* access=new QLabel("",panel);access->setObjectName("pgn-public-mining-access");access->setWordWrap(true);access->hide();layout->addWidget(access);
+    auditRow->addWidget(auditAddress,1);auditRow->addWidget(auditCopy,0,Qt::AlignTop);addressCard->addLayout(auditRow);
+    auto* access=new QLabel("",panel);access->setObjectName("pgn-public-mining-access");access->setWordWrap(true);access->hide();addressCard->addWidget(access);
     QObject::connect(auditCopy,&QPushButton::clicked,panel,[auditAddress]{if(!auditAddress->toPlainText().isEmpty())QApplication::clipboard()->setText(auditAddress->toPlainText());});
 
     addPortableProfileControls(menu,panel,layout,profile);
@@ -740,7 +755,12 @@ inline QPushButton* createPublicProfileButton(QWidget* parent,app::PortableSocia
     tools->hide();layout->addWidget(tools);
 
     auto* embedded = new QWidgetAction(menu); MenuContent::hold(container); embedded->setDefaultWidget(container); menu->addAction(embedded);
-    QObject::connect(menu, &QMenu::aboutToShow, menu, [menu] { measureProfileMenu(menu); });
+    QObject::connect(menu, &QMenu::aboutToShow, menu, [menu, container] {
+        // The address knows its width, hence its number of lines, only once laid out. Drawing one point lays out
+        // everything still hidden; measured before that, its card keeps an empty band.
+        container->grab(QRect(0, 0, 1, 1));
+        measureProfileMenu(menu);
+    });
     QSettings settings;
     const auto initial = settings.value("public/profileDraft",settings.value("public/profileName","PGN")).toString();
     field->setText(initial); // Actual text, never an empty default placeholder.

@@ -148,4 +148,60 @@ inline Result analyse(std::vector<std::pair<double, double>> tickets, int worlds
     return r;
 }
 
+// Robert's "power of 2" chart (30 Dec 2026): the best merit of 1, 2, 4, 8 and 16 consecutive tickets, each with its
+// rolling mean and the 95 % band of shuffled orders. The tickets must be in the order of the number line.
+struct Doubling {
+    std::size_t tickets = 1, window = 0;
+    double average = std::nan("");
+    std::vector<double> best, mean, low, high;
+};
+
+inline std::vector<double> bestOfPairs(const std::vector<double>& v)
+{
+    std::vector<double> out;
+    for (std::size_t i = 0; i + 1 < v.size(); i += 2) out.push_back(std::max(v[i], v[i + 1]));
+    return out;
+}
+
+inline constexpr int DoublingLevels = 5;
+inline constexpr std::size_t DoublingWindow = 5;  // the fewest values a rolling mean keeps; else a tenth of the line,
+                                                   // so every line averages the same stretch of numbers
+
+inline std::vector<Doubling> doublings(const std::vector<double>& ordered, int worlds = 199, std::uint64_t seed = DefaultSeed)
+{
+    std::vector<Doubling> out;
+    auto best = ordered;
+    for (int k = 0; k < DoublingLevels && best.size() >= std::size_t(MinTickets); ++k) {
+        Doubling d;
+        d.tickets = std::size_t(1) << k;
+        d.window = std::max(best.size() / 10, DoublingWindow);
+        d.average = std::accumulate(best.begin(), best.end(), 0.0) / double(best.size());
+        d.best = best;
+        d.mean = rolling(best, d.window);
+        out.push_back(std::move(d));
+        best = bestOfPairs(best);
+    }
+    // One set of shuffled orders for every level: the tickets are shuffled, then combined again.
+    std::vector<std::vector<std::vector<double>>> bands(out.size());
+    for (std::size_t k = 0; k < out.size(); ++k) bands[k].resize(out[k].mean.size());
+    extremes::Rng pick(seed);
+    auto world = ordered;
+    for (int w = 0; w < worlds && !out.empty(); ++w) {
+        nulls::shuffle(world, pick);
+        auto level = world;
+        for (std::size_t k = 0; k < out.size(); ++k) {
+            const auto m = rolling(level, out[k].window);
+            for (std::size_t i = 0; i < m.size(); ++i) bands[k][i].push_back(m[i]);
+            level = bestOfPairs(level);
+        }
+    }
+    for (std::size_t k = 0; k < out.size(); ++k)
+        for (auto& b : bands[k]) {
+            std::sort(b.begin(), b.end());
+            out[k].low.push_back(nulls::percentile(b, 0.025));
+            out[k].high.push_back(nulls::percentile(b, 0.975));
+        }
+    return out;
+}
+
 }  // namespace pgn::science::merits

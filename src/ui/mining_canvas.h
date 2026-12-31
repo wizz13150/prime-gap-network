@@ -15,7 +15,9 @@ struct FrontierGapEvent;
 namespace pgn::booking {class BookingModel;}
 
 namespace pgn::ui {
-QRectF miningToggleRect(QWidget*,const QString&);
+QRectF miningToggleRect(QWidget*,const QString&); // its round Start or Stop button
+QRectF miningExpandRect(QWidget*,const QString&);
+bool miningExpanded(QWidget*,const QString&);
 QRectF miningBudgetRect(QWidget*,const QString&);
 void scrollMiningDevicesEnd(QWidget*);
 QWidget* createMiningCanvas(QWidget* parent = nullptr);
@@ -43,9 +45,14 @@ void presentAdditionalDevice(QWidget*,const FrontierTelemetrySnapshot&);
 void presentRemoteCards(QWidget*,const QString& computer,const QString& name,qint64 ageMs,const QJsonArray& cards);
 bool remoteMiningCard(QWidget*,const QString& computer,const QString& id);  // shown here as a card of that computer
 QJsonArray miningCardsOfThisComputer(QWidget*);
+QJsonArray commandedCards(QWidget*);  // the fresh cards of linked computers that this one may start: id, name, computer, computer_name, mining
 QJsonObject miningCardMeasures(QWidget*);  // speed, watts and temperature by card, those of linked computers included; no old value
-// An order of another computer of this person: start, or stop after the ticket, through the doors of the clicks made here.
+// An order of another computer of this person: start or stop at once, through the doors of the clicks made here.
 void obeyMiningOrder(QWidget*,const QString& card,bool start,const QString& by,std::function<void(bool done,const QString& reason)>);
+// Said of every start and stop asked of a card of this computer, by a click or by an order, before it is carried out.
+void bindCardOrders(QWidget*,std::function<void(const QString& card,bool on)>);
+// The same, for an order that reaches the miner without this view.
+void tellCardOrder(QWidget*,const QString& card,bool on);
 bool obeyingRemoteOrder(QWidget*);  // while its door is being opened: such an order moves no other card and opens no window
 void bindRemoteMiningControls(QWidget*,std::function<void(const QString& computer,const QString& card,const QString& request,bool on)>);
 // Several cards mining (voie B): the selected card (empty = none, every card drawn as before) and its click.
@@ -66,17 +73,14 @@ void presentLocalSourceProofStatus(QWidget*,const QJsonObject&);
 void presentGap(QWidget*, const FrontierGapEvent&, bool secondary = false);
 void bindMiningControls(QWidget*, std::function<void(const QString&, const QString&, bool)>);
 void bindMiningResourceControls(QWidget*, std::function<void(const QString&, const QString&, bool, int)>);
-// Off menu, "Stop after this ticket": the arrow on a running card's ON pill (19 Dec 2026). The handler receives the
-// card's device id; without a handler the pill has no arrow.
 // What this computer was asked for a card, read when an order comes: the card itself is drawn a moment later.
 enum class MinerIntent { Off, On, WaitsToStart };
 void bindMinerIntent(QWidget*, std::function<MinerIntent(const QString&)>);
-void bindMiningDrain(QWidget*, std::function<bool(const QString&)>);  // true: the drain was sent
 void resolveDeviceControl(QWidget*, const QString& deviceId, const QString& requestId,
                           bool applied, const QString& detail);
 QVariantList miningCardStates(QWidget*);
 // The graphics cards this person manages, in the order of tab 01: those of this computer, then those of the linked ones.
-struct ManagedCard {QString id,name;bool on{},ending{},late{};};
+struct ManagedCard {QString id,name;bool on{},late{};};
 QVector<ManagedCard> managedCards(QWidget*);
 QJsonArray miningDeviceRates(QWidget*);
 QStringList miningTooltips(QWidget*);

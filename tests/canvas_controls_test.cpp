@@ -18,7 +18,7 @@ int main(int argc,char** argv){
  QApplication app(argc,argv);QCoreApplication::setOrganizationName("PGN-QA");QCoreApplication::setApplicationName("click-control-test");
  QTemporaryDir isolated;QSettings::setDefaultFormat(QSettings::IniFormat);QSettings::setPath(QSettings::IniFormat,QSettings::UserScope,isolated.path());
  {
-  std::unique_ptr<QWidget> fresh(pgn::ui::createMiningCanvas());pgn::ui::configureMiningDashboard(fresh.get());
+  std::unique_ptr<QWidget> fresh(pgn::ui::createMiningCanvas());fresh->setProperty("pgn_cpu_cards",true);pgn::ui::configureMiningDashboard(fresh.get());
   pgn::booking::BookingModel model(isolated.path());pgn::ui::bindBookingModel(fresh.get(),&model);fresh->resize(1040,180);
   const QString gpu="GPU-startup-control-fixture";FrontierTelemetrySnapshot source;source.gpuUuid=gpu;source.gpuName="Startup control fixture";
   source.sourceMode="live";source.observedUtc=QDateTime::currentDateTimeUtc();

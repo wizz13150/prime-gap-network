@@ -16,6 +16,8 @@ int main(int argc,char** argv){
  QJsonObject state{{"state","RUNNING"},{"enabled",true},{"compute_started",true},{"active_workers",6},{"threads_active",6},{"resident_workers",6},{"requested_threads",6},{"rate_positions_per_second",2.1e9},{"machine_load_percent",64.},{"durable_completed_positions","8594900000000"},{"completed_positions","8594900000000"},{"total_positions","10000000000000"},{"request_sha256",QString(64,'a')},{"cpu_telemetry",metrics},{"network_accepted",false}};
  state.insert("mining_rates",QJsonObject{{"schema","PGN_CPU_MINING_RATES_V1"},{"source","durable_completed_counts"},{"request_sha256",QString(64,'a')},{"positions","8594900000000"},{"tests_per_second",6300000.},{"gaps_per_second",4.2},{"gaps_per_billion_positions",2.}});
  pgn::ui::presentCpuController(canvas,inv,state,true);canvas->show();app.processEvents();QPixmap initial(canvas->size());canvas->render(&initial);
+ for(const auto& row:canvas->property("pgn_card_layout").toJsonArray())if(row.toObject().value("kind")=="CPU"){std::cerr<<"a processor card is drawn while they are put away";return 12;}
+ canvas->setProperty("pgn_cpu_cards",true);canvas->render(&initial);
  int checked=0;
  for(bool available:{true,false})for(bool expanded:{false,true}){
   auto layout=canvas->property("pgn_card_layout").toJsonArray();QJsonObject card;

@@ -1067,9 +1067,9 @@ private:
         everyOpening_->setObjectName("pgn-first-run-every-opening");
         everyOpening_->setCursor(Qt::PointingHandCursor);
         everyOpening_->setAccessibleName(everyOpening_->text());
-        everyOpening_->setAccessibleDescription(QStringLiteral("The devices that were mining when Horizon closed start again. Change it later from your profile badge."));
+        everyOpening_->setAccessibleDescription(QStringLiteral("Each time Horizon opens, the last devices that mined start by themselves. Change it later from your profile badge."));
         // One line only: page 4 must still fit 800x600 (first_run_overlay_test).
-        everyOpening_->setToolTip(QStringLiteral("The cards that were mining when Horizon closed start again. Change it later from your profile badge, top right."));
+        everyOpening_->setToolTip(QStringLiteral("Each time Horizon opens, the last cards that mined start by themselves. Change it later from your profile badge, top right."));
         mine->addWidget(everyOpening_);
         content->addWidget(mining);
 

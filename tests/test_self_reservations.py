@@ -25,7 +25,7 @@ SOURCE = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(SOURCE / "src/engine/gold"), str(SOURCE / "src/engine/runtime_host"), str(SOURCE / "src/protocol")]
 from gold_chain_rules import (FRONTIER_RULES, GENESIS_ISSUER_RULES, RULE_TABLE, SELF_RESERVATION_RULES,
                               open_audit_seed, rules_for)
-from self_reservations import (HOUR, POOL, SKEW, STALE, SelfReservation, SelfReservations,
+from self_reservations import (HOUR, OLDEST_OF, POOL, SKEW, STALE, SelfReservation, SelfReservations,
                                reservation_challenge, self_reservation_identity)
 
 CHAIN = "a1" * 32
@@ -627,25 +627,42 @@ class SelfReservationTest(unittest.TestCase):
             self.assertEqual(len(kept), 1, "only one piece of the owner is stored")
             self.assertEqual(kept[0], pieces[verdicts.index(True)])
 
-    def test_draw_keeps_the_older_of_two_and_skips_others(self):
+    def test_draw_keeps_the_oldest_of_several_and_skips_others(self):
         store = self.store(rng=random.Random(81))
         window = list(range(2000, 3000))
         for number in (2000, 2001, 2002):
             self.assertIs(store.receive(piece("0014" + f"{number:040x}", number, NOW + HOUR), NOW), True)
         counts = Counter(store.draw(window, NOW) for _ in range(20_000))
         self.assertLessEqual(set(counts), set(window[3:3 + POOL]))  # the three taken are replaced at once
-        self.assertGreater(len(counts), 0.97 * POOL)  # the last ones come out once in 250,000 draws
-        # "pouce": the k-th of n free ranges (k from 0) comes out with chance (2(n-k)-1)/n^2.
+        # The k-th of n free ranges (k from 0) comes out with chance ((n-k)^d-(n-k-1)^d)/n^d for the oldest of d draws.
         free = window[3:3 + POOL]
         n = len(free)
         for k, number in enumerate(free):
-            expected = 20_000 * (2 * (n - k) - 1) / n ** 2
+            expected = 20_000 * ((n - k) ** OLDEST_OF - (n - k - 1) ** OLDEST_OF) / n ** OLDEST_OF
             self.assertLess(abs(counts[number] - expected), 0.35 * expected + 15, number)
         self.assertGreater(counts[free[0]], 5 * counts[free[-1]])
         self.assertIsNone(store.draw([2000, 2001, 2002], NOW))
         # Expired reservations go back to the pool at E, not before.
         self.assertNotIn(2000, {store.draw(window[:4], NOW + HOUR - 1) for _ in range(50)})
         self.assertIn(2000, {store.draw(window[:4], NOW + HOUR) for _ in range(200)})
+
+    def test_no_old_ticket_falls_far_behind(self):
+        """Robert, 30 Dec 2026: 1528 tickets between the oldest one left and the newest one drawn; 1250 at most."""
+        store = self.store(rng=random.Random(81))
+        free, newest, behind = list(range(POOL)), 0, []
+        store.available = lambda *_args, **_kwargs: free
+        store.hinted = set
+        for turn in range(12_000):
+            number = store.draw([], NOW)
+            free.remove(number)
+            free.append(POOL + turn)
+            newest = max(newest, number)
+            if turn > 4_000:
+                behind.append(newest - free[0])
+        # Over 900,000 draws: 764 on average, above 1250 for 0.33 % of the time. These 8000 follow one another, so one late
+        # ticket weighs more here. The oldest of two draws gives 1720 and 99 %.
+        self.assertLess(sum(behind) / len(behind), 1000)
+        self.assertLess(sum(gap > 1250 for gap in behind) / len(behind), 0.05)
 
     def test_draw_leaves_the_ranges_a_neighbour_searched_for_last(self):
         """9 Dec 2026: WIZZ, its store empty after a reinstall, drew 28 tickets in a row among the lowest
@@ -658,7 +675,7 @@ class SelfReservationTest(unittest.TestCase):
         self.assertEqual(store.learn(window[:150], window), 0)
         self.assertEqual(store.hinted(), set(window[:150]))
         drawn = {store.draw(window, NOW) for _ in range(2_000)}
-        self.assertTrue(drawn <= set(window[150:150 + POOL]) and len(drawn) > POOL // 2, sorted(drawn)[:5])
+        self.assertTrue(drawn <= set(window[150:150 + POOL]) and len(drawn) > POOL // 3, sorted(drawn)[:5])
         # Hearsay never empties the draw: when every free range is hinted, they are drawn as before.
         self.assertEqual(store.learn(window[150:], window), 850)
         self.assertTrue({store.draw(window, NOW) for _ in range(500)} <= set(window[:POOL]))

@@ -36,11 +36,11 @@ class CoverageBanner final:public QLabel {
         put(p,put(p,from,FactLine,said.name,name,Quiet)+space,FactLine,said.value,value,Bright);
     }
     // What fits: all three, the two ends, or the last one alone.
+    static int factWide(const Fact& f){return wide(text(11),f.name)+6+wide(text(12,QFont::DemiBold),f.value);}
+    static bool fits(int width,const Fact& left,const Fact& middle,const Fact& right){return 2*std::max(factWide(left),factWide(right))+factWide(middle)+36<=width;}
     static void facts(QPainter& p,int x,int width,const Fact& left,const Fact& middle,const Fact& right){
-        const auto size=[](const Fact& f){return wide(text(11),f.name)+6+wide(text(12,QFont::DemiBold),f.value);};
-        const int sides=2*std::max(size(left),size(right));
-        if(sides+size(middle)+36<=width){fact(p,x,width,0,left);fact(p,x,width,1,middle);fact(p,x,width,2,right);}
-        else if(size(left)+size(middle)+18<=width){fact(p,x,width,0,left);fact(p,x,width,2,middle);}
+        if(fits(width,left,middle,right)){fact(p,x,width,0,left);fact(p,x,width,1,middle);fact(p,x,width,2,right);}
+        else if(factWide(left)+factWide(middle)+18<=width){fact(p,x,width,0,left);fact(p,x,width,2,middle);}
         else fact(p,x,width,0,middle);
     }
     static void head(QPainter& p,int x,int width,const QString& title,const QString& note,const QString& percent){
@@ -93,7 +93,7 @@ public:
         if(!coverage_.available)return coverage_.tooltip;
         const auto at=places();
         if(x<at.range-Gap/2)return "The whole search, one box per number size, from 68 to 95 bits.\nA box fills up as its numbers are searched in a row, with no hole.";
-        if(!at.counters||x<at.tickets-Gap/2)return "The window being searched now: "+QString::number(coverage_.rangeTotal)+" tickets. Each box fills up as the tickets of its part are confirmed.\nThe amber line stands on the first ticket still missing.";
+        if(!at.counters||x<at.tickets-Gap/2)return "The quint being searched now: 1e18 numbers, "+QString::number(coverage_.rangeTotal)+" tickets. Each box fills up as the tickets of its part are confirmed.\nThe amber line stands on the first ticket still missing.";
         if(x<at.tickets+at.counters/2)return "Tickets whose range is searched and audited, written in the chain.";
         return "The lowest ticket not confirmed yet.\nTickets are drawn at random, so later ones may already be confirmed.";
     }
@@ -192,8 +192,8 @@ private:
         // The numbers stay readable whatever the window (Alex, 20 Dec 2026): when every box cannot hold its number, the
         // box under way and the last one keep the room theirs need, so the scale still reads from the first to the last.
         const int boxes=c.lastBits-c.firstBits+1;const double even=double(width+3)/boxes;
-        const auto fits=[](int size,int gap){return wide(text(size,QFont::DemiBold),"88")+1+gap;};
-        const bool roomy=even>=fits(10,4);const int digits=roomy?10:9;const double space=roomy?4:2,need=fits(digits,int(space));const bool narrow=even<need;
+        const auto boxFor=[](int size,int gap){return wide(text(size,QFont::DemiBold),"88")+1+gap;};
+        const bool roomy=even>=boxFor(10,4);const int digits=roomy?10:9;const double space=roomy?4:2,need=boxFor(digits,int(space));const bool narrow=even<need;
         const auto kept=[&](int bits){return narrow&&(bits==c.bits||bits==c.lastBits);};
         const int wideBoxes=narrow?(c.bits==c.lastBits?1:2):0;const double step=narrow?(width+3-wideBoxes*(need+4))/(boxes-wideBoxes):even;
         double left=x;
@@ -210,7 +210,9 @@ private:
             if(box.width()<wide(text(digits,QFont::DemiBold),"88")+1)continue;
             p.setFont(text(digits,here||past?QFont::DemiBold:QFont::Normal));p.setPen(QColor(past?"#04211f":here?Bright:"#6f9a9e"));p.drawText(box,Qt::AlignCenter,QString::number(bits));
         }
-        facts(p,x,width,{"Start",c.searchedFrom},{"Now",c.searchedTo},{"Consecutive numbers",c.searched});
+        // Said in full where there is room (Alex, 31 Dec 2026): these numbers are done, in a row.
+        const Fact start{"Start",c.searchedFrom},now{"Now",c.searchedTo},full{"Consecutive numbers searched",c.searched};
+        facts(p,x,width,start,now,fits(width,start,now,full)?full:Fact{"Numbers searched",c.searched});
     }
     void drawRange(QPainter& p,int x,int width)const{
         const auto& c=coverage_;

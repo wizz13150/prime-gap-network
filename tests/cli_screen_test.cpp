@@ -94,7 +94,7 @@ static void sheets()
             }
     screen::View view;
     const auto wide = plain(screen::board(example(2), view, 130, 36));
-    for (const auto* text : {"838 Gpos/s", "Ticket 2981", "28.2000", "148740194346390507010", "+39.00", "-5.00", "Stop after this ticket [S]", "291 of 742 tickets mine", "MINING"})
+    for (const auto* text : {"838 Gpos/s", "Ticket 2981", "28.2000", "148740194346390507010", "+39.00", "-5.00", "Stop mining [S]", "291 of 742 tickets mine", "MINING"})
         require(wide.contains(QString::fromUtf8(text)), text);
     require(!plain(screen::board({}, view, 130, 36)).contains("MINING"), "nothing is said of a Horizon that is not there");
     auto letter = example(1);

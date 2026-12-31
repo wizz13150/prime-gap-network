@@ -23,7 +23,7 @@ inline QString ownMinerActivity(const QDateTime& last,const QDateTime& nowUtc)
 inline QString ownMinersText(const QVector<social::Miner>& own,const QDateTime& nowUtc)
 {
  if(own.isEmpty())
-  return QStringLiteral("No validated ticket of yours in today's ranking yet. Your computers, in your profile menu, "
+  return QStringLiteral("No validated ticket of yours in today's ranking yet. Link your computers, in your profile menu, "
                         "brings the cards of another PC to this screen.");
  static const QRegularExpression key(QStringLiteral(" · [0-9a-f]{8}…[0-9a-f]{6}$"));
  const auto bare=[](const social::Miner& miner){return QString(miner.name).remove(key);};

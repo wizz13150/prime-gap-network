@@ -117,7 +117,7 @@ int main(int argc,char** argv){
         std::cerr<<"Unexpected observed work label: "<<(liveWork?liveWork->text().toStdString():"missing")<<'\n';return 61;
     }
     if(!localAtlas||pgn::ui::rangeAtlasJobRect(localAtlas,run).isEmpty())return 19;
-    if(!canvas->property("pgn_total_card_first").toBool()||canvas->property("pgn_central_page").toString()!="TOTAL")return 20;
+    if(canvas->property("pgn_central_page").toString()!="TOTAL")return 20;
     auto* calendar=community->findChild<QWidget*>("pgn-range-calendar-grid");
     if(!calendar||calendar->property("pgn_calendar_slots").toInt()!=100)return 25;
     auto* jump=community->findChild<QSpinBox*>("pgn-calendar-jump");if(!jump)return 88;

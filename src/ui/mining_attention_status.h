@@ -181,7 +181,7 @@ inline MiningStatusLine miningStatusLine(const QJsonObject& frame,const QString&
  if(phase=="Needs attention")return {miningProblem(message,offline),true,true};
  if(phase=="Restarting"||phase=="Reconnecting"||miningMessageIsProblem(message))
   return {miningProblem(message,offline),true,false};
- if(stage.isEmpty()||stage=="ready"||stage=="monitor_only")return {};
+ if(stage.isEmpty()||stage=="ready")return {};
  if(stage=="preparing")return {"Checking the GPU",false,false};
  return {miningProblem(startup,offline),true,false};
 }

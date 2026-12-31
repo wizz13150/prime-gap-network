@@ -14,6 +14,7 @@
 #include "science/jumping_champions_json.h"
 #include "science/residue_maps_json.h"
 #include "science/merit_series_json.h"
+#include "science/quints.h"
 #include "science/confidence_json.h"
 #include "science/consecutive_gaps_json.h"
 #include "science/gap_spacing_json.h"
@@ -198,6 +199,7 @@ protected:
         if (event == "refresh-atlas") refresh();
         else if (event == "viewport-atlas") focusAtlas(message.value("bin").toInt());
         else if (event == "refresh-disclosures") refreshDisclosures();
+        else if (event == "quint") chooseQuint(message.value("id").toString());
         else if (event == "nulls-table") analyseTableNulls(message);
         else if (event == "nulls-lags") analyseLagNulls(message);
         else if (event == "nulls-span") analyseSpanNulls(message);
@@ -217,6 +219,7 @@ protected:
         else if (event == "own-first" || event == "own-next") turnOwnPage(event == "own-next");
         else if (event == "refresh-declared") readDeclared();
         else if (event == "gap-tickets") askTickets();
+        else if (event == "gap-wanted") wantLists(message.value("tickets").toArray());
         else if (event == "champions") analyseChampions(message.value("ln_x").toDouble(std::nan("")));
         else if (event == "rhythms-sieve") analyseSieveRhythms();
         else if (event == "consecutive") analyseConsecutive(message.value("height").toString());
@@ -468,7 +471,7 @@ protected:
     void analyseDelayNulls(const QJsonObject& message) {
         auto request = science::delayRequest(message);
         if (!request || request->generation != generation_) return;
-        runNullJob(QStringLiteral("delays"), [request = std::move(*request), snapshot = snapshot_] {
+        runNullJob(QStringLiteral("delays"), [request = std::move(*request), snapshot = science::quints::once(shownReports())] {
             return science::delayNullPacket(request, science::settledDelays(snapshot));
         });
     }
@@ -492,7 +495,7 @@ protected:
     // they were; they used to be computed anew at every reading.
     void analyseChain(const science::PublishedGapSnapshot& snapshot) {
         analyseMine();
-        const auto key = snapshot.tip + QLatin1Char('|') + QString::number(snapshot_.value("rows").toArray().size());
+        const auto key = snapshot.tip + QLatin1Char('|') + QString::number(snapshot_.value("rows").toArray().size()) + QLatin1Char('|') + quint_;
         if (key == chainKey_) {
             for (const auto& packet : chainPackets_) present(packet);
             return;  // those still being computed arrive by themselves
@@ -500,7 +503,9 @@ protected:
         chainKey_ = key;
         chainPackets_.clear();
         // Sorting every published gap by ticket grows with the chain: beside the window, like the comparisons themselves.
-        prepareExtremes(QStringLiteral("chain"), [snapshot, revealed = snapshot_] {
+        prepareExtremes(QStringLiteral("chain"), [whole = snapshot, reports = snapshot_, part = science::quints::partOf(quint_)] {
+            const auto snapshot = science::quints::only(whole, part);
+            const auto revealed = science::quints::only(reports, part);
             QStringList starts;
             for (const auto& row : revealed.value("rows").toArray()) starts.append(row.toObject().value("start").toString());
             return science::chainExtremeInput(snapshot, revealed.value("range_origin").toString(), revealed.value("ticket_width").toString(), starts);
@@ -516,7 +521,7 @@ protected:
                 present({{"channel", channel}, {"source", "mine"}, {"status", "unavailable"}, {"error", "This computer does not know your mining address yet."}});
             return;
         }
-        const auto key = shownGaps_.tip + QLatin1Char('|') + QString::number(identityRevision_);
+        const auto key = shownGaps_.tip + QLatin1Char('|') + QString::number(identityRevision_) + QLatin1Char('|') + quint_;
         if (key == std::exchange(mineKey_, key)) {
             for (const auto& packet : minePackets_) present(packet);
             return;  // those still being computed arrive by themselves
@@ -682,12 +687,35 @@ protected:
         QTimer::singleShot(0, this, [this, kind, turn, packets, at, next] { sendRows(kind, turn, packets, at + 1, next); });
     }
 
-    void presentGaps(const science::PublishedGapSnapshot& snapshot, std::function<void()> next = {}) {
+    void presentGaps(const science::PublishedGapSnapshot& whole, std::function<void()> next = {}) {
         gapsShown_ = true;
+        wholeGaps_ = whole;
+        const auto snapshot = science::quints::only(whole, science::quints::partOf(quint_));
         shownGaps_ = snapshot;
         presentRows(QStringLiteral("gaps"), [snapshot, generation = ++gapGeneration_] {
             return science::publishedGapPackets(snapshot, generation);
         }, std::move(next));
+    }
+
+    // Every chart on the same quint, or on the whole chain again: what was read stays, only the part shown changes.
+    QJsonObject shownReports() const { return science::quints::only(snapshot_, science::quints::partOf(quint_)); }
+    void chooseQuint(const QString& id) {
+        const auto chosen = science::quints::partOf(id) ? id : QString();
+        if (chosen == quint_) return;
+        quint_ = chosen;
+        if (snapshot_.isEmpty()) return;  // applied when the reports arrive
+        presentReports();
+        if (wholeGaps_.height) presentGaps(wholeGaps_, [owner = QPointer<LensHost>(this)] {
+            if (owner) owner->analyseChain(owner->wholeGaps_);
+        });
+    }
+    void presentReports() {
+        present({{"channel", "quints"}, {"chosen", quint_}, {"list", science::quints::listOf(snapshot_)}});
+        const QPointer<LensHost> owner(this);
+        const auto snapshot = science::quints::once(shownReports());
+        const int generation = ++generation_;
+        presentRows(QStringLiteral("reports"), [snapshot, generation] { return wallet::disclosurePackets(snapshot, generation); },
+                    [owner, snapshot, generation] { if (owner) owner->analyseOrderNulls(snapshot, generation); });
     }
 
     // The gaps read by an earlier start show at once; only the blocks found since are asked of the node.
@@ -730,7 +758,7 @@ protected:
                 if (!error.isEmpty()) {
                     owner->presentExtremes("chain", "unavailable", NodePresence::plain(error));
                     // The blocks read before the node fell silent, or those a reorganisation left, are shown.
-                    if (snapshot.height && snapshot.tip != owner->shownGaps_.tip) owner->presentGaps(snapshot);
+                    if (snapshot.height && snapshot.tip != owner->wholeGaps_.tip) owner->presentGaps(snapshot);
                     owner->askAgain(owner->gapsAgain_, owner->gapsTimer_, &LensHost::readChainExtremes, 10000);
                     return;
                 }
@@ -856,9 +884,7 @@ protected:
                 return;
             }
             owner->snapshot_ = snapshot;
-            const int generation = ++owner->generation_;
-            owner->presentRows(QStringLiteral("reports"), [snapshot, generation] { return wallet::disclosurePackets(snapshot, generation); },
-                               [owner, snapshot, generation] { if (owner) owner->analyseOrderNulls(snapshot, generation); });
+            owner->presentReports();
             owner->releaseExports("disclosures-", {});
             owner->countGaps();
             if (std::exchange(owner->chainWaiting_, false)) owner->readChainExtremes();
@@ -876,7 +902,8 @@ protected:
         }
         counting_ = true;
         science::gap_counts::Places places{sources_.genesis, sources_.extraCorpusFile ? sources_.extraCorpusFile() : QString(),
-                                           sources_.minerRoots, sources_.countsFile};
+                                           sources_.minerRoots, sources_.countsFile, sources_.listsFile};
+        listsSeen_ = listsStamp();
         if (!counts_ && ticketsWanted_) present({{"channel", "gap-tickets"}, {"status", "reading"}});
         auto* watcher = new QFutureWatcher<GapCounts>(this);
         auto why = std::make_shared<QString>();
@@ -902,7 +929,28 @@ protected:
     }
     // The counts of each ticket: the page adds up its views itself. Sent once it asks, then only what is new: a page
     // that asks again holds nothing any more. A sending cut short by a newer one is not counted as held.
+    // The complete lists of the tickets on screen: the corpus service fetches those that are not here (horizon_corpus.h).
+    void wantLists(const QJsonArray& tickets) {
+        QVariantList wanted;
+        for (const auto& ticket : tickets)
+            if (const auto number = ticket.toInteger(); number > 0 && wanted.size() < 1000) wanted.append(number);
+        setProperty("pgn_wanted_lists", wanted);
+    }
+    // Lists arrive while the page is open: they are counted as they come.
+    QList<QDateTime> listsStamp() const {
+        QList<QDateTime> stamp;
+        for (const auto& file : {sources_.extraCorpusFile ? sources_.extraCorpusFile() : QString(), sources_.listsFile})
+            for (const auto* end : {"", "-wal"}) stamp.append(file.isEmpty() ? QDateTime() : QFileInfo(file + end).lastModified());
+        return stamp;
+    }
+    void watchLists() {
+        if (listsClock_) return;
+        listsClock_ = new QTimer(this);
+        connect(listsClock_, &QTimer::timeout, this, [this] { if (isVisible() && !counting_ && listsStamp() != listsSeen_) countGaps(); });
+        listsClock_->start(4000);
+    }
     void askTickets() {
+        watchLists();
         ticketsWanted_ = true;
         ticketsHeld_.reset();
         if (!counts_) return present({{"channel", "gap-tickets"}, {"status", counting_ || readingDisclosures_ ? "reading" : "unavailable"}});
@@ -918,13 +966,15 @@ protected:
     }
     void sendOwnTickets() {
         if (!ticketsWanted_ || !counts_) return;
-        presentRows(QStringLiteral("gap-tickets-own"), [now = counts_, tickets = tickets_] {
+        presentRows(QStringLiteral("gap-tickets-own"), [now = counts_, tickets = tickets_, fetch = sources_.fullNode] {
             std::optional<QSet<qint64>> mine;
             if (tickets) {
                 mine.emplace();
                 for (const auto& number : *tickets) mine->insert(number.toLongLong());
             }
-            return QList<QJsonObject>{science::gap_counts::ownPacket(*now, mine)};
+            auto packet = science::gap_counts::ownPacket(*now, mine);
+            packet.insert("fetch", fetch);
+            return QList<QJsonObject>{packet};
         });
     }
 
@@ -1055,11 +1105,12 @@ private:
         };
         if (key == "disclosures-csv" || key == "disclosures-json") {
             if (snapshot_.isEmpty()) return refuse(ask, "no revealed reports are loaded yet");
-            const auto height = snapshot_.value("height").toInteger();
-            const auto count = snapshot_.value("rows").toArray().size();
-            writeFile({ask, QStringLiteral("pgn-revealed-reports-h%1.%2").arg(height).arg(kind),
+            const auto shown = shownReports();  // the file holds what the page shows
+            const auto height = shown.value("height").toInteger();
+            const auto count = shown.value("rows").toArray().size();
+            writeFile({ask, QStringLiteral("pgn-revealed-reports-h%1%2.%3").arg(height).arg(science::quints::fileMark(quint_), kind),
                        QStringLiteral("%1, up to block %2").arg(counted(count, "report")).arg(height), newer(height),
-                       [csv, snapshot = snapshot_](QIODevice& out, number_lens::ExportRun& run) {
+                       [csv, snapshot = shown](QIODevice& out, number_lens::ExportRun& run) {
                            const auto rows = snapshot.value("rows").toArray();
                            if (csv) wallet::writeDisclosuresCsv(snapshot, out, run.step());
                            else number_lens::writeJsonRows(out, snapshot, QStringLiteral("rows"), rows.size(),
@@ -1089,11 +1140,12 @@ private:
             return;
         }
         if (key == "published-csv" || key == "published-json") {
-            const auto gaps = listed ? *listed : gapIndex_ ? gapIndex_->snapshot() : science::PublishedGapSnapshot{};
+            const auto gaps = listed ? *listed
+                                     : science::quints::only(gapIndex_ ? gapIndex_->snapshot() : science::PublishedGapSnapshot{}, science::quints::partOf(quint_));
             if (gaps.gaps.isEmpty()) return refuse(ask, "no gap is loaded yet");
             // Blocks nobody can read: the name of the file says it too, for whoever receives it.
             const auto lost = gaps.unreadableHeights.size();
-            const auto part = listed ? QStringLiteral("-%1-listed").arg(gaps.gaps.size()) : lost ? QStringLiteral("-incomplete") : QString();
+            const auto part = science::quints::fileMark(quint_) + (listed ? QStringLiteral("-%1-listed").arg(gaps.gaps.size()) : lost ? QStringLiteral("-incomplete") : QString());
             const auto what = counted(gaps.gaps.size(), listed ? "listed gap" : "gap");
             writeFile({ask, QStringLiteral("pgn-published-gaps-h%1%2.%3").arg(gaps.height).arg(part, kind),
                        QStringLiteral("%1, up to block %2").arg(what).arg(gaps.height) +
@@ -1334,6 +1386,8 @@ private:
     std::shared_ptr<science::OwnReportRead> ownRead_;
     std::shared_ptr<science::OwnReportCursor> ownCursor_;
     std::shared_ptr<science::OwnReportRead> declaredRead_;  // Retained-list ceiling
+    QString quint_;                            // the part of the chain every chart shows: a quint, a hundred of them, or all of it
+    science::PublishedGapSnapshot wholeGaps_;  // the gaps of the whole chain, as last read
     science::PublishedGapSnapshot shownGaps_;  // the gaps of the chain last sent to the screen, for the exports of its lists
     science::OwnReportScan ownScan_;  // the page of reports on screen, for its export
     int gapGeneration_{};
@@ -1349,6 +1403,8 @@ private:
     bool extremesWanted_ = false, atlasAgain_ = false, disclosuresAgain_ = false, gapsAgain_ = false;  // asked again after no answer
     QTimer atlasTimer_, disclosuresTimer_, gapsTimer_;
     bool counting_{}, countAgain_{};  // the gaps of each size
+    QTimer* listsClock_{};
+    QList<QDateTime> listsSeen_;  // the lists the last reading found
     GapCounts counts_;
     bool ticketsWanted_{};   // the page adds up the counts of each ticket itself
     GapCounts ticketsHeld_;  // those it holds

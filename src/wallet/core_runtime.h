@@ -10,6 +10,7 @@
 #include "wallet/peer_bootstrap.h"
 #include "wallet/core_recovery_policy.h"
 #include "wallet/known_neighbours.h"
+#include "wallet/refused_branch_guard.h"
 #include "wallet/stranded_fork_guard.h"
 #include <QObject>
 #include <QPointer>
@@ -216,7 +217,7 @@ private:
  bool recheckRebuildAlreadyTried()const;
  bool rememberRecheckRebuild();
  void repairJournal(const QString&);
- std::unique_ptr<StrandedForkGuard> forkGuard_;quint64 forkGuardGeneration_{};
+ std::unique_ptr<RefusedBranchGuard> refusedGuard_;std::unique_ptr<StrandedForkGuard> forkGuard_;quint64 forkGuardGeneration_{};
  QElapsedTimer managedUpgradeRetry_;
  CoreEpoch ticketDomainOwner_;
  QJsonObject ticketDomain_;

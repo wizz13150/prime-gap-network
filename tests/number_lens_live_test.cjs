@@ -24,7 +24,8 @@ function read(source) {
     function getElementById(id) {
         if (!html.includes('id="' + id + '"')) return null;
         if (!els.has(id)) els.set(id, {id, dataset:{}, value:"", hidden:false, textContent:"", innerHTML:"",
-            addEventListener(key, func) { this[key]=func; }, querySelectorAll: () => []});
+            addEventListener(key, func) { this[key]=func; }, querySelectorAll: () => [], querySelector: () => null,
+            children:[], isConnected:true, closest: () => null, classList:{toggle(){},add(){},remove(){},contains:()=>false}});
         return els.get(id);
     }
     const window = {addEventListener(){}, pgnLensRole:source==="chain"?"full_node":"light_miner",

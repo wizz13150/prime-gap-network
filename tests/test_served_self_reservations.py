@@ -10,7 +10,7 @@ D. The message a Light Miner signs is the one of the node's own reservation (sam
 """
 from contextlib import closing
 from hashlib import sha256
-from itertools import product
+from itertools import cycle, product
 import os
 from pathlib import Path
 import sqlite3
@@ -240,7 +240,7 @@ class DoorDeposits(Stores):
                 self._check_stranger_quota(draws)
 
     def _check_stranger_quota(self, draws):
-        choices = iter(draws)
+        choices = cycle(draws)
         door = self.store(rng=SimpleNamespace(choice=lambda pool: next(choices)(pool)))
         for index in range(3):
             self.assertIs(self.serve(door, piece(stranger(index + 1), 1000 + index), strangers=3), True)
