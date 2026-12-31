@@ -13,7 +13,7 @@ Without such a card, you can still run a Full Node.
 
 ## 2. Install
 
-Download the latest version from the [releases page](https://github.com/wizz13150/prime-gap-network/releases). Do not download the files named `components`: they are for the built-in updater.
+Download PGN Horizon for [Windows](https://github.com/wizz13150/prime-gap-network/releases/download/horizon-windows/PGN-Horizon-157-Windows-x64.zip) or for [Ubuntu and Debian](https://github.com/wizz13150/prime-gap-network/releases/download/horizon-linux/PGN-Horizon-157-Linux-x64.tar.gz). The terminal and server versions are on the [download page](https://wizz13150.github.io/prime-gap-network.github.io/download.html).
 
 **Windows**
 
