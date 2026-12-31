@@ -1022,7 +1022,7 @@ function inspector(key){
  if(key.startsWith('pay:')){
   const p=(D.payments||[]).find(x=>'pay:'+x.key===key);
   if(!p)return ['Wallet','Payment','<p>This payment is no longer among the latest ones.</p>'];
-  return ['Wallet · Payment details',payTitle(p),table([['Amount',signed(p.amount)+' '+D.unit],['Time',`${day(p.time)} · ${clock(p.time)} UTC`],['Paid in',p.block&&'Block '+p.block],['Spendable',p.mature===undefined?null:p.mature?'Yes':'After 100 confirmations']])+(p.block?blockLink(p.block):visit('payment','Open in Wallet',p.txid))];
+  return ['Wallet · Payment details',payTitle(p),table([['Amount',signed(p.amount)+' '+D.unit],['Time',`${day(p.time)} · ${clock(p.time)} UTC`],['Paid in',p.block&&'Block '+p.block],['Spendable',p.mature===undefined?null:p.mature?'Yes':'After '+(D.wallet&&D.wallet.wait||100)+' confirmations']])+(p.block?blockLink(p.block):visit('payment','Open in Wallet',p.txid))];
  }
  switch(key){
   case 'ranges':return [name,'Ranges mined','<p>Each validated ticket is one searched range. Audits are counted separately.</p>'+table([['Validated ranges',fmt(d.ranges)],['By you',fmt(d.mine)],['By other miners',fmt(known(d.mine)?d.ranges-d.mine:null)],['Your share',d.ranges?(100*d.mine/d.ranges).toFixed(1)+'%':null]])+visit('ticket','Open Network work')];
