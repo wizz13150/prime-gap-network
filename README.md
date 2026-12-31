@@ -5,7 +5,7 @@ A prime gap is the distance between two consecutive prime numbers. Prime Gap Net
 
 PGN was conceived by **Rob Smith**, known as **robert44444uk** in the prime-gap community. Robert decides the scientific and network rules. Wizz writes the software.
 
-**[Download for Windows](https://github.com/wizz13150/prime-gap-network/releases/download/beta-157/PGN-Horizon-157-Windows-x64.zip)** · **[Download for Ubuntu and Debian](https://github.com/wizz13150/prime-gap-network/releases/download/beta-157/PGN-Horizon-157-Linux-x64.tar.gz)** · [All downloads](#download) · [Wiki](https://github.com/wizz13150/prime-gap-network/wiki) · [Tester guide](docs/TESTING.md) · [Discord](https://discord.gg/qZ2DerDMXQ) · [Community website](https://wizz13150.github.io/prime-gap-network.github.io/)
+**[Download for Windows](https://github.com/wizz13150/prime-gap-network/releases/download/beta-157/PGN-Horizon-157-Windows-x64.zip)** · **[Download for Ubuntu and Debian](https://github.com/wizz13150/prime-gap-network/releases/download/beta-157/PGN-Horizon-157-Linux-x64.tar.gz)** · [All downloads](#download) · [Wiki](https://github.com/wizz13150/prime-gap-network/wiki) · [Discord](https://discord.gg/qZ2DerDMXQ) · [Community website](https://wizz13150.github.io/prime-gap-network.github.io/)
 
 **This is a test network.** Its coins, tPGN, have no value.
 
@@ -52,7 +52,7 @@ This is the full application: mining, wallet, block explorer and views of the re
 
 On Windows, extract the whole ZIP, open the `PGN-Horizon` folder and run `PGN-Horizon.exe`. It updates itself afterwards.
 
-The wiki guides you through the [installation and the first start](https://github.com/wizz13150/prime-gap-network/wiki/Getting-Started). The [tester guide](docs/TESTING.md) adds what to check and how to report a problem.
+The wiki guides you through the [installation and the first start](https://github.com/wizz13150/prime-gap-network/wiki/Getting-Started).
 
 <br>
 
