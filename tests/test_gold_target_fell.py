@@ -52,6 +52,21 @@ class Sealing(unittest.TestCase):
     def test_an_older_node_tells_nothing(self):
         self.assertEqual(self.compute(), (("297", "10"),) * 2)
 
+    def test_the_engine_is_given_the_target_of_the_start(self):
+        for start in (3029 * 65536 // 100, 2950 * 65536 // 100):  # above and below the target of the present block
+            with self.subTest(start=start):
+                self.root = Path(self.enterContext(TemporaryDirectory()))
+                cycle = LightTicketCycle(self.client, actor="owner", actor_script="owner", sign=None, state=self.root)
+                cycle._start_target = lambda assignment: start
+                jobs, said = [], []
+                cycle._announce = lambda phase, work, root=None: said.append((phase, terms(work)))
+                work, root = cycle.compute_planned(self.job, lambda job: jobs.append(job) or engine(job))
+                self.assertEqual(jobs[0]["target_merit_q16"], start)
+                counted = jobs[0]["gold_target"]
+                self.assertEqual((counted["numerator"], counted["denominator"]), terms(work))
+                self.assertEqual(said, [("computing", terms(work)), ("computed", terms(work))])
+                self.assertEqual(terms(cycle._retained_report(work["ticket"], root)[1]), terms(work))
+
 
 class Told(node.WatchedHead):
     def setUp(self):

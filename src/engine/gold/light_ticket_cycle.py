@@ -343,6 +343,12 @@ class LightTicketCycle:
 
     def compute_planned(self, assignment, run_job, on_native_finished=None):
         """Seal and retain a verified planned ticket before any network publication."""
+        begun = self._start_target(assignment)
+        if begun is not None:
+            # The engine counts the Golds on the screen while it computes: with the target that judges this ticket, the
+            # one of its start, not the one of the present block (bench lot158c, 31 Dec 2026: 1 too many, 14 missing).
+            begun = Fraction(begun, 65536)
+            assignment = dict(assignment, target_numerator=str(begun.numerator), target_denominator=str(begun.denominator))
         job = prepare_native_ticket(dict(assignment, state="assigned"))
         request, ticket = assignment["request_id"], assignment["ticket"]
         work = dict(genesis=self.client.genesis, request_id=request, ticket=ticket,
