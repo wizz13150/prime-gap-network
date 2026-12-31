@@ -5,7 +5,10 @@
 #include <pgn/canonical_encoding.h>
 #include <primitives/transaction.h>
 
+#include <array>
+#include <optional>
 #include <tuple>
+#include <vector>
 
 namespace pgn::core {
 struct GoldRosetteClaimProof {
@@ -24,6 +27,7 @@ struct GoldRosetteClaimBudget {
     uint64_t segment_bytes;
     uint64_t scientific_bytes;
     bool allow_combined_roots{};
+    bool operator==(const GoldRosetteClaimBudget&) const = default;
 };
 
 namespace rosette_wire {
@@ -147,7 +151,7 @@ inline std::optional<CScript> BuildGoldRosetteOutput(
 }
 
 // Empty is a valid coinbase without rosettes. Null means a malformed or repeated claim output.
-inline std::optional<std::vector<GoldRosetteClaimProof>> ReadGoldRosetteOutputs(
+inline std::optional<std::vector<GoldRosetteClaimProof>> DecodeGoldRosetteOutputs(
     const CTransaction& coinbase, GoldRosetteClaimBudget budget)
 {
     std::vector<GoldRosetteClaimProof> result;
@@ -167,6 +171,25 @@ inline std::optional<std::vector<GoldRosetteClaimProof>> ReadGoldRosetteOutputs(
         result = std::move(*claims);
     }
     return result;
+}
+
+// One block asks for its own claims and for those of its parent twice each: this thread keeps the last two
+// coinbases it decoded. The transaction id covers every output, so the same id and budget give the same claims.
+inline std::optional<std::vector<GoldRosetteClaimProof>> ReadGoldRosetteOutputs(
+    const CTransaction& coinbase, GoldRosetteClaimBudget budget)
+{
+    struct Decoded { uint256 coinbase; GoldRosetteClaimBudget budget; std::vector<GoldRosetteClaimProof> claims; };
+    thread_local std::array<std::optional<Decoded>, 2> recent;
+    const uint256& id = coinbase.GetHash().ToUint256();
+    for (const auto& known : recent) {
+        if (known && known->coinbase == id && known->budget == budget) return known->claims;
+    }
+    auto claims = DecodeGoldRosetteOutputs(coinbase, budget);
+    if (claims) {
+        recent[1] = std::move(recent[0]);
+        recent[0] = Decoded{id, budget, *claims};
+    }
+    return claims;
 }
 
 inline std::optional<GoldRosetteClaim> VerifyGoldRosetteClaimProof(

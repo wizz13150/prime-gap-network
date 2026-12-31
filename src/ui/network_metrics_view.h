@@ -23,6 +23,8 @@ public:
     ~NetworkMetricsHub() override;
     void subscribe(QWidget*,std::function<void(const QJsonObject&,const QString&)>);
     void refresh();
+    // The readings nobody asked for: while the node downloads its chain, one every CatchingUpPauseMs.
+    void refreshQuietly();
     // While the node is catching up its tip changes many times a second, and each reading makes it recount the whole
     // chain with its lock held: reading at every tip slowed the first download from minutes to more than ten.
     static constexpr int CatchingUpPauseMs=30000;

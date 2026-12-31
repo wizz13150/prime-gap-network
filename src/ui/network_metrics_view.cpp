@@ -31,7 +31,7 @@ NetworkMetricsHub::NetworkMetricsHub(Reader reader,QObject* parent):QObject(pare
     timer_.setInterval(5000);
     connect(&timer_,&QTimer::timeout,this,[this]{
         const bool visible=std::any_of(subscribers_.begin(),subscribers_.end(),[](const auto& item){return item.owner&&item.owner->isVisible();});
-        if(visible||snapshot_.isEmpty())refresh();
+        if(visible||snapshot_.isEmpty())refreshQuietly();
     });
     timer_.start();
 }
@@ -69,11 +69,14 @@ void NetworkMetricsHub::observeTip(const QString& genesis,const QString& hash,qi
         error_="Network branch changed · refreshing verified metrics";
         setProperty("pgn_network_metrics_error",error_);
         notifySubscribers();
-    }
+        refresh();
+    }else refreshQuietly();
+}
+void NetworkMetricsHub::refreshQuietly(){
+    if(catchingUp_&&lastDispatch_.isValid()&&lastDispatch_.elapsed()<CatchingUpPauseMs)return;
     refresh();
 }
 void NetworkMetricsHub::refresh(){
-    if(catchingUp_&&lastDispatch_.isValid()&&lastDispatch_.elapsed()<CatchingUpPauseMs)return;
     if(busy_){pending_=true;return;}
     lastDispatch_.start();busy_=true;const auto span=span_;const auto generation=branchGeneration_;
     const QPointer<NetworkMetricsHub> guard(this);

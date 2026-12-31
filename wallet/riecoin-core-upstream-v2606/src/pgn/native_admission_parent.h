@@ -116,7 +116,7 @@ inline std::unique_ptr<NativeAdmissionParent> BuildNativeAdmissionParent(
             child.Flush(false); // Merge ONLY into owned disposable view.
             // This SCOPED index copy has now actually passed native proof,
             // money, input scripts and UTXO checks. NEVER raise the persistent
-            // index here; activation will independently validate it again.
+            // index here; activation connects it against the real chainstate.
             checked_index->RaiseValidity(BLOCK_VALID_SCRIPTS);
             const auto cached=archive.StoreBlock(*result->coins,*checked_index,checked_index->nHeight,block,science.schedule.archive);
             if(cached!=RequestArchiveVerdict::Stored&&cached!=RequestArchiveVerdict::AlreadyStored){
