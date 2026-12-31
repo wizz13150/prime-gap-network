@@ -1,5 +1,20 @@
 [
  {
+  "version": "157",
+  "title": "PGN Horizon Beta 157 · Gold Testnet",
+  "date": "2026-12-31",
+  "added": [],
+  "improved": [],
+  "fixed": [
+   "Network · Horizon could close by itself, without any message, when the ticket map placed its first tickets on the screen."
+  ],
+  "impact": {
+   "miner": "Mining and rewards do not change.",
+   "node": "Nothing changes.",
+   "light_miner": "Nothing changes."
+  }
+ },
+ {
   "version": "156",
   "title": "PGN Horizon Beta 156 · Gold Testnet",
   "date": "2026-12-29",
