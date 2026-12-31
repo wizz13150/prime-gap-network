@@ -97,18 +97,11 @@ inline bool VerifyAutonomousReportSignature(const uint256& chain, const GoldClai
                             report.proof.owner_signature, budget).proof.has_value();
 }
 
-// The count roots whose hundred points this process has already checked. One deposit is read when its block arrives,
-// when it is connected and for every page that shows it, and each point costs a square root. The root commits to the
-// points themselves, so a known root says that these very points are valid. Only a success is kept.
-class ValidDepositPoints
+// What this process has already checked, under a hash that covers all of it. Only a success is kept.
+class CheckedProofs
 {
 public:
     static constexpr size_t GENERATION{4096};
-    static ValidDepositPoints& Instance()
-    {
-        static ValidDepositPoints points;
-        return points;
-    }
     bool Known(const Hash& root)
     {
         LOCK(m_mutex);
@@ -125,6 +118,14 @@ private:
     Mutex m_mutex;
     std::set<Hash> m_recent GUARDED_BY(m_mutex), m_older GUARDED_BY(m_mutex);
 };
+
+// The count roots whose hundred points are valid. One deposit is read when its block arrives, when it is connected and
+// for every page that shows it, and each point costs a square root. The root commits to the points themselves.
+inline CheckedProofs& ValidDepositPoints()
+{
+    static CheckedProofs points;
+    return points;
+}
 
 // A single canonical assigned claim script, prefixed with its CompactSize,
 // followed immediately by the 100 raw x-only points in partition order.
@@ -159,7 +160,7 @@ inline std::optional<GoldClaim> ReadAutonomousDeposit(const CTxOut& output, Wire
                 level[i] = detail::Parent(level[2 * i], level[2 * i + 1]);
         }
         if (!stream.empty() || level.front() != report->proof.count_root) return {};
-        auto& checked = ValidDepositPoints::Instance();
+        auto& checked = ValidDepositPoints();
         if (!checked.Known(level.front())) {
             for (size_t i = 0; i < PartitionCount; ++i)
                 if (!XOnlyPubKey{points[i]}.IsFullyValid()) return {};

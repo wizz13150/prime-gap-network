@@ -29,7 +29,9 @@ int main(){
  check(!cache.retain(&firstState,key(3),key(10),{}));
  check(!RpcAuditCacheCharge(*ledger,0));
  check(RpcAuditCacheCharge(*ledger,std::numeric_limits<size_t>::max()).has_value());
- auto oversized=make(17000);check(!RpcAuditCacheCharge(*oversized));
+ // 17,000 audited tickets did not fit in the first 64 MiB: from there on, every call rebuilt the whole ledger.
+ auto oversized=make(17000);check(!RpcAuditCacheCharge(*oversized,64*1024*1024));
+ check(RpcAuditCacheCharge(*oversized).has_value());check(cache.retain(&firstState,key(3),key(10),oversized));cache.reset();
  auto reserved=make(1);reserved->begin()->second.owner_reveal.reserve(8*1024*1024);
  check(!RpcAuditCacheCharge(*reserved,4*1024*1024));check(RpcAuditCacheCharge(*reserved).has_value());
  reserved->begin()->second.report.commitment.signature.reserve(8*1024*1024);
@@ -76,5 +78,8 @@ int main(){
  check(cache.get(&firstState,key(5),key(10))==ledger);
  check(cache.advance(&firstState,key(5),key(6),key(10),unchanged,*charge-1)==ledger);
  check(!cache.get(&firstState,key(6),key(10)));
+ // A caller several blocks later learns which tip is kept, for its own chainstate and genesis only.
+ check(!cache.tip(&firstState,key(10)));check(cache.retain(&firstState,key(7),key(10),make(2)));
+ check(cache.tip(&firstState,key(10))==key(7));check(!cache.tip(&secondState,key(10)));check(!cache.tip(&firstState,key(11)));
  std::cout<<"PASS "<<checks<<" native-ledger cache controls; 5000 reports charge "<<*charge<<" bytes; no live Core or throughput claim\n";
 }

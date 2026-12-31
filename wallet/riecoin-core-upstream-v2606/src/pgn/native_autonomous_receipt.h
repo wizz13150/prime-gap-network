@@ -130,6 +130,21 @@ inline Hash AutonomousAnswerDigest(const Hash& scope, const AutonomousSlotProofs
     return detail::Final(writer);
 }
 
+// The answers whose four sampled points signed. The digest covers the scope and the four signatures; the points follow.
+inline CheckedProofs& SignedAutonomousAnswers()
+{
+    static CheckedProofs answers;
+    return answers;
+}
+
+inline Hash AutonomousAnswerKey(const Hash& digest, std::span<const Hash> points)
+{
+    auto writer = detail::Domain("PGN/A2/ANSWER-CHECKED/1");
+    detail::Put(writer, digest);
+    for (const auto& point : points) detail::Put(writer, point);
+    return detail::Final(writer);
+}
+
 // The caller authenticates the report and the draw on the exact branch.
 // Each sampled point verifies possession of its own witness for this answer.
 inline bool VerifyAutonomousSampleAnswers(const uint256& chain, const Hash& identity,
@@ -148,11 +163,14 @@ inline bool VerifyAutonomousSampleAnswers(const uint256& chain, const Hash& iden
         const auto digest = AutonomousAnswerDigest(scope, proofs);
         if (!VerifyScriptWork({chain, uint256{digest}, terms.challenge_anchor}, actor, terms.answers[slot],
                               budget).proof) return false;
+        const auto checked = AutonomousAnswerKey(digest, (*keys)[slot]);
+        if (SignedAutonomousAnswers().Known(checked)) continue;
         for (size_t pos = 0; pos < SamplesPerSlot; ++pos) {
             const auto challenge = AutonomousCentileChallenge(scope, indices[slot][pos]);
             const XOnlyPubKey key{(*keys)[slot][pos]};
             if (!key.VerifySchnorr(uint256{challenge}, std::span{proofs}.subspan(pos * 64, 64))) return false;
         }
+        SignedAutonomousAnswers().Keep(checked);
     }
     return true;
 }

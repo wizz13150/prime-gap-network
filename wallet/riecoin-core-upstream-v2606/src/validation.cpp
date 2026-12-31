@@ -42,6 +42,7 @@
 #include <pgn/native_zero_issuance.h>
 #include <pgn/native_science_monetary_plan.h>
 #include <pgn/native_early_gold_accepted_history.h>
+#include <pgn/native_block_warmup.h>
 #include <pgn/native_db_recheck.h>
 #include <pgn/native_admission_parent.h>
 #include <pgn/chain_work_policy.h>
@@ -4804,9 +4805,11 @@ bool ChainstateManager::AcceptBlock(const std::shared_ptr<const CBlock>& pblock,
         // with no science envelope, while retaining its cheap body bounds.
         NativeBlockScienceCheck verified{NativeBlockScienceVerdict::MissingProof,{},{}};
         if(!m_options.pgn_candidate_bootstrap_budget||
-           !CanDispatchDirectlyToNativeBootstrap(block,*parent,*budget))
-            verified=VerifyNativeCandidateBlockScience(parent_view,*parent,*history,block,*budget,
-                NativeGoldRosetteWorkFor(budget,*this));
+           !CanDispatchDirectlyToNativeBootstrap(block,*parent,*budget)){
+            auto* work=NativeGoldRosetteWorkFor(budget,*this);
+            WarmBlockProofs(block,GetConsensus().hashGenesisBlock,*budget,work);
+            verified=VerifyNativeCandidateBlockScience(parent_view,*parent,*history,block,*budget,work);
+        }
         if(!verified.candidate){
             if(!HasNativeCandidateBlockScienceEnvelope(block)&&m_options.pgn_candidate_bootstrap_budget){
                 auto bootstrap=VerifyNativeBootstrapBlock(parent_view,*parent,*history,block,*m_options.pgn_candidate_bootstrap_budget,&*m_options.pgn_candidate_science_budget);

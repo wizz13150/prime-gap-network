@@ -72,9 +72,12 @@ inline GoldAuditDraw DrawGoldAuditors(std::span<const GoldWorkEntry> entries, co
     std::vector<std::pair<uint256, const CScript*>> ranked;
     std::set<CScript> authors;
     ranked.reserve(entries.size());
+    static const HashWriter tagged{TaggedHash("PGN/GOLD/AUDITOR-DRAW/1")};
+    HashWriter seeded{tagged};
+    seeded << beacon;
     for (const auto& entry : entries) {
         if (entry.author == owner || entry.author.empty() || entry.author.IsUnspendable()) continue;
-        ranked.emplace_back((HashWriter{TaggedHash("PGN/GOLD/AUDITOR-DRAW/1")} << beacon << entry.work).GetHash(),
+        ranked.emplace_back((HashWriter{seeded} << entry.work).GetHash(),
                             &entry.author);
         authors.insert(entry.author);
     }

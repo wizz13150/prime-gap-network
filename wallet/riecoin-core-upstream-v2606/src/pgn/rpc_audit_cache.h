@@ -6,7 +6,9 @@
 #include <utility>
 
 namespace pgn::core {
-inline constexpr size_t RpcAuditCacheBudget = 64 * 1024 * 1024;
+// About 120,000 audited tickets. A ledger over the budget is rebuilt from the first block at every call, with the
+// chain locked: 64 MiB were full near 15,000 tickets, and the network had 8,962 on 31 Dec 2026.
+inline constexpr size_t RpcAuditCacheBudget = 512 * 1024 * 1024;
 
 // Conservative fixed-node charge plus actual retained variable capacities.
 // Each addition/multiplication is checked before it can overflow. A ledger
@@ -48,7 +50,12 @@ public:
         if(chainstate_==chainstate&&tip_==tip&&genesis_==genesis)return ledger_;
         return {};
     }
-    // A caller must supply its verified active child's exact parent. Build
+    // The tip of the retained snapshot, for a caller that can tell its own ancestors.
+    std::optional<Hash> tip(const void* chainstate,const Hash& genesis)const{
+        if(ledger_&&chainstate_==chainstate&&genesis_==genesis)return tip_;
+        return {};
+    }
+    // A caller must supply an exact ancestor of its verified active tip. Build
     // outside the retained snapshot: failed/oversized successors cannot leak
     // partially applied events, and readers of the old snapshot stay coherent.
     // An independently verified unchanged snapshot may keep its identity.

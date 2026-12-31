@@ -7,6 +7,8 @@
 
 #include <array>
 #include <cstdint>
+#include <iterator>
+#include <optional>
 #include <string_view>
 
 namespace pgn::core {
@@ -480,8 +482,14 @@ inline constexpr std::array GoldChainRuleTable{
 
 inline GoldChainRules GoldChainRulesFor(const uint256& chain)
 {
-    for (const auto& entry : GoldChainRuleTable) {
-        if (uint256::FromHex(entry.genesis) == chain) return entry.rules;
+    // Asked many times for each block: the text of the table is read once.
+    static const auto chains = [] {
+        std::array<std::optional<uint256>, std::size(GoldChainRuleTable)> read;
+        for (size_t index = 0; index < read.size(); ++index) read[index] = uint256::FromHex(GoldChainRuleTable[index].genesis);
+        return read;
+    }();
+    for (size_t index = 0; index < chains.size(); ++index) {
+        if (chains[index] == chain) return GoldChainRuleTable[index].rules;
     }
     return GenesisIssuerGoldRules;
 }

@@ -104,16 +104,22 @@ std::shared_ptr<const NativeAuditLedger> ReadRpcAuditLedger(ChainstateManager& m
  if(auto hit=saved.get(&active,tip.GetBlockHash(),genesis))return hit;
  const auto& budget=*manager.m_options.pgn_candidate_science_budget;
  const bool private_receipts=NativeArchiveFreeGold(genesis);
- if(tip.pprev){
-  auto snapshot=saved.advance(&active,tip.pprev->GetBlockHash(),tip.GetBlockHash(),genesis,
+ // The parent as a rule. An archive-free chain adds the audits of each block and nothing else, so that any ancestor
+ // will do: a node that downloads the chain receives several blocks between two calls, and rebuilding from the first
+ // block each time read the whole chain again from the disk while the download waited.
+ const auto* from=tip.pprev;
+ if(private_receipts&&from)if(const auto kept=saved.tip(&active,genesis))
+  if(const auto* own=manager.m_blockman.LookupBlockIndex(*kept);own&&own!=&tip&&tip.GetAncestor(own->nHeight)==own)from=own;
+ if(from){
+  auto snapshot=saved.advance(&active,from->GetBlockHash(),tip.GetBlockHash(),genesis,
    [&](const std::shared_ptr<const NativeAuditLedger>& previous)->std::shared_ptr<const NativeAuditLedger>{
     if(!private_receipts)
       return AdvanceRpcAuditLedger(previous,active.CoinsTip(),tip,history.archive,budget.policy,budget.schedule,budget.signature);
     auto projection=std::make_shared<NativeAuditLedger>(*previous);
-    if(!AppendAcceptedEarlyGoldAudits(manager,active.CoinsTip(),history.archive,tip,tip.nHeight,tip.nHeight,*projection))return {};
+    if(!AppendAcceptedEarlyGoldAudits(manager,active.CoinsTip(),history.archive,tip,from->nHeight+1,tip.nHeight,*projection))return {};
     return projection;
    });
-  if(snapshot){LogDebug(BCLog::RPC,"PGN RPC audit snapshot direct-child %s\n",tip.GetBlockHash().GetHex());return snapshot;}
+  if(snapshot){LogDebug(BCLog::RPC,"PGN RPC audit snapshot extended to %s\n",tip.GetBlockHash().GetHex());return snapshot;}
  }
  saved.reset(); // Release the old retained ledger before rebuilding another tip.
  auto ledger=ReadNativeAuditLedger(active.CoinsTip(),tip,history.archive,budget.policy,budget.schedule,budget.signature,

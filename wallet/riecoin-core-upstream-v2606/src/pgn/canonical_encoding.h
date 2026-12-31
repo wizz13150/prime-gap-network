@@ -1,5 +1,6 @@
 #pragma once
 #include "range_commitment.h"
+#include <algorithm>
 #include <iterator>
 #include <stdexcept>
 #include <string_view>
@@ -20,8 +21,10 @@ struct Writer {
     data.push_back(value);
   }
   void raw(std::span<const std::uint8_t> bytes) {
-    for (auto value : bytes)
-      byte(value);
+    encodingRequire(bytes.size() <= limits.max_encoded_bytes &&
+                        data.size() <= limits.max_encoded_bytes - bytes.size(),
+                    "Encoded segment exceeds byte limit");
+    data.insert(data.end(), bytes.begin(), bytes.end());
   }
   void domain(std::string_view value) {
     for (auto c : value)
@@ -109,8 +112,9 @@ struct Reader {
   }
   Digest digest() {
     Digest result;
-    for (auto &value : result)
-      value = byte();
+    encodingRequire(result.size() <= data.size() - position, "Truncated segment");
+    std::copy_n(data.begin() + position, result.size(), result.begin());
+    position += result.size();
     return result;
   }
 };

@@ -17,15 +17,16 @@ class NativeBodyWindow
 public:
     using Time = std::chrono::microseconds;
 
-    // Existing receive and in-flight limits still apply. This only adjusts
-    // how much of that capacity is worth committing to the next request.
-    static std::size_t SuggestedWidth(std::size_t available, Time first_wait, Time body_service)
+    // Existing receive and in-flight limits still apply. The first request to a
+    // peer asks for one body; a peer that has answered is kept busy with all of
+    // the capacity, so that the next body is already here when one is accepted.
+    static std::size_t SuggestedWidth(std::size_t available, bool answered)
     {
-        if (available <= 1 || first_wait <= body_service) return std::min<std::size_t>(1, available);
-        const auto service = std::max(body_service, Time{1});
-        const auto extra = static_cast<std::size_t>(first_wait / service);
-        return extra >= available - 1 ? available : 1 + extra;
+        return answered ? available : std::min<std::size_t>(1, available);
     }
+
+    // Ask again once half of the capacity is free: a steady flow, few requests.
+    static bool WorthExtending(std::size_t held, std::size_t maximum) { return held <= maximum / 2; }
 
     // Once the peer has answered the first item of a batch, bound silence
     // between bodies by its observed first response and validation cost.
@@ -40,6 +41,7 @@ public:
     bool Empty() const { return m_hashes.empty(); }
     bool Speculative() const { return m_speculative; }
     const Hash& Head() const { return m_hashes.front(); }
+    const Hash& Last() const { return m_hashes.back(); }
     std::size_t Count() const { return m_hashes.size(); }
 
     void Begin(const Hash& first)

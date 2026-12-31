@@ -750,6 +750,8 @@ private:
     // A failed speculative connection must not disable good routes.
     std::vector<std::string> m_pgn_serial_routes GUARDED_BY(g_msgproc_mutex);
     bool RequestNextNativeBody(CNode& pfrom, Peer& peer) EXCLUSIVE_LOCKS_REQUIRED(g_msgproc_mutex, !m_peer_mutex);
+    /** Keep the bodies flowing: ask for the next ones while the window still holds some. */
+    void ExtendNativeBodyWindow(CNode& pfrom, Peer& peer) EXCLUSIVE_LOCKS_REQUIRED(g_msgproc_mutex);
     void AbortNativeBodyWindow(CNode& pfrom, Peer& peer, bool serial_route = true) EXCLUSIVE_LOCKS_REQUIRED(g_msgproc_mutex);
     /** Potentially fetch blocks from this peer upon receipt of a new headers tip */
     void HeadersDirectFetchBlocks(CNode& pfrom, const Peer& peer, const CBlockIndex& last_header);
@@ -2864,7 +2866,7 @@ bool PeerManagerImpl::RequestNextNativeBody(CNode& pfrom, Peer& peer)
             }
             const std::size_t capacity = maximum - in_flight;
             const std::size_t width = may_prefetch && parent == m_chainman.ActiveChain().Tip()
-                ? peer.m_pgn_body_window.SuggestedWidth(capacity, peer.m_pgn_first_body_wait, peer.m_pgn_body_service)
+                ? peer.m_pgn_body_window.SuggestedWidth(capacity, peer.m_pgn_first_body_wait.count() > 0)
                 : 1;
             requests.emplace_back(MSG_WITNESS_BLOCK, hash);
             peer.m_pgn_body_window.Begin(hash);
@@ -2890,6 +2892,32 @@ bool PeerManagerImpl::RequestNextNativeBody(CNode& pfrom, Peer& peer)
     peer.m_pgn_body_requested_at = NodeClock::now();
     MakeAndPushMessage(pfrom, NetMsgType::GETDATA, requests);
     return true;
+}
+
+void PeerManagerImpl::ExtendNativeBodyWindow(CNode& pfrom, Peer& peer)
+{
+    auto& window = peer.m_pgn_body_window;
+    constexpr auto maximum = static_cast<std::size_t>(MAX_BLOCKS_IN_TRANSIT_PER_PEER);
+    if (window.Empty() || !window.Speculative() || m_pgn_window_peer != pfrom.GetId() ||
+        !window.WorthExtending(window.Count(), maximum)) return;
+    std::vector<CInv> requests;
+    {
+        LOCK(cs_main);
+        auto* state = State(pfrom.GetId());
+        if (!state) return;
+        while (!peer.m_pgn_pending_headers.empty() && state->vBlocksInFlight.size() + window.Count() < maximum) {
+            const auto& next = peer.m_pgn_pending_headers.front();
+            const auto hash = next.GetHash();
+            const auto* known = m_chainman.m_blockman.LookupBlockIndex(hash);
+            // Anything else than the exact continuation waits for the window to end, as before.
+            if (next.hashPrevBlock != window.Last() || (known && (known->nStatus & BLOCK_HAVE_DATA))) break;
+            requests.emplace_back(MSG_WITNESS_BLOCK, hash);
+            window.Append(hash);
+            peer.m_pgn_pending_headers.pop_front();
+        }
+        state->m_pgn_reserved_bodies = window.Count();
+    }
+    if (!requests.empty()) MakeAndPushMessage(pfrom, NetMsgType::GETDATA, requests);
 }
 
 void PeerManagerImpl::AbortNativeBodyWindow(CNode& pfrom, Peer& peer, bool serial_route)
@@ -2973,7 +3001,7 @@ void PeerManagerImpl::ProcessHeadersMessage(CNode& pfrom, Peer& peer,
         // hash is only noted; it counts once its body has been accepted here.
         WITH_LOCK(cs_main, UpdateBlockAvailability(pfrom.GetId(), headers.back().GetHash()));
         if (!peer.m_pgn_body_window.Empty() || !CanServeWitnesses(peer)) return;
-        static constexpr size_t MAX_NATIVE_HEADER_WINDOW{64};
+        static constexpr size_t MAX_NATIVE_HEADER_WINDOW{256};
         peer.m_pgn_pending_headers.clear();
         {
             LOCK(cs_main);
@@ -4834,6 +4862,7 @@ void PeerManagerImpl::ProcessMessage(Peer& peer, CNode& pfrom, const std::string
             }
             if (!peer.m_pgn_body_window.Empty()) {
                 peer.m_pgn_body_requested_at = NodeClock::now();
+                ExtendNativeBodyWindow(pfrom, peer);
                 return;
             }
             peer.m_pgn_body_pending = false;
