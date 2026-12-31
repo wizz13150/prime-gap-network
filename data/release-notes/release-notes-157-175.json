@@ -3,15 +3,19 @@
   "version": "157",
   "title": "PGN Horizon Beta 157 · Gold Testnet",
   "date": "2026-12-31",
-  "added": [],
-  "improved": [],
+  "added": [
+   "Rewards · From 31 December 2026, 11:00 UTC, a mined coin can be spent after 36 blocks instead of 100: about 6 hours instead of 17."
+  ],
+  "improved": [
+   "Rewards · At that time, the coins already old enough become available at once. The Wallet, Home, PGN CLI and PGN headless count the remaining time with the new wait."
+  ],
   "fixed": [
    "Network · Horizon could close by itself, without any message, when the ticket map placed its first tickets on the screen."
   ],
   "impact": {
-   "miner": "Mining and rewards do not change.",
-   "node": "Nothing changes.",
-   "light_miner": "Nothing changes."
+   "miner": "Update before 31 December, 11:00 UTC.",
+   "node": "Every full node must run this Beta before 31 December, 11:00 UTC. An older node refuses a block that spends a coin after 36 blocks, and leaves the chain.",
+   "light_miner": "Update as well: an older Horizon keeps showing the wait of 100 blocks."
   }
  },
  {
