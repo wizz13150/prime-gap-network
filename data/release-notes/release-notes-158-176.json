@@ -22,6 +22,8 @@
    "Recovery · The card stayed idle when other computers keep thousands of lists, or when the window was busy. It now rebuilds them.",
    "Number Lens · Gaps found for each length left out most lists of the tickets without a Gold, so the longest gaps looked too frequent. Every list kept is now counted.",
    "Number Lens · In the gap length histogram, the longest gap of the chain stood in the bar of shorter gaps. It now has its own bar.",
+   "Number Lens · In Your gaps at a glance, the largest gaps looked about ten times rarer than they are. The rarity now counts the longer gaps too.",
+   "Number Lens · The views about audit delays said 0 minutes for every report. They now start at the block that received the report: about 10 minutes for half of them.",
    "Number Lens · The comparisons with random primes used one merit floor for all tickets. Each ticket is now compared with the difficulty of its own start.",
    "Mining · While a ticket runs, its Golds are counted with the difficulty of its start, the one that decides the reward.",
    "Diagnostics · Mining works is no longer shown when no card can mine."

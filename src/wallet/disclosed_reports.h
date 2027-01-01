@@ -135,8 +135,11 @@ public:
             if (!decimal(lease.value("start")) || !decimal(lease.value("end")) ||
                 !less(lease.value("start").toString(), lease.value("end").toString()))
                 return QStringLiteral("A disclosed report has no exact interval");
-            const auto registered = report.contains("commitment_height") ? blockHeight(report.value("commitment_height"))
-                                                                         : blockHeight(report.value("height"));
+            // The block that received the report. commitment_height is the block of the receipt, written when the audits
+            // settle: read as the registration, it made every delay zero (1 Jan 2027).
+            const auto registered = report.value("deposit_height").isDouble() ? blockHeight(report.value("deposit_height"))
+                                  : report.contains("commitment_height")      ? blockHeight(report.value("commitment_height"))
+                                                                              : blockHeight(report.value("height"));
             auto settled = blockHeight(lease.value("settlement_height"));
             if (settled < 0 && bothPassed) settled = passed;
             if (registered < 0 || registered > m_height || settled > m_height || (settled >= 0 && settled < registered))

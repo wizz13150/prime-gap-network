@@ -1389,7 +1389,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
   if(!useLocalCore&&!lightStatus){consume({},QStringLiteral("Revealed reports need a full node or the network gateway."));return;}
   pgn::wallet::readDisclosedReports(installedGenesis,useLocalCore?QStringLiteral("full_node"):QStringLiteral("light_gateway"),
    [lightStatus,&inspectWallet,useLocalCore](int offset,pgn::wallet::DisclosedPageReply reply){
-    if(useLocalCore)pgn::ui::readWalletPublicTicketView(inspectWallet,offset,std::move(reply));
+    if(useLocalCore)pgn::ui::readWalletPlacedTicketView(inspectWallet,offset,std::move(reply));
     else lightStatus->readWorkView(QStringLiteral("tickets"),offset,100,{},std::move(reply));
    },std::move(consume),std::move(progress));
  };
@@ -1404,7 +1404,7 @@ static int runHorizon(int argc,char** argv,std::optional<HorizonRestart>& restar
  lensSources.identity=[homeFeed=QPointer(homeFeed)](std::function<void(QJsonObject)> consume){if(homeFeed)homeFeed->readIdentity(std::move(consume));};
  if(useLocalCore){
   lensSources.corpusFolder=pgn::app::mutableDataRoot(root)+"/runtime/number-lens-corpus";
-  lensSources.ownPage=[&inspectWallet](int offset,pgn::ui::NumberLensReply reply){pgn::ui::readWalletPublicTicketView(inspectWallet,offset,std::move(reply));};
+  lensSources.ownPage=[&inspectWallet](int offset,pgn::ui::NumberLensReply reply){pgn::ui::readWalletPlacedTicketView(inspectWallet,offset,std::move(reply));};
   lensSources.blocks=pgn::wallet::lazyCoreBlockSource([&inspectWallet]{return pgn::ui::walletNetworkRuntime(inspectWallet);});
   lensSources.gapFile=pgn::app::mutableDataRoot(root)+"/runtime/published-gaps.bin";
  }

@@ -57,7 +57,13 @@ struct Chain {
             leases.append(lease);
             QJsonObject report{{"request_id", id}, {"report_root", hex(i + 1, 'd')}, {"block", hex(i + 1, 'e')},
                                {"height", audited ? settled : qint64(100)}};
-            if (audited) report.insert("commitment_height", settled - i % 7);
+            if (audited) {
+                // As the node says it: the receipt settles with the audits, the deposit came some blocks before. Older rows
+                // have no deposit, and their commitment is the registration.
+                report.insert("commitment_height", i % 4 ? settled : settled - i % 7);
+                if (i % 4) report.insert("deposit_height", settled - i % 7);
+                else if (i % 8) report.insert("deposit_height", QJsonValue());
+            }
             if (i % 5) report.insert("ticket_request", hex(i + 1, 'a'));  // no Gold: audited under a request of its own
             reports.append(report);
             audits.append(QJsonObject{{"request_id", id}, {"audited", audited},
@@ -97,6 +103,13 @@ int main(int argc, char** argv)
         require(snapshot.value("height").toInt() == 163 && snapshot.value("bestblockhash") == chain.tip, "Snapshot anchor lost");
         require(snapshot.value("ticket_width") == "1000" && snapshot.value("range_origin") == "1000000", "Domain lost");
         const auto rows = snapshot.value("rows").toArray();
+        // A delay runs from the block that received the report, not from the receipt written when the audits settle.
+        QHash<QString, qint64> delays;
+        for (const auto& value : rows)
+            delays.insert(value.toObject().value("request").toString(),
+                          value.toObject().value("settled").toInteger() - value.toObject().value("registered").toInteger());
+        for (int i = 0; i < 400; ++i)
+            if (const auto id = hex(i + 1, '0'); delays.contains(id)) require(delays.value(id) == i % 7, "The delay of a report is not the one of its deposit");
         for (qsizetype i = 1; i < rows.size(); ++i)
             require(disclosed_detail::less(rows[i - 1].toObject().value("start").toString(), rows[i].toObject().value("start").toString()),
                     "Rows are not in number-line order");

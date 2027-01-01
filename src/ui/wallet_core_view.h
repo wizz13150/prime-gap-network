@@ -37,6 +37,7 @@ void restartWalletCore(QWidget*,std::function<void(QString)>);
 void backUpWalletCore(QWidget*,const QString& place,std::function<void(QJsonObject)>);
 void readWalletTicketPage(QWidget*,int,std::function<void(QJsonObject,QString)>);
 void readWalletPublicTicketView(QWidget*,int,std::function<void(QJsonObject,QString)>);
+void readWalletPlacedTicketView(QWidget*,int,std::function<void(QJsonObject,QString)>);  // with the block that received each report
 void readWalletTicketDetails(QWidget*,const QString&,std::function<void(QJsonObject,QString)>);
 void readWalletTicketNumber(QWidget*,const QString&,std::function<void(QJsonObject,QString)>,std::function<void(QJsonObject)>);
 void readWalletTicketAtlas(QWidget*,const QString&,const QString&,int,std::function<void(QJsonObject,QString)>);
