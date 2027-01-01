@@ -5243,14 +5243,8 @@ bool PeerManagerImpl::ProcessMessages(CNode& node, std::atomic<bool>& interruptM
         // While this block is judged, the blocks asked for that are already here are made ready on the other cores.
         if (peer.m_pgn_body_window.Speculative() && m_chainman.m_options.pgn_candidate_science_budget) {
             // A block that nobody asked this peer for is left to the ordinary path: no work is done for it here.
-            auto asked = std::make_shared<std::vector<uint256>>();
-            {
-                LOCK(cs_main);
-                if (const auto* state = State(node.GetId())) {
-                    for (const auto& entry : state->vBlocksInFlight) asked->push_back(entry.pindex->GetBlockHash());
-                }
-            }
-            if (!asked->empty()) node.LookAhead(MAX_BLOCKS_IN_TRANSIT_PER_PEER, [&](CNetMessage& waiting) EXCLUSIVE_LOCKS_REQUIRED(g_msgproc_mutex) {
+            const auto asked = std::make_shared<const std::vector<uint256>>(peer.m_pgn_body_window.Asked());
+            node.LookAhead(MAX_BLOCKS_IN_TRANSIT_PER_PEER, [&](CNetMessage& waiting) EXCLUSIVE_LOCKS_REQUIRED(g_msgproc_mutex) {
                 m_pgn_block_ahead.Read(waiting, asked, m_chainparams.GetConsensus().hashGenesisBlock, m_chainman.m_options.pgn_candidate_science_budget);
             });
         }
