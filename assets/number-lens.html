@@ -783,8 +783,8 @@ const catalogue = {
     "two-orders": ["Each report's rank on the number line joined by one line to its rank in the chain.","A rank correlation far outside the blue band: reports were registered much more, or much less, in number-line order than a random order gives.","Ranks drop distances, and one miner sweeping upward can create a strong order by itself."],
     "two-orders-v2": ["Each dot is one ticket: rank on the number line across, rank in the chain upwards.","Dots far from the diagonal while their neighbours follow it.","Tickets of the same block share the same time: their order inside it is the number order."],
     "cap": ["One point per report of this computer: the gaps it declares above its count threshold, and the exact pairs its list keeps, at most 100.","A report whose list is not full while it declares more than 100 gaps, or a declared count far from the others.","The declared count covers one ticket only; it depends on the threshold of the report, not only on the primes."],
-    "merit-tail": ["The number of published gaps at or above each merit, on a logarithmic scale, with the exponential law and its 95 % band.","The near misses leaving the band before the Gold line.","Beyond the Gold line the chain holds too many gaps by construction: only winning tickets publish."],
-    "cap-v2": ["How many ranges have each number of near misses, with the Poisson law of the same mean.","Many ranges with none and many with a lot: the spread would exceed the mean.","Tickets that only won a block, without their near misses yet, are left out."],
+    "merit-tail": ["The number of published gaps at or above each merit, on a logarithmic scale, with the exponential law and its 95 % band.","The gaps leaving the band to the right of the gold line.","To the left of the gold line, the ranges started at a higher difficulty publish nothing: those merits cannot be compared with the law."],
+    "cap-v2": ["How many ranges have each number of near misses, with the Poisson law for the number expected in each range.","Many ranges with none and many with a lot: the spread would exceed the mean.","Tickets that only won a block, without their near misses yet, are left out."],
     "delays": ["How much time passes between a report's registration and the settlement of its two audits, and whether that changes over the life of the chain.","A drift, or slow and fast periods, beyond chance: audits getting slower, or auditors going quiet for stretches.","Reports registered together are audited together, so each block counts once; reports still under audit are left out and would lengthen the tail."],
     "delays-v2": ["One bar per ticket from its registration to the block that settled its two audits.","Long bars side by side: the audits were waiting.","A bar without an end is still under audit, not failed."],
     "matrix-live": ["Revealed reports counted by place on the number line (rows) and by block of registration (columns).","A cell outlined in gold: far more, or far fewer, reports there than if place and time were unrelated, after correcting for every cell.","A miner moving steadily along the line links place and time on purpose, and cells with few reports carry little information."],
@@ -842,7 +842,7 @@ const catalogue = {
     "two-orders-v2": ["network","The rank of each ticket on the number line against its rank in the chain."],
     "cap": ["network","How many gaps each report declares against how many it keeps in its list."],
     "merit-tail": ["sizes","How many published gaps reach each merit, against the exponential law of random primes.","Cramér"],
-    "cap-v2": ["network","How many near misses each range published, against a Poisson law of the same mean.","Poisson"],
+    "cap-v2": ["network","How many near misses each range published, against a Poisson law.","Poisson"],
     "delays": ["network","How long audits take, and whether that drifts or comes in waves, against chance.","Shuffle"],
     "delays-v2": ["network","From registration to settled audits, one bar per ticket, along the blocks of the chain."],
     "matrix-live": ["network","Where on the number line reports were registered, block by block, each cell against chance.","Shuffle"],
@@ -2353,8 +2353,8 @@ show(location.hash.slice(1));
       "Granville: integers with a prime factor ≤ " + (gr.sieve_limit || "ln x") + " are removed and each survivor is prime with probability " + fixed(gr.rho, 4) +
       ", which keeps the density 1/ln x; its tail is sampled over 20,000 windows. Null models simulate as many maxima as there are ranges, with the same seed every time."];
     if (p.source === "chain")
-      out.push("A near miss is published when its merit reaches the target minus 3. Each range's list is read as complete above the smallest published gap (" +
-        count(c.publication_floor) + "): for r above what its report published, the fit uses that floor. The gaps of a range are published over several blocks, so ranges with a gap published in the last " +
+      out.push("A near miss is published when its merit reaches the target of the start of its range, minus 3. Each range's list is read as complete above its own floor (from " +
+        count(c.publication_floor) + " to " + count(c.publication_floor_high ?? c.publication_floor) + "): for r above what its report published, the fit uses that floor. The gaps of a range are published over several blocks, so ranges with a gap published in the last " +
         (c.recent_blocks || 20) + " blocks are left out.");
     out.push('References: <a href="https://arxiv.org/abs/1401.6959">Kourbatov 2014, Gumbel limit in Cramér\'s model</a> · ' +
       '<a href="https://cs.uwaterloo.ca/journals/JIS/VOL16/Kourbatov/kourbatov3.html">Kourbatov 2013</a> · ' +
@@ -5675,16 +5675,18 @@ show(location.hash.slice(1));
   // threshold. Past a threshold the gap law e^(−g/ln p) (Cramér; Gallagher 1976 for the real primes, under
   // Hardy–Littlewood) is memoryless: the overshoot in merit is exponential of scale 1. Fitted here by maximum
   // likelihood above the smallest Gold; the singular series averages out over the overshoot (checked: same scale).
-  // With the target of every block (Core block header, merit_target_q16) each Gold is measured from its own target;
-  // without it, from the smallest Gold, which a moving difficulty biases.
+  // A Gold is judged with the target of the moment its card started, which the chain does not tell. With the target of every
+  // block (Core block header, merit_target_q16) each Gold is measured from the highest target of the blocks before it, and
+  // those that do not reach it are left out: what the others have beyond it follows the same law. Without the targets, from
+  // the smallest Gold, which a moving difficulty biases.
   function overshoot(x, fromTarget) {
     const n = x.length, cut = fromTarget ? 0 : least(x), mean = x.reduce((s, v) => s + v - cut, 0) / Math.max(1, fromTarget ? n : n - 1);
     return {n, cut, s: mean, se: mean / Math.sqrt(n), lr: 2 * n * (mean - 1 - Math.log(mean))};
   }
-  const exceed = gs => { const g = gs.filter(x => x.gold); return g.length ? g : maxima(gs); };
+  const exceed = gs => { const g = gs.filter(x => x.gold); if (!g.length) return maxima(gs); return g.every(x => targetOf(x) !== null) ? g.filter(x => x.merit >= targetOf(x)) : g; };
   const targets = () => window.pgnScience?.store?.[pick.source.value]?.meta?.targets_q16 || [];
-  const targetOf = g => { const q = targets()[g.height - 1]; return Number.isInteger(q) && q > 0 ? q / 65536 : null; };
-  // The value the Gold card draws: merit past the block's target when every Gold has one, else the merit itself.
+  const targetOf = g => { const all = targets(); let q = 0; for (let i = Math.max(0, g.height - 1 - window.pgnScience.before); i < g.height; i++) q = Math.max(q, all[i] || 0); return q > 0 ? q / 65536 : null; };
+  // The value the Gold card draws: merit past that target when every Gold has one, else the merit itself.
   const fromTarget = gs => { const e = exceed(gs); return e.length > 0 && e.every(g => g.gold && targetOf(g) !== null); };
   const past = (g, known) => known ? g.merit - targetOf(g) : g.merit;
   function axis(svg, W, H, P, top, sy) {
@@ -5710,7 +5712,7 @@ show(location.hash.slice(1));
     });
     const curve = (s, colour, dash) => el("polyline", {points: Array.from({length: nb}, (_, i) => sx(lo + (i + .5) * w) + "," + sy(bin(lo + i * w, s))).join(" "), fill: "none", stroke: colour, "stroke-width": 2, "stroke-dasharray": dash || ""}, svg);
     curve(f.s, "#69efc5"); curve(1, "#ffad4a", "6 4");
-    head.innerHTML = `${fmt.format(f.n)} Golds, ${known ? "each past its block's target" : "past " + f.cut.toFixed(3)} · overshoot scale <b>${f.s.toFixed(3)} ± ${f.se.toFixed(3)}</b> against 1 (Gallagher) · ${Math.sqrt(Math.max(0, f.lr)).toFixed(1)} σ`;
+    head.innerHTML = `${fmt.format(f.n)} Golds, ${known ? "each past the highest target of its time" : "past " + f.cut.toFixed(3)} · overshoot scale <b>${f.s.toFixed(3)} ± ${f.se.toFixed(3)}</b> against 1 (Gallagher) · ${Math.sqrt(Math.max(0, f.lr)).toFixed(1)} σ`;
     let from = null;
     const band = el("rect", {y: 0, height: H - 22, fill: "#ffad4a", opacity: .12, width: 0}, svg);
     const over = el("rect", {x: P, y: 0, width: W - P - 8, height: H - 22, fill: "transparent", style: "cursor:crosshair"}, svg);
@@ -6178,7 +6180,8 @@ show(location.hash.slice(1));
   const store = {chain: {source: "chain", status: "waiting", gaps: []}, own: {source: "own", status: "waiting", gaps: []}};
   const ui = {src: "chain", chosen: false};
   let atlas = null;
-  window.pgnScience = {store, ui, ticketRows: () => tickets(), excess: s => excess(s), zone: z => zone(z)};
+  const BEFORE = 200;  // how many blocks before its first publication a range may have started: none of the first 2,026 blocks needs more
+  window.pgnScience = {store, ui, before: BEFORE, ticketRows: () => tickets(), excess: s => excess(s), zone: z => zone(z)};
   const num = v => typeof v === "number" && Number.isFinite(v);
   const n0 = v => fmt.format(v), f2 = v => v.toFixed(2), pct = v => (100 * v).toFixed(1) + " %";
   const plural = (n, one, many = one + "s") => n0(n) + " " + (n === 1 ? one : many);
@@ -6348,7 +6351,7 @@ show(location.hash.slice(1));
       gap.ticket = g && gap.p >= g.o ? Number((gap.p - g.o) / g.w) + 1 : null;
       gap.at = gap.ticket === null ? null : gap.ticket + Number((gap.p - g.o) % g.w * 1000000n / g.w) / 1000000;
     }
-    s.byTicket = new Map(); s.sample = null;
+    s.byTicket = new Map(); s.sample = s.excess = null;
     for (const gap of s.gaps) if (gap.ticket !== null) { if (!s.byTicket.has(gap.ticket)) s.byTicket.set(gap.ticket, []); s.byTicket.get(gap.ticket).push(gap); }
     window.pgnShapesNumbers?.();
   }
@@ -6368,19 +6371,58 @@ show(location.hash.slice(1));
   }
   // Tickets whose full list of near misses is on chain: the only ones whose gap count is complete above the floor.
   const complete = s => s.source === "own" ? [...s.byTicket.entries()] : [...s.byTicket.entries()].filter(([, gaps]) => gaps.some(g => !g.gold));
-  // What can be compared with chance. On the chain, a ticket enters the list because it won a block, so its Gold gaps are too
-  // many by construction; its near misses are complete between the floor and the lowest Gold merit. A report of this
+  // The network judges every gap of a ticket with one Gold target, that of the moment its card started: a near miss reaches
+  // it minus 3, a Gold reaches it. The chain tells which block published a gap, not when the card started. So each ticket is
+  // read between the highest target of that stretch of blocks minus 3 and the lowest one: there its list of near misses is
+  // complete whatever the moment. One floor for all the tickets made the merits look too high (1 Jan 2027). The gaps are even
+  // numbers: a limit stands halfway between two of them.
+  function limits(s) {
+    const targets = s.meta?.targets_q16, out = {by: new Map(), from: -Infinity};
+    if (s.source === "own" || !Array.isArray(targets) || !targets.some(v => v > 0)) return null;
+    for (const [t, gaps] of s.byTicket) {
+      const ln = gaps[0].ln, edge = merit => (2 * Math.ceil(merit * ln / 2 - 1e-9) - 1) / ln, start = gaps.reduce((m, g) => Math.min(m, g.height), Infinity); let high = 0, low = Infinity;
+      for (let i = Math.max(0, start - 1 - BEFORE), end = gaps.reduce((m, g) => Math.max(m, g.height), 0); i < end; i++) if (targets[i] > 0) { high = Math.max(high, targets[i] / 65536); low = Math.min(low, targets[i] / 65536); }
+      if (!high) continue;
+      out.by.set(t, {low: edge(high - 3), high: edge(low)}); out.from = Math.max(out.from, edge(high - 3));
+    }
+    return out.by.size ? out : null;
+  }
+  // What can be compared with chance: on the chain, the near misses between the limits of their ticket. A report of this
   // computer keeps its 100 largest gaps: it is complete above the smallest of them.
   function sample(s) {
     if (s.sample) return s.sample;
+    const limit = limits(s);
+    if (limit) {
+      const by = [], gaps = []; for (const [t, list] of complete(s)) { const l = limit.by.get(t); if (!l) continue; const kept = list.filter(g => !g.gold && g.merit >= l.low && g.merit < l.high); by.push([t, kept, l]); for (const g of kept) gaps.push(g); }
+      return s.sample = {gaps, golds: s.gaps.filter(g => g.gold), by: by.sort((a, b) => a[0] - b[0]), limit};
+    }
     const own = s.source === "own", near = own ? s.gaps : s.gaps.filter(g => !g.gold), golds = s.gaps.filter(g => g.gold);
     const low = own ? window.pgnMost([...s.byTicket.values()].map(l => l.length >= 100 ? window.pgnLeast(l.map(g => g.merit)) : 0), 0) || window.pgnLeast(s.gaps.map(g => g.merit)) : near.reduce((m, g) => Math.min(m, g.merit), Infinity);
     const high = own ? Infinity : golds.reduce((m, g) => Math.min(m, g.merit), Infinity), gaps = near.filter(g => g.merit >= low && g.merit < high), half = gaps.length ? 1 / mean(gaps.map(g => g.ln)) : 0;
     const by = new Map(complete(s).map(([t]) => [t, []])); for (const g of gaps) by.get(g.ticket)?.push(g);
     return s.sample = {gaps, low: low - half, high: high - half, golds, by: [...by.entries()].sort((a, b) => a[0] - b[0])};
   }
-  // Mean excess over the floor, against the exponential law of random primes cut at the Gold threshold.
+  // Mean excess over the floor, against the exponential law of random primes cut at the Gold threshold. law(m): how many gaps
+  // of that merit or more the law expects, for a merit at or above `from`. expected(ticket): how many of its near misses are read.
   function excess(s) {
+    if (s.excess) return s.excess;
+    const {limit, by} = sample(s);
+    if (!limit) { const e = oneFloor(s), each = mean(by.map(b => b[1].length)); return s.excess = {...e, from: e.low, law: m => e.total * Math.exp(-(m - e.low)), expected: () => each}; }
+    let n = 0, seen = 0, want = 0, spread = 0, room = 0;
+    for (const [, gaps, l] of by) {
+      const c = l.high - l.low; if (!(c > 0)) continue;
+      n += gaps.length; room += Math.exp(-l.low) - Math.exp(-l.high); for (const g of gaps) seen += g.merit - l.low;
+      want += gaps.length * (1 - c / Math.expm1(c)); spread += gaps.length * (1 - c * c * Math.exp(c) / Math.expm1(c) ** 2);
+    }
+    const rate = room ? n / room : 0, at = m => rate * Math.exp(-m);
+    return s.excess = {n, seen: n ? seen / n : 0, want: n ? want / n : 0, z: spread ? (seen - want) / Math.sqrt(spread) : 0, from: limit.from, law: m => limit.by.size * at(m), expected: l => l.high > l.low ? at(l.low) - at(l.high) : 0};
+  }
+  // How unevenly the gaps fall on the ranges: each count against what its own limits let expect. 1 is a Poisson law.
+  function unevenness(s) {
+    const e = excess(s), by = sample(s).by.filter(b => !b[2] || b[2].high > b[2].low), n = by.length, ratio = sum(by.map(([, gaps, l]) => { const x = e.expected(l); return (gaps.length - x) ** 2 / x; })) / (n - 1);
+    return {n, ratio, z: (ratio - 1) * Math.sqrt((n - 1) / (2 + mean(by.map(b => 1 / e.expected(b[2])))))};  // (k - x)² / x varies by 2 + 1 / x
+  }
+  function oneFloor(s) {
     const {gaps, low, high} = sample(s), c = high - low, cutLaw = Number.isFinite(c), m = mean(gaps.map(g => g.merit)) - low, want = cutLaw ? 1 - c / Math.expm1(c) : 1, sd = cutLaw ? Math.sqrt(1 - c * c * Math.exp(c) / Math.expm1(c) ** 2) : 1;
     return {n: gaps.length, seen: m, want, z: (m - want) / sd * Math.sqrt(gaps.length), total: gaps.length / (cutLaw ? -Math.expm1(-c) : 1), low, high};
   }
@@ -7163,9 +7205,10 @@ show(location.hash.slice(1));
 
   const seriesOf = (s, what) => what === "registered" || what === "delay" ? tickets().filter(r => what !== "delay" || r.row.settled !== null).map(r => [r.t, what === "delay" ? r.row.settled - r.row.registered : r.row.registered]).sort((a, b) => a[0] - b[0]) :
     complete(s).map(([t, gaps]) => [t, what === "count" ? (s.source === "own" ? gaps.length : gaps.filter(g => !g.gold).length) : window.pgnMost(gaps.map(g => g.merit))]).sort((a, b) => a[0] - b[0]);
-  const seriesName = {merit: "Best merit of each range", count: "Near misses of each range", delay: "Blocks until the audits settled", registered: "Block of registration"};
+  const against = s => { const e = excess(s); return sample(s).by.filter(([, , l]) => l && l.high > l.low).map(([t, gaps, l]) => [t, gaps.length / e.expected(l)]); };
+  const seriesName = {merit: "Best merit of each range", count: "Near misses of each range, against the number expected", delay: "Blocks until the audits settled", registered: "Block of registration"};
   views["fold"] = {needs: "gaps", draw(s) {
-    const what = value("lag-series", "merit"), full = seriesOf(s, what), list = full.slice(-2000), v = list.map(x => x[1]);
+    const what = value("lag-series", "merit"), full = what === "count" && sample(s).limit ? against(s) : seriesOf(s, what), list = full.slice(-2000), v = list.map(x => x[1]);
     if (v.length > 11 && v.every(x => x === v[0])) return verdict("Every range of this series holds the same value: there is no lag to compare.");
     if (v.length < 12) return short(v.length, 12, "tickets whose near misses are published");
     const lags = Array.from({length: Math.min(24, Math.floor(v.length / 3))}, (_, i) => i + 1), pick = Math.min(Number(value("lag-k", "8")) || 8, lags.length), corr = list => lags.map(k => correlation(list.slice(0, -k), list.slice(k)));
@@ -7184,24 +7227,25 @@ show(location.hash.slice(1));
   }};
 
   views["gap-heatmap"] = {needs: "gaps", draw(s) {
-    const list = s.gaps.filter(g => g.ticket !== null), cols = Number(value("heat-cols", "10")), all = list.map(g => g.gap).sort((a, b) => a - b), last = window.pgnMost(list.map(g => g.ticket));
+    const limit = sample(s).limit, list = s.gaps.filter(g => g.ticket !== null && (!limit || g.merit >= limit.from)), cols = Number(value("heat-cols", "10")), all = list.map(g => g.gap).sort((a, b) => a - b), last = window.pgnMost(list.map(g => g.ticket));
     if (list.length < 40) return short(list.length, 40, "published gaps");
     const cuts = [.0, .25, .5, .7, .85, .95].map(q => all[Math.floor(q * (all.length - 1))]).filter((v, i, l) => !i || v > l[i - 1]), rowOf = g => { let i = cuts.length - 1; while (i && g.gap < cuts[i]) i--; return i; }, colOf = g => Math.min(cols - 1, Math.floor((g.ticket - 1) / last * cols));
     const a = Uint8Array.from(list, rowOf), b = Uint8Array.from(list, colOf), count = (x, y) => { const m = Array.from({length: cuts.length}, () => new Array(cols).fill(0)); for (let i = 0; i < x.length; i++) m[x[i]][y[i]]++; return m; }, m = count(a, b), rows = m.map(sum), totals = m[0].map((_, j) => sum(m.map(r => r[j]))), e = (i, j) => rows[i] * totals[j] / list.length;
     const chi = t => sum(t.flatMap((r, i) => r.map((v, j) => e(i, j) ? (v - e(i, j)) ** 2 / e(i, j) : 0))), seen = chi(m), rnd = random(131), worlds = list.length > 5000 ? 99 : 299, worse = Array.from({length: worlds}, () => chi(count(shuffle(a, rnd), b))).filter(v => v >= seen).length, pv = (worse + 1) / (worlds + 1), top = Math.max(...m.flat());
-    return verdict(pv < .05 ? "Length and place are linked beyond chance: only " + pct(pv) + " of shuffled replicates are as uneven." : "Length and place look independent: " + pct(pv) + " of shuffled replicates are at least as uneven.") + tokens([[n0(list.length), "Published gaps"], [cuts.length + " × " + cols, "Lengths × stretches"], [n0(Math.round(seen)), "Chi-squared"], [n0(worlds), "Shuffled replicates"]]) +
-      '<div class="table-scroll heat"><table><thead><tr><th scope="col">Gap length</th>' + totals.map((_, j) => '<th scope="col">' + n0(Math.floor(j * last / cols) + 1) + "–" + n0(Math.floor((j + 1) * last / cols)) + "</th>").join("") + '<th scope="col">All</th></tr></thead><tbody>' + m.map((r, i) => [i, r]).reverse().map(([i, r]) => '<tr><th scope="row">' + n0(cuts[i]) + (i + 1 < cuts.length ? " – " + n0(cuts[i + 1] - 2) : " – " + n0(all.at(-1))) + "</th>" + r.map((v, j) => { const x = e(i, j), z = x ? (v - x) / Math.sqrt(x * (1 - rows[i] / list.length) * (1 - totals[j] / list.length) || 1) : 0; return '<td title="' + n0(v) + " gaps · " + x.toFixed(1) + " expected · " + signed(z) + '" style="background:rgba(105,239,197,' + (v ? .1 + .6 * v / top : 0).toFixed(3) + ")" + (Math.abs(z) > 3 ? ";outline:2px solid #f5c542;outline-offset:-2px" : "") + '">' + (v ? n0(v) : "") + "</td>"; }).join("") + "<td>" + n0(rows[i]) + "</td></tr>").join("") + '<tr><th scope="row">All</th>' + totals.map(v => "<td>" + n0(v) + "</td>").join("") + "<td>" + n0(list.length) + "</td></tr></tbody></table></div>" + meta("Columns are stretches of tickets on the number line.");
+    return verdict(pv < .05 ? "Length and place are linked beyond chance: only " + pct(pv) + " of shuffled replicates are as uneven." : "Length and place look independent: " + pct(pv) + " of shuffled replicates are at least as uneven.") + tokens([[n0(list.length), limit ? "Published gaps of merit " + f2(limit.from) + " or more" : "Published gaps"], [cuts.length + " × " + cols, "Lengths × stretches"], [n0(Math.round(seen)), "Chi-squared"], [n0(worlds), "Shuffled replicates"]]) +
+      '<div class="table-scroll heat"><table><thead><tr><th scope="col">Gap length</th>' + totals.map((_, j) => '<th scope="col">' + n0(Math.floor(j * last / cols) + 1) + "–" + n0(Math.floor((j + 1) * last / cols)) + "</th>").join("") + '<th scope="col">All</th></tr></thead><tbody>' + m.map((r, i) => [i, r]).reverse().map(([i, r]) => '<tr><th scope="row">' + n0(cuts[i]) + (i + 1 < cuts.length ? " – " + n0(cuts[i + 1] - 2) : " – " + n0(all.at(-1))) + "</th>" + r.map((v, j) => { const x = e(i, j), z = x ? (v - x) / Math.sqrt(x * (1 - rows[i] / list.length) * (1 - totals[j] / list.length) || 1) : 0; return '<td title="' + n0(v) + " gaps · " + x.toFixed(1) + " expected · " + signed(z) + '" style="background:rgba(105,239,197,' + (v ? .1 + .6 * v / top : 0).toFixed(3) + ")" + (Math.abs(z) > 3 ? ";outline:2px solid #f5c542;outline-offset:-2px" : "") + '">' + (v ? n0(v) : "") + "</td>"; }).join("") + "<td>" + n0(rows[i]) + "</td></tr>").join("") + '<tr><th scope="row">All</th>' + totals.map(v => "<td>" + n0(v) + "</td>").join("") + "<td>" + n0(list.length) + "</td></tr></tbody></table></div>" + meta("Columns are stretches of tickets on the number line." + (limit ? " Below merit " + f2(limit.from) + ", only the ranges started at a lower difficulty publish their gaps: those gaps are left out." : ""));
   }};
 
+  const compared = s => sample(s).limit ? meta("The difficulty of its start decides how far down a range publishes its near misses. Each range is compared only where its list is complete, with the number that its own difficulty lets expect.") : "";
   views["pattern-lab"] = {needs: "gaps", draw(s) {
     const done = sample(s).by, bins = Number(value("pattern-bins", "16")), last = window.pgnMost(done.map(d => d[0]));
     if (done.length < 10) return short(done.length, 10, "tickets whose near misses are published");
-    const count = new Array(bins).fill(0), work = new Array(bins).fill(0); for (const [t, gaps] of done) { const i = Math.min(bins - 1, Math.floor((t - 1) / last * bins)); count[i] += gaps.length; work[i]++; }
-    const total = sum(count), flat = total / bins, rate = total / done.length, chart2 = (id, title, yl, vals, expected, spread) => { const top = Math.max(...vals, ...vals.map((_, i) => expected(i) + 2 * spread(i))) * 1.1; return chart(id + bins, {title, h: 250, lines: [{y: expected(0), text: "Chance average " + (expected(0) >= 100 ? n0(Math.round(expected(0))) : expected(0).toFixed(1)), color: "#5aa9e6"}], x: [0, bins], y: [0, top], xl: "Stretch of the number line", yl, xWhole: true, min: .2, xf: v => v < bins ? "ticket " + n0(Math.floor(v * last / bins) + 1) : "", pts: vals.map((v, i) => ({x: i + .5, y: v, t: n0(count[i]) + " gaps · " + plural(work[i], "ticket") + " published"})), keys: [[C.data, "This chain"], ["#5aa9e6", "Expected by chance, ± 2 σ"]],
+    const law = excess(s), count = new Array(bins).fill(0), work = new Array(bins).fill(0), due = new Array(bins).fill(0); for (const [t, gaps, l] of done) { const i = Math.min(bins - 1, Math.floor((t - 1) / last * bins)); count[i] += gaps.length; work[i]++; due[i] += law.expected(l); }
+    const total = sum(count), flat = total / bins, rate = total / done.length, chart2 = (id, title, yl, vals, expected, spread) => { const top = Math.max(...vals, ...vals.map((_, i) => expected(i) + 2 * spread(i))) * 1.1; return chart(id + bins, {title, h: 250, lines: id === "raw" ? [{y: flat, text: "Chance average " + (flat >= 100 ? n0(Math.round(flat)) : flat.toFixed(1)), color: "#5aa9e6"}] : [], x: [0, bins], y: [0, top], xl: "Stretch of the number line", yl, xWhole: true, min: .2, xf: v => v < bins ? "ticket " + n0(Math.floor(v * last / bins) + 1) : "", pts: vals.map((v, i) => ({x: i + .5, y: v, t: n0(count[i]) + " gaps · " + plural(work[i], "ticket") + " published"})), keys: [[C.data, "This chain"], ["#5aa9e6", "Expected by chance, ± 2 σ"]],
       draw: (X, Y) => vals.map((v, i) => { const out = work[i] && Math.abs(v - expected(i)) > 2 * spread(i); return '<rect x="' + X(i + .12).toFixed(1) + '" y="' + Y(v).toFixed(1) + '" width="' + (X(.76) - X(0)).toFixed(1) + '" height="' + (Y(0) - Y(v)).toFixed(1) + '" fill="' + (out ? C.warm : C.data) + '"/>' + (spread(i) ? '<rect x="' + X(i + .04).toFixed(1) + '" y="' + Y(expected(i) + 2 * spread(i)).toFixed(1) + '" width="' + (X(.92) - X(0)).toFixed(1) + '" height="' + (Y(Math.max(0, expected(i) - 2 * spread(i))) - Y(expected(i) + 2 * spread(i))).toFixed(1) + '" fill="#5aa9e6" fill-opacity=".22" stroke="#5aa9e6" stroke-opacity=".6" stroke-dasharray="3 3"/>' : ""); }).join("")}); };
-    const rawOut = count.filter(v => Math.abs(v - flat) > 2 * Math.sqrt(flat)).length, per = count.map((c, i) => work[i] ? c / work[i] : 0), outs = per.filter((v, i) => work[i] && Math.abs(v - rate) > 2 * Math.sqrt(rate / work[i])).length, searched = work.filter(Boolean).length;
+    const rawOut = count.filter(v => Math.abs(v - flat) > 2 * Math.sqrt(flat)).length, per = count.map((c, i) => work[i] ? c / work[i] : 0), outs = per.filter((v, i) => work[i] && Math.abs(v - due[i] / work[i]) > 2 * Math.sqrt(due[i]) / work[i]).length, searched = work.filter(Boolean).length;
     wanted = {tone: outs <= Math.max(1, Math.ceil(.1 * searched)) ? "chance" : "above", text: outs <= Math.max(1, Math.ceil(.1 * searched)) ? "The raw pattern is coverage, not rhythm: per range searched the stretches are like chance" : "Part of the pattern is not coverage: some stretches stay above chance per range", sub: "Raw counts: " + n0(rawOut) + " of " + bins + " stretches leave the band. Per ticket searched: " + n0(outs) + " of " + searched + ".", facts: [[n0(rawOut) + " of " + bins, "Stretches outside the band, raw"], [n0(outs) + " of " + searched, "Outside it per range searched"], [rate.toFixed(1), "Gaps per range"]]};
-    return '<div class="stack-charts">' + chart2("raw", "Raw count of gaps", "Gaps", count, () => flat, () => Math.sqrt(flat)) + chart2("rate", "Gaps per range searched", "Gaps per range", per, () => rate, i => work[i] ? Math.sqrt(rate / work[i]) : 0) + "</div>" + tokens([[n0(done.length), "Tickets with all their near misses published"], [n0(total), "Their gaps"], [rate.toFixed(1), "Gaps per range"], [n0(bins - searched), "Stretches without such a ticket"]]);
+    return '<div class="stack-charts">' + chart2("raw", "Raw count of gaps", "Gaps", count, () => flat, () => Math.sqrt(flat)) + chart2("rate", "Gaps per range searched", "Gaps per range", per, i => work[i] ? due[i] / work[i] : 0, i => work[i] ? Math.sqrt(due[i]) / work[i] : 0) + "</div>" + tokens([[n0(done.length), "Tickets with all their near misses published"], [n0(total), sample(s).limit ? "Their near misses compared" : "Their gaps"], [rate.toFixed(1), "Gaps per range"], [n0(bins - searched), "Stretches without such a ticket"]]) + compared(s);
   }};
 
   views["two-orders-v2"] = {needs: "tickets", draw() {
@@ -7216,12 +7260,12 @@ show(location.hash.slice(1));
     return {tone, text: ours(s) + " merits " + words + " (" + signed(e.z) + ")", sub: (s.source === "chain" && sample(s).golds.length ? "Near misses" : "Merits") + " average " + e.seen.toFixed(3) + " above the floor; random primes give " + e.want.toFixed(3) + ". Distance: " + signed(e.z) + ", " + zone(e.z) + ".", facts: [[f2(top.merit), "Record merit · gap " + n0(top.gap)], [signed(e.z), "Distance from chance"], [n0(e.n), "Near misses measured"]]}; };
   views["merit-tail"] = {needs: "gaps", draw(s) {
     const merits = s.gaps.map(g => g.merit).sort((a, b) => b - a), n = merits.length, top = merits[0], e = excess(s); if (e.n < 20) return short(e.n, 20, "near misses");
-    const law = m => e.total * Math.exp(-(m - e.low)), low = merits.at(-1), end = Math.max(top, e.low + Math.log(e.total)) + 1, lg = v => Math.log10(Math.max(.3, v)), by = new Map(s.gaps.map(g => [g.merit, g]));
-    const pts = merits.slice(0, 4000).map((m, i) => ({x: m, y: lg(i + 1), t: plural(i + 1, "gap") + " with a merit of " + f2(m) + " or more · expected " + law(m).toFixed(1), gap: by.get(m)})), xs = Array.from({length: 80}, (_, i) => e.low + (end - e.low) * i / 79);
+    const law = e.law, low = merits.at(-1), end = Math.max(top, e.from + Math.log(law(e.from))) + 1, round = Math.ceil(e.from), lg = v => Math.log10(Math.max(.3, v)), by = new Map(s.gaps.map(g => [g.merit, g]));
+    const pts = merits.slice(0, 4000).map((m, i) => ({x: m, y: lg(i + 1), t: plural(i + 1, "gap") + " with a merit of " + f2(m) + " or more" + (m >= e.from ? " · expected " + law(m).toFixed(1) : ""), gap: by.get(m)})), xs = Array.from({length: 80}, (_, i) => e.from + (end - e.from) * i / 79);
     const band = xs.map(x => [x, lg(law(x) + 2 * Math.sqrt(law(x)))]).concat(xs.map(x => [x, lg(Math.max(.3, law(x) - 2 * Math.sqrt(law(x))))]).reverse()), gold = s.source === "chain" && sample(s).golds.length;
-    return tokens([[n0(n), "Published gaps"], [f2(gold ? low : e.low), gold ? "Lowest merit published" : "Merit above which your reports are complete"], [f2(top), "Highest merit · gap " + n0(by.get(top).gap)], gold ? [n0(gold) + " for " + law(e.high).toFixed(1), "Gold gaps, found and expected"] : [law(Math.floor(top)).toFixed(1), "Expected at merit " + Math.floor(top) + " or more"]]) +
-      chart("merit-tail", {title: "Gaps at or above each merit", h: 340, recordBy: "x", record: p => "Record · gap " + n0(p.gap.gap) + " · merit " + f2(p.gap.merit), badge: () => ({text: signed(e.z) + " from chance", color: TC[toneOf(e.z)]}), tags: [{x: e.low + (end - e.low) * .22, y: lg(law(e.low + (end - e.low) * .22)), text: "Chance: the exponential law", color: C.pink, dy: -12}], x: [Math.floor(low * 2) / 2, end], y: [-.5, lg(n) + .2], xl: "Merit", yl: "Number of gaps", ylog: true, yf: v => Number.isInteger(v) ? n0(10 ** v) : "", min: .05, pts, keys: [[C.data, "This chain"], [C.pink, "Exponential law (Cramér)"], ["#5aa9e6", "± 2 σ"]], draw: (X, Y) => '<path d="' + band.map(([x, y], i) => (i ? "L" : "M") + X(x).toFixed(1) + " " + Y(y).toFixed(1)).join("") + 'Z" fill="#5aa9e6" fill-opacity=".18"/>' + (gold ? '<path d="M' + X(e.high).toFixed(1) + " 0V" + Y(-.5).toFixed(1) + '" stroke="' + C.gold + '" stroke-dasharray="4 4"/><text class="axis" x="' + (X(e.high) + 6).toFixed(1) + '" y="30">Gold from here</text>' : "") + path(xs.map(x => [x, lg(law(x))]), X, Y, C.pink, 'stroke-dasharray="7 4"') + path(pts.flatMap((p, i) => i ? [[p.x, pts[i - 1].y], [p.x, p.y]] : [[p.x, -.5], [p.x, p.y]]), X, Y, C.data)}) +
-      (gold ? meta("A ticket publishes its list because it won a block: the list holds more Gold gaps than chance gives, so the law is measured on the near misses alone.") : "");
+    return tokens([[n0(n), "Published gaps"], [f2(gold ? low : e.from), gold ? "Lowest merit published" : "Merit above which your reports are complete"], [f2(top), "Highest merit · gap " + n0(by.get(top).gap)], gold ? [n0(merits.filter(m => m >= round).length) + " for " + n0(Math.round(law(round))), "Gaps of merit " + round + " or more, found and expected"] : [law(Math.floor(top)).toFixed(1), "Expected at merit " + Math.floor(top) + " or more"]]) +
+      chart("merit-tail", {title: "Gaps at or above each merit", h: 340, recordBy: "x", record: p => "Record · gap " + n0(p.gap.gap) + " · merit " + f2(p.gap.merit), badge: () => ({text: signed(e.z) + " from chance", color: TC[toneOf(e.z)]}), tags: [{x: e.from + (end - e.from) * .22, y: lg(law(e.from + (end - e.from) * .22)), text: "Chance: the exponential law", color: C.pink, dy: -12}], x: [Math.floor(low * 2) / 2, end], y: [-.5, lg(n) + .2], xl: "Merit", yl: "Number of gaps", ylog: true, yf: v => Number.isInteger(v) ? n0(10 ** v) : "", min: .05, pts, keys: [[C.data, "This chain"], [C.pink, "Exponential law (Cramér)"], ["#5aa9e6", "± 2 σ"]], draw: (X, Y) => '<path d="' + band.map(([x, y], i) => (i ? "L" : "M") + X(x).toFixed(1) + " " + Y(y).toFixed(1)).join("") + 'Z" fill="#5aa9e6" fill-opacity=".18"/>' + (gold ? '<path d="M' + X(e.from).toFixed(1) + " 0V" + Y(-.5).toFixed(1) + '" stroke="' + C.gold + '" stroke-dasharray="4 4"/><text class="axis" x="' + (X(e.from) + 6).toFixed(1) + '" y="30">Every range is complete from here</text>' : "") + path(xs.map(x => [x, lg(law(x))]), X, Y, C.pink, 'stroke-dasharray="7 4"') + path(pts.flatMap((p, i) => i ? [[p.x, pts[i - 1].y], [p.x, p.y]] : [[p.x, -.5], [p.x, p.y]]), X, Y, C.data)}) +
+      (gold ? meta("A range publishes its near misses down to 3 below the difficulty of its start, so the lowest merits come from a part of the ranges only. The law is measured range by range where each list is complete, and drawn from merit " + f2(e.from) + ", where all of them are.") : "");
   }};
 
   // Retained-list ceiling: what each report of this computer declares against what its list keeps.
@@ -7244,11 +7288,11 @@ show(location.hash.slice(1));
   }};
 
   views["cap-v2"] = {needs: "gaps", draw(s) {
-    const counts = sample(s).by.map(([t, g]) => [g.length, t]), v = counts.map(c => c[0]); if (v.length < 8) return short(v.length, 8, "tickets whose near misses are published");
-    const m = mean(v), spread = mean(v.map(x => (x - m) ** 2)) * v.length / (v.length - 1), ratio = spread / m, z = (ratio - 1) * Math.sqrt((v.length - 1) / 2), top = window.pgnMost(v), hist = Array.from({length: top + 2}, (_, k) => counts.filter(c => c[0] === k)), expected = hist.map((_, k) => v.length * poisson(k, m)), high = Math.max(...hist.map(h => h.length), ...expected) * 1.15;
-    return verdict("Spread over mean: " + ratio.toFixed(2) + "; a Poisson law gives 1. Distance: " + signed(z) + ", " + zone(z) + ".") + tokens([[n0(v.length), "Tickets with their near misses published"], [m.toFixed(1), "On average per range"], [n0(top), "Most in one range"], [n0(s.byTicket.size - v.length), "Tickets still waiting for theirs"]]) +
-      chart("per-ticket", {title: s.source === "own" ? "Ranges by number of large gaps" : "Ranges by number of near misses", h: 300, x: [-.5, top + 1.5], y: [0, high], xl: s.source === "own" ? "Large gaps of one range" : "Near misses of one range", yl: "Tickets", xWhole: true, yWhole: true, min: .1, pts: hist.map((h, k) => ({x: k, y: h.length, t: plural(h.length, "ticket") + " with " + plural(k, "gap") + " · expected " + expected[k].toFixed(1) + (h.length ? " · " + h.slice(0, 6).map(c => "ticket " + c[1]).join(", ") : "")})), keys: [[C.data, "This chain"], [C.pink, "Poisson law of the same mean"]],
-        draw: (X, Y) => hist.map((h, k) => '<rect x="' + X(k - .4).toFixed(1) + '" y="' + Y(h.length).toFixed(1) + '" width="' + (X(.8) - X(0)).toFixed(1) + '" height="' + (Y(0) - Y(h.length)).toFixed(1) + '" fill="' + C.data + '"/>').join("") + path(expected.map((e, k) => [k, e]), X, Y, C.pink)});
+    const law = excess(s), {by, limit} = sample(s), counts = by.map(([t, g]) => [g.length, t]), v = counts.map(c => c[0]); if (v.length < 8) return short(v.length, 8, "tickets whose near misses are published");
+    const m = mean(v), {ratio, z} = unevenness(s), top = window.pgnMost(v), due = by.map(b => law.expected(b[2])), hist = Array.from({length: top + 2}, (_, k) => counts.filter(c => c[0] === k)), expected = hist.map((_, k) => sum(due.map(x => poisson(k, x)))), high = Math.max(...hist.map(h => h.length), ...expected) * 1.15;
+    return verdict("Spread over mean: " + ratio.toFixed(2) + "; a Poisson law gives 1. Distance: " + signed(z) + ", " + zone(z) + ".") + tokens([[n0(v.length), "Tickets with their near misses published"], [m.toFixed(1), limit ? "Near misses compared, on average per range" : "On average per range"], [n0(top), limit ? "Most compared in one range" : "Most in one range"], [n0(s.byTicket.size - v.length), "Tickets still waiting for theirs"]]) +
+      chart("per-ticket", {title: s.source === "own" ? "Ranges by number of large gaps" : "Ranges by number of near misses", h: 300, x: [-.5, top + 1.5], y: [0, high], xl: s.source === "own" ? "Large gaps of one range" : "Near misses of one range", yl: "Tickets", xWhole: true, yWhole: true, min: .1, pts: hist.map((h, k) => ({x: k, y: h.length, t: plural(h.length, "ticket") + " with " + plural(k, "gap") + " · expected " + expected[k].toFixed(1) + (h.length ? " · " + h.slice(0, 6).map(c => "ticket " + c[1]).join(", ") : "")})), keys: [[C.data, "This chain"], [C.pink, limit ? "Poisson law, with the number expected in each range" : "Poisson law of the same mean"]],
+        draw: (X, Y) => hist.map((h, k) => '<rect x="' + X(k - .4).toFixed(1) + '" y="' + Y(h.length).toFixed(1) + '" width="' + (X(.8) - X(0)).toFixed(1) + '" height="' + (Y(0) - Y(h.length)).toFixed(1) + '" fill="' + C.data + '"/>').join("") + path(expected.map((e, k) => [k, e]), X, Y, C.pink)}) + compared(s);
   }};
 
   // How many tickets are under audit at each block: one more where one registers, one less where its audits settle.
@@ -7303,7 +7347,7 @@ show(location.hash.slice(1));
     add("Gap length divisible by 6", "The share of gaps whose length is a multiple of 6. For primes it should be about half.", 50, g.length, "gaps", () => share(g.filter(x => x.gap % 6 === 0).length, g.length, .5), "first-known");
     add("Smaller prime modulo 3", "The share of gaps whose smaller prime leaves 1 when divided by 3. The others leave 2, so it should be half.", 50, g.length, "gaps", () => share(g.filter(x => x.p % 3n === 1n).length, g.length, .5), "residue-ring");
     add("Position of a gap in its range", "Whether gaps are found as often at the start, in the middle and at the end of a range.", 50, place.length, "gaps", () => { const d = window.pgnMost(place.map((v, i) => Math.max((i + 1) / place.length - v, v - i / place.length))), l = d * Math.sqrt(place.length), p = Math.min(1, 2 * sum([1, 2, 3, 4, 5].map(k => (k % 2 ? 1 : -1) * Math.exp(-2 * k * k * l * l)))); return {seen: "largest deviation " + pct(d), expected: "below " + pct(1.36 / Math.sqrt(place.length)), z: normal(p)}; }, "ticket-microscope");
-    add("Number of gaps per range", "How much the number of gaps changes from one range to another. 1 is the spread of independent finds (Poisson).", 20, done.length, "tickets", () => { const v = done.map(d => d[1].length), a = mean(v), r = sum(v.map(x => (x - a) ** 2)) / (v.length - 1) / a; return {seen: "variance / mean " + r.toFixed(2), expected: "1", z: (r - 1) * Math.sqrt((v.length - 1) / 2)}; }, "cap-v2");
+    add("Number of gaps per range", "How much the number of gaps changes from one range to another, beyond what the difficulty of each range explains. 1 is the spread of independent finds (Poisson).", 20, done.length, "tickets", () => { const u = unevenness(s); return {seen: "variance / mean " + u.ratio.toFixed(2), expected: "1", z: u.z}; }, "cap-v2");
     add("Best merits of neighbouring ranges", "Whether a range with a high best merit has a neighbour on the number line with a high one too. The order of mining plays no part.", 20, pairs.length, "tickets", () => { const r = correlation(pairs.slice(0, -1), pairs.slice(1)); return {seen: "correlation " + r.toFixed(2), expected: "0", z: r * Math.sqrt(pairs.length - 1)}; }, "fold");
     const ran = out.filter(t => num(t.z)).length; for (const t of out) if (num(t.z)) t.fixed = Math.sign(t.z) * normal(Math.min(1, tail(Math.abs(t.z)) * ran));
     return out;
@@ -7929,7 +7973,7 @@ show(location.hash.slice(1));
   const grid = () => ready() === true ? (best().ticket !== null ? true : "Reading the ticket grid of the chain…") : ready();
   // How many published gaps reach each merit, and what the exponential (Cramér) law expects there.
   const reach = m => gaps().filter(g => g.merit >= m).length;
-  const law = m => { const e = sci.excess(S()); return e.total * Math.exp(-(m - e.low)); };
+  const law = m => sci.excess(S()).law(m);
   const phi = n => { let r = n; for (let p = 2; p * p <= n; p++) if (n % p === 0) { while (n % p === 0) n /= p; r -= r / p; } if (n > 1) r -= r / n; return r; };
   const level = () => { for (let m = Math.floor(best().merit); m > 0; m--) if (reach(m) >= 8) return m; return 1; };
 
