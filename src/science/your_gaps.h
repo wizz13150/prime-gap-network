@@ -73,7 +73,9 @@ inline Result analyse(std::vector<Ticket> tickets, double lnX, double width)
     r.gapsPerTicket = width / lnX;
     double top = 0;
     for (const auto& t : tickets) top = std::max(top, t.gap);
-    const int max = std::clamp(int(top) + 2, 64, lengths::MaxLength);
+    // Well beyond the largest gap: a law cut just after it forgot every longer gap and made the records look ten times
+    // rarer than they are (1 Jan 2027). Same reach as Gap lengths.
+    const int max = std::clamp(int(top) + 40 * int(std::ceil(lnX)), 64, lengths::MaxLength);
     const auto cramer = lengths::cramerLaw(lnX, max), granville = lengths::granvilleLaw(lnX, max);
     std::vector<Ranked> ranked;
     double sum = 0;
