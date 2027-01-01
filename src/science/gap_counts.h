@@ -126,7 +126,10 @@ inline Audited auditedRanges(const QJsonObject& snapshot)
     const Integer origin = exact("range_origin"), width = exact("ticket_width");
     for (const auto& value : snapshot.value("rows").toArray()) {
         const auto row = value.toObject();
-        const Report report{row.value("request").toString(), row.value("owner").toString(), row.value("report_root").toString()};
+        // The lists are kept under the request of the ticket. An audit has the same one only when the ticket holds a Gold:
+        // looked up by the audit, nearly all the other lists were left out (Robert, 1 Jan 2027).
+        const auto ticket = row.value("ticket_request").toString();
+        const Report report{ticket.isEmpty() ? row.value("request").toString() : ticket, row.value("owner").toString(), row.value("report_root").toString()};
         Range range{row.value("start").toString(), row.value("end").toString(), row.value("ticket_number").toString().toLongLong(), {report}};
         const Integer start(range.start.toStdString()), end(range.end.toStdString());
         if (range.number <= 0) range.number = width > 0 && start >= origin && (start - origin) % width == 0 && end - start == width ? qint64((start - origin) / width) + 1 : 0;
@@ -381,7 +384,9 @@ inline List readOwn(const QString& root, const QString& ticket, const Range& ran
     if (sealed.request != report.request || sealed.start != range.start || sealed.end != range.end) throw Unusable("another range");
     // The chain holds the root itself, or the root of the short report whose receipt names this one.
     if (sealed.reportRoot != report.root) {
-        const auto receipt = json(readFile(root + "/compact-audits/" + report.request + ".json", MaxReceipt)).toObject();
+        // The miner renames the receipt of a settled audit, and keeps it.
+        const QString open = root + "/compact-audits/" + report.request + ".json";
+        const auto receipt = json(readFile(QFileInfo::exists(open) ? open : open + ".settled", MaxReceipt)).toObject();
         if (receipt.value("genesis") != genesis || receipt.value("request") != report.request || receipt.value("owner") != report.owner ||
             receipt.value("report_root") != sealed.reportRoot || receipt.value("ticket") != ticket)
             throw Unusable("not the audited report");

@@ -227,6 +227,18 @@ void corpus(const QString& folder)
     // The last hundredth arrives: the range is whole.
     db.add(3, partial, 100, 99);
     same(counts::count(places, view), {whole, partial, other, kept}, "corpus completed");
+
+    // A ticket without a Gold is audited under a request of its own; its list is kept under the request of the ticket.
+    auto renamed = chain({whole, partial, other});
+    auto rows = renamed["rows"].toArray();
+    for (int i = 0; i < rows.size(); ++i) {
+        auto row = rows[i].toObject();
+        row["ticket_request"] = row["request"];
+        row["request"] = hashOf("audit" + QString::number(i));
+        rows[i] = row;
+    }
+    renamed["rows"] = rows;
+    same(counts::count(places, renamed), {whole, partial, other}, "tickets without a Gold");
 }
 
 void damaged(const QString& folder)
@@ -282,6 +294,11 @@ void own(const QString& folder)
     auto got = counts::count(places, view);
     same(got, {light, onCard}, "own reports");
     require(got.own == 2 && got.corpus == 0 && got.unusable == 4, "own reports: " + std::to_string(got.unusable) + " lists refused");
+
+    // Once its audit is settled, the receipt has another name and says the same.
+    const auto receipt = miner + "/compact-audits/" + light.request + ".json";
+    require(QFile::rename(receipt, receipt + ".settled"), "the receipt cannot be renamed");
+    same(counts::count(places, view), {light, onCard}, "own reports settled");
 
     // A byte changed inside the archive: refused as well.
     auto changed = bytes;

@@ -58,6 +58,7 @@ struct Chain {
             QJsonObject report{{"request_id", id}, {"report_root", hex(i + 1, 'd')}, {"block", hex(i + 1, 'e')},
                                {"height", audited ? settled : qint64(100)}};
             if (audited) report.insert("commitment_height", settled - i % 7);
+            if (i % 5) report.insert("ticket_request", hex(i + 1, 'a'));  // no Gold: audited under a request of its own
             reports.append(report);
             audits.append(QJsonObject{{"request_id", id}, {"audited", audited},
                                       {"jobs", QJsonArray{QJsonObject{{"slot", 0}, {"state", audited ? "passed" : "committed"}},
@@ -103,6 +104,18 @@ int main(int argc, char** argv)
         require(first.value("registered").toInteger() <= first.value("settled").toInteger(), "Registration after settlement");
         require(first.value("audits").toArray() == QJsonArray({"passed", "passed"}), "Audit statements lost");
         require(first.value("owner") == "0014abcd" && first.contains("report_root") && first.contains("ticket_number"), "Row identity lost");
+
+        // The list of a ticket is kept under the ticket's own request, which the page of the Lens does not need.
+        int renamed = 0;
+        for (const auto& value : rows) {
+            const auto row = value.toObject();
+            if (!row.contains("ticket_request")) continue;
+            ++renamed;
+            require(row.value("ticket_request").toString().startsWith("aaaa") && row.value("ticket_request") != row.value("request"), "Ticket request lost");
+        }
+        require(renamed > 0 && renamed < rows.size(), "The request of a ticket is not told apart from the one of its audit");
+        for (const auto& packet : disclosurePackets(snapshot, 1))
+            for (const auto& value : packet.value("rows").toArray()) require(!value.toObject().contains("ticket_request"), "The page gets a request it has no use for");
 
         // Unsettled gateway rows and reports still under audit are never shown as disclosed.
         Chain mixed;
@@ -196,7 +209,13 @@ int main(int argc, char** argv)
                     "Packet identity is wrong");
             for (const auto& row : packet.value("rows").toArray()) joined.append(row);
         }
-        require(joined == snapshot.value("rows").toArray(), "Packets lost or reordered rows");
+        QJsonArray told;  // the page gets each row without the request of its ticket
+        for (const auto& value : snapshot.value("rows").toArray()) {
+            auto row = value.toObject();
+            row.remove("ticket_request");
+            told.append(row);
+        }
+        require(joined == told, "Packets lost or reordered rows");
         // The list and the export have no maximum: 45,000 tickets is past where they used to stop.
         const auto months = collect(Chain{.rows = 45000}, &error);
         require(error.isEmpty() && months.value("disclosed").toInt() == 45000 && months.value("rows").toArray().size() == 45000,

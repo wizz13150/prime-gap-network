@@ -147,6 +147,9 @@ public:
                             {"audits", QJsonArray::fromStringList(stages)}};
             if (decimal(lease.value("ticket_number"))) row.insert("ticket_number", lease.value("ticket_number"));
             if (hash(report.value("report_root"))) row.insert("report_root", report.value("report_root"));
+            // The request of an audit is the one of the ticket only when the ticket holds a Gold.
+            if (report.value("ticket_request") != id && hash(report.value("ticket_request")))
+                row.insert("ticket_request", report.value("ticket_request"));
             const auto owner = script(lease.value("miner_script")) ? lease.value("miner_script") : report.value("miner_script");
             if (script(owner)) row.insert("owner", owner);
             m_rows.append({lease.value("start").toString(), row});
@@ -259,8 +262,10 @@ inline QList<QJsonObject> disclosurePackets(const QJsonObject& snapshot, int gen
     meta.remove("rows");
     QList<QJsonArray> chunks{QJsonArray{}};
     qsizetype used = 0;
-    for (const auto& row : snapshot.value("rows").toArray()) {
-        const auto size = QJsonDocument(row.toObject()).toJson(QJsonDocument::Compact).size() + 1;
+    for (const auto& value : snapshot.value("rows").toArray()) {
+        auto row = value.toObject();
+        row.remove("ticket_request");  // names a list on this computer: nothing for the page
+        const auto size = QJsonDocument(row).toJson(QJsonDocument::Compact).size() + 1;
         if (!chunks.last().isEmpty() && used + size > maxBytes) {
             chunks.append(QJsonArray{});
             used = 0;
