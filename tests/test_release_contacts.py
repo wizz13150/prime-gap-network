@@ -22,7 +22,7 @@ class ContactPolicyTests(unittest.TestCase):
     def test_only_the_approved_seed_is_compiled(self):
         header = ROOT / "wallet/riecoin-core-upstream-v2606/src/pgn/first_contact_seeds.h"
         self.assertEqual(contacts.core_seeds(header.read_text(encoding="utf-8")),
-                         [("82.66.203.169", 31569)])
+                         [("57.129.193.218", 31569)])
 
     def test_network_descriptor_cannot_restore_an_issuer_or_relay(self):
         name = "EngineRuntime/network/bootstrap.json"
@@ -59,10 +59,10 @@ class ContactPolicyTests(unittest.TestCase):
             config = dict(schema="PGN_CORE_BUNDLE_V1", deployment=dict(deployment, **fields), files=[row])
             path.write_bytes(json.dumps(config).encode())
             builder.validate_core_deployment(self.root, {name, primary}, self.context)
-        allowed = "82.66.203.169:31569"
+        allowed = "57.129.193.218:31569"
         validate(peers=[allowed])
         validate(peers=[])
-        for bad in (dict(peers=[allowed, "192.0.2.1:31569"]), dict(peers=["82.66.203.169:8443"]),
+        for bad in (dict(peers=[allowed, "192.0.2.1:31569"]), dict(peers=["57.129.193.218:8443"]),
                     dict(relay="relay.invalid"), dict(gateway="issuer.invalid")):
             with self.assertRaisesRegex(stage.StageError, "first contact"):
                 validate(**bad)

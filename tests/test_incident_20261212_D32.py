@@ -41,7 +41,7 @@ class ReleaseContacts(Update):
 
     def test_contact_source_unique(self):
         header = ROOT / 'wallet/riecoin-core-upstream-v2606/src/pgn/first_contact_seeds.h'
-        self.assertEqual(contacts.core_seeds(header.read_text('utf-8')), [('82.66.203.169', 31569)])
+        self.assertEqual(contacts.core_seeds(header.read_text('utf-8')), [('57.129.193.218', 31569)])
 
     def test_defaut_ouvert_d32_les_descripteurs_ne_retablissent_pas_de_relais(self):
         self.assertEqual(self.admitted, [])
