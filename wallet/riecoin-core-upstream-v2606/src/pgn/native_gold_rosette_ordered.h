@@ -84,9 +84,10 @@ public:
 
 // Only prepare and consume can consult validation state. A preparation
 // failure cannot overtake the outcomes of already-prepared earlier claims.
-template <typename Prepare, typename Verify, typename Consume>
+// `quick` says that a prepared claim costs less than waking a worker for it: a window of those stays on this thread.
+template <typename Prepare, typename Verify, typename Consume, typename Quick>
 bool VerifyNativeGoldRosetteInOrder(std::size_t count, NativeGoldRosetteWork* work,
-                                    const Prepare& prepare, const Verify& verify, const Consume& consume)
+                                    const Prepare& prepare, const Verify& verify, const Consume& consume, const Quick& quick)
 {
     if (!work || !work->CanDispatch() || count < 2) {
         for (std::size_t index = 0; index < count; ++index) {
@@ -121,14 +122,21 @@ bool VerifyNativeGoldRosetteInOrder(std::size_t count, NativeGoldRosetteWork* wo
         }
 
         if (ready != 0) {
-            work->RunWindow(ready, [&](std::size_t slot) noexcept {
+            const auto judge = [&](std::size_t slot) noexcept {
                 auto& outcome = outcomes[slot];
                 try {
                     outcome.result.emplace(verify(first + slot, *prepared[slot]));
                 } catch (...) {
                     outcome.error = std::current_exception();
                 }
-            });
+            };
+            std::size_t known = 0;
+            while (known < ready && quick(*prepared[known])) ++known;
+            if (known == ready) {
+                for (std::size_t slot = 0; slot < ready; ++slot) judge(slot);
+            } else {
+                work->RunWindow(ready, judge);
+            }
         }
         for (std::size_t slot = 0; slot < ready; ++slot) {
             auto& outcome = outcomes[slot];

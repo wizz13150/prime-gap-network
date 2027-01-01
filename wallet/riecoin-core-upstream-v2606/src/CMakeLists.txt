@@ -494,6 +494,13 @@ if(BUILD_TESTS)
   add_test(NAME gold-self-reservation COMMAND pgn-gold-self-reservation-test)
 endif()
 
+# A rosette judged with a remembered gap gets the answer of the whole calculation.
+add_executable(pgn-certified-gap-memory-test EXCLUDE_FROM_ALL pgn/certified_gap_memory_test.cpp pgn/certified_gap_builder.cpp)
+target_link_libraries(pgn-certified-gap-memory-test PRIVATE core_interface riecoin_node univalue)
+if(BUILD_TESTS)
+  add_test(NAME certified-gap-memory COMMAND pgn-certified-gap-memory-test)
+endif()
+
 # The rosette proofs already verified by this process: what names them and how many are kept.
 add_executable(pgn-rosette-proof-cache-test EXCLUDE_FROM_ALL pgn/gold_rosette_proof_cache_test.cpp)
 target_link_libraries(pgn-rosette-proof-cache-test PRIVATE core_interface riecoin_node univalue)

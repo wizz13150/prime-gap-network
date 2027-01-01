@@ -36,6 +36,7 @@ std::optional<std::vector<VerifiedGoldRosetteClaim>> VerifyNativeGoldRosetteClai
     struct PreparedClaim {
         ScientificFactContext context;
         const CScript& owner;
+        bool known;  // its mathematics was done while the block waited
     };
     const auto prepare = [&](std::size_t index) -> std::optional<PreparedClaim> {
         const auto& item = (*encoded)[index];
@@ -73,7 +74,9 @@ std::optional<std::vector<VerifiedGoldRosetteClaim>> VerifyNativeGoldRosetteClai
         const auto& science = policy->second.Definition();
         if (science.segments != audit.range.segments) return {};
         return PreparedClaim{{audits.audit_chain, audit.range, *audit.details_root, science.evidence, science.proof},
-                             audit.owner};
+                             audit.owner,
+                             work && CertifiedGapMemory::Instance().Knows(item.evidence.scientific_bytes,
+                                 {science.proof, science.evidence.scientific, science.evidence.accuracy, science.evidence.arithmetic})};
     };
     const auto verify = [&](std::size_t index, const PreparedClaim& prepared) {
         const auto& item = (*encoded)[index];
@@ -84,7 +87,8 @@ std::optional<std::vector<VerifiedGoldRosetteClaim>> VerifyNativeGoldRosetteClai
         claims.push_back({(*encoded)[index].request, std::move(*checked)});
         return true;
     };
-    if (!VerifyNativeGoldRosetteInOrder(encoded->size(), work, prepare, verify, consume)) return {};
+    if (!VerifyNativeGoldRosetteInOrder(encoded->size(), work, prepare, verify, consume,
+                                        [](const PreparedClaim& prepared) { return prepared.known; })) return {};
     return claims;
 }
 

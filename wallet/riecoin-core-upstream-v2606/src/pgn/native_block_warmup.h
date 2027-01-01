@@ -2,6 +2,8 @@
 #pragma once
 
 #include <pgn/candidate_block_science.h>
+#include <pgn/certified_gap_memory.h>
+#include <pgn/gold_rosette_claim_wire.h>
 #include <pgn/native_autonomous_receipt.h>
 #include <pgn/native_compact_gold_kzg_carrier_preview.h>
 #include <pgn/native_gold_rosette_ordered.h>
@@ -10,6 +12,21 @@
 #include <vector>
 
 namespace pgn::core {
+
+// Check the mathematics of the rosettes of a block that waits. What is refused or wrong here is left to the ordinary
+// verification, which finds the gaps that hold in the memory of this process.
+inline void WarmRosetteGaps(const CTransaction& coinbase, const NativeBlockScienceBudget& budget)
+{
+    auto& memory = CertifiedGapMemory::Instance();
+    const auto rules = memory.LastRules();
+    if (!rules) return;
+    const auto claims = DecodeGoldRosetteOutputs(coinbase, {budget.maximum_payload_bytes, budget.maximum_coinbase_outputs,
+        budget.maximum_payload_bytes, budget.maximum_payload_bytes, /*allow_combined_roots=*/true});
+    if (!claims) return;
+    for (const auto& claim : *claims) {
+        if (!memory.Check(claim.evidence.scientific_bytes, *rules)) return;
+    }
+}
 
 // Check the signatures of the deposits and of the audits of a block on every core, before the block is judged. It
 // judges nothing: a success is remembered under the hash of everything it covers, and the ordinary verification,
@@ -23,6 +40,7 @@ inline void WarmBlockProofs(const CBlock& block, const uint256& chain, const Nat
     if (block.m_pgn_proofs_warm || (work && !work->CanDispatch()) || !NativeArchiveFreeGold(chain) || block.vtx.empty() ||
         block.vtx.front()->vin.empty()) return;
     const auto& coinbase = *block.vtx.front();
+    if (!work) WarmRosetteGaps(coinbase, budget);
     std::vector<const CTxOut*> deposits;
     for (const auto& output : coinbase.vout) {
         if (IsAutonomousDeposit(output.scriptPubKey)) deposits.push_back(&output);

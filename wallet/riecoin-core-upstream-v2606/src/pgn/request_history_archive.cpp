@@ -124,7 +124,7 @@ std::optional<std::vector<unsigned char>> NativeRequestHistoryArchive::LoadCompa
 
 NativeRequestHistoryArchive::NativeRequestHistoryArchive(fs::path path,size_t bytes):m_db(Parameters(std::move(path),bytes)){}
 RequestArchiveVerdict NativeRequestHistoryArchive::StoreBlock(const CCoinsView& view,const CBlockIndex& parent,
-    int32_t height,const CBlock& block,RequestHistoryArchiveBudget budget){
+    int32_t height,const CBlock& block,RequestHistoryArchiveBudget budget,bool durable){
     AssertLockHeld(cs_main);
     if(!BudgetValid(budget))return RequestArchiveVerdict::BudgetExceeded;
     // Guard coinbase allocation before constructing the native Merkle proof.
@@ -137,10 +137,10 @@ RequestArchiveVerdict NativeRequestHistoryArchive::StoreBlock(const CCoinsView& 
     if(GetSerializeSize(compact.txn)>budget.proof_bytes)return RequestArchiveVerdict::BudgetExceeded;
     DataStream encoded;encoded<<compact.txn;
     return Store(view,parent,*verified.block,std::span<const unsigned char>{
-        reinterpret_cast<const unsigned char*>(encoded.data()),encoded.size()},budget);
+        reinterpret_cast<const unsigned char*>(encoded.data()),encoded.size()},budget,durable);
 }
 RequestArchiveVerdict NativeRequestHistoryArchive::Store(const CCoinsView& view,const CBlockIndex& parent,
-    const VerifiedNativeRequestBlock& block,std::span<const unsigned char> proof,RequestHistoryArchiveBudget budget){
+    const VerifiedNativeRequestBlock& block,std::span<const unsigned char> proof,RequestHistoryArchiveBudget budget,bool durable){
     AssertLockHeld(cs_main);
     if(!block.Coinbase()||!block.Coinbase()->IsCoinBase())return RequestArchiveVerdict::InvalidProof;
     if(!BudgetValid(budget)||proof.size()>budget.proof_bytes||GetSerializeSize(TX_NO_WITNESS(*block.Coinbase()))>budget.coinbase_bytes)return RequestArchiveVerdict::BudgetExceeded;
@@ -160,7 +160,8 @@ RequestArchiveVerdict NativeRequestHistoryArchive::Store(const CCoinsView& view,
             return RequestArchiveVerdict::AlreadyStored;
         return RequestArchiveVerdict::Conflict;
     }
-    m_db.Write(Key(record.chain,record.block),record,true); // native atomic synchronous single-entry cache write
+    m_db.Write(Key(record.chain,record.block),record,durable); // native atomic single-entry cache write
+    KeepAuthenticated(*verified.block,record.coinbase.size()); // the checks of Load, made above on these very bytes
     return RequestArchiveVerdict::Stored;
 }
 void NativeRequestHistoryArchive::SetBlockSource(const ChainstateManager& source){
@@ -197,6 +198,13 @@ void NativeRequestHistoryArchive::ReadAhead(const uint256& chain,const CBlockInd
     for(size_t slot=0;slot<size;++slot)
         if(read[slot]&&read[slot]->coinbase)m_ahead.emplace(blocks[slot]->GetBlockHash(),std::move(*read[slot]));
 }
+void NativeRequestHistoryArchive::KeepAuthenticated(const VerifiedNativeRequestBlock& block,size_t bytes)const{
+    const size_t held{GetSerializeSize(TX_WITH_WITNESS(*block.Coinbase()))};
+    m_authenticated.push_back({block,bytes,held});m_authenticated_bytes+=held;
+    while(m_authenticated_bytes>AUTHENTICATED_BYTES||m_authenticated.size()>AUTHENTICATED_BLOCKS){
+        m_authenticated_bytes-=m_authenticated.front().held;m_authenticated.pop_front();
+    }
+}
 RequestArchiveRead NativeRequestHistoryArchive::Load(const CCoinsView& view,const CBlockIndex& parent,int32_t height,RequestHistoryArchiveBudget budget)const{
     AssertLockHeld(cs_main);
     if(!BudgetValid(budget))return {RequestArchiveVerdict::BudgetExceeded,{}};
@@ -218,12 +226,7 @@ RequestArchiveRead NativeRequestHistoryArchive::Load(const CCoinsView& view,cons
     if(!stored->coinbase||stored->coinbase_bytes>budget.coinbase_bytes||stored->proof.size()>budget.proof_bytes)return {RequestArchiveVerdict::BudgetExceeded,{}};
     auto verified=VerifyNativeRequestCoinbaseProof(view,parent,height,stored->coinbase,stored->proof,budget.proof_bytes);
     if(!verified.block)return {RequestArchiveVerdict::InvalidProof,{}};
-    if(known==m_authenticated.end()){
-        m_authenticated.push_back({*verified.block,stored->coinbase_bytes});m_authenticated_bytes+=stored->coinbase_bytes;
-        while(m_authenticated_bytes>AUTHENTICATED_BYTES||m_authenticated.size()>AUTHENTICATED_BLOCKS){
-            m_authenticated_bytes-=m_authenticated.front().bytes;m_authenticated.pop_front();
-        }
-    }
+    if(known==m_authenticated.end())KeepAuthenticated(*verified.block,stored->coinbase_bytes);
     return {RequestArchiveVerdict::Authenticated,std::move(verified.block)};
 }
 }

@@ -3160,7 +3160,7 @@ void Chainstate::CachePgnRequestHistory(const CBlockIndex& index,const CBlock& b
         }
         // Local cache implementation bounds, NOT network block/schema caps.
         const auto result=m_pgn_request_archive->StoreBlock(CoinsTip(),index,index.nHeight,block,
-            {size_t{8}<<20,size_t{1}<<20});
+            {size_t{8}<<20,size_t{1}<<20},/*durable=*/!m_chainman.IsInitialBlockDownload());
         if(result==pgn::core::RequestArchiveVerdict::Stored||result==pgn::core::RequestArchiveVerdict::AlreadyStored)return;
         m_pgn_request_archive_held=true;
         LogWarning("PGN request-history cache held at accepted height %d (local cache result %d); dependent request history unavailable, consensus unchanged\n",index.nHeight,int(result));

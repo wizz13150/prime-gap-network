@@ -3,6 +3,7 @@
 
 #include "gold_rosette_payout.h"
 #include "gold_rosette_proof_cache.h"
+#include <pgn/certified_gap_memory.h>
 #include <pgn/scientific_fact.h>
 
 namespace pgn::core {
@@ -18,14 +19,14 @@ inline std::optional<GoldRosetteClaim> VerifyGoldRosetteEvidence(
             return GoldRosetteClaim{verified->gap_id, verified->tier, recipient};
     }
     try {
-        const auto gap = decodeCertifiedGap(encoded.scientific_bytes,
-            {context.proof_encoding, context.policy.scientific});
         const auto& denominator = context.policy.target_denominator;
         auto target = context.policy.target_numerator;
         if (denominator <= 0 || target <= 3 * denominator) return {};
+        const auto gap = CertifiedGapMemory::Instance().Check(encoded.scientific_bytes,
+            {context.proof_encoding, context.policy.scientific, context.policy.accuracy, context.policy.arithmetic});
+        if (!gap) return {};
         const auto compare = [&](const Integer& threshold) {
-            return compareMerit(gap.lower, gap.gap, threshold, denominator,
-                                context.policy.accuracy, context.policy.arithmetic);
+            return compareMerit(gap->Log(), gap->Gap(), threshold, denominator, context.policy.arithmetic);
         };
         if (compare(target) != MeritDecision::Below) return {};
         for (const auto tier : {GoldRosetteTier::Silver, GoldRosetteTier::Bronze, GoldRosetteTier::Rust}) {
@@ -34,7 +35,7 @@ inline std::optional<GoldRosetteClaim> VerifyGoldRosetteEvidence(
             if (decision == MeritDecision::Indeterminate) return {};
             if (decision == MeritDecision::Meets) {
                 context.policy.target_numerator = target;
-                const auto checked = VerifyScientificEvidence(context, encoded);
+                const auto checked = VerifyScientificEvidence(context, encoded, *gap);
                 if (!checked.evidence) return {};
                 if (known) GoldRosetteProofCache::Instance().Keep(*known, {checked.evidence->Key(), tier});
                 return GoldRosetteClaim{checked.evidence->Key(), tier, recipient};

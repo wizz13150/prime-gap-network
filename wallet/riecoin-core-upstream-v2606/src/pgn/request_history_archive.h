@@ -20,10 +20,12 @@ class NativeRequestHistoryArchive {
     const ChainstateManager* m_block_source{};
     // The records authenticated last by this process, under the hash of their block, oldest first. One Gold block
     // reads the same few blocks before it many times.
-    struct Authenticated {VerifiedNativeRequestBlock block;size_t bytes;};
+    // `bytes` without the witness, as the budgets count them; `held` with it, when the block came whole.
+    struct Authenticated {VerifiedNativeRequestBlock block;size_t bytes,held;};
     static constexpr size_t AUTHENTICATED_BYTES{32*1024*1024},AUTHENTICATED_BLOCKS{256};
     mutable std::deque<Authenticated> m_authenticated;
     mutable size_t m_authenticated_bytes{};
+    void KeepAuthenticated(const VerifiedNativeRequestBlock&,size_t bytes)const;
     // A reader that walks the chain asks for one block after the other, and four of them walk all of it when the node
     // opens. Reading and hashing the next transactions is then shared between the node's proof workers. They decide
     // nothing: Load makes the same checks on the same bytes, and reads by itself what they could not.
@@ -48,13 +50,14 @@ public:
         const std::array<unsigned char, 32>&) const;
     // Explicit separate path/cache budget. No wipe flag or background service.
     NativeRequestHistoryArchive(fs::path path,size_t cache_bytes);
+    // `durable` false does not wait for the disk: a record lost with the power is made again from the block files.
     RequestArchiveVerdict Store(const CCoinsView&,const CBlockIndex&,const VerifiedNativeRequestBlock&,
-        std::span<const unsigned char> compact_proof,RequestHistoryArchiveBudget);
+        std::span<const unsigned char> compact_proof,RequestHistoryArchiveBudget,bool durable=true);
     // Native accepted-block ingestion: authenticates the full transaction root
     // and builds the maintained coinbase proof itself. No caller-selected
     // request subset or externally asserted inclusion flag enters the cache.
     RequestArchiveVerdict StoreBlock(const CCoinsView&,const CBlockIndex&,int32_t height,
-        const CBlock&,RequestHistoryArchiveBudget);
+        const CBlock&,RequestHistoryArchiveBudget,bool durable=true);
     // Selects the block hash from ACTUAL current native ancestry, never an
     // archive-supplied head. Reauthenticates every present record on reopen.
     // Missing is NOT empty batch or known request absence. DB errors propagate.

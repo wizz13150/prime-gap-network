@@ -137,6 +137,23 @@ ScientificEvidenceCheck VerifyScientificEvidence(const ScientificFactContext& co
     if(!checked.key)return {checked.verdict,checked.evidence,{}};
     return {ScientificFactVerdict::Verified,checked.evidence,VerifiedScientificEvidence{context.chain,*work,*checked.key}};
 }
+ScientificEvidenceCheck VerifyScientificEvidence(const ScientificFactContext& context,const EncodedCommittedGapEvidence& encoded,
+    const CheckedGap& gap){
+    const auto work=ScientificWorkIdentity(context);
+    if(!work)return {ScientificFactVerdict::InvalidContext,{},{}};
+    try{
+        const auto segment=decodeSegment(context.range,encoded.segment_bytes,context.policy.encoding);
+        const auto key=ScientificGapFactKey(gap.Lower(),gap.Gap(),context.policy.encoding);
+        const auto check=verifyCommittedCheckedGap(context.range,context.report_root,segment,encoded.inclusion,
+            encoded.record_index,gap,context.policy,Sha);
+        if(check.verdict!=CommittedGapVerdict::VerifiedEvidenceAtTarget)
+            return {ScientificFactVerdict::InvalidEvidence,check.verdict,{}};
+        if(key.IsNull())return {ScientificFactVerdict::InvalidContext,check.verdict,{}};
+        return {ScientificFactVerdict::Verified,check.verdict,VerifiedScientificEvidence{context.chain,*work,key}};
+    }catch(const std::invalid_argument&){
+        return {ScientificFactVerdict::InvalidEvidence,CommittedGapVerdict::InvalidEncoding,{}};
+    }
+}
 ScientificEvidenceCheck VerifyAuditedLegacyGoldEvidence(const ScientificFactContext& context,
     const EncodedCommittedGapEvidence& encoded){
     const auto checked=CheckEvidence(context,encoded);

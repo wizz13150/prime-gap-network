@@ -86,20 +86,33 @@ LogBounds naturalLogBounds(const Integer &number, LogAccuracy accuracy,
   return {twoLow * exponent + remainderLow, twoHigh * exponent + remainderHigh,
           accuracy.fractional_bits};
 }
-MeritDecision compareMerit(const Integer &lowerPrime, const Integer &gap,
-                           const Integer &numerator, const Integer &denominator,
-                           LogAccuracy accuracy, ArithmeticLimits limits) {
+namespace {
+void admitComparison(const Integer &gap, const Integer &numerator,
+                     const Integer &denominator,
+                     const ArithmeticLimits &limits) {
   require(gap > 0 && numerator > 0 && denominator > 0 &&
               admitted(gap, limits.max_input_bits) &&
               admitted(numerator, limits.max_input_bits) &&
               admitted(denominator, limits.max_input_bits),
           "Invalid gap, threshold or explicit input admission");
-  const auto bounds = naturalLogBounds(lowerPrime, accuracy, limits);
+}
+} // namespace
+MeritDecision compareMerit(const LogBounds &bounds, const Integer &gap,
+                           const Integer &numerator, const Integer &denominator,
+                           ArithmeticLimits limits) {
+  admitComparison(gap, numerator, denominator, limits);
   const Integer scaledGap = (gap * denominator) << bounds.fractional_bits;
   if (scaledGap >= numerator * bounds.upper)
     return MeritDecision::Meets;
   if (scaledGap < numerator * bounds.lower)
     return MeritDecision::Below;
   return MeritDecision::Indeterminate;
+}
+MeritDecision compareMerit(const Integer &lowerPrime, const Integer &gap,
+                           const Integer &numerator, const Integer &denominator,
+                           LogAccuracy accuracy, ArithmeticLimits limits) {
+  admitComparison(gap, numerator, denominator, limits);
+  return compareMerit(naturalLogBounds(lowerPrime, accuracy, limits), gap,
+                      numerator, denominator, limits);
 }
 } // namespace pgn::core
