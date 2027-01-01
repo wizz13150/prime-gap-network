@@ -100,6 +100,11 @@ inline bool enqueueRecoveryCommand(const QString& stateFile,const QString& actio
  return output.open(QIODevice::WriteOnly)&&output.write(bytes)==bytes.size()&&output.commit();
 }
 
+// How long the service may trust the last word about the cards, at most ten seconds for it. A window busy for three
+// seconds let it lapse, and Recovery gave up a free card (1 Jan 2027). Mining never waits for it: a card it takes is
+// told at once (CorpusMiningPriority).
+inline constexpr double RecoveryDevicesSeconds=8;
+
 inline bool writeRecoveryDevices(const QString& stateFile,const QJsonArray& inventory,
                                  const QJsonObject& intents,const QString& reserved){
  if(stateFile.isEmpty())return true;
@@ -120,7 +125,7 @@ inline bool writeRecoveryDevices(const QString& stateFile,const QJsonArray& inve
   devices.append(QJsonObject{{"id",id},{"name",adapter.value("name")},{"architecture",*arch},{"idle",idle}});
  }
  return replaceFile(directory.filePath("state-devices.json"),
-                    QJsonDocument(QJsonObject{{"expires",QDateTime::currentMSecsSinceEpoch()/1000.0+2.5},
+                    QJsonDocument(QJsonObject{{"expires",QDateTime::currentMSecsSinceEpoch()/1000.0+RecoveryDevicesSeconds},
                                               {"devices",devices}}).toJson(QJsonDocument::Compact));
 }
 

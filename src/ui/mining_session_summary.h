@@ -315,7 +315,7 @@ protected:
         QJsonArray coverageRegions;
         if(hasCoverage){
             y+=6;
-            for(const auto& item:QList<QPair<QString,QString>>{{QString("Reported · %1b").arg(coverage.value("bits").toInt()),"reported_ppb"},{"Audited","audited_ppb"},{"Before search start","excluded_ppb"}}){
+            for(const auto& item:QList<QPair<QString,QString>>{{QString("Reported · %1b").arg(coverage.value("bits").toInt()),"reported_ppb"},{"Audited","audited_ppb"},{"Before start","excluded_ppb"}}){
                 const auto quantity=item.second=="excluded_ppb"?"excluded_prefix":item.second=="audited_ppb"?"audited_positions":"reported_positions";
                 const double at=y;const auto text=coveragePercent(coverage.value(item.second).toInteger(),coverage.value(quantity).toString()!="0");
                 row(item.first,text,line,item.second=="excluded_ppb"?QColor("#91b9b5"):QColor("#69efc5"));

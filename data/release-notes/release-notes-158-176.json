@@ -19,7 +19,7 @@
   ],
   "fixed": [
    "Recovery · A card stayed on RECOVERY RUNNING for up to two minutes when the calculation could not start. It is free again at once.",
-   "Node · A computer updated too late could stay stuck beside the chain. It now returns to it by itself.",
+   "Recovery · The card stayed idle when other computers keep thousands of lists, or when the window was busy. It now rebuilds them.",
    "Mining · While a ticket runs, its Golds are counted with the difficulty of its start, the one that decides the reward.",
    "Diagnostics · Mining works is no longer shown when no card can mine."
   ],

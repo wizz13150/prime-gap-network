@@ -63,7 +63,7 @@ class Replication:
         self.available = True
         self.roles, self.joined, self.have, self.cursor = {}, {}, {}, {}
         self.pages = {}
-        self.page_at = {}
+        self.complete = set()  # the nodes that have told their whole inventory once
         self.round = secrets.randbits(62) + 1
         self.local, self.references, self.tried = {}, OrderedDict(), {}
         self.pending, self.replies, self.fragments = {}, {}, {}
@@ -125,7 +125,7 @@ class Replication:
             self.reply_tokens.pop(peer, None)
             self.changed.update(self.have.pop(peer, ()))
             self.pages.pop(peer, None)
-            self.page_at.pop(peer, None)
+            self.complete.discard(peer)
             self.joined.pop(peer, None)
             self.cursor.pop(peer, None)
             self.announce_at.pop(peer, None)
@@ -271,10 +271,10 @@ class Replication:
                         advertised[identity] = value
                         self.changed.add(identity)
             if kind == 'have':
-                if index not in seen:
-                    self.page_at[peer] = now
                 seen.add(index)
                 self.pages[peer] = (epoch, pages, seen)
+                if len(seen) == pages:
+                    self.complete.add(peer)
             return
         if kind not in ('ask', 'data', 'push') or (role is None and not early):
             return
@@ -402,8 +402,10 @@ class Replication:
             self.urgent[peer] = offers
 
     def _known(self, peer, now):
-        _, pages, seen = self.pages.get(peer, (0, 0, ()))
-        return (pages > 0 and len(seen) == pages) or now - self.page_at.get(peer, self.joined[peer]) >= TIMEOUT
+        # A node tells its whole inventory again every minute, over minutes when it keeps thousands of lists. What it
+        # told before still holds, and a new list comes as an offer: only its first telling is waited for, and not for
+        # long. Waiting for each one left the card of Recovery without work (the 3090 of Wizz, 1 Jan 2027).
+        return peer in self.complete or now - self.joined[peer] >= TIMEOUT
 
     def _move(self, peer, identity, now, *, outgoing=False):
         # Greater than any serial of an earlier run: the page never takes a new list for one it has already shown.
@@ -416,8 +418,7 @@ class Replication:
         for peer, role in sorted(self.roles.items()):
             if role != NODE_SERVICE:
                 continue
-            _, pages, seen = self.pages.get(peer, (0, 0, ()))
-            told = pages > 0 and len(seen) == pages
+            told = peer in self.complete
             offers = self.have.get(peer, {})
             request = self.pending.get(peer)
             sending = {identity for _, sender, identity, outgoing, at in self.moved

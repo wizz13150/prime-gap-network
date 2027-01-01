@@ -124,6 +124,36 @@ class ReplicationTests(unittest.TestCase):
         bench.advance(100)
         self.assertEqual((taker.nodes(), taker.transfers()), ([], []))
 
+    def test_a_node_that_tells_its_lists_again_is_still_known(self):
+        # Two nodes with thousands of lists never finish telling them together: Recovery waited and its card did nothing.
+        reports = [key(number) for number in range(1, 201)]
+        bench = Bench(reports)
+        node, _ = bench.node(1, reports[:-1])
+        bench.node(2, reports[:-1])
+        bench.advance(200)
+        absent = reports[-1]
+        self.assertEqual(node.source(absent, discovery=True), (None, set()))
+        again = encode(dict(t='have', v=[], e=987654321, p=0, n=300))
+        bench.inject(2, 1, again)
+        bench.advance(2)
+        self.assertEqual(node.pages[2][:2], (987654321, 300))
+        self.assertEqual(node.source(absent, discovery=True), (None, set()))
+        self.assertEqual([row['lists'] for row in node.nodes()], [199])
+
+    def test_a_node_that_tells_its_lists_slowly_is_waited_for_fifteen_seconds(self):
+        reports = [key(1), key(2)]
+        bench = Bench(reports)
+        bench.filter = lambda sender, target, payload: [] if decode(payload)['t'] == 'have' else [payload]
+        node, _ = bench.node(1, [])
+        bench.node(2, [])
+        for page in range(14):
+            bench.inject(2, 1, encode(dict(t='have', v=[], e=5, p=page, n=300)))
+            bench.advance(20)
+        self.assertEqual(node.source(reports[0], discovery=True), ('available', set(ALL)))
+        bench.inject(2, 1, encode(dict(t='have', v=[], e=5, p=14, n=300)))
+        bench.advance(40)
+        self.assertEqual(node.source(reports[0], discovery=True), (None, set()))
+
     def test_the_address_of_a_connection_is_kept_without_its_port(self):
         class Core:
             def call(self, *_):
