@@ -20,7 +20,7 @@ class AcceptedGoldReceipts {
 public:
     using Receipts = std::shared_ptr<const std::vector<compact_gold_audit::kzg_preview::VerifiedPrivateGoldReceipt>>;
     // About five kilobytes each; a block without receipts counts as one.
-    static constexpr std::size_t GENERATION{12000};
+    static constexpr std::size_t GENERATION{5000};
 
     Receipts Find(const uint256& block)
     {

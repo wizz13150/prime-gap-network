@@ -119,10 +119,12 @@ inline std::array<const CBlockIndex*, 2> AuditClaimBlocks(const CBlockIndex& anc
 // The draw leaves out the audited report's owner, as it leaves out the Gold's miner.
 // work_end: the draw reads the Gold work of the blocks below this height; 0 is the claim block. An audit opened
 // before its report's block (PriorAnchorAllowed) reads the work up to its anchor, known before that block.
+// ranking: false for a caller that only judges the two answers. Once the auditors are free, any author passes whatever
+// the order (GoldAuditorDrawn), and the order is not made.
 inline std::optional<OpenGoldAudit> ReadOpenGoldAudit(const CCoinsView& view, const CBlockIndex& parent,
     const CBlockIndex& claimed_at, const uint256& beacon, const NativeRequestHistoryArchive& history,
     const uint256& chain, RequestHistoryArchiveBudget archive, ScriptWorkBudget signatures,
-    const CScript* audited_owner = nullptr, int32_t work_end = 0)
+    const CScript* audited_owner = nullptr, int32_t work_end = 0, bool ranking = true)
 {
     if (!claimed_at.phashBlock || parent.GetAncestor(claimed_at.nHeight) != &claimed_at) return std::nullopt;
     const WireBudget wire{MAX_BLOCK_WEIGHT / WITNESS_SCALE_FACTOR, 1, signatures};
@@ -134,6 +136,11 @@ inline std::optional<OpenGoldAudit> ReadOpenGoldAudit(const CCoinsView& view, co
     if (!fact || fact->block != claimed_at.GetBlockHash()) return std::nullopt;
     const auto rules = GoldChainRulesFor(chain).draw;
     const int32_t end = work_end > 0 ? std::min(work_end, claimed_at.nHeight) : claimed_at.nHeight;
+    if (GoldAuditDraw unranked{rules}; !ranking) {
+        SetSoloBootstrap(unranked, claimed_at.nHeight);
+        if (rules.free_from_height > 0 && claimed_at.nHeight >= rules.free_from_height)
+            return OpenGoldAudit{std::move(*claimed), std::move(unranked), ReadReportBatchRoot(*carrier->Coinbase()), &claimed_at};
+    }
     const CScript& left_out = audited_owner ? *audited_owner : claimed->owner;
     // The audits of one block share a few draws. A draw depends on nothing but these five: the block names every
     // block below it, and with them their Golds.
@@ -214,13 +221,13 @@ inline std::optional<GoldAuditDraw> ReadPriorGoldDraw(const CCoinsView& view, co
 inline std::optional<OpenGoldAudit> ReadOpenReportAuditAt(const CCoinsView& view, const CBlockIndex& parent,
     const CBlockIndex& anchor, const CBlockIndex& claimed_at, const NativeRequestHistoryArchive& history,
     const uint256& chain, RequestHistoryArchiveBudget archive, ScriptWorkBudget signatures, const GoldClaim& report,
-    bool prior = false)
+    bool prior = false, bool ranking = true)
 {
     const auto& place = report.proof;
     const bool batch_member = place.report_index != 0 || !place.report_path.empty();
     auto open = ReadOpenGoldAudit(view, parent, claimed_at, anchor.GetBlockHash(), history, chain, archive,
                                   signatures, batch_member ? &report.owner : nullptr,
-                                  prior ? anchor.nHeight + 1 : 0);
+                                  prior ? anchor.nHeight + 1 : 0, ranking);
     if (!open) return std::nullopt;
     if (!batch_member) {
         if (!SameGoldReport(open->claim, report)) return std::nullopt;
@@ -245,20 +252,20 @@ inline std::optional<OpenGoldAudit> ReadOpenReportAuditAt(const CCoinsView& view
 inline std::optional<OpenGoldAudit> ReadOpenReportAudit(const CCoinsView& view, const CBlockIndex& parent,
     const CBlockIndex& anchor, const NativeRequestHistoryArchive& history, const uint256& chain,
     RequestHistoryArchiveBudget archive, ScriptWorkBudget signatures, const GoldClaim& report,
-    const CBlockIndex* prior_claim = nullptr)
+    const CBlockIndex* prior_claim = nullptr, bool ranking = true)
 {
     const auto rules = GoldChainRulesFor(chain);
     for (const auto* claimed_at : AuditClaimBlocks(anchor, rules)) {
         if (!claimed_at) continue;
         auto open = ReadOpenReportAuditAt(view, parent, anchor, *claimed_at, history, chain, archive, signatures,
-                                          report);
+                                          report, false, ranking);
         if (open) return open;
     }
     if (prior_claim && prior_claim->pprev &&
         PriorAnchorAllowed(rules, prior_claim->nHeight, anchor.nHeight, prior_claim->pprev->GetBlockTime(),
                            anchor.GetBlockTime()))
         return ReadOpenReportAuditAt(view, parent, anchor, *prior_claim, history, chain, archive, signatures, report,
-                                     true);
+                                     true, ranking);
     return std::nullopt;
 }
 
@@ -271,7 +278,7 @@ inline const CBlockIndex* OpenEarlyAuditMatchesChain(const CCoinsView& view, con
     const auto& report = receipt.report;
     if (!anchor.pprev || parent.nHeight < anchor.nHeight) return nullptr;
     const auto open = ReadOpenReportAudit(view, parent, anchor, history, policy.Chain(), archive, signatures, report,
-                                          prior_claim);
+                                          prior_claim, /*ranking=*/false);
     if (!open || open->claim.range != report.range) return nullptr;
     return GoldOpenAuditorsAllowed(open->draw, receipt.auditors, receipt.challenger, report.owner,
                                    uint32_t(parent.nHeight - anchor.nHeight)) ? open->claimed_at : nullptr;
