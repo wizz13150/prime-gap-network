@@ -5,8 +5,10 @@
 // Two sources, never mixed:
 //  - chain: the gaps published in the coinbases of the current chain (Gold gap
 //    and near misses). They are grouped by ticket on the chain's ticket grid. A
-//    near miss is published when its merit reaches the merit target minus 3, so
-//    each ticket's list is taken as complete above the smallest published gap.
+//    near miss is published when its merit reaches the merit target of the moment
+//    its card started, minus 3. The chain tells which block published a gap, not
+//    when the card started: each ticket's list is taken as complete above the
+//    highest target of the PublicationReach blocks before, minus 3.
 //    Claims arrive over several blocks: tickets with a gap published in the last
 //    RecentBlocks blocks are left out, and counted.
 //  - own: this machine's own range reports (100 retained pairs each), labelled
@@ -35,6 +37,7 @@
 namespace pgn::science {
 
 inline constexpr int ExtremesRecentBlocks = 20;
+inline constexpr int PublicationReach = 200;  // no near miss of the first 2,026 blocks lies outside (1 Jan 2027)
 inline constexpr int ExtremesMaxPlotPoints = 1200;
 
 struct ExtremeInput {
@@ -192,7 +195,16 @@ inline ExtremeInput chainExtremeInput(const PublishedGapSnapshot& snapshot, cons
         revealed.insert(QString::fromStdString(index.str()));
         if (!groups.count(index)) ++revealedWithout;
     }
-    const double floor = smallest ? double(smallest) - 1 : extremes::NaN;
+    // The gaps above which the list of a ticket is complete. One floor for every ticket, the smallest gap of the chain, read
+    // as missing the gaps that a ticket started at a higher target never had to publish (1 Jan 2027).
+    double highestFloor = extremes::NaN, lowestFloor = extremes::NaN;
+    const auto floorOf = [&](const Group& group) {
+        int target = 0;
+        for (int height = std::max(1, group.first - PublicationReach); height <= group.last; ++height)
+            target = std::max(target, snapshot.targetsQ16.value(height - 1, -1));
+        // The gaps are even: one just below the limit is left out, never one that should be there.
+        return target > 0 ? std::ceil((double(target) / 65536.0 - 3) * group.logLower) - 1 : double(smallest) - 1;
+    };
     int recent = 0;
     double logSum = 0;
     for (auto& [index, group] : groups) {
@@ -201,7 +213,11 @@ inline ExtremeInput chainExtremeInput(const PublishedGapSnapshot& snapshot, cons
             continue;
         }
         std::sort(group.gaps.begin(), group.gaps.end(), std::greater<>());
-        input.tickets.push_back({group.gaps, floor, double(group.first), group.selected});
+        const double floor = floorOf(group);
+        if (!(floor >= lowestFloor)) lowestFloor = floor;
+        if (!(floor <= highestFloor)) highestFloor = floor;
+        // Once the chain publishes the tickets without a Gold too, none is there because of its Gold.
+        input.tickets.push_back({group.gaps, floor, double(group.first), others ? extremes::NaN : group.selected});
         input.topMerits.push_back(group.logLower > 0 ? group.gaps.front() / group.logLower : extremes::NaN);
         input.topLowers.push_back(group.topLower);
         input.places.push_back(cpp_int(index + 1).convert_to<double>());
@@ -220,7 +236,9 @@ inline ExtremeInput chainExtremeInput(const PublishedGapSnapshot& snapshot, cons
     input.counts.insert("recent_excluded", recent);
     input.counts.insert("revealed_without_gaps", revealedWithout);
     input.counts.insert("outside_grid", outside);
-    input.counts.insert("publication_floor", smallest ? QJsonValue(qint64(smallest)) : QJsonValue());
+    const auto shown = [](double floor) { return std::isfinite(floor) ? QJsonValue(qint64(floor) + 1) : QJsonValue(); };
+    input.counts.insert("publication_floor", shown(lowestFloor));
+    input.counts.insert("publication_floor_high", shown(highestFloor));
     input.counts.insert("ticket_width", width);
     return input;
 }

@@ -236,9 +236,10 @@ inline Result analyse(const std::vector<extremes::Ticket>& tickets, double lnX, 
         r.residueCramer[k] /= n;
     }
 
-    // Bins of 6 from the shortest gap.
+    // Bins of 6 from the shortest gap to the longest, whatever their number: a limit of 80 put the gap 1666 of the chain in
+    // the bin 1614 to 1619 (1 Jan 2027). The last one also holds what the models expect beyond the longest gap.
     const int first = lowest - lowest % BinWidth;
-    const int binCount = std::min(80, (highest - first) / BinWidth + 1);
+    const int binCount = (highest - first) / BinWidth + 1;
     r.bins.resize(std::size_t(binCount));
     for (int b = 0; b < binCount; ++b) r.bins[std::size_t(b)] = {first + b * BinWidth, first + (b + 1) * BinWidth, 0, 0, NaN, NaN, 0};
     const auto binOf = [&](int g) { return std::min(binCount - 1, (g - first) / BinWidth); };

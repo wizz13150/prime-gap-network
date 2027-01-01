@@ -84,6 +84,15 @@ int main(int argc, char** argv)
     need(r.six.worlds == 199 && std::isfinite(r.six.low) && r.six.low <= r.six.high, "the band");
     int observed = 0;
     double expected = 0;
+    {
+        // A gap far beyond the others stands in the bar of its own length, not in the last bar that fits.
+        auto far = tickets;
+        far.front().gaps.front() = 1666;
+        const auto wide = lengths::analyse(far, std::log(1500000.0), 19);
+        bool own = false;
+        for (const auto& b : wide.bins) own = own || (b.from <= 1666 && 1666 < b.to && b.observed == 1);
+        need(own && wide.bins.size() > 80, "the longest gap is not in its own bar");
+    }
     for (const auto& b : r.bins) {
         observed += b.observed;
         expected += b.granville;

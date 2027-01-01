@@ -416,6 +416,28 @@ win.pgnLensChannel({channel: "published", source: "chain", status: "ready", gene
     check(win.pgnScience.store.chain !== S, "the views of the page itself did not load");
     win.pgnLensChannel({channel: "published", source: "chain", status: "ready", generation: 1, page: 0, pages: 1, meta: {genesis: "ab".repeat(32), height: N},
       rows: Array.from({length: N}, (_, i) => [i + 1, i % 5 ? "near" : "gold", hash(i), String(start(i) + BigInt(1 + 2 * (i * 7919 % 400000000))), 600 + 2 * (i * 31 % 400)])});
+    // Each range is compared with chance from the floor of its own start. 400 ranges draw their gaps from the law itself; a half
+    // publishes down to merit 24.5, the other, started at a higher difficulty, down to 26. One floor for all of them would
+    // find the merits far too high and the counts far too uneven.
+    {
+      const seed = {v: 7}, rnd = () => ((seed.v = seed.v * 48271 % 2147483647) / 2147483647), rows = [], targets = Array(1200).fill(27.5 * 65536);
+      for (let h = 600; h < 1200; h++) targets[h] = 29 * 65536;
+      for (let t = 0; t < 400; t++) {
+        const late = t % 2, height = late ? 900 + t : 300 + t / 2, low = late ? 26 : 24.5, ln = Math.log(Number(start(t)));
+        for (let at = 1; at <= 12; at++) {
+          const x = 24.5 - Math.log(rnd());
+          const gap = 2 * Math.ceil(x * ln / 2); if (gap / ln >= low) rows.push([height, gap / ln >= low + 3 ? "gold" : "near", hash(t), String(start(t) + BigInt(1 + at * 60000000)), gap]);
+        }
+      }
+      rows.sort((a, b) => a[0] - b[0]);
+      win.pgnLensChannel({channel: "published", source: "chain", status: "ready", generation: 2, page: 0, pages: 1, meta: {genesis: "ab".repeat(32), height: 1400, targets_q16: targets.concat(Array(200).fill(29 * 65536))}, rows});
+      const e = win.pgnScience.excess(win.pgnScience.store.chain), found = rows.filter(r => r[4] / Math.log(Number(r[3])) >= 27).length;
+      check(e.n > 500 && Math.abs(e.z) < 3.5, `gaps drawn from the law stand ${e.z.toFixed(1)} sigmas away from it (${e.n} gaps)`);
+      check(Math.abs(e.from - 26) < .05, `the law is drawn from merit ${e.from}, not from the highest floor`);
+      check(Math.abs(found - e.law(27)) < 4 * Math.sqrt(e.law(27)), `${found} gaps of merit 27 or more, ${e.law(27).toFixed(0)} expected`);
+    }
+    win.pgnLensChannel({channel: "published", source: "chain", status: "ready", generation: 3, page: 0, pages: 1, meta: {genesis: "ab".repeat(32), height: N},
+      rows: Array.from({length: N}, (_, i) => [i + 1, i % 5 ? "near" : "gold", hash(i), String(start(i) + BigInt(1 + 2 * (i * 7919 % 400000000))), 600 + 2 * (i * 31 % 400)])});
     let long = 0;
     // The tickets are joined to their gaps once per reading, and no view changes their order.
     const joined = win.pgnScience.ticketRows(), places = joined.map(r => r.t).join();

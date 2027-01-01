@@ -248,6 +248,22 @@ int main(int argc, char** argv)
             require(in.counts.value("recent_excluded").toInt() == 1 && in.counts.value("revealed_without_gaps").toInt() == 1 &&
                         in.counts.value("tickets_with_gaps").toInt() == 3 && in.counts.value("publication_floor").toInteger() == 1150,
                     "The chain counters are wrong");
+            {
+                // Each ticket has the floor of its own start: the highest target of the blocks before its gaps, minus 3.
+                auto told = snap;
+                told.gaps = {gap(210, "150000000000000000101", 1300), gap(212, "150000000000000000901", 1210),
+                             gap(450, "150000250000000000003", 1260)};
+                told.height = 500;
+                told.targetsQ16 = QVector<int>(500, 27 * 65536);
+                told.targetsQ16[199] = 29 * 65536;  // block 200: before the first ticket's gaps, too old for the second's
+                const auto own = chainExtremeInput(told, "150000000000000000000", "250000000000000", {});
+                const double ln = std::log(1.5e20);
+                require(own.tickets.size() == 2 && near(own.tickets[0].floor, 26 * ln, 1.01) && near(own.tickets[1].floor, 24 * ln, 1.01),
+                        "A ticket is not read above the floor of its own start");
+                require(own.counts.value("publication_floor").toInteger() == qint64(own.tickets[1].floor) + 1 &&
+                            own.counts.value("publication_floor_high").toInteger() == qint64(own.tickets[0].floor) + 1,
+                        "The floors shown are not those of the tickets");
+            }
             require(near(in.lnX, std::log(1.5e20), 1e-5) && in.width == 2.5e14, "The chain height or ticket width is wrong");
             require(!chainExtremeInput(snap, "", "250000000000000", {}).error.isEmpty(), "A missing ticket grid was guessed");
 
