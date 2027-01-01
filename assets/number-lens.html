@@ -2525,7 +2525,7 @@ show(location.hash.slice(1));
         if (num(b.low) && num(b.high))
           svg += '<rect x="' + a + '" y="' + Y(b.high) + '" width="' + w + '" height="' + Math.max(0, Y(b.low) - Y(b.high)) + '" fill="rgba(127,184,255,.18)"><title>Granville 95 % band: ' + fixed(b.low, 1) + " – " + fixed(b.high, 1) + "</title></rect>";
         svg += '<rect class="chart-point" x="' + (a + w * 0.15) + '" y="' + Y(b.observed) + '" width="' + (w * 0.7) + '" height="' + (H - B - Y(b.observed)) + '" fill="' + colors.data + '" opacity=".85"><title>Lengths ' +
-          b.from + " to " + (b.to - 1) + ": " + fmt.format(b.observed) + " gap(s); Granville " + fixed(b.granville, 1) + ", Cramér " + fixed(b.cramer, 1) + "</title></rect>";
+          b.from + (b === bins[bins.length - 1] ? " or more" : " to " + (b.to - 1)) + ": " + fmt.format(b.observed) + " gap(s); Granville " + fixed(b.granville, 1) + ", Cramér " + fixed(b.cramer, 1) + "</title></rect>";
       }
       const curve = (key, color, dash, name) => '<path class="chart-path" fill="none" d="' + bins.map((b, i) => (i ? "L" : "M") + X((b.from + b.to) / 2) + " " + Y(num(b[key]) ? b[key] : 0)).join("") +
         '" stroke="' + color + '" stroke-width="2" stroke-dasharray="' + dash + '"><title>' + name + "</title></path>";
@@ -4019,7 +4019,7 @@ show(location.hash.slice(1));
         if (num(v)) {
           const out = num(lo[i]) && (v < lo[i] || v > hi[i]);
           svg += '<rect x="' + (X(i) + bw * 0.2).toFixed(1) + '" y="' + Y(v).toFixed(1) + '" width="' + (bw * 0.6).toFixed(1) + '" height="' + (H - B - Y(v)).toFixed(1) +
-            '" fill="' + colors.data + '" fill-opacity="' + (out ? 1 : 0.6) + '"><title>' + (num(edges[i]) ? edges[i].toPrecision(2) + " to " + edges[i + 1].toPrecision(2) : "") +
+            '" fill="' + colors.data + '" fill-opacity="' + (out ? 1 : 0.6) + '"><title>' + (!num(edges[i]) ? "" : !i ? "Less than " + edges[1].toPrecision(2) : i === n - 1 ? edges[i].toPrecision(2) + " or more" : edges[i].toPrecision(2) + " to " + edges[i + 1].toPrecision(2)) +
             " × the mean: " + pct(v) + (num(e[i]) ? " (random: " + pct(e[i]) + ")" : "") + "</title></rect>";
         }
         if (num(e[i])) svg += '<path d="M' + (X(i) + 2).toFixed(1) + " " + Y(e[i]).toFixed(1) + "H" + (X(i) + bw - 2).toFixed(1) + '" stroke="' + colors.model + '" stroke-width="2"/>';
