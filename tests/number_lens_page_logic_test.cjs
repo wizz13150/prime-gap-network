@@ -199,15 +199,26 @@ win.pgnLensChannel({channel: "published", source: "chain", status: "ready", gene
   }
   check(!mistakes.length, "views that fail to draw: " + mistakes.join(" | "));
 
-  // Closest large gaps (Robert, 22 Dec 2026): the first pair is the closest one of a direct count, and a minimum length is obeyed.
+  // Closest large gaps (Robert, 22 Dec 2026 and 1 Jan 2027): the page asks for an even length of 1,000 or more, draws only the pairs out
+  // of the norm with both primes of each, and says how many random places would give.
   {
-    const W = 1000000000n, at = r => BigInt(r[3]), by = new Map(); let best = Infinity, pairs = 0;
-    for (const r of rows.filter(r => r[4] >= 900)) { const t = String((at(r) - 1000000000000n) / W); by.set(t, [...(by.get(t) || []), r]); }
-    for (const list of by.values()) { list.sort((a, b) => at(a) < at(b) ? -1 : 1); for (let i = 1; i < list.length; i++) { pairs++; best = Math.min(best, Number(at(list[i]) - at(list[i - 1])) - list[i - 1][4]); } }
-    bodies["pairs-min"] = Object.assign(element("input"), {value: "900"}); context.current = {view: ["close-pairs"]}; win.pgnScienceShow("close-pairs");
-    const drawn = bodies["close-pairs-body"].innerHTML, n = v => new Intl.NumberFormat("en-US").format(v);
-    check(drawn.includes("The two closest gaps lie " + (best >= 1e6 ? "" : n(best)) ) && drawn.includes("<strong>" + n(pairs) + "</strong><span>Pairs of neighbours in the same range"), "the closest pair is not the one a direct count finds");
-    bodies["pairs-min"] = undefined;
+    const sent = [], keptSend = context.lensSend, keptTimer = context.setTimeout; Object.assign(context, {lensSend: (event, more) => sent.push([event, more]), setTimeout: f => { f(); return 0; }});
+    const body = () => bodies["close-pairs-body"].innerHTML, show = () => { context.current = {view: ["close-pairs"]}; win.pgnScienceShow("close-pairs"); };
+    bodies["pairs-min"] = Object.assign(element("input"), {value: "1011"}); show();
+    const ask = sent.filter(x => x[0] === "close-gaps").at(-1)?.[1];
+    check(ask?.least === 1012 && ask.source === "chain", "close pairs: an odd length is asked as " + JSON.stringify(ask));
+    check(/Reading the exact place/.test(body()), "close pairs: the reading is not said");
+    const side = (beyond, rows) => ({beyond, rows}), none = side([0, 0, 0], []);
+    const packet = {channel: "close-gaps", status: "ready", key: ask?.key, source: "chain", least: 1012, tickets: 40, gaps: 9000, numbers: 1e16, sizes: [1012, 6000, 1020, 3000],
+      all: {pairs: 8960, median: 7e11, close: side([14, 2, 1], [["148000000000000000001", 1012, "148000000000000009013", 1020, "8000", 7.2e-9, 5.67], ["149000000000000000003", 1020, "149000000000030001023", 1012, "30000000", 2.7e-5, 4.04]]), far: none},
+      same: {pairs: 8900, median: 9e11, close: none, far: none}};
+    win.pgnLensChannel(packet); show();
+    check(body().includes("148000000000000000001") && body().includes("148000000000000009013") && !body().includes("149000000000000000003"), "close pairs: the pair at 5 sigma is not alone, with both primes");
+    bodies["pairs-sigma"] = Object.assign(element("select"), {value: "4"}); show();
+    check(body().includes("149000000000000000003") && body().includes("149000000000030001023"), "close pairs: the pairs at 4 sigma are not shown");
+    bodies["pairs-min"].value = "1200"; show();
+    check(/gap of 1,200 or more/.test(body()) && !body().includes("148000000000000000001"), "close pairs: the answer to another length stays on screen");
+    bodies["pairs-min"] = bodies["pairs-sigma"] = undefined; Object.assign(context, {lensSend: keptSend, setTimeout: keptTimer});
   }
 
   // Gaps found for each length, in the four views Robert asked for (29 Dec 2026): the script of the page itself, fed with the packets
@@ -259,8 +270,8 @@ win.pgnLensChannel({channel: "published", source: "chain", status: "ready", gene
     check(none() && title.textContent === "No complete gap list on this computer yet" && read().trim() === "" && win.pgnGapPage.counted === 0 && win.pgnGapPage.verdict === null, "gap-tickets: no list at all reads " + title.textContent + read());
 
     // Three tickets of ten: the four views against a count made here.
-    const a = {number: 2, owner: "a", sizes: [[980, 9], [982, 2], [1500, 1]]}, b = {number: 6, owner: "b", sizes: [[980, 1], [990, 200]]}, c = {number: 9, owner: "a", sizes: [[982, 1], [1320, 3]]}, d = {number: 11, owner: "c", sizes: [[980, 5], [1600, 1]]};
-    const ends = [980, 1500];
+    const a = {number: 2, owner: "a", sizes: [[1030, 9], [1032, 2], [1500, 1]]}, b = {number: 6, owner: "b", sizes: [[1030, 1], [1040, 200]]}, c = {number: 9, owner: "a", sizes: [[1032, 1], [1320, 3]]}, d = {number: 11, owner: "c", sizes: [[1030, 5], [1600, 1]]};
+    const ends = [1030, 1500];
     const total = (list, gap) => list.reduce((n, t) => n + t.sizes.reduce((m, [size, times]) => m + (gap === undefined || size === gap ? times : 0), 0), 0), n = v => v.toLocaleString("en-US");
     receive(pack([a, b, c], {generation: 2, ...audited}));
     check(!none() && read() === `${total([a, b, c])} gaps in 3 of 10 audited tickets` && win.pgnGapPage.counted === 3, "gap-tickets: the whole project reads " + read());
@@ -284,7 +295,7 @@ win.pgnLensChannel({channel: "published", source: "chain", status: "ready", gene
     // The pop-up at the bar: its length, its count in the view, and the same length in each view.
     for (const [v, list] of [["all", [a, b, c]], ["own", [a, c]], ["one", [b]], ["range", [a, b, c]]]) for (const s of ["log", "lin"]) {
       view(v); press("scale", {s});
-      for (const gap of [980, 982, 990, 1320, 1500]) {
+      for (const gap of [1030, 1032, 1040, 1320, 1500]) {
         const times = total(list, gap), want = new RegExp(`^Gap length ${n(gap)} .* ${n(times)} ${times === 1 ? "time" : "times"} Ticket 6 ${total([b], gap)} My tickets ${total([a, c], gap)} The range ${total([a, b, c], gap)} Whole project ${total([a, b, c], gap)}$`), tip = over(gap, ends);
         check(want.test(tip), `gap-tickets, ${v}, ${s}: the pop-up at ${gap} reads ${tip}`);
       }
@@ -294,7 +305,7 @@ win.pgnLensChannel({channel: "published", source: "chain", status: "ready", gene
       check(marks.length > 1 && new Set(marks).size === marks.length && marks.every(m => /^[\d,]+$/.test(m)), `gap-tickets, ${v}, ${s}: the vertical scale reads ${marks}`);
     }
     view("all"); press("scale", {s: "log"});
-    check(win.pgnGapPage.verdict?.text === "Length 990 is the most frequent: 200 times. The longest is 1,500, found 1 time", "gap-tickets: the verdict reads " + win.pgnGapPage.verdict?.text);
+    check(win.pgnGapPage.verdict?.text === "Length 1,040 is the most frequent: 200 times. The longest is 1,500, found 1 time", "gap-tickets: the verdict reads " + win.pgnGapPage.verdict?.text);
 
     // What is damaged never takes the place of the figures. A step that does not add up asks for everything again.
     const before = read(), again = () => asked.splice(0).join();
@@ -329,7 +340,7 @@ win.pgnLensChannel({channel: "published", source: "chain", status: "ready", gene
     receive({channel: "gap-tickets-own", status: "ready", audited: 3, counted: 1, gaps: total([c]), runs: [7, 3], fetch: true});
     view("one"); bodies["gp-strip"].onpointerdown({offsetX: 14 + 952, pointerId: 1}); settle(); check(read().startsWith(total([d]) + " gaps in ticket 11 "), "gap-wanted: a ticket already here reads " + read());
     bodies["gp-strip"].onpointerdown({offsetX: 14 + 2 / 10 * 952, pointerId: 1}); wait(); check(wanted.join("|") === "3" && read().trim() === "Ticket 3 · no connected computer offers its complete list yet" || /getting its complete list/.test(read()), "gap-wanted: ticket 3 asks for " + wanted + " and reads " + read());
-    const three = {number: 3, owner: "c", sizes: [[980, 4]]};
+    const three = {number: 3, owner: "c", sizes: [[1030, 4]]};
     receive(pack([three, b, c, d], {generation: 7, audited: 9, runs: [1, 1, 3, 1, 5, 7]})); check(read().startsWith("4 gaps in ticket 3 "), "gap-wanted: the list that arrives is not shown: " + read());
     view("range"); wait(); check(wanted.at(-1) && !wanted.at(-1).split(",").some(n => [6, 9, 11].includes(+n)), "gap-wanted: the range asks for " + wanted.at(-1));
     Object.assign(context, {setTimeout: clocks.set, clearTimeout: clocks.clear, lensSend: event => event === "gap-tickets" && asked.push(event)});
@@ -337,6 +348,16 @@ win.pgnLensChannel({channel: "published", source: "chain", status: "ready", gene
     // Every list gone: said again, no figure left.
     view("all"); receive(pack([], {generation: 8, ...audited})); check(none() && read().trim() === "" && win.pgnGapPage.verdict === null, "gap-tickets: figures stay when no list is left: " + read());
     receive(pack([a], {generation: 9, ...audited})); check(!none() && read() === "12 gaps in 1 of 10 audited tickets", "gap-tickets: the first list after none reads " + read());
+    // Nothing under 1,000 is shown (Robert, 1 Jan 2027), and the totals of the packet still hold.
+    receive(pack([{number: 2, owner: "a", sizes: [[976, 7], [998, 5], [1000, 3]]}], {generation: 10, ...audited})); check(read() === "3 gaps in 1 of 10 audited tickets", "gap-tickets: gaps under 1,000 are counted: " + read());
+    // Gaps by merit against the theories: Cramér counted here on its own, and nothing said of a chain the table does not know.
+    const many = [], lengths = [1000, 1002, 1020, 1050, 1200]; for (let i = 1; i <= 7; i++) many.push({number: i, owner: "a", sizes: lengths.map((g, k) => [g, 90 - 15 * k])});
+    receive(pack(many, {generation: 11, audited: 7, runs: [1, 7]}));
+    const seen = 7 * (90 + 75 + 60 + 45 + 30); let cramer = 0; const ln = Math.log(148e18); for (let g = 1000; g <= 1700; g += 2) cramer += 2 * 7 * 2.5e14 / ln ** 2 * Math.exp(-g / ln);
+    context.current = {view: ["merit-tail"]}; win.pgnScienceShow("merit-tail");
+    const law = bodies["merit-tail-body"].innerHTML, row = [...law.matchAll(/<tr><td>(?:Multiples of 210|Other multiples of 30|Other multiples of 6|All other lengths)<\/td>(.*?)<\/tr>/g)].map(m => [...m[1].matchAll(/<td>([\d,]+)<\/td>/g)].map(x => Number(x[1].replaceAll(",", ""))));
+    const sums = [0, 1].map(k => row.reduce((t, r) => t + r[k], 0));
+    check(row.length === 4 && sums[0] === seen && Math.abs(sums[1] / cramer - 1) < .003, `merit-tail: ${sums} against ${seen} gaps and ${Math.round(cramer)} of Cramér`);
     Object.assign(context, {requestAnimationFrame: kept.frame, lensSend: kept.send}); document.querySelectorAll = kept.all;
   }
 

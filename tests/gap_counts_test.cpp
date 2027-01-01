@@ -3,7 +3,7 @@
 //   pgn-gap-counts-test
 //   pgn-gap-counts-test <disclosures.json> <corpus-v1.sqlite3|-> <miner folder|-> <kept file|-> [script,script…]
 //       counts real files and prints the packets of the page, with the tickets of these scripts as the own ones
-#include "science/gap_counts.h"
+#include "science/close_gaps.h"
 
 #include <QCoreApplication>
 #include <QTemporaryDir>
@@ -327,6 +327,72 @@ void own(const QString& folder)
     require(got.corpus == 2 && got.own == 1, "the lists of the Lens are not read");
 }
 
+// The pairs of neighbours and of equal lengths, against every pair tried one by one.
+void closeGaps(const QString& folder)
+{
+    std::vector<Ticket> tickets;
+    quint64 seed = 7;
+    const auto next = [&seed](quint64 below) { seed = seed * 6364136223846793005ULL + 1442695040888963407ULL; return (seed >> 20) % below; };
+    for (const int at : {1, 2, 3, 6, 7, 12}) {  // three stretches: 1-3, 6-7, 12
+        Ticket ticket(at);
+        std::map<Integer, quint64> places;
+        for (int i = 0; i < 400; ++i) places[ticket.start() + Width / 400 * i + next(600000000000000ULL) * 2 + 1] = 980 + 2 * next(40);
+        ticket.gaps.clear();
+        for (const auto& [lower, size] : places) ticket.gaps.push_back({lower, size});
+        ticket.gaps.insert(ticket.gaps.begin() + 5, {ticket.gaps[4].lower + ticket.gaps[4].size, 1040});  // shares a prime with the one before it
+        tickets.push_back(ticket);
+    }
+    counts::Places places{Genesis, folder + "/close.sqlite3", {}, {}};
+    Db db(places.corpusFile);
+    db.schema();
+    for (std::size_t i = 0; i < tickets.size(); ++i) db.add(int(i) + 1, tickets[i]);
+    const auto view = chain(tickets);
+
+    for (const quint64 least : {980, 1000, 1030, 1058}) {
+        const auto gaps = close_gaps::read(places, view, least);
+        std::vector<Gap> all;
+        for (const auto& ticket : tickets) for (const auto& gap : ticket.gaps) if (gap.size >= least) all.push_back(gap);
+        require(gaps.tickets == 6 && gaps.stretches.size() == 3 && gaps.at.size() == all.size(), "close gaps: the gaps are not all read");
+        for (std::size_t i = 0; i < all.size(); ++i) require(gaps.lower(i) == all[i].lower && gaps.size[i] == all[i].size, "close gaps: a gap has moved");
+        const auto stretch = [&](const Gap& gap) { const int at = ((gap.lower - Origin) / Width).convert_to<int>(); return at < 4 ? 0 : at < 8 ? 1 : 2; };
+        for (const bool same : {false, true}) {
+            std::map<quint64, qint64> howMany;
+            for (const auto& gap : all) ++howMany[gap.size];
+            qint64 pairs = 0;
+            std::array<std::array<qint64, 3>, 2> beyond{};
+            std::array<std::pair<double, std::string>, 2> worst{{{1, {}}, {1, {}}}};
+            for (std::size_t i = 0; i < all.size(); ++i)
+                for (std::size_t j = i + 1; j < all.size(); ++j) {
+                    if (same && all[j].size != all[i].size) continue;
+                    if (stretch(all[i]) == stretch(all[j])) {
+                        ++pairs;
+                        const double rate = double(same ? howMany[all[i].size] : qint64(all.size())) / (6 * Width.convert_to<double>());
+                        const double reach = rate * ((all[j].lower - all[i].lower - all[i].size).convert_to<double>() + 2);
+                        for (const int side : {0, 1}) {
+                            const double chance = side ? std::exp(-reach) : -std::expm1(-reach);
+                            for (int k = 0; k < 3; ++k) beyond[side][k] += chance <= std::erfc((3 + k) / std::sqrt(2.0)) / 2;
+                            if (chance < worst[side].first) worst[side] = {chance, all[i].lower.str()};
+                        }
+                    }
+                    break;
+                }
+            std::map<quint16, qint64> sizes;
+            const auto got = same ? close_gaps::sameLength(gaps, 250, sizes) : close_gaps::neighbours(gaps, 250);
+            require(got.pairs == pairs, "close gaps: the pairs are not those of a plain count");
+            for (const int side : {0, 1}) {
+                const auto& here = side ? got.far : got.close;
+                require(here.counts == beyond[side], "close gaps: the pairs out of the norm are not counted right");
+                require(beyond[side][0] == 0 || (!here.worst.empty() && gaps.lower(here.worst[0].first).str() == worst[side].second), "close gaps: another pair is further from the norm");
+            }
+            if (!same && least == 980) require(got.close.worst.size() >= 1 && got.close.worst[0].distance == 0, "close gaps: two gaps that share a prime are not the closest");
+        }
+    }
+    require(std::abs(close_gaps::sigmaOf(close_gaps::tail(5)) - 5) < 1e-6, "close gaps: a sigma is not its own");
+    const QSet<qint64> mine{2, 3};
+    require(close_gaps::read(places, view, 1000, &mine).tickets == 2, "close gaps: the tickets chosen are not the ones read");
+    require(close_gaps::packet(close_gaps::read(places, chain({}), 1000), 1000)["status"] == "empty", "close gaps: nothing is not told");
+}
+
 void resume(const QString& folder)
 {
     const Ticket a(1), b(2), c(3);
@@ -574,6 +640,7 @@ int main(int argc, char** argv)
         own(folder.path());
         resume(folder.path());
         tickets(folder.path());
+        closeGaps(folder.path());
     } catch (const std::exception& error) {
         std::cerr << "FAILED: " << error.what() << "\n";
         return 1;
