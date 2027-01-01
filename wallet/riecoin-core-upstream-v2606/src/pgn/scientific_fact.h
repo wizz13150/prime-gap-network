@@ -59,6 +59,7 @@ class VerifiedScientificEvidence {
     uint256 m_chain,m_work,m_key;
     VerifiedScientificEvidence(uint256 chain,uint256 work,uint256 key):m_chain(chain),m_work(work),m_key(key){}
     friend ScientificEvidenceCheck VerifyScientificEvidence(const ScientificFactContext&,const EncodedCommittedGapEvidence&);
+    friend ScientificEvidenceCheck VerifyScientificEvidence(const ScientificFactContext&,const EncodedCommittedGapEvidence&,const CheckedGap&);
     friend ScientificEvidenceCheck VerifyAuditedGoldEvidence(const ScientificFactContext&,std::span<const uint8_t>,
         const GoldCandidateMembership&);
     friend ScientificEvidenceCheck VerifyAuditedLegacyGoldEvidence(const ScientificFactContext&,
@@ -76,6 +77,11 @@ struct ScientificEvidenceCheck {
     std::optional<VerifiedScientificEvidence> evidence;
 };
 ScientificEvidenceCheck VerifyScientificEvidence(const ScientificFactContext&,const EncodedCommittedGapEvidence&);
+// The gap is the one these very scientific bytes certify, checked within the limits of this context.
+ScientificEvidenceCheck VerifyScientificEvidence(const ScientificFactContext&,const EncodedCommittedGapEvidence&,const CheckedGap&);
+// Only the fact that this evidence proves, for a caller that has already made the identity of its work: it exists, or
+// there is no fact to ask for. Empty when VerifyScientificEvidence would give no evidence.
+std::optional<uint256> ScientificEvidenceKey(const ScientificFactContext&,const EncodedCommittedGapEvidence&,const CheckedGap&);
 // Checks the certificate and its membership in the complete retained-pair
 // commitment. The caller must separately authenticate the audited report.
 ScientificEvidenceCheck VerifyAuditedGoldEvidence(const ScientificFactContext&,std::span<const uint8_t>,

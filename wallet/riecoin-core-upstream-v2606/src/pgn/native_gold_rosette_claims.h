@@ -22,9 +22,10 @@ std::optional<std::vector<VerifiedGoldRosetteClaim>> VerifyNativeGoldRosetteClai
     const CTransaction& coinbase, const CBlockIndex& parent, const NativeAuditLedger& audits,
     GoldRosetteClaimBudget budget, ReadSciencePolicy&& read_science_policy, NativeGoldRosetteWork* work = nullptr)
 {
-    auto encoded = ReadGoldRosetteOutputs(coinbase, budget);
-    if (!encoded) return {};
-    if (encoded->empty()) return std::vector<VerifiedGoldRosetteClaim>{};
+    const auto reading = ReadGoldRosetteOutputs(coinbase, budget);
+    if (!reading) return {};
+    const auto& encoded = reading->Claims();
+    if (encoded.empty()) return std::vector<VerifiedGoldRosetteClaim>{};
     const auto* genesis = parent.GetAncestor(0);
     if (!genesis || !genesis->phashBlock || genesis->GetBlockHash() != audits.audit_chain) return {};
 
@@ -32,13 +33,14 @@ std::optional<std::vector<VerifiedGoldRosetteClaim>> VerifyNativeGoldRosetteClai
     std::map<TicketStart, ChainSciencePolicy> policies;
     std::set<uint256> gaps;
     std::vector<VerifiedGoldRosetteClaim> claims;
-    claims.reserve(encoded->size());
+    claims.reserve(encoded.size());
     struct PreparedClaim {
         ScientificFactContext context;
         const CScript& owner;
+        bool known;  // its mathematics was done while the block waited
     };
     const auto prepare = [&](std::size_t index) -> std::optional<PreparedClaim> {
-        const auto& item = (*encoded)[index];
+        const auto& item = encoded[index];
         const auto* found = RosetteReport(reports, item);
         if (!found) return {};
         const auto& audit = *found;
@@ -73,18 +75,21 @@ std::optional<std::vector<VerifiedGoldRosetteClaim>> VerifyNativeGoldRosetteClai
         const auto& science = policy->second.Definition();
         if (science.segments != audit.range.segments) return {};
         return PreparedClaim{{audits.audit_chain, audit.range, *audit.details_root, science.evidence, science.proof},
-                             audit.owner};
+                             audit.owner,
+                             work && CertifiedGapMemory::Instance().Knows(reading->Name(index).certificate,
+                                 {science.proof, science.evidence.scientific, science.evidence.accuracy, science.evidence.arithmetic})};
     };
     const auto verify = [&](std::size_t index, const PreparedClaim& prepared) {
-        const auto& item = (*encoded)[index];
-        return VerifyGoldRosetteClaimProof(item.request, prepared.context, item, prepared.owner);
+        const auto& item = encoded[index];
+        return VerifyGoldRosetteClaimProof(item.request, prepared.context, item, reading->Name(index), prepared.owner);
     };
     const auto consume = [&](std::size_t index, std::optional<GoldRosetteClaim> checked) {
         if (!checked || !gaps.insert(checked->gap_id).second) return false;
-        claims.push_back({(*encoded)[index].request, std::move(*checked)});
+        claims.push_back({encoded[index].request, std::move(*checked)});
         return true;
     };
-    if (!VerifyNativeGoldRosetteInOrder(encoded->size(), work, prepare, verify, consume)) return {};
+    if (!VerifyNativeGoldRosetteInOrder(encoded.size(), work, prepare, verify, consume,
+                                        [](const PreparedClaim& prepared) { return prepared.known; })) return {};
     return claims;
 }
 

@@ -32,8 +32,8 @@ int main()
     context.policy.target_denominator = 1;
     context.proof_encoding = {1000, 100000, 32, 4096};
     EncodedCommittedGapEvidence proof{{1, 2, 3}, {4, {Digest{5}, Digest{6}}}, 7, {8, 9}};
-    const auto key = GoldRosetteProofCache::Key(context, proof);
-    Need(key && key == GoldRosetteProofCache::Key(context, proof), "the same proof has one name");
+    const auto key = GoldRosetteProofCache::Key(context, EvidenceName::Of(proof));
+    Need(key && key == GoldRosetteProofCache::Key(context, EvidenceName::Of(proof)), "the same proof has one name");
 
     // Nothing the verdict depends on can change without changing the name.
     std::set<uint256> names{*key};
@@ -41,14 +41,14 @@ int main()
     const auto context_change = [&](const std::function<void(ScientificFactContext&)>& change) {
         auto other = context;
         change(other);
-        const auto name = GoldRosetteProofCache::Key(other, proof);
+        const auto name = GoldRosetteProofCache::Key(other, EvidenceName::Of(proof));
         Need(name && names.insert(*name).second, "a change of context keeps the name");
         ++changes;
     };
     const auto proof_change = [&](const std::function<void(EncodedCommittedGapEvidence&)>& change) {
         auto other = proof;
         change(other);
-        const auto name = GoldRosetteProofCache::Key(context, other);
+        const auto name = GoldRosetteProofCache::Key(context, EvidenceName::Of(other));
         Need(name && names.insert(*name).second, "a change of evidence keeps the name");
         ++changes;
     };

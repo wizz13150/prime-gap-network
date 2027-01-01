@@ -60,6 +60,7 @@ struct RequestReplayResult;
 struct MaturedSeedCheck;
 class VerifiedNativeBlockScience;
 class VerifiedNativeBootstrapBlock;
+class NativeScienceMonetaryPlan;
 struct NativeBlockScienceBudget;
 }
 class CTxMemPool;
@@ -1145,6 +1146,8 @@ public:
         state after its parent, so it never serves another body, another parent or a block read back from disk. */
     struct PgnAdmittedBlock;
     std::shared_ptr<PgnAdmittedBlock> m_pgn_admitted GUARDED_BY(::cs_main);
+    // The pay of the block under study: from its admission to its connection, it is the same block on the same parent.
+    std::shared_ptr<const pgn::core::NativeScienceMonetaryPlan> m_pgn_plan GUARDED_BY(::cs_main);
 
     //! The total number of bytes available for us to use across all in-memory
     //! coins caches. This will be split somehow across chainstates.

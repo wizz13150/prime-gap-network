@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstddef>
 #include <deque>
+#include <vector>
 #include <cassert>
 
 namespace pgn {
@@ -43,6 +44,7 @@ public:
     const Hash& Head() const { return m_hashes.front(); }
     const Hash& Last() const { return m_hashes.back(); }
     std::size_t Count() const { return m_hashes.size(); }
+    std::vector<Hash> Asked() const { return {m_hashes.begin(), m_hashes.end()}; }
 
     void Begin(const Hash& first)
     {

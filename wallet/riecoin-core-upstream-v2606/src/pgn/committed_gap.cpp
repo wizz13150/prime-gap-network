@@ -44,6 +44,52 @@ CommittedGapCheck verifyCertifiedGapAtTarget(const CertifiedGap &gap,
   return {verdict, scientific.interior_positions_examined};
 }
 
+std::optional<CheckedGap> CheckGap(const CertifiedGap &gap,
+                                   const CertifiedGapLimits &scientific,
+                                   const LogAccuracy &accuracy,
+                                   const ArithmeticLimits &arithmetic) {
+  if (!admitted(gap.lower, arithmetic.max_input_bits) ||
+      !admitted(gap.gap, arithmetic.max_input_bits) ||
+      verifyCertifiedGap(gap, scientific).verdict !=
+          CertifiedGapVerdict::VerifiedConsecutiveGap)
+    return {};
+  return CheckedGap{gap.lower, gap.gap,
+                    naturalLogBounds(gap.lower, accuracy, arithmetic)};
+}
+CommittedGapCheck verifyCheckedGapAtTarget(const CheckedGap &gap,
+                                           const CommittedGapPolicy &policy) {
+  if (!validPolicy(policy))
+    return {CommittedGapVerdict::InvalidPolicy, 0};
+  const auto merit =
+      compareMerit(gap.Log(), gap.Gap(), policy.target_numerator,
+                   policy.target_denominator, policy.arithmetic);
+  // A certificate has one witness for each number inside the gap.
+  return {merit == MeritDecision::Meets
+              ? CommittedGapVerdict::VerifiedEvidenceAtTarget
+          : merit == MeritDecision::Below
+              ? CommittedGapVerdict::BelowTarget
+              : CommittedGapVerdict::IndeterminateMerit,
+          Integer(gap.Gap() - 1).convert_to<std::uint64_t>()};
+}
+CommittedGapCheck verifyCommittedCheckedGap(const RangeContract &range,
+                                            const Digest &expected_report_root,
+                                            const SegmentResult &segment,
+                                            const SegmentProof &inclusion,
+                                            std::uint64_t record_index,
+                                            const CheckedGap &gap,
+                                            const CommittedGapPolicy &policy,
+                                            const Hasher &hash) {
+  if (!validPolicy(policy))
+    return {CommittedGapVerdict::InvalidPolicy, 0};
+  if (record_index >= segment.records.size() ||
+      !verifySegment(range, segment, inclusion, expected_report_root,
+                     policy.encoding, hash))
+    return {CommittedGapVerdict::InvalidCommitment, 0};
+  const auto &record = segment.records[record_index];
+  if (record.lower != gap.Lower() || record.gap != gap.Gap())
+    return {CommittedGapVerdict::InvalidGapEvidence, 0};
+  return verifyCheckedGapAtTarget(gap, policy);
+}
 CommittedGapCheck verifyCommittedGap(const RangeContract &range,
                                      const Digest &expected_report_root,
                                      const CommittedGapEvidence &evidence,

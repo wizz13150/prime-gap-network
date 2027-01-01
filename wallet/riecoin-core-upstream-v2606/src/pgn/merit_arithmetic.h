@@ -22,6 +22,10 @@ enum class MeritDecision { Below, Meets, Indeterminate };
 // rule. The caller supplies the exact rational threshold and resource policy.
 // These are candidate primitives: no target, precision or mainnet is activated.
 LogBounds naturalLogBounds(const Integer &, LogAccuracy, ArithmeticLimits);
+// The same decision for a lower prime whose logarithm is already bounded.
+MeritDecision compareMerit(const LogBounds &, const Integer &gap,
+                           const Integer &target_numerator,
+                           const Integer &target_denominator, ArithmeticLimits);
 MeritDecision compareMerit(const Integer &lower_prime, const Integer &gap,
                            const Integer &target_numerator,
                            const Integer &target_denominator, LogAccuracy,

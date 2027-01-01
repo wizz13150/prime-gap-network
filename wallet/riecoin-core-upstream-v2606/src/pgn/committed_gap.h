@@ -3,6 +3,9 @@
 #include "certified_gap_encoding.h"
 #include "merit_arithmetic.h"
 
+#include <optional>
+#include <utility>
+
 namespace pgn::core {
 struct CommittedGapEvidence {
   SegmentResult segment;
@@ -33,6 +36,33 @@ struct CommittedGapCheck {
   std::uint64_t interior_positions_examined;
 };
 CommittedGapCheck verifyCertifiedGapAtTarget(const CertifiedGap&,const CommittedGapPolicy&);
+// A gap whose certificate has been checked, with the logarithm of its lower
+// prime. Made by CheckGap only; it says nothing of a report or of a target.
+class CheckedGap {
+  Integer m_lower, m_gap;
+  LogBounds m_log;
+  CheckedGap(Integer lower, Integer gap, LogBounds log)
+      : m_lower(std::move(lower)), m_gap(std::move(gap)), m_log(std::move(log)) {}
+  friend std::optional<CheckedGap> CheckGap(const CertifiedGap &,
+                                            const CertifiedGapLimits &,
+                                            const LogAccuracy &,
+                                            const ArithmeticLimits &);
+
+public:
+  const Integer &Lower() const { return m_lower; }
+  const Integer &Gap() const { return m_gap; }
+  const LogBounds &Log() const { return m_log; }
+};
+// Empty: not a certified gap within these limits. Throws invalid_argument for
+// arithmetic limits that admit no logarithm.
+std::optional<CheckedGap> CheckGap(const CertifiedGap &,
+                                   const CertifiedGapLimits &,
+                                   const LogAccuracy &,
+                                   const ArithmeticLimits &);
+// What is left to judge of a checked gap. The caller checked it within the very
+// limits of this policy.
+CommittedGapCheck verifyCheckedGapAtTarget(const CheckedGap &,
+                                           const CommittedGapPolicy &);
 // Candidate composition, NOT chain admission. Caller must obtain the actual
 // ticket/range, committed report root and explicit policy from trusted chain
 // state. This does not establish ticket eligibility, report completeness,
@@ -48,6 +78,14 @@ struct EncodedCommittedGapEvidence {
   std::uint64_t record_index;
   Bytes scientific_bytes;
 };
+CommittedGapCheck verifyCommittedCheckedGap(const RangeContract &,
+                                            const Digest &expected_report_root,
+                                            const SegmentResult &,
+                                            const SegmentProof &,
+                                            std::uint64_t record_index,
+                                            const CheckedGap &,
+                                            const CommittedGapPolicy &,
+                                            const Hasher &);
 // First peer/disk-byte boundary. Report and scientific proof have separately
 // explicit encoding budgets. Canonical parsing then invokes the same scientific
 // and merit verifier; no parse-only or trusted-sender acceptance path exists.

@@ -304,6 +304,7 @@ target_link_libraries(riecoin_node
     $<TARGET_NAME_IF_EXISTS:libevent::core>
     $<TARGET_NAME_IF_EXISTS:libevent::extra>
     $<TARGET_NAME_IF_EXISTS:libevent::pthreads>
+    ZLIB::ZLIB
     $<TARGET_NAME_IF_EXISTS:GMP::GMP>
     $<TARGET_NAME_IF_EXISTS:USDT::headers>
 )
@@ -493,6 +494,13 @@ if(BUILD_TESTS)
   add_test(NAME gold-self-reservation COMMAND pgn-gold-self-reservation-test)
 endif()
 
+# A rosette judged with a remembered gap gets the answer of the whole calculation.
+add_executable(pgn-certified-gap-memory-test EXCLUDE_FROM_ALL pgn/certified_gap_memory_test.cpp pgn/certified_gap_builder.cpp)
+target_link_libraries(pgn-certified-gap-memory-test PRIVATE core_interface riecoin_node univalue)
+if(BUILD_TESTS)
+  add_test(NAME certified-gap-memory COMMAND pgn-certified-gap-memory-test)
+endif()
+
 # The rosette proofs already verified by this process: what names them and how many are kept.
 add_executable(pgn-rosette-proof-cache-test EXCLUDE_FROM_ALL pgn/gold_rosette_proof_cache_test.cpp)
 target_link_libraries(pgn-rosette-proof-cache-test PRIVATE core_interface riecoin_node univalue)
@@ -529,6 +537,10 @@ if(BUILD_TESTS)
 endif()
 
 # The live Gold target: needs Boost.Multiprecision only.
+add_executable(pgn-packed-block-test EXCLUDE_FROM_ALL pgn/packed_block_test.cpp)
+target_link_libraries(pgn-packed-block-test PRIVATE core_interface ZLIB::ZLIB)
+add_executable(pgn-fact-history-extension-test EXCLUDE_FROM_ALL pgn/fact_history_extension_test.cpp)
+target_link_libraries(pgn-fact-history-extension-test PRIVATE core_interface riecoin_util)
 add_executable(pgn-fixed-modular-test EXCLUDE_FROM_ALL pgn/fixed_modular_test.cpp)
 target_link_libraries(pgn-fixed-modular-test PRIVATE core_interface)
 if(BUILD_TESTS)

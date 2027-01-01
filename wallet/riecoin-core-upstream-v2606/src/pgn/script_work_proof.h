@@ -5,7 +5,7 @@
 #include <span>
 namespace pgn::core {
 struct ScriptWorkContext {uint256 chain,work,parent;};
-struct ScriptWorkBudget {size_t script_bytes,signature_bytes;};
+struct ScriptWorkBudget {size_t script_bytes,signature_bytes;bool operator==(const ScriptWorkBudget&) const = default;};
 enum class ScriptWorkVerdict {Verified,InvalidContext,InvalidBudget,BudgetExceeded,UnsupportedScript,InvalidSignature};
 struct ScriptWorkCheck;
 class VerifiedScriptWork {

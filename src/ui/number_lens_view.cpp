@@ -8,6 +8,7 @@
 #include "science/table_nulls_json.h"
 #include "science/lag_nulls_json.h"
 #include "science/span_nulls_json.h"
+#include "science/close_gaps.h"
 #include "science/gap_counts.h"
 #include "science/gap_lengths_json.h"
 #include <array>
@@ -219,6 +220,7 @@ protected:
         else if (event == "own-first" || event == "own-next") turnOwnPage(event == "own-next");
         else if (event == "refresh-declared") readDeclared();
         else if (event == "gap-tickets") askTickets();
+        else if (event == "close-gaps") askCloseGaps(message);
         else if (event == "gap-wanted") wantLists(message.value("tickets").toArray());
         else if (event == "champions") analyseChampions(message.value("ln_x").toDouble(std::nan("")));
         else if (event == "rhythms-sieve") analyseSieveRhythms();
@@ -964,6 +966,45 @@ protected:
         }, [owner, now = counts_] { if (owner) owner->ticketsHeld_ = now; });
         sendOwnTickets();
     }
+    // The pairs of gaps out of the norm, read again in the complete lists for each length, source and quint asked. One reading
+    // at a time, on a worker thread; of the questions that come meanwhile only the last one is answered.
+    void askCloseGaps(const QJsonObject& message) {
+        closeWanted_ = message;
+        if (std::exchange(closeBusy_, true)) return;
+        readCloseGaps();
+    }
+    void readCloseGaps() {
+        const auto asked = std::exchange(closeWanted_, {});
+        const bool own = asked.value("source").toString() == QLatin1String("own");
+        const auto least = quint64(std::clamp<qint64>(asked.value("least").toInteger(1000), 1000, 4000));
+        std::optional<QSet<qint64>> only;
+        if (own) {
+            only.emplace();
+            if (tickets_) for (const auto& number : *tickets_) only->insert(number.toLongLong());
+        }
+        const science::gap_counts::Places places{sources_.genesis, sources_.extraCorpusFile ? sources_.extraCorpusFile() : QString(),
+                                                 sources_.minerRoots, {}, sources_.listsFile};
+        auto* watcher = new QFutureWatcher<QJsonObject>(this);
+        connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher] {
+            watcher->deleteLater();
+            if (*countsStop_) return;
+            present(watcher->result());
+            if (closeWanted_.isEmpty()) closeBusy_ = false;
+            else readCloseGaps();
+        });
+        watcher->setFuture(QtConcurrent::run([places, least, only, own, key = asked.value("key"), snapshot = snapshot_, quint = quint_, stop = countsStop_] {
+            QJsonObject packet;
+            try {
+                const auto shown = science::quints::only(snapshot, science::quints::partOf(quint));
+                packet = science::close_gaps::packet(science::close_gaps::read(places, shown, least, only ? &*only : nullptr, stop.get()), least);
+            } catch (const std::exception& error) {
+                packet = {{"channel", "close-gaps"}, {"status", "unavailable"}, {"least", qint64(least)}, {"error", QString::fromUtf8(error.what()).left(300)}};
+            }
+            packet.insert("source", own ? "own" : "chain");
+            packet.insert("key", key);
+            return packet;
+        }));
+    }
     void sendOwnTickets() {
         if (!ticketsWanted_ || !counts_) return;
         presentRows(QStringLiteral("gap-tickets-own"), [now = counts_, tickets = tickets_, fetch = sources_.fullNode] {
@@ -1376,6 +1417,8 @@ private:
     std::shared_ptr<wallet::RevealedCorpusBuild> corpus_;
     QString chainKey_;                  // the block and the revealed tickets the comparisons below were made for
     QList<QJsonObject> chainPackets_;
+    QJsonObject closeWanted_;                  // the last question about close gaps not read yet
+    bool closeBusy_ = false;
     std::optional<QSet<QString>> tickets_;  // the ranges of this person on the chain, from every computer; unknown at first
     QSet<int> golds_;                       // and the blocks their Golds made
     bool identityRead_{};

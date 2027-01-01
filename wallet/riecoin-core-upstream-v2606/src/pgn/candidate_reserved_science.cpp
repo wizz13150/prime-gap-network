@@ -1,4 +1,5 @@
 #include <pgn/candidate_reserved_science.h>
+#include <pgn/certified_gap_memory.h>
 #include <chain.h>
 #include <coins.h>
 #include <kernel/cs_main.h>
@@ -16,7 +17,11 @@ ReservedScienceCheck VerifyNativeReservedScience(const CCoinsView& view,const CB
     const bool individual_gold=membership||reservation.AuditedGoldOpening();
     auto work=ScientificWorkIdentity(context);
     if(individual_gold){
-        try{
+        const auto known=membership ? CertifiedGapMemory::Instance().Check(evidence.scientific_bytes,
+            EvidenceName::OfCertificate(evidence.scientific_bytes),
+            {context.proof_encoding,context.policy.scientific,context.policy.accuracy,context.policy.arithmetic}) : std::nullopt;
+        if(known)work=AuditedGoldWorkIdentity(context,known->Lower(),known->Gap());
+        else try{
             const auto gap=decodeCertifiedGap(evidence.scientific_bytes,{context.proof_encoding,context.policy.scientific});
             work=AuditedGoldWorkIdentity(context,gap.lower,gap.gap);
         }catch(const std::invalid_argument&){

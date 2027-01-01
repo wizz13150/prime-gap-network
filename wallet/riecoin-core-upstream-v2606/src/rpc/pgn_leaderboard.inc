@@ -106,7 +106,7 @@ std::vector<LeaderboardGoldRecord> ReadLeaderboardGoldRecords(const ChainstateMa
    throw std::runtime_error("Accepted Gold follow-up differs from its audited report");
   tally(report.owner,block.Height(),winner,1,winning_bounds);
  }
- const auto claims=ReadGoldRosetteOutputs(coinbase,rosette_budget);
+ const auto claims=DecodeGoldRosetteOutputs(coinbase,rosette_budget);
  if(!claims)throw std::runtime_error("Accepted Gold rosette records unavailable");
  for(const auto& claim:*claims){
   const auto* found=RosetteReport(reports,claim,block.Height());
@@ -192,7 +192,8 @@ std::shared_ptr<const NativeLeaderboardSnapshot> ReadLeaderboardSnapshot(Chainst
   if(!ledger)throw JSONRPCError(RPC_MISC_ERROR,"Authenticated leaderboard history unavailable");
   science_budget=&*manager.m_options.pgn_candidate_science_budget;
   archive_budget=science_budget->schedule.archive;
-  history_view=LeaderboardHistoryAnchorView::Capture(manager.ActiveChainstate().CoinsTip(),*anchor);
+  history_view=LeaderboardHistoryAnchorView::Capture(manager.ActiveChainstate().CoinsTip(),*anchor,
+   [&manager](const uint256& fact){AssertLockHeld(cs_main);return manager.ActiveChainstate().CoinsTip().GetPgnFact(fact);});
   previous=cache.BeginBuild(state,genesis,manager.ActiveChain(),window);
   if(kept_total&&kept_total->height<=anchor->nHeight&&LeaderboardAnchorCanonical(*kept_total,manager.ActiveChain())&&
      (!previous||(!window.utc_start&&previous->window!=window)))previous=kept_total;

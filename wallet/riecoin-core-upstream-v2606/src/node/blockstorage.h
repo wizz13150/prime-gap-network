@@ -31,6 +31,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <iosfwd>
 #include <limits>
@@ -198,6 +199,19 @@ class BlockManager
     friend ChainstateManager;
 
 private:
+    /** The last blocks written, as they are on disk. The next block reads them again at once, and a read costs every hash of
+     *  every transaction. A block is given back only for the very place it was written at. */
+    struct WrittenBlock {
+        FlatFilePos pos;
+        size_t bytes;
+        CBlock block;
+    };
+    static constexpr size_t RECENT_BLOCKS{32};
+    static constexpr size_t RECENT_BLOCK_BYTES{32 << 20};
+    mutable Mutex m_recent_mutex;
+    std::deque<WrittenBlock> m_recent_blocks GUARDED_BY(m_recent_mutex);
+    size_t m_recent_bytes GUARDED_BY(m_recent_mutex){0};
+
     const CChainParams& GetParams() const { return m_opts.chainparams; }
     const Consensus::Params& GetConsensus() const { return m_opts.chainparams.GetConsensus(); }
     /**

@@ -20,7 +20,7 @@ class AcceptedGoldReceipts {
 public:
     using Receipts = std::shared_ptr<const std::vector<compact_gold_audit::kzg_preview::VerifiedPrivateGoldReceipt>>;
     // About five kilobytes each; a block without receipts counts as one.
-    static constexpr std::size_t GENERATION{2048};
+    static constexpr std::size_t GENERATION{5000};
 
     Receipts Find(const uint256& block)
     {
@@ -90,6 +90,12 @@ inline AcceptedGoldReceipts::Receipts ReadAcceptedEarlyGoldReceipts(const Chains
     const auto committed=(HashWriter{}<<witness_root<<reserved).GetHash();
     const auto& output=coinbase.vout[index].scriptPubKey;
     if (!std::equal(committed.begin(),committed.end(),output.begin()+6)) return {};
+    const auto& limits=*manager.m_options.pgn_candidate_science_budget;
+    if (auto ready=kzg_preview::ReadyReceipts().Find(coinbase.GetWitnessHash().ToUint256(),
+            {limits.maximum_script_bytes,1,limits.signature})) {
+        kept.Keep(hash,ready);
+        return ready;
+    }
     auto receipts=kzg_preview::ReadPrivateGoldBatchWire(stack[1],manager,[&](auto wire) {
         return kzg_preview::DecodeAcceptedGoldHistoryEntry(wire,manager);
     });

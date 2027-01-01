@@ -146,9 +146,18 @@ bool ApplyNativeArchiveFreeGoldAudits(NativeAuditLedger&,const CCoinsView&,const
 bool CheckNativeArchiveFreeGoldAuditOutput(const CTransaction&,bool& receipts);
 
 inline uint256 NativeAuditOperator(const NativeAuditLedger& ledger,const CScript& script){
-    const auto found=ledger.participants.find(Bytes{script.begin(),script.end()});
-    if(found!=ledger.participants.end())return found->second.operator_id;
-    return *uint256::FromHex(HexStr(AuditSha({script.data(),script.size()})));
+    if(!ledger.participants.empty()){
+        const auto found=ledger.participants.find(Bytes{script.begin(),script.end()});
+        if(found!=ledger.participants.end())return found->second.operator_id;
+    }
+    // The hash as it is written: an identity shows its digest from the first byte to the last.
+    auto digest=AuditSha({script.data(),script.size()});
+    std::ranges::reverse(digest);
+    return uint256{digest};
+}
+// The same answer as comparing the two identities, which without a participant are the hashes of the two scripts.
+inline bool SameNativeAuditOperator(const NativeAuditLedger& ledger,const CScript& a,const CScript& b){
+    return a==b||(!ledger.participants.empty()&&NativeAuditOperator(ledger,a)==NativeAuditOperator(ledger,b));
 }
 inline bool NativeAuditEligible(const NativeAuditLedger& ledger,const CScript& actor){
     // Eligibility is permissionless on the configured public testnet. This
@@ -171,12 +180,12 @@ inline bool NativeAuditRecheckAt(const NativeAuditLedger& ledger,int32_t parent_
 inline bool NativeAuditActorAllowed(const NativeAuditLedger& ledger,const NativeReportAudit& report,
     const CScript& actor,uint8_t slot,int32_t height){
  if(slot>1)return false;
- const auto own=NativeAuditOperator(ledger,report.owner),who=NativeAuditOperator(ledger,actor);
+ const bool same=SameNativeAuditOperator(ledger,report.owner,actor);
  const auto& other=report.jobs[1-slot];
- if(own!=who&&(!other||NativeAuditOperator(ledger,other->actor)!=who))return true;
+ if(!same&&(!other||!SameNativeAuditOperator(ledger,other->actor,actor)))return true;
  const auto& job=report.jobs[slot];
  if(!job||job->actor!=actor)return false;
- if(own==who)return NativeAuditRecheckAt(ledger,height)&&job->issued>=ledger.audit_operator_rules->activation_height;
+ if(same)return NativeAuditRecheckAt(ledger,height)&&job->issued>=ledger.audit_operator_rules->activation_height;
  // A valid older non-owner assignment is not retroactively invalidated by
  // a repeated operator assigned under the new rule. An old self assignment
  // remains forbidden above; two old repeated assignments remain forbidden.

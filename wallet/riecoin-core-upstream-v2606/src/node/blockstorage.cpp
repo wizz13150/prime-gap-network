@@ -1151,6 +1151,15 @@ bool BlockManager::ReadBlock(CBlock& block, const FlatFilePos& pos, const std::o
 bool BlockManager::ReadBlock(CBlock& block, const CBlockIndex& index) const
 {
     const FlatFilePos block_pos{WITH_LOCK(cs_main, return index.GetBlockPos())};
+    if (!block_pos.IsNull()) {
+        LOCK(m_recent_mutex);
+        for (const auto& written : m_recent_blocks) {
+            if (written.pos == block_pos && written.block.GetHash() == index.GetBlockHash()) {
+                block = written.block;
+                return true;
+            }
+        }
+    }
     return ReadBlock(block, block_pos, index.GetBlockHash());
 }
 
@@ -1235,6 +1244,17 @@ FlatFilePos BlockManager::WriteBlock(const CBlock& block, int nHeight)
         return FlatFilePos();
     }
 
+    // What a read gives: the bytes, with none of the checks this copy may have passed.
+    CBlock copy{block};
+    copy.fChecked = copy.m_checked_witness_commitment = copy.m_checked_merkle_root = false;
+    copy.checked_amount_max.reset();
+    LOCK(m_recent_mutex);
+    m_recent_bytes += block_size;
+    m_recent_blocks.push_back({pos, block_size, std::move(copy)});
+    while (m_recent_blocks.size() > RECENT_BLOCKS || m_recent_bytes > RECENT_BLOCK_BYTES) {
+        m_recent_bytes -= m_recent_blocks.front().bytes;
+        m_recent_blocks.pop_front();
+    }
     return pos;
 }
 

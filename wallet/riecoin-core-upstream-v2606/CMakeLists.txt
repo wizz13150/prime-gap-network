@@ -122,6 +122,8 @@ cmake_dependent_option(BUILD_WALLET_TOOL "Build riecoin-wallet tool." ${BUILD_TE
 
 option(ENABLE_EXTERNAL_SIGNER "Enable external signer support." ON)
 find_package(GMP MODULE REQUIRED)
+set(ZLIB_USE_STATIC_LIBS ON)  # Compressed blocks (src/pgn/packed_block.h): no library beside the program.
+find_package(ZLIB REQUIRED)
 option(WITH_ZMQ "Enable ZMQ notifications." OFF)
 cmake_dependent_option(ENABLE_IPC "Build multiprocess riecoin-node and riecoin-gui executables in addition to monolithic riecoind and bitcoin-qt executables." ON "NOT WIN32" OFF)
 cmake_dependent_option(WITH_EXTERNAL_LIBMULTIPROCESS "Build with external libmultiprocess library instead of with local git subtree when ENABLE_IPC is enabled. This is not normally recommended, but can be useful for developing libmultiprocess itself." OFF "ENABLE_IPC" OFF)

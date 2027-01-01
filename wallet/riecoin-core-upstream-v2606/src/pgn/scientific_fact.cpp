@@ -1,4 +1,5 @@
 // MIT. Native UTXO authorization + exact proof + global mathematical identity.
+#include <pgn/certified_gap_memory.h>
 #include <pgn/scientific_fact.h>
 #include <pgn/canonical_encoding.h>
 #include <chain.h>
@@ -34,7 +35,7 @@ void PutMembershipInteger(Bytes& bytes,const Integer& value) {
     detail::encodingRequire(value>=0&&(value==0||boost::multiprecision::msb(value)<256),"Gold membership integer exceeds its encoding");
     for(int i=31;i>=0;--i)bytes.push_back(((value>>(i*8))&255).convert_to<uint8_t>());
 }
-bool CheckGoldCandidateMembership(const ScientificFactContext& context,const CertifiedGap& gap,
+bool CheckGoldCandidateMembership(const ScientificFactContext& context,const Integer& lower,const Integer& gap,
         const GoldCandidateMembership& membership) {
     auto count=membership.count,index=membership.index;
     if(index>=count||Integer{count}>context.range.length||membership.siblings.size()>64)return false;
@@ -49,8 +50,8 @@ bool CheckGoldCandidateMembership(const ScientificFactContext& context,const Cer
     }
     if(depth!=membership.siblings.size())return false;
     Bytes leaf{0};
-    PutMembershipInteger(leaf,gap.lower);
-    PutMembershipInteger(leaf,gap.gap);
+    PutMembershipInteger(leaf,lower);
+    PutMembershipInteger(leaf,gap);
     auto digest=Sha(leaf);
     std::array<uint8_t,65> branch{};
     branch[0]=1;
@@ -137,6 +138,34 @@ ScientificEvidenceCheck VerifyScientificEvidence(const ScientificFactContext& co
     if(!checked.key)return {checked.verdict,checked.evidence,{}};
     return {ScientificFactVerdict::Verified,checked.evidence,VerifiedScientificEvidence{context.chain,*work,*checked.key}};
 }
+ScientificEvidenceCheck VerifyScientificEvidence(const ScientificFactContext& context,const EncodedCommittedGapEvidence& encoded,
+    const CheckedGap& gap){
+    const auto work=ScientificWorkIdentity(context);
+    if(!work)return {ScientificFactVerdict::InvalidContext,{},{}};
+    try{
+        const auto segment=decodeSegment(context.range,encoded.segment_bytes,context.policy.encoding);
+        const auto key=ScientificGapFactKey(gap.Lower(),gap.Gap(),context.policy.encoding);
+        const auto check=verifyCommittedCheckedGap(context.range,context.report_root,segment,encoded.inclusion,
+            encoded.record_index,gap,context.policy,Sha);
+        if(check.verdict!=CommittedGapVerdict::VerifiedEvidenceAtTarget)
+            return {ScientificFactVerdict::InvalidEvidence,check.verdict,{}};
+        if(key.IsNull())return {ScientificFactVerdict::InvalidContext,check.verdict,{}};
+        return {ScientificFactVerdict::Verified,check.verdict,VerifiedScientificEvidence{context.chain,*work,key}};
+    }catch(const std::invalid_argument&){
+        return {ScientificFactVerdict::InvalidEvidence,CommittedGapVerdict::InvalidEncoding,{}};
+    }
+}
+std::optional<uint256> ScientificEvidenceKey(const ScientificFactContext& context,const EncodedCommittedGapEvidence& encoded,
+    const CheckedGap& gap){
+    try{
+        const auto segment=decodeSegment(context.range,encoded.segment_bytes,context.policy.encoding);
+        const auto key=ScientificGapFactKey(gap.Lower(),gap.Gap(),context.policy.encoding);
+        const auto check=verifyCommittedCheckedGap(context.range,context.report_root,segment,encoded.inclusion,
+            encoded.record_index,gap,context.policy,Sha);
+        if(check.verdict!=CommittedGapVerdict::VerifiedEvidenceAtTarget||key.IsNull())return {};
+        return key;
+    }catch(const std::invalid_argument&){return {};}
+}
 ScientificEvidenceCheck VerifyAuditedLegacyGoldEvidence(const ScientificFactContext& context,
     const EncodedCommittedGapEvidence& encoded){
     const auto checked=CheckEvidence(context,encoded);
@@ -154,10 +183,25 @@ ScientificEvidenceCheck VerifyAuditedLegacyGoldEvidence(const ScientificFactCont
 ScientificEvidenceCheck VerifyAuditedGoldEvidence(const ScientificFactContext& context,std::span<const uint8_t> bytes,
     const GoldCandidateMembership& membership){
     try {
+        if(const auto gap=CertifiedGapMemory::Instance().Check(bytes,EvidenceName::OfCertificate(bytes),
+                {context.proof_encoding,context.policy.scientific,context.policy.accuracy,context.policy.arithmetic})){
+            // The same questions in the same order as below, without the mathematics of the certificate.
+            const auto work=AuditedGoldWorkIdentity(context,gap->Lower(),gap->Gap());
+            if(!work)return {ScientificFactVerdict::InvalidContext,{},{}};
+            if(!CheckGoldCandidateMembership(context,gap->Lower(),gap->Gap(),membership))
+                return {ScientificFactVerdict::InvalidEvidence,CommittedGapVerdict::InvalidCommitment,{}};
+            const auto result=verifyCheckedGapAtTarget(*gap,context.policy);
+            if(result.verdict!=CommittedGapVerdict::VerifiedEvidenceAtTarget)
+                return {ScientificFactVerdict::InvalidEvidence,result.verdict,{}};
+            const auto key=ScientificGapFactKey(gap->Lower(),gap->Gap(),context.policy.encoding);
+            if(key.IsNull())return {ScientificFactVerdict::InvalidContext,result.verdict,{}};
+            return {ScientificFactVerdict::Verified,result.verdict,VerifiedScientificEvidence{context.chain,*work,key}};
+        }
+        // Refused: say why, as always.
         const auto gap=decodeCertifiedGap(bytes,{context.proof_encoding,context.policy.scientific});
         const auto work=AuditedGoldWorkIdentity(context,gap.lower,gap.gap);
         if(!work)return {ScientificFactVerdict::InvalidContext,{},{}};
-        if(!CheckGoldCandidateMembership(context,gap,membership))
+        if(!CheckGoldCandidateMembership(context,gap.lower,gap.gap,membership))
             return {ScientificFactVerdict::InvalidEvidence,CommittedGapVerdict::InvalidCommitment,{}};
         const auto result=verifyCertifiedGapAtTarget(gap,context.policy);
         if(result.verdict!=CommittedGapVerdict::VerifiedEvidenceAtTarget)

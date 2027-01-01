@@ -190,11 +190,12 @@ struct Sane {
 
 struct List {
     std::vector<quint64> gaps;
+    std::vector<quint64> low;  // of the lower prime of each gap: its last 64 bits. A range is shorter than 2^64.
     std::array<qint64, Hundredths> counts{};
 };
 
 // Gaps of one hundredth: 24 bytes each, the lower prime then the size, in strict order inside its bounds.
-inline void unpack(QByteArrayView bytes, const Place& from, const Place& to, const Sane& sane, std::vector<quint64>& out)
+inline void unpack(QByteArrayView bytes, const Place& from, const Place& to, const Sane& sane, List& out)
 {
     if (bytes.size() % 24) throw Unusable("truncated list");
     const auto* at = reinterpret_cast<const quint8*>(bytes.data());
@@ -204,7 +205,8 @@ inline void unpack(QByteArrayView bytes, const Place& from, const Place& to, con
         if (std::memcmp(at, from.data(), 16) < 0 || std::memcmp(at, to.data(), 16) >= 0 ||
             (before && std::memcmp(before, at, 16) >= 0) || !sane(gap))
             throw Unusable("a gap is out of its place");
-        out.push_back(gap);
+        out.gaps.push_back(gap);
+        out.low.push_back(qFromBigEndian<quint64>(at + 8));
         before = at;
     }
 }
@@ -276,7 +278,7 @@ private:
             // An empty list is a list: that hundredth was searched and holds no such gap.
             const auto* bytes = static_cast<const char*>(sqlite3_column_blob(m_lists.value, 1));
             const auto size = sqlite3_column_bytes(m_lists.value, 1);
-            if (size) unpack(QByteArrayView(bytes, size), edges[std::size_t(at)], edges[std::size_t(at) + 1], sane, list.gaps);
+            if (size) unpack(QByteArrayView(bytes, size), edges[std::size_t(at)], edges[std::size_t(at) + 1], sane, list);
             list.counts[std::size_t(at)] = qint64(list.gaps.size() - before);
             ++read;
         }
@@ -430,11 +432,78 @@ inline List readOwn(const QString& root, const QString& ticket, const Range& ran
         while (here >= edges[hundredth + 1]) ++hundredth;
         ++list.counts[hundredth];
         list.gaps.push_back(quint64(gap));
+        list.low.push_back(qFromBigEndian<quint64>(here.data() + 8));
     }
     for (int i = 0; i < Hundredths; ++i)
         if (sealed.counts.at(i) != QString::number(list.counts[std::size_t(i)])) throw Unusable("the list and its report do not count the same gaps");
     return list;
 }
+
+// Every place a complete list may be, read in turn: the corpus, the lists of this person, the miners of this computer.
+class Lists {
+public:
+    QString error;
+    explicit Lists(const Places& places) : m_genesis(places.genesis)
+    {
+        for (const auto& file : {places.corpusFile, places.listsFile}) {
+            if (file.isEmpty() || !QFileInfo(file).isFile()) continue;
+            try {
+                m_corpora.push_back(std::make_unique<Corpus>(file));
+            } catch (const std::exception& why) {
+                error = QString::fromUtf8(why.what());
+            }
+        }
+        for (const auto& root : ticketRoots(places.minerRoots))
+            for (const auto& name : QDir(root + "/tickets").entryList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks)) m_folders[name].append(root);
+    }
+    bool empty() const { return m_corpora.empty() && m_folders.isEmpty(); }
+
+    struct Found {
+        List list;
+        const Report* counted = nullptr;  // the report whose whole list this is, or none
+        bool own = false, partial = false, unusable = false;
+    };
+    Found read(const Range& range)
+    {
+        Found out;
+        for (const auto& corpus : m_corpora)
+        for (const auto& report : range.reports) {
+            try {
+                const auto found = corpus->read(range, report, out.list);
+                if (found == Corpus::Found::Whole) {
+                    out.counted = &report;
+                    return out;
+                }
+                out.partial = out.partial || found == Corpus::Found::Partial;
+            } catch (const Unusable&) {
+                out.unusable = true;
+            } catch (const std::exception& why) {  // SQLite refuses a damaged page: the other ranges may still be read
+                out.unusable = true;
+                error = QString::fromUtf8(why.what());
+            }
+        }
+        for (const auto& report : range.reports) {
+            const auto ticket = ticketFolder(report.request);
+            for (const auto& root : m_folders.value(ticket)) {
+                if (!QFileInfo::exists(root + "/tickets/" + ticket + "/scientific-gaps.jsonl.gz")) continue;  // still being archived
+                try {
+                    out.list = readOwn(root, ticket, range, report, m_genesis);
+                    out.counted = &report;
+                    out.own = true;
+                    return out;
+                } catch (const std::exception&) {
+                    out.unusable = true;
+                }
+            }
+        }
+        return out;
+    }
+
+private:
+    QString m_genesis;
+    std::vector<std::unique_ptr<Corpus>> m_corpora;
+    QHash<QString, QStringList> m_folders;  // ticket folder name -> the roots that have it
+};
 
 // What was counted, kept between two starts: magic, SHA-256 of the body, compressed body. One line per range says which
 // report it was and how many gaps of each size it gave, so that a range is never added twice.
@@ -566,20 +635,7 @@ inline Result count(const Places& places, const QJsonObject& disclosures, const 
         });
     }
 
-    std::vector<std::unique_ptr<Corpus>> corpora;
-    for (const auto& file : {places.corpusFile, places.listsFile}) {
-        if (file.isEmpty() || !QFileInfo(file).isFile()) continue;
-        try {
-            corpora.push_back(std::make_unique<Corpus>(file));
-        } catch (const std::exception& why) {
-            result.corpusError = QString::fromUtf8(why.what());
-        }
-    }
-    const auto roots = ticketRoots(places.minerRoots);
-    QHash<QString, QStringList> folders;  // ticket folder name -> the roots that have it
-    for (const auto& root : roots)
-        for (const auto& name : QDir(root + "/tickets").entryList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks)) folders[name].append(root);
-
+    Lists lists(places);
     bool fresh = false;
     QElapsedTimer saved;
     saved.start();
@@ -588,48 +644,14 @@ inline Result count(const Places& places, const QJsonObject& disclosures, const 
             result.cancelled = true;
             break;
         }
-        if (result.list[i].counted() || (corpora.empty() && folders.isEmpty())) continue;
-        List list;
-        const Report* counted = nullptr;
-        bool own = false, partial = false, unusable = false;
-        for (const auto& corpus : corpora)
-        for (const auto& report : ranges[i].reports) {
-            if (counted) break;
-            try {
-                const auto found = corpus->read(ranges[i], report, list);
-                if (found == Corpus::Found::Whole) {
-                    counted = &report;
-                    break;
-                }
-                partial = partial || found == Corpus::Found::Partial;
-            } catch (const Unusable&) {
-                unusable = true;
-            } catch (const std::exception& why) {  // SQLite refuses a damaged page: the other ranges may still be read
-                unusable = true;
-                result.corpusError = QString::fromUtf8(why.what());
-            }
-        }
-        for (const auto& report : ranges[i].reports) {
-            if (counted) break;
-            const auto ticket = ticketFolder(report.request);
-            for (const auto& root : folders.value(ticket)) {
-                if (!QFileInfo::exists(root + "/tickets/" + ticket + "/scientific-gaps.jsonl.gz")) continue;  // still being archived
-                try {
-                    list = readOwn(root, ticket, ranges[i], report, places.genesis);
-                    counted = &report;
-                    own = true;
-                    break;
-                } catch (const std::exception&) {
-                    unusable = true;
-                }
-            }
-        }
-        if (!counted) {
-            if (partial || unusable) result.list[i].list = unusable ? Ticket::List::Unusable : Ticket::List::Partial;
+        if (result.list[i].counted() || lists.empty()) continue;
+        auto found = lists.read(ranges[i]);
+        if (!found.counted) {
+            if (found.partial || found.unusable) result.list[i].list = found.unusable ? Ticket::List::Unusable : Ticket::List::Partial;
             continue;
         }
-        kept.lines.push_back({keyOf(ranges[i], *counted), own, bySize(std::move(list.gaps))});
-        take(i, kept.lines.back(), *counted);
+        kept.lines.push_back({keyOf(ranges[i], *found.counted), found.own, bySize(std::move(found.list.gaps))});
+        take(i, kept.lines.back(), *found.counted);
         fresh = true;
         if (saved.hasExpired(5000)) {  // closing Horizon loses seconds, not all of it
             keep(places.keptFile, places.genesis, kept);
@@ -638,6 +660,7 @@ inline Result count(const Places& places, const QJsonObject& disclosures, const 
         }
     }
     if (fresh) keep(places.keptFile, places.genesis, kept);
+    result.corpusError = lists.error;
     // Audited, but never read: counting them could count a gap twice.
     for (const auto number : audited.overlapping) result.list.push_back({number, Ticket::List::None, {}, {}, {}});
     static_cast<Totals&>(result) = add(result.list);
