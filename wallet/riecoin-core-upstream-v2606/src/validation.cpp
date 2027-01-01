@@ -4826,7 +4826,7 @@ bool ChainstateManager::AcceptBlock(const std::shared_ptr<const CBlock>& pblock,
         if(!m_options.pgn_candidate_bootstrap_budget||
            !CanDispatchDirectlyToNativeBootstrap(block,*parent,*budget)){
             auto* work=NativeGoldRosetteWorkFor(budget,*this);
-            WarmBlockProofs(block,GetConsensus().hashGenesisBlock,*budget,work);
+            if(work)WarmBlockProofs(block,GetConsensus().hashGenesisBlock,*budget,work);
             verified=VerifyNativeCandidateBlockScience(parent_view,*parent,*history,block,*budget,work);
         }
         if(!verified.candidate){

@@ -42,6 +42,16 @@ void CheckFactHistoryAgainstView(const pgn::core::FactHistoryTrail& trail,
     pgn::core::CheckFactTrailValues(trail, [&](const uint256& key) { return parent.GetPgnFact(key); });
 }
 
+// `held` and `held_net` are staged in this cache: they passed the check above against this same parent.
+void CheckFactHistoryExtension(const pgn::core::FactHistoryTrail& held, const pgn::core::FactCommit& held_net,
+    const pgn::core::FactHistoryTrail& added, const pgn::core::FactCommit& net, const CCoinsView& parent)
+{
+    if (parent.GetPendingPgnFactCommit()) throw std::logic_error("Fact history replay requires exact pending trail");
+    pgn::core::CheckFactTrailExtension(held, held_net, added, net,
+        [&](const uint256& tip) { return parent.GetPgnFactForward(tip); },
+        [&](const uint256& key) { return parent.GetPgnFact(key); });
+}
+
 std::optional<pgn::core::FactCommit> ComposeFacts(
     const std::optional<pgn::core::FactCommit>& staged,
     const pgn::core::FactCommit& incoming, const uint256& new_tip,
@@ -505,7 +515,7 @@ void CCoinsViewCache::BatchWrite(CoinsViewCacheCursor& cursor, const uint256& in
         throw std::logic_error("Child cannot discard enrolled issuance history");
     }
     auto next_facts = m_pgn_facts;
-    auto next_fact_history = m_pgn_fact_history;
+    std::optional<pgn::core::FactHistoryTrail> next_fact_history; // Or the steps to add to the trail held here.
     if (cursor.PgnFacts()) {
         next_facts = ComposeFacts(m_pgn_facts, *cursor.PgnFacts(), in_block_hash,
             m_block_hash.IsNull() ? base->GetBestBlock() : m_block_hash, *base);
@@ -516,13 +526,11 @@ void CCoinsViewCache::BatchWrite(CoinsViewCacheCursor& cursor, const uint256& in
     if (cursor.PgnFactHistory()) {
         if (!cursor.PgnFacts() || (m_pgn_facts && !m_pgn_fact_history))
             throw std::logic_error("Child fact history skips an untracked prefix");
-        if (next_fact_history) {
-            const auto& steps = cursor.PgnFactHistory()->steps;
-            next_fact_history->steps.insert(next_fact_history->steps.end(), steps.begin(), steps.end());
-        } else next_fact_history = cursor.PgnFactHistory();
         if (!next_facts) throw std::logic_error("Fact history without net transition");
-        CheckFactHistoryAgainstView(*next_fact_history, *next_facts, *base);
-    } else if (cursor.PgnFacts() && (next_fact_history || base->GetPgnFactHistoryAnchor())) {
+        next_fact_history = cursor.PgnFactHistory();
+        if (m_pgn_fact_history) CheckFactHistoryExtension(*m_pgn_fact_history, *m_pgn_facts, *next_fact_history, *next_facts, *base);
+        else CheckFactHistoryAgainstView(*next_fact_history, *next_facts, *base);
+    } else if (cursor.PgnFacts() && (m_pgn_fact_history || base->GetPgnFactHistoryAnchor())) {
         throw std::logic_error("Child cache discards enrolled fact history");
     }
     for (auto it{cursor.Begin()}; it != cursor.End(); it = cursor.NextAndMaybeErase(*it)) {
@@ -595,7 +603,11 @@ void CCoinsViewCache::BatchWrite(CoinsViewCacheCursor& cursor, const uint256& in
     m_pgn_issuance_commit = std::move(next_issuance);
     m_pgn_issuance_history = std::move(next_history);
     m_pgn_facts = std::move(next_facts);
-    m_pgn_fact_history = std::move(next_fact_history);
+    if (next_fact_history && m_pgn_fact_history) {
+        m_pgn_fact_history->steps.insert(m_pgn_fact_history->steps.end(), next_fact_history->steps.begin(), next_fact_history->steps.end());
+    } else if (next_fact_history) {
+        m_pgn_fact_history = std::move(next_fact_history);
+    }
 }
 
 void CCoinsViewCache::Flush(bool reallocate_cache)

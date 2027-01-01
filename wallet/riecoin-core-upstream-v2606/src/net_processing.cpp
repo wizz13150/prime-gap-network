@@ -47,6 +47,8 @@
 #include <primitives/block.h>
 #include <primitives/transaction.h>
 #include <private_broadcast.h>
+#include <pgn/block_ahead.h>
+#include <pgn/packed_block.h>
 #include <protocol.h>
 #include <random.h>
 #include <scheduler.h>
@@ -261,6 +263,9 @@ struct Peer {
     // Assigned once after VERACK, read on message thread; closed after last PeerRef.
     std::shared_ptr<pgn::social::Link> m_social_link;
     bool m_work_hello_sent GUARDED_BY(NetEventsInterface::g_msgproc_mutex){false};
+    bool m_reads_packed_blocks GUARDED_BY(NetEventsInterface::g_msgproc_mutex){false};
+    // The block of the message being processed, if it was read ahead.
+    std::shared_ptr<CBlock> m_block_ahead GUARDED_BY(NetEventsInterface::g_msgproc_mutex);
     ~Peer() { pgn::social::Close(m_social_link); }
 
     // Native scientific headers acquire work only after full body validation.
@@ -747,6 +752,7 @@ private:
     // One outbound peer can borrow extra in-flight credits. Serial download
     // remains available on every peer, including across a native branch change.
     std::optional<NodeId> m_pgn_window_peer GUARDED_BY(g_msgproc_mutex);
+    pgn::BlockAhead m_pgn_block_ahead GUARDED_BY(g_msgproc_mutex);
     // A failed speculative connection must not disable good routes.
     std::vector<std::string> m_pgn_serial_routes GUARDED_BY(g_msgproc_mutex);
     bool RequestNextNativeBody(CNode& pfrom, Peer& peer) EXCLUSIVE_LOCKS_REQUIRED(g_msgproc_mutex, !m_peer_mutex);
@@ -2457,7 +2463,12 @@ void PeerManagerImpl::ProcessGetBlockData(CNode& pfrom, Peer& peer, const CInv& 
         // Fast-path: in this case it is possible to serve the block directly from disk,
         // as the network format matches the format on disk
         if (const auto block_data{m_chainman.m_blockman.ReadRawBlock(block_pos)}) {
-            MakeAndPushMessage(pfrom, NetMsgType::BLOCK, std::span{*block_data});
+            const auto packed{peer.m_reads_packed_blocks ? pgn::packed::Pack(MakeUCharSpan(*block_data), MAX_BLOCK_SERIALIZED_SIZE) : std::nullopt};
+            if (packed) {
+                MakeAndPushMessage(pfrom, NetMsgType::PGNPACKED, std::span{*packed});
+            } else {
+                MakeAndPushMessage(pfrom, NetMsgType::BLOCK, std::span{*block_data});
+            }
         } else {
             if (WITH_LOCK(m_chainman.GetMutex(), return m_chainman.m_blockman.IsBlockPruned(*pindex))) {
                 LogDebug(BCLog::NET, "Block was pruned before it could be read, %s", pfrom.DisconnectMsg());
@@ -3833,6 +3844,8 @@ void PeerManagerImpl::ProcessMessage(Peer& peer, CNode& pfrom, const std::string
         // We send this to non-NODE NETWORK peers as well, because
         // they may wish to request compact blocks from us
         MakeAndPushMessage(pfrom, NetMsgType::SENDCMPCT, /*high_bandwidth=*/false, /*version=*/CMPCTBLOCKS_VERSION);
+        // A node that does not know this command ignores it, and goes on sending plain blocks.
+        MakeAndPushMessage(pfrom, NetMsgType::PGNPACK, pgn::packed::VERSION);
 
         if (m_txreconciliation) {
             if (!peer.m_wtxid_relay || !m_txreconciliation->IsPeerRegistered(pfrom.GetId())) {
@@ -4773,6 +4786,26 @@ void PeerManagerImpl::ProcessMessage(Peer& peer, CNode& pfrom, const std::string
         return ProcessHeadersMessage(pfrom, peer, headers, /*via_compact_block=*/false);
     }
 
+    if (msg_type == NetMsgType::PGNPACK) {
+        peer.m_reads_packed_blocks = vRecv.size() == 1 && UCharCast(vRecv.data())[0] == pgn::packed::VERSION;
+        return;
+    }
+
+    if (msg_type == NetMsgType::PGNPACKED) {
+        if (peer.m_block_ahead) {
+            ProcessMessage(peer, pfrom, NetMsgType::BLOCK, vRecv, time_received, interruptMsgProc);
+            return;
+        }
+        const auto block{pgn::packed::Unpack(std::span{UCharCast(vRecv.data()), vRecv.size()}, MAX_BLOCK_SERIALIZED_SIZE)};
+        if (!block) {
+            Misbehaving(peer, "malformed compressed block");
+            return;
+        }
+        DataStream plain{*block};
+        ProcessMessage(peer, pfrom, NetMsgType::BLOCK, plain, time_received, interruptMsgProc);
+        return;
+    }
+
     if (msg_type == NetMsgType::BLOCK)
     {
         // Ignore block received while importing
@@ -4781,8 +4814,11 @@ void PeerManagerImpl::ProcessMessage(Peer& peer, CNode& pfrom, const std::string
             return;
         }
 
-        std::shared_ptr<CBlock> pblock = std::make_shared<CBlock>();
-        vRecv >> TX_WITH_WITNESS(*pblock);
+        std::shared_ptr<CBlock> pblock = std::exchange(peer.m_block_ahead, nullptr);
+        if (!pblock) {
+            pblock = std::make_shared<CBlock>();
+            vRecv >> TX_WITH_WITNESS(*pblock);
+        }
 
         LogDebug(BCLog::NET, "received block %s peer=%d\n", pblock->GetHash().ToString(), pfrom.GetId());
 
@@ -5204,6 +5240,13 @@ bool PeerManagerImpl::ProcessMessages(CNode& node, std::atomic<bool>& interruptM
     }
 
     try {
+        // While this block is judged, the blocks asked for that are already here are made ready on the other cores.
+        if (peer.m_pgn_body_window.Speculative() && m_chainman.m_options.pgn_candidate_science_budget) {
+            node.LookAhead(MAX_BLOCKS_IN_TRANSIT_PER_PEER, [&](CNetMessage& waiting) EXCLUSIVE_LOCKS_REQUIRED(g_msgproc_mutex) {
+                m_pgn_block_ahead.Read(waiting, m_chainparams.GetConsensus().hashGenesisBlock, m_chainman.m_options.pgn_candidate_science_budget);
+            });
+        }
+        peer.m_block_ahead = msg.m_block_ahead.valid() ? msg.m_block_ahead.get() : nullptr;
         ProcessMessage(peer, node, msg.m_type, msg.m_recv, msg.m_time, interruptMsgProc);
         if (interruptMsgProc) return false;
         {

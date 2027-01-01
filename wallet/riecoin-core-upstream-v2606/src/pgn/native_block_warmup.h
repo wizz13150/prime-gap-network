@@ -14,12 +14,13 @@ namespace pgn::core {
 // Check the signatures of the deposits and of the audits of a block on every core, before the block is judged. It
 // judges nothing: a success is remembered under the hash of everything it covers, and the ordinary verification,
 // which still runs whole and in order, finds it there. A failure stops the warm-up and is left to that verification.
+// Without a pool, the calling thread does it all: that is how a block that waits its turn is made ready.
 inline void WarmBlockProofs(const CBlock& block, const uint256& chain, const NativeBlockScienceBudget& budget,
                             NativeGoldRosetteWork* work)
 {
     using namespace compact_gold_audit;
     using namespace compact_gold_audit::kzg_preview;
-    if (!work || !work->CanDispatch() || !NativeArchiveFreeGold(chain) || block.vtx.empty() ||
+    if (block.m_pgn_proofs_warm || (work && !work->CanDispatch()) || !NativeArchiveFreeGold(chain) || block.vtx.empty() ||
         block.vtx.front()->vin.empty()) return;
     const auto& coinbase = *block.vtx.front();
     std::vector<const CTxOut*> deposits;
@@ -64,6 +65,10 @@ inline void WarmBlockProofs(const CBlock& block, const uint256& chain, const Nat
             VerifyAutonomousSampleAnswers(chain, identity, *receipt,
                                           AutonomousSample(chain, receipt->terms, identity).indices, budget.signature);
     };
+    if (!work) {
+        for (size_t index{0}; index < count && warm(index); ++index) {}
+        return;
+    }
     std::atomic<size_t> next{0};
     NativeGoldRosetteWork::Scope caller;
     work->RunWindow(std::min(work->Width(), count), [&](size_t) noexcept {

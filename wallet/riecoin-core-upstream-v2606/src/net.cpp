@@ -4114,6 +4114,15 @@ void CNode::MarkReceivedMsgsForProcessing()
     fPauseRecv = m_msg_process_queue_size > m_recv_flood_size;
 }
 
+void CNode::LookAhead(size_t most, const std::function<void(CNetMessage&)>& look)
+{
+    LOCK(m_msg_process_queue_mutex);
+    for (auto& msg : m_msg_process_queue) {
+        if (!most--) break;
+        look(msg);
+    }
+}
+
 std::optional<std::pair<CNetMessage, bool>> CNode::PollMessage()
 {
     LOCK(m_msg_process_queue_mutex);

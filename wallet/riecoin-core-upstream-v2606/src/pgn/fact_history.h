@@ -3,6 +3,8 @@
 #pragma once
 #include <pgn/fact_chainstate.h>
 
+#include <algorithm>
+
 namespace pgn::core {
 // Local storage history, NOT block authenticity or scientific admission.
 enum class FactDirection : uint8_t { Forward = 1, Rewind = 2 };
@@ -79,5 +81,37 @@ void CheckFactTrailValues(const FactHistoryTrail& trail, Lookup&& lookup)
             it->second = c.after;
         }
     }
+}
+// The same checks as on the whole trail, when `held` has passed them and gives `held_net`: only the added steps are read.
+// A node that catches up adds one step for each block, and the trail grows until the next write to the disk.
+template <typename Forward, typename Lookup>
+void CheckFactTrailExtension(const FactHistoryTrail& held, const FactCommit& held_net, const FactHistoryTrail& added,
+                             const FactCommit& net, Forward&& archived, Lookup&& lookup)
+{
+    auto made = held_net;
+    for (size_t i{0}; i < added.steps.size(); ++i) {
+        const auto& step = added.steps[i];
+        const auto applied = step.Applied();
+        if (!applied) throw std::logic_error("Invalid fact history application");
+        bool earlier{false};
+        const auto compare = [&](const FactHistoryStep& before) {
+            if (before.forward.after.tip != step.forward.after.tip) return;
+            if (before.forward != step.forward) throw std::logic_error("Fact history/net mismatch");
+            earlier = earlier || before.direction == FactDirection::Forward;
+        };
+        for (const auto& before : held.steps) compare(before);
+        for (size_t j{0}; j < i; ++j) compare(added.steps[j]);
+        const std::optional<FactCommit> known = archived(step.forward.after.tip);
+        if (known && *known != step.forward) throw std::logic_error("Conflicting immutable fact forward");
+        if (step.direction == FactDirection::Rewind && !known && !earlier)
+            throw std::logic_error("Fact rewind requires an archived or earlier actual forward");
+        made = ComposeFactCommits(made, *applied);
+    }
+    if (made != net) throw std::logic_error("Fact history/net mismatch");
+    CheckFactTrailValues(added, [&](const uint256& key) -> std::optional<FactClaim> {
+        const auto at = std::lower_bound(held_net.changes.begin(), held_net.changes.end(), key,
+            [](const FactChange& change, const uint256& wanted) { return change.fact < wanted; });
+        return at != held_net.changes.end() && at->fact == key ? at->after : lookup(key);
+    });
 }
 } // namespace pgn::core

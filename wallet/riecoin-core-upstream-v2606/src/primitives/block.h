@@ -87,6 +87,7 @@ public:
     mutable std::optional<CAmount> checked_amount_max;
     mutable bool m_checked_witness_commitment{false}; // CheckWitnessCommitment()
     mutable bool m_checked_merkle_root{false};        // CheckMerkleRoot()
+    bool m_pgn_proofs_warm{false};                    // WarmBlockProofs() ran: it judged nothing, and is not run twice
 
     CBlock()
     {
@@ -112,6 +113,7 @@ public:
         checked_amount_max.reset();
         m_checked_witness_commitment = false;
         m_checked_merkle_root = false;
+        m_pgn_proofs_warm = false;
     }
 
     std::string ToString() const;

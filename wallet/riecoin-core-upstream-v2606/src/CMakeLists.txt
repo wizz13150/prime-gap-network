@@ -304,6 +304,7 @@ target_link_libraries(riecoin_node
     $<TARGET_NAME_IF_EXISTS:libevent::core>
     $<TARGET_NAME_IF_EXISTS:libevent::extra>
     $<TARGET_NAME_IF_EXISTS:libevent::pthreads>
+    ZLIB::ZLIB
     $<TARGET_NAME_IF_EXISTS:GMP::GMP>
     $<TARGET_NAME_IF_EXISTS:USDT::headers>
 )
@@ -529,6 +530,10 @@ if(BUILD_TESTS)
 endif()
 
 # The live Gold target: needs Boost.Multiprecision only.
+add_executable(pgn-packed-block-test EXCLUDE_FROM_ALL pgn/packed_block_test.cpp)
+target_link_libraries(pgn-packed-block-test PRIVATE core_interface ZLIB::ZLIB)
+add_executable(pgn-fact-history-extension-test EXCLUDE_FROM_ALL pgn/fact_history_extension_test.cpp)
+target_link_libraries(pgn-fact-history-extension-test PRIVATE core_interface riecoin_util)
 add_executable(pgn-fixed-modular-test EXCLUDE_FROM_ALL pgn/fixed_modular_test.cpp)
 target_link_libraries(pgn-fixed-modular-test PRIVATE core_interface)
 if(BUILD_TESTS)

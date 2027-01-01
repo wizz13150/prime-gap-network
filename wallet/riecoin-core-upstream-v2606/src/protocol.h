@@ -78,6 +78,9 @@ inline constexpr const char* PGNCORPUS{"pgncorpus"};
 inline constexpr const char* PGNDEVICE{"pgndevice"};
 /** Negotiated Work messages use the established extension-command encoding. */
 inline constexpr const char* PGNWORK{"pgnwork"};
+/** "I read compressed blocks" (one version byte), then a block of the history sent that way (pgn/packed_block.h). */
+inline constexpr const char* PGNPACK{"pgnpack"};
+inline constexpr const char* PGNPACKED{"pgnpacked"};
 /**
  * The addr (IP address) message relays connection information for peers on the
  * network.
