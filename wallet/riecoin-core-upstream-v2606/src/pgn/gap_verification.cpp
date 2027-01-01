@@ -29,6 +29,10 @@ bool verifyStrongCompositeWitness(const Integer &number, const Integer &base) {
     return false;
   if ((number & 1) == 0)
     return true;
+  if (fixed_modular::Fits(number))
+    return fixed_modular::StrongTestFails(
+        number.convert_to<fixed_modular::Wide>(),
+        base.convert_to<fixed_modular::Wide>());
   Integer odd = number - 1;
   unsigned twos = 0;
   while ((odd & 1) == 0) {
@@ -55,15 +59,18 @@ PrimeVerdict deterministicPrimeBelowMr12Bound(const Integer &number) {
     if (number % base == 0)
       return PrimeVerdict::Composite;
   }
-  Integer odd = number - 1;
-  unsigned twos = 0;
-  while ((odd & 1) == 0) {
-    odd >>= 1;
-    ++twos;
+  // Below the bound, so below 2^128: the same twelve tests on fixed-size words.
+  constexpr std::size_t lanes = 4;
+  static_assert(bases.size() % lanes == 0);
+  std::array<fixed_modular::Wide, lanes> same, chosen;
+  same.fill(number.convert_to<fixed_modular::Wide>());
+  for (std::size_t at = 0; at < bases.size(); at += lanes) {
+    for (std::size_t i = 0; i < lanes; ++i)
+      chosen[i] = bases[at + i];
+    for (const bool fails : fixed_modular::StrongTestFails<lanes>(same, chosen))
+      if (fails)
+        return PrimeVerdict::Composite;
   }
-  for (auto base : bases)
-    if (!strongProbablePrime(number, base, odd, twos))
-      return PrimeVerdict::Composite;
   return PrimeVerdict::Prime;
 }
 GapCheck verifyConsecutiveGap(const Integer &lower, const Integer &gap,
