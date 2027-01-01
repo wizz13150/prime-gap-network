@@ -178,6 +178,10 @@ int main(int argc, char** argv)
     std::vector<pgn::science::extremes::Ticket> thin(20);
     for (auto& t : thin) t.gaps = {30, 20};
     need(shapesPacket("own", thin, 20, 1e5, {}).value("status") == "too_few", "two gaps per ticket: too few for a profile");
+    // Ranges that all list the same gaps have no typical distance: said in words, never read past an empty list.
+    std::vector<pgn::science::extremes::Ticket> alike(20);
+    for (auto& t : alike) t.gaps = {300, 280, 260, 250, 240};
+    need(shapesPacket("own", alike, 20, 1e5, {}).value("error").toString().contains("same gaps"), "the same gaps everywhere");
 
     std::printf("PASS shapes: %d checks\n", checks);
     return 0;

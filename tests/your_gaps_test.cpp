@@ -65,6 +65,17 @@ int main(int argc, char** argv)
     // One gap: the share is the tail itself.
     need(std::abs(yg::shareAtLeast(cramer, 40, 1) - cramer.atLeast(40)) < 1e-15, "one gap per ticket: the tail");
 
+    // A record is as rare as the whole tail says, gaps longer than it included: for Cramer, gaps * (1 - 1/L)^(g - 1).
+    {
+        const double height = 46.45, width = 2.5e14;
+        const auto one = yg::analyse({{1518, "149214453635317533613", 32.68, 1}, {1250, "149000000000000000003", 26.9, 2}}, height, width);
+        for (const auto& k : one.byMerit) {
+            const double count = width / height * std::pow(1 - 1 / height, k.ticket.gap - 1);
+            need(std::abs(k.pCramer / -std::expm1(-count) - 1) < 1e-6, "the rarity of a record counts the longer gaps too");
+            need(k.pGranville > 0 && k.pGranville < k.pCramer, "Granville: rarer than Cramer, never cut");
+        }
+    }
+
     // Edge cases.
     need(yg::analyse({}, L, 20000).error.contains("No range"), "empty");
     need(yg::analyse({{60, "1000003", 4.3, 1}}, std::nan(""), 20000).error.contains("unknown"), "no height, no ranking");
@@ -87,7 +98,7 @@ int main(int argc, char** argv)
                 1 / r.unusual[0].pCramer, r.bestOfAll, r.bestSigmas, r.bestZone);
     // The most unusual ticket is the maximal gap of 148 after 2 010 733, a record among all primes.
     need(r.unusual[0].ticket.lower == "2010733" && r.unusual[0].ticket.gap == 148 && r.largest.ticket.lower == "2010733", "the record gap of 148 stands out");
-    need(r.unusual[0].pGranville > 0 && r.unusual[0].pGranville < 0.01, "about 1 in 400 tickets");
+    need(r.unusual[0].pGranville > 0 && r.unusual[0].pGranville < 0.01, "about 1 in 150 tickets");
     need(r.meanP > 0.3 && r.meanP < 0.7, "Granville ranks real tickets fairly: mean share near one half");
     need(r.beyond20 <= 15, "few real tickets rarer than 1 in 20");
     need(r.bestOfAll > 0.001 && std::abs(r.bestSigmas) < 3.5, "the best of 100 real tickets is not surprising");

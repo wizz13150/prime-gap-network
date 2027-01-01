@@ -445,6 +445,10 @@ inline Result analyse(const std::vector<extremes::Ticket>& tickets, double lnX, 
     both.insert(both.end(), r.world.begin(), r.world.end());
     r.map = umap(standardised(both), seed);
     r.realDensity = density(standardised(mapped));
+    if (r.realDensity.scores.empty()) {  // no typical distance: most of the ranges have the very same gaps
+        r.error = QStringLiteral("Too many ranges list the same gaps, so their shapes cannot be compared.");
+        return r;
+    }
     std::vector<double> clump, isolation;
     for (int w = 0; w < worlds && !extremes::stopping; ++w) {
         const auto d = density(standardised(cramer(mapped.size(), r.real.ranks, width, lnX, rng)));
