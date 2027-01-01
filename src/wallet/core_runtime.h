@@ -87,6 +87,8 @@ public:
   readWorkView("ticket_series",offset,limit,{},std::move(done));
  }
  void readPublicTicketView(int offset,std::function<void(QJsonObject,QString)> consume){readWorkView("tickets",offset,100,{},std::move(consume));}
+ // The same page, with the block that received each report (deposit_height).
+ void readPlacedTicketView(int offset,std::function<void(QJsonObject,QString)> consume){readWorkView("tickets",offset,100,{},std::move(consume),true);}
  void readTicketDetails(const QString&,std::function<void(QJsonObject,QString)>);
  void readTicketNumber(const QString&,std::function<void(QJsonObject,QString)>,
                        std::function<void(QJsonObject)> summary={});
@@ -163,7 +165,7 @@ private:
  quint64 preparationGeneration_{};
  // Private fixture seam: no RPC/UI access, no alternate production launcher.
  std::function<CoreProfilePreparation()> preparationForTest_;
- void readWorkView(const QString&,int,int,const QString&,std::function<void(QJsonObject,QString)>);
+ void readWorkView(const QString&,int,int,const QString&,std::function<void(QJsonObject,QString)>,bool placed=false);
  void networkHeaders(const CoreEpoch&,QJsonObject,const QString&,int,QJsonArray,std::function<void(QJsonObject,QString)>);
  void report(const QString&);
  void setLinkState(CoreLinkState,const QString& detail={});
