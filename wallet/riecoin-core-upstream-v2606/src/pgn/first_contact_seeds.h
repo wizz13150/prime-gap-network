@@ -27,11 +27,10 @@
 namespace pgn::core {
 inline std::vector<uint8_t> PgnTestnetFirstContactSeeds()
 {
-    // The project's home connection: a fixed public IPv4 whose box forwards TCP 31569 to the
-    // machine that runs the node, whichever it is. More entries come as other people run
-    // reachable nodes (different machines, owners and networks).
+    // The project's rented server (Alex, 1 January 2027): a full node that stays on day and night.
+    // No home connection is listed: a newcomer joins even when every computer of the project is off.
     return {
-        0x01,0x04, 0x52,0x42,0xcb,0xa9, 0x7b,0x51, // 82.66.203.169:31569
+        0x01,0x04, 0x39,0x81,0xc1,0xda, 0x7b,0x51, // 57.129.193.218:31569
     };
 }
 } // namespace pgn::core
