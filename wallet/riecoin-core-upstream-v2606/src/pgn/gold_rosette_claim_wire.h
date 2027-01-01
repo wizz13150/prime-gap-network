@@ -3,9 +3,12 @@
 
 #include "gold_rosette_claim.h"
 #include <pgn/canonical_encoding.h>
+#include <pgn/evidence_name.h>
+#include <pgn/recent_readings.h>
 #include <primitives/transaction.h>
 
 #include <array>
+#include <memory>
 #include <optional>
 #include <tuple>
 #include <vector>
@@ -173,36 +176,47 @@ inline std::optional<std::vector<GoldRosetteClaimProof>> DecodeGoldRosetteOutput
     return result;
 }
 
-// One block asks for its own claims and for those of its parent twice each: this thread keeps the last two
-// coinbases it decoded. The transaction id covers every output, so the same id and budget give the same claims.
-inline std::optional<std::vector<GoldRosetteClaimProof>> ReadGoldRosetteOutputs(
-    const CTransaction& coinbase, GoldRosetteClaimBudget budget)
+// The claims of a coinbase with the name of the evidence of each. Nothing in it can change, so a name stays true.
+class GoldRosetteReading {
+public:
+    explicit GoldRosetteReading(std::vector<GoldRosetteClaimProof> claims) : m_claims{std::move(claims)}
+    {
+        m_names.reserve(m_claims.size());
+        for (const auto& claim : m_claims) m_names.push_back(EvidenceName::Of(claim.evidence));
+    }
+    const std::vector<GoldRosetteClaimProof>& Claims() const { return m_claims; }
+    const EvidenceName& Name(std::size_t index) const { return m_names.at(index); }
+
+private:
+    std::vector<GoldRosetteClaimProof> m_claims;
+    std::vector<EvidenceName> m_names;
+};
+
+// One block asks for its own claims and for those of its parent twice each. Null means a malformed or repeated claim
+// output, as in DecodeGoldRosetteOutputs.
+inline std::shared_ptr<const GoldRosetteReading> ReadGoldRosetteOutputs(const CTransaction& coinbase, GoldRosetteClaimBudget budget)
 {
-    struct Decoded { uint256 coinbase; GoldRosetteClaimBudget budget; std::vector<GoldRosetteClaimProof> claims; };
-    thread_local std::array<std::optional<Decoded>, 2> recent;
+    static RecentReadings<GoldRosetteClaimBudget, GoldRosetteReading> recent;
     const uint256& id = coinbase.GetHash().ToUint256();
-    for (const auto& known : recent) {
-        if (known && known->coinbase == id && known->budget == budget) return known->claims;
-    }
+    if (auto known = recent.Find(id, budget)) return known;
     auto claims = DecodeGoldRosetteOutputs(coinbase, budget);
-    if (claims) {
-        recent[1] = std::move(recent[0]);
-        recent[0] = Decoded{id, budget, *claims};
-    }
-    return claims;
+    if (!claims) return nullptr;
+    auto reading = std::make_shared<const GoldRosetteReading>(std::move(*claims));
+    recent.Keep(id, budget, reading);
+    return reading;
 }
 
 inline std::optional<GoldRosetteClaim> VerifyGoldRosetteClaimProof(
     const uint256& authenticated_request, const ScientificFactContext& context,
-    const GoldRosetteClaimProof& proof, const CScript& recipient)
+    const GoldRosetteClaimProof& proof, const EvidenceName& name, const CScript& recipient)
 {
     if (proof.request != authenticated_request) return {};
     if(const auto& roots=proof.opened_roots){
         if(CombinedGoldScientificRoot(roots->first,roots->second)!=context.report_root)return {};
         auto legacy=context;
         legacy.report_root=roots->first;
-        return VerifyGoldRosetteEvidence(legacy,proof.evidence,recipient);
+        return VerifyGoldRosetteEvidence(legacy,proof.evidence,name,recipient);
     }
-    return VerifyGoldRosetteEvidence(context, proof.evidence, recipient);
+    return VerifyGoldRosetteEvidence(context, proof.evidence, name, recipient);
 }
 }

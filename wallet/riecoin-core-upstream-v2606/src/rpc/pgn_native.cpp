@@ -653,7 +653,7 @@ RPCMethod getpgnscientifictemplate(){
     const auto decoded=ReadGoldRosetteOutputs(CTransaction{cb},{budget.maximum_payload_bytes,
         budget.maximum_coinbase_outputs,budget.maximum_payload_bytes,budget.maximum_payload_bytes,
         NativeGoldFollowupsActive(manager.GetConsensus().hashGenesisBlock,tip,budget)});
-    if (!decoded || decoded->empty()) throw JSONRPCError(RPC_INVALID_PARAMETER,"Invalid Gold rosette claims");
+    if (!decoded || decoded->Claims().empty()) throw JSONRPCError(RPC_INVALID_PARAMETER,"Invalid Gold rosette claims");
   }
   if (!request.params[4].isNull() || !request.params[5].isNull() || !request.params[6].isNull()) {
     const auto& chain=manager.GetConsensus().hashGenesisBlock;

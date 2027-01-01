@@ -196,6 +196,28 @@ bool HasNativeCandidateBlockScienceEnvelope(const CBlock& block){
     }
     return false;
 }
+std::optional<Bytes> ReadGoldCertificate(const CTransaction& coinbase,const NativeBlockScienceBudget& budget,const EncodingLimits& proof)
+{
+    for(const auto& output:coinbase.vout){
+        const auto& script=output.scriptPubKey;
+        auto cursor=script.begin();opcodetype operation;Bytes tag,bytes;
+        if(script.empty()||script.front()!=OP_RETURN||!script.GetOp(cursor,operation)||!script.GetOp(cursor,operation,tag)||
+           !std::ranges::equal(tag,BlockScienceEnvelopeTag))continue;
+        if(!script.GetOp(cursor,operation,bytes)||bytes.size()>budget.maximum_payload_bytes)return {};
+        try{
+            const auto limits=Limits(budget);detail::Reader in{bytes,limits};
+            in.domain(GoldMembershipDomain);
+            for(int field=0;field<2;++field)(void)in.digest();
+            (void)Get(in,budget.signature.signature_bytes);
+            (void)in.digest();(void)in.little(8);(void)in.little(8);
+            const auto siblings=in.count();
+            if(siblings>64||siblings>(in.data.size()-in.position)/32)return {};
+            for(uint64_t i=0;i<siblings;++i)(void)in.digest();
+            return Get(in,proof.max_encoded_bytes);
+        }catch(const std::invalid_argument&){return {};}
+    }
+    return {};
+}
 NativeBlockScienceCheck VerifyNativeCandidateBlockScience(const CCoinsView& view,const CBlockIndex& parent,
     const NativeRequestHistoryArchive& history,const CBlock& block,const NativeBlockScienceBudget& budget){
     return VerifyNativeCandidateBlockScience(view,parent,history,block,budget,nullptr);
@@ -408,13 +430,13 @@ NativeBlockScienceCheck VerifyNativeCandidateBlockScience(const CCoinsView& view
         const auto encoded=ReadGoldRosetteOutputs(coinbase,rosette_budget);
         if (!encoded) return {NativeBlockScienceVerdict::InvalidEncoding,{},{}};
         const auto cohort=GoldRosetteCohortKey({chain,parent.GetBlockHash()});
-        if (!encoded->empty() || view.GetPgnFact(cohort)) {
+        if (!encoded->Claims().empty() || view.GetPgnFact(cohort)) {
             auto parent_ledger=ReadNativeAuditLedger(view,parent,history,budget.policy,budget.schedule,budget.signature);
             if (!parent_ledger) return {NativeBlockScienceVerdict::NativeHistoryHeld,{},{}};
             // Each group of claims is judged on the audits its own block could know: this block's on those of its parent,
             // the parent's own, read again to be paid, on those of the block before it.
             auto prior_ledger=*parent_ledger;
-            if (!AppendRosetteAuditSources(view,parent,parent,history,*encoded,ranges.policy->Definition(),*parent_ledger))
+            if (!AppendRosetteAuditSources(view,parent,parent,history,encoded->Claims(),ranges.policy->Definition(),*parent_ledger))
                 return {NativeBlockScienceVerdict::ScienceRejected,{},{}};
             if (view.GetPgnFact(cohort)) {
                 const auto prior=history.Load(view,parent,parent.nHeight,budget.schedule.archive);
@@ -422,7 +444,7 @@ NativeBlockScienceCheck VerifyNativeCandidateBlockScience(const CCoinsView& view
                     return {NativeBlockScienceVerdict::NativeHistoryHeld,{},{}};
                 const auto previous=ReadGoldRosetteOutputs(*prior.block->Coinbase(),rosette_budget);
                 if (!previous || !parent.pprev ||
-                    !AppendRosetteAuditSources(view,parent,*parent.pprev,history,*previous,ranges.policy->Definition(),prior_ledger))
+                    !AppendRosetteAuditSources(view,parent,*parent.pprev,history,previous->Claims(),ranges.policy->Definition(),prior_ledger))
                     return {NativeBlockScienceVerdict::ScienceRejected,{},{}};
             }
             const auto science_at=[&](const CBlockIndex& earlier,int64_t waited) {

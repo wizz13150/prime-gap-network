@@ -37,18 +37,33 @@ struct FactHistoryStep {
 struct FactHistoryTrail {
     std::vector<FactHistoryStep> steps;
     std::optional<FactCommit> Net() const {
-        std::optional<FactCommit> net;
-        std::map<uint256, FactCommit> unique;
-        try {
-            for (const auto& step : steps) {
-                const auto applied = step.Applied();
-                if (!applied) return {};
-                const auto [it, inserted] = unique.emplace(step.forward.after.tip, step.forward);
-                if (!inserted && it->second != step.forward) return {};
-                net = net ? ComposeFactCommits(*net, *applied) : applied;
+        // ComposeFactCommits from step to step, on one map instead of one for each step.
+        std::map<uint256, FactChange> net;
+        std::map<uint256, const FactCommit*> unique;
+        std::optional<FactHead> first, last;
+        for (const auto& step : steps) {
+            const auto applied = step.Applied();
+            if (!applied) return {};
+            const auto [known, added] = unique.emplace(step.forward.after.tip, &step.forward);
+            if (!added && *known->second != step.forward) return {};
+            if (!last) first = applied->before;
+            else if (applied->before != last) return {};
+            for (const auto& c : applied->changes) {
+                const auto [it, inserted] = net.emplace(c.fact, c);
+                if (inserted) continue;
+                if (it->second.after != c.before) return {};
+                it->second.after = c.after;
+                if (it->second.before == it->second.after) net.erase(it);
             }
-        } catch (const std::logic_error&) { return {}; }
-        return net;
+            last = applied->after;
+            // Back on the first tip, nothing may have changed.
+            if (first->tip == last->tip && (*first != *last || !net.empty())) return {};
+        }
+        if (!last) return {};
+        FactCommit result{first, *last, {}};
+        result.changes.reserve(net.size());
+        for (const auto& [key, change] : net) result.changes.push_back(change);
+        return result.Valid() ? std::optional{std::move(result)} : std::nullopt;
     }
     bool ValidFor(const FactCommit& net) const { return Net() == net; }
     bool operator==(const FactHistoryTrail&) const = default;

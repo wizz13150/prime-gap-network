@@ -103,8 +103,8 @@ int main()
         Need(same(context, proof), "a rosette below its target");
         const CertifiedGapMemory::Rules rules{context.proof_encoding, context.policy.scientific, context.policy.accuracy, context.policy.arithmetic};
         auto& memory = CertifiedGapMemory::Instance();
-        Need(memory.Knows(proof.scientific_bytes, rules) && memory.LastRules(), "the gap is not remembered");
-        const auto known = memory.Find(CertifiedGapMemory::Key(proof.scientific_bytes, rules));
+        Need(memory.Knows(EvidenceName::OfCertificate(proof.scientific_bytes), rules) && memory.LastRules(), "the gap is not remembered");
+        const auto known = memory.Find(CertifiedGapMemory::Key(EvidenceName::OfCertificate(proof.scientific_bytes), rules));
         Need(known && known->Lower() == lower && known->Gap() == gap, "another gap is remembered");
 
         // Damage: one byte of the certificate, of the segment, of the path; another range, root, record, limit.
@@ -129,7 +129,7 @@ int main()
                 }
             }
             same(asked, broken);
-            if (const auto gap_read = memory.Find(CertifiedGapMemory::Key(broken.scientific_bytes,
+            if (const auto gap_read = memory.Find(CertifiedGapMemory::Key(EvidenceName::OfCertificate(broken.scientific_bytes),
                     {asked.proof_encoding, asked.policy.scientific, asked.policy.accuracy, asked.policy.arithmetic})))
                 Need(gap_read->Lower() == lower && gap_read->Gap() == gap, "a damaged certificate is remembered as another gap");
         }

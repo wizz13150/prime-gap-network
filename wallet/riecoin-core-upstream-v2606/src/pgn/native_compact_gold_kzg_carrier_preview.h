@@ -4,6 +4,7 @@
 #include "native_compact_gold_early_facts.h"
 #include "native_compact_gold_early_scope.h"
 #include "branch_index.h"
+#include "recent_readings.h"
 #include <validation.h>
 
 namespace pgn::core::compact_gold_audit::kzg_preview {
@@ -14,7 +15,19 @@ struct VerifiedPrivateGoldReceipt {
     VerifiedEarlyReceiptProof proof;
 };
 
-inline std::optional<VerifiedPrivateGoldReceipt> ReadPrivateGoldFixtureWitness(std::span<const uint8_t> payload,
+// The audits that the last coinbases carry in their witness, made ready before the block is judged. Kept under the
+// witness hash of the coinbase, which covers all of it, and only when everything that depends on those bytes alone was
+// checked for every audit: one canonical batch in its order, the owner's signature, the sample and both signed
+// answers. What depends on the chain is judged afterwards, every time.
+inline RecentReadings<WireBudget, std::vector<VerifiedPrivateGoldReceipt>>& ReadyReceipts()
+{
+    static RecentReadings<WireBudget, std::vector<VerifiedPrivateGoldReceipt>> readings;
+    return readings;
+}
+
+// `checked`: the sample of an audit from ReadyReceipts.
+inline std::optional<VerifiedPrivateGoldReceipt> JudgePrivateGoldReceipt(const CompactEarlyReceipt& receipt_read,
+        const VerifiedEarlyReceiptProof* checked,
         const CBlockIndex& parent,const ChainstateManager& manager,const CCoinsView& view,
         const NativeRequestHistoryArchive& history,const ChainRangePolicy& ranges,GoldPlanCache& plans)
 {
@@ -22,11 +35,7 @@ inline std::optional<VerifiedPrivateGoldReceipt> ReadPrivateGoldFixtureWitness(s
     const auto& chain=manager.GetConsensus().hashGenesisBlock;
     if (chain!=ranges.Chain() || !NativeArchiveFreeGold(chain)) return {};
     const auto& policy=*manager.m_options.pgn_candidate_science_budget;
-    const WireBudget limits{policy.maximum_script_bytes,1,policy.signature};
-    const auto receipt=DecodeCompactEarlyReceipt(payload,limits);
-    if (!receipt) return {};
-    const auto canonical=EncodeCompactEarlyReceipt(*receipt,limits);
-    if (!canonical || !std::ranges::equal(*canonical,payload)) return {};
+    const auto* receipt=&receipt_read;
     const auto& terms=receipt->terms;
     // The anchor as the parent's own branch holds it: a side parent stands on copies (branch_index.h).
     const auto* anchor=BranchIndex(parent,manager.m_blockman.LookupBlockIndex(terms.challenge_anchor));
@@ -58,7 +67,8 @@ inline std::optional<VerifiedPrivateGoldReceipt> ReadPrivateGoldFixtureWitness(s
     const ReportScope report_scope{ToHash(chain),ToHash(report.request)};
     const auto identity=ReportIdentity(report_scope,report.proof.count_root,report.proof.scientific_root);
     if (receipt->autonomous) {
-        if (!OpenGoldAudits(rules) || !VerifyAutonomousReportSignature(chain, report, policy.signature)) return {};
+        if (!OpenGoldAudits(rules) ||
+            (!checked && !VerifyAutonomousReportSignature(chain, report, policy.signature))) return {};
         // The owned batch leaf authenticates the roots but omits the reservation.
         // Match a ticket to its exact deposit. SameGoldReport already does this
         // for the winning claim via ReadOpenReportAudit.
@@ -71,6 +81,7 @@ inline std::optional<VerifiedPrivateGoldReceipt> ReadPrivateGoldFixtureWitness(s
                     return block && block->phashBlock && deposit->block == block->GetBlockHash();
                 }))) return {};
         }
+        if (checked) return VerifiedPrivateGoldReceipt{*receipt, *checked};
         const auto sample = AutonomousSample(chain, terms, identity);
         if (!VerifyAutonomousSampleAnswers(chain, identity, *receipt, sample.indices, policy.signature)) return {};
         return VerifiedPrivateGoldReceipt{*receipt, sample};
@@ -91,6 +102,20 @@ inline std::optional<VerifiedPrivateGoldReceipt> ReadPrivateGoldFixtureWitness(s
     if (!leaves || !VerifyEarlySampleAnswers(response,indices,*leaves,terms.auditors,terms.answers,policy.signature))
         return {};
     return VerifiedPrivateGoldReceipt{*receipt, VerifiedEarlyReceiptProof{*seed,indices}};
+}
+
+inline std::optional<VerifiedPrivateGoldReceipt> ReadPrivateGoldFixtureWitness(std::span<const uint8_t> payload,
+        const CBlockIndex& parent,const ChainstateManager& manager,const CCoinsView& view,
+        const NativeRequestHistoryArchive& history,const ChainRangePolicy& ranges,GoldPlanCache& plans)
+{
+    if (!manager.m_options.pgn_candidate_science_budget) return {};
+    const auto& policy=*manager.m_options.pgn_candidate_science_budget;
+    const WireBudget limits{policy.maximum_script_bytes,1,policy.signature};
+    const auto receipt=DecodeCompactEarlyReceipt(payload,limits);
+    if (!receipt) return {};
+    const auto canonical=EncodeCompactEarlyReceipt(*receipt,limits);
+    if (!canonical || !std::ranges::equal(*canonical,payload)) return {};
+    return JudgePrivateGoldReceipt(*receipt,nullptr,parent,manager,view,history,ranges,plans);
 }
 
 
@@ -180,14 +205,12 @@ inline std::optional<std::vector<EarlyGoldAuditFact>> ReadEarlyGoldFacts(
     if (block.vtx.empty() || block.vtx.front()->vin.empty()) return {};
     const auto& stack=block.vtx.front()->vin.front().scriptWitness.stack;
     if (stack.size()!=2 || !IsCompactEarlyGoldWitness(stack[1])) return result;
-    const auto append=[&](std::span<const uint8_t> wire) {
-        const auto decoded=DecodeCompactEarlyReceipt(wire,budget);
-        if (!decoded) return false;
-        const auto& claim=decoded->terms.report;
+    const auto record=[&](const CompactEarlyReceipt& decoded) {
+        const auto& claim=decoded.terms.report;
         const auto identity=ReportIdentity({ToHash(chain),ToHash(claim.request)},
             claim.proof.count_root,claim.proof.scientific_root);
         EarlyGoldAuditFact fact{claim.range, claim.request, uint256{identity}, {}, {}, claim.owner,
-                               decoded->terms.auditors};
+                               decoded.terms.auditors};
         // A ticket without a Gold is recorded under its request and owner (TicketAuditSubject). A Gold never meets
         // that fact: it stays auditable even when its owner's ticket on the same request was audited first.
         fact.batch_member = claim.proof.report_index != 0 || !claim.proof.report_path.empty();
@@ -197,7 +220,16 @@ inline std::optional<std::vector<EarlyGoldAuditFact>> ReadEarlyGoldFacts(
             fact.lease_binding = GoldClaimLeaseBinding(*claim.lease);
         }
         result.push_back(std::move(fact));
-        return true;
+    };
+    if (const auto ready=ReadyReceipts().Find(block.vtx.front()->GetWitnessHash().ToUint256(),budget)) {
+        result.reserve(ready->size());
+        for (const auto& item : *ready) record(item.receipt);
+        return result;
+    }
+    const auto append=[&](std::span<const uint8_t> wire) {
+        const auto decoded=DecodeCompactEarlyReceipt(wire,budget);
+        if (decoded) record(*decoded);
+        return decoded.has_value();
     };
     if (IsCompactEarlyReceipt(stack[1])) return append(stack[1]) ?
         std::optional{std::move(result)} : std::nullopt;
@@ -214,9 +246,10 @@ inline std::optional<std::vector<EarlyGoldAuditFact>> ReadEarlyGoldFacts(
     return {};
 }
 
+// `carrier`: the coinbase whose witness holds `payload`, when it comes from a block.
 inline bool VerifyEarlyGoldWitness(std::span<const uint8_t> payload,
         const CBlockIndex& parent,const ChainstateManager& manager,const CCoinsView& view,
-        const NativeRequestHistoryArchive& history)
+        const NativeRequestHistoryArchive& history,const CTransaction* carrier=nullptr)
 {
     if (!IsCompactEarlyGoldWitness(payload) || !parent.phashBlock || !manager.m_options.pgn_candidate_science_budget) return false;
     // Some native block admission paths check the same exact witness under
@@ -228,13 +261,20 @@ inline bool VerifyEarlyGoldWitness(std::span<const uint8_t> payload,
         bool operator==(const Observation&) const = default;
     };
     static thread_local std::optional<Observation> last;
-    const Observation current{&manager,parent.GetBlockHash(),
+    const Observation current{&manager,parent.GetBlockHash(),carrier ? carrier->GetWitnessHash().ToUint256() :
         (HashWriter{TaggedHash("PGN/GOLD/AUDIT-WITNESS/1")} << payload).GetHash()};
     if (last==current) return true;
     const auto& budget=*manager.m_options.pgn_candidate_science_budget;
     const auto ranges=ReadChainRangePolicy(view,parent,history,budget.schedule.archive,budget.policy);
     if (!ranges.policy) return false;
     GoldPlanCache plans;
+    if (const auto ready=carrier ? ReadyReceipts().Find(current.commitment,{budget.maximum_script_bytes,1,budget.signature}) : nullptr) {
+        for (const auto& item : *ready) {
+            if (!JudgePrivateGoldReceipt(item.receipt,&item.proof,parent,manager,view,history,*ranges.policy,plans)) return false;
+        }
+        last=current;
+        return true;
+    }
     const auto accepted=ReadPrivateGoldBatchWire(payload,manager,[&](auto wire) {
         return ReadPrivateGoldFixtureWitness(wire,parent,manager,view,history,*ranges.policy,plans);
     });

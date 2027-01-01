@@ -25,6 +25,7 @@ struct WireBudget {
     size_t payload_bytes;
     size_t receipts;
     ScriptWorkBudget scripts;
+    bool operator==(const WireBudget&) const = default;
 };
 
 namespace wire_detail {

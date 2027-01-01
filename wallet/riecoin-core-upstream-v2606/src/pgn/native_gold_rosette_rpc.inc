@@ -28,7 +28,7 @@ RPCMethod getpgnrosetteclaims()
             candidate.vout.emplace_back(0,*script);
             const CTransaction carrier{candidate};
             const auto encoded=ReadGoldRosetteOutputs(carrier,limits);
-            if (!encoded || encoded->empty())
+            if (!encoded || encoded->Claims().empty())
                 throw JSONRPCError(RPC_INVALID_PARAMETER,"Invalid rosette claim encoding");
             const auto audits=ReadRpcAuditLedger(manager,history,tip);
             if (!audits) throw JSONRPCError(RPC_VERIFY_ERROR,"Authenticated audit history unavailable");
@@ -41,7 +41,7 @@ RPCMethod getpgnrosetteclaims()
             UniValue items{UniValue::VARR};
             for (size_t i=0;i<verified->size();++i) {
                 const auto& item=verified->at(i);
-                const auto bytes=EncodeGoldRosetteClaims(std::span{*encoded}.subspan(i,1),limits);
+                const auto bytes=EncodeGoldRosetteClaims(std::span{encoded->Claims()}.subspan(i,1),limits);
                 if (!bytes) throw JSONRPCError(RPC_INTERNAL_ERROR,"Verified rosette claim could not be encoded");
                 auto accepted=view.GetPgnFact(GoldRosetteFactKey(chain,item.claim.gap_id));
                 if (!accepted && one_payment) accepted=view.GetPgnFact(item.claim.gap_id);

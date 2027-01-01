@@ -55,7 +55,7 @@ public:
             m_started = true;
             m_pool.emplace("blockahead");
             try {
-                m_pool->Start(std::clamp<int>(std::thread::hardware_concurrency() / 2, 1, 6));
+                m_pool->Start(std::clamp<int>(int(std::thread::hardware_concurrency()) - 1, 1, 6));
             } catch (const std::system_error&) {
                 m_pool.reset();
             }

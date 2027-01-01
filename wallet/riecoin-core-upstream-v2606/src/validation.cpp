@@ -2471,7 +2471,7 @@ bool Chainstate::ConnectBlockImpl(const CBlock& block, BlockValidationState& sta
             if (!witness_checked && proof.size()==2 && pgn::core::compact_gold_audit::kzg_preview::IsCompactEarlyGoldWitness(proof[1])) {
                 const auto* archive=PgnRequestHistory();
                 if (!archive || !pgn::core::compact_gold_audit::kzg_preview::VerifyEarlyGoldWitness(
-                        proof[1],*pindex->pprev,m_chainman,view,*archive))
+                        proof[1],*pindex->pprev,m_chainman,view,*archive,block.vtx.front().get()))
                     return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,"bad-pgn-audit-witness");
             }
             if(const auto& bootstrap=m_chainman.m_options.pgn_candidate_bootstrap_budget;bootstrap){

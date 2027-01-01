@@ -3,6 +3,7 @@
 
 #include "gold_rosette_payout.h"
 #include <crypto/sha256.h>
+#include <pgn/evidence_name.h>
 #include <pgn/scientific_fact.h>
 #include <sync.h>
 
@@ -25,29 +26,12 @@ public:
     // A full block carries some hundreds of rosettes; a few blocks are enough.
     static constexpr std::size_t GENERATION{4096};
 
-    static std::optional<uint256> Key(const ScientificFactContext& context, const EncodedCommittedGapEvidence& encoded)
+    static std::optional<uint256> Key(const ScientificFactContext& context, const EvidenceName& evidence)
     {
         const auto work = ScientificWorkIdentity(context);
         if (!work) return {};
-        CSHA256 hash;
-        const auto number = [&](uint64_t value) {
-            unsigned char bytes[8];
-            for (int i = 0; i < 8; ++i) bytes[i] = static_cast<unsigned char>(value >> (8 * i));
-            hash.Write(bytes, sizeof(bytes));
-        };
-        const auto part = [&](std::span<const uint8_t> bytes) {
-            number(bytes.size());
-            hash.Write(bytes.data(), bytes.size());
-        };
-        hash.Write(work->data(), work->size());
-        part(encoded.segment_bytes);
-        number(encoded.inclusion.index);
-        number(encoded.inclusion.siblings.size());
-        for (const auto& sibling : encoded.inclusion.siblings) hash.Write(sibling.data(), sibling.size());
-        number(encoded.record_index);
-        part(encoded.scientific_bytes);
         uint256 key;
-        hash.Finalize(key.data());
+        CSHA256().Write(work->data(), work->size()).Write(evidence.all.data(), evidence.all.size()).Finalize(key.data());
         return key;
     }
 

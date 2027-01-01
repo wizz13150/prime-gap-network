@@ -3,6 +3,7 @@
 
 #include <crypto/sha256.h>
 #include <pgn/committed_gap.h>
+#include <pgn/evidence_name.h>
 #include <sync.h>
 #include <uint256.h>
 
@@ -29,7 +30,7 @@ public:
     // A full block carries some hundreds of rosettes, and some tens of blocks wait at most.
     static constexpr std::size_t GENERATION{16384};
 
-    static uint256 Key(std::span<const uint8_t> bytes, const Rules& rules)
+    static uint256 Key(const uint256& certificate, const Rules& rules)
     {
         CSHA256 hash;
         const auto numbers = [&](auto... values) {
@@ -44,8 +45,8 @@ public:
                 scientific.endpoint_limits.max_integer_bits, scientific.endpoint_limits.max_nodes,
                 scientific.endpoint_limits.max_factors_per_node, scientific.max_interior_positions,
                 accuracy.fractional_bits, accuracy.series_terms,
-                arithmetic.max_input_bits, arithmetic.max_fractional_bits, arithmetic.max_series_terms, bytes.size());
-        hash.Write(bytes.data(), bytes.size());
+                arithmetic.max_input_bits, arithmetic.max_fractional_bits, arithmetic.max_series_terms);
+        hash.Write(certificate.data(), certificate.size());
         uint256 key;
         hash.Finalize(key.data());
         return key;
@@ -62,17 +63,18 @@ public:
         return gap;
     }
 
-    bool Knows(std::span<const uint8_t> bytes, const Rules& rules)
+    bool Knows(const uint256& certificate, const Rules& rules)
     {
-        const auto key = Key(bytes, rules);
+        const auto key = Key(certificate, rules);
         LOCK(m_mutex);
         return m_recent.contains(key) || m_older.contains(key);
     }
 
     // The whole mathematics, unless it is known. Empty: these bytes prove no gap within these limits.
-    std::optional<CheckedGap> Check(std::span<const uint8_t> bytes, const Rules& rules)
+    // `certificate` is EvidenceName::OfCertificate of these very bytes.
+    std::optional<CheckedGap> Check(std::span<const uint8_t> bytes, const uint256& certificate, const Rules& rules)
     {
-        const auto key = Key(bytes, rules);
+        const auto key = Key(certificate, rules);
         if (auto known = Find(key)) return known;
         try {
             auto gap = CheckGap(decodeCertifiedGap(bytes, {rules.encoding, rules.scientific}), rules.scientific,

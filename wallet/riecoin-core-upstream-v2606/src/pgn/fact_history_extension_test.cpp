@@ -26,9 +26,27 @@ uint256 Id(uint64_t kind, uint64_t number)
 using Facts = std::map<uint256, FactClaim>;
 using Archive = std::map<uint256, FactCommit>;
 
+// The net of a trail as it was composed, one whole commit for each step.
+std::optional<FactCommit> StepByStep(const FactHistoryTrail& trail)
+{
+    std::optional<FactCommit> net;
+    std::map<uint256, FactCommit> unique;
+    try {
+        for (const auto& step : trail.steps) {
+            const auto applied = step.Applied();
+            if (!applied) return {};
+            const auto [it, inserted] = unique.emplace(step.forward.after.tip, step.forward);
+            if (!inserted && it->second != step.forward) return {};
+            net = net ? ComposeFactCommits(*net, *applied) : applied;
+        }
+    } catch (const std::logic_error&) { return {}; }
+    return net;
+}
+
 // The check as it was made at each block: the whole trail, from its first step.
 bool Whole(const FactHistoryTrail& trail, const FactCommit& net, const Archive& archive, const Facts& base)
 {
+    Need(StepByStep(trail) == trail.Net(), "the two nets disagree");
     try {
         if (!trail.ValidFor(net)) return false;
         std::map<uint256, FactCommit> earlier;

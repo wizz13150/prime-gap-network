@@ -105,6 +105,8 @@ NativeBlockScienceCheck VerifyNativeCandidateBlockScience(const CCoinsView&,cons
     const NativeRequestHistoryArchive&,const CBlock&,const NativeBlockScienceBudget&);
 NativeBlockScienceCheck VerifyNativeCandidateBlockScience(const CCoinsView&,const CBlockIndex&,
     const NativeRequestHistoryArchive&,const CBlock&,const NativeBlockScienceBudget&, NativeGoldRosetteWork*);
+// The certificate of the Gold of a coinbase, read without judging anything, for what is made ready before the judgment.
+std::optional<std::vector<uint8_t>> ReadGoldCertificate(const CTransaction&,const NativeBlockScienceBudget&,const EncodingLimits& proof);
 // Read-only cold reconstruction. No previous in-memory science seal or wallet
 // key is accepted as input. Source must be on the ACTUAL current native branch,
 // with its exact retained forward and still-published global claim. Recheck

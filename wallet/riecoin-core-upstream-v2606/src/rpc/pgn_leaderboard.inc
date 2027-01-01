@@ -106,7 +106,7 @@ std::vector<LeaderboardGoldRecord> ReadLeaderboardGoldRecords(const ChainstateMa
    throw std::runtime_error("Accepted Gold follow-up differs from its audited report");
   tally(report.owner,block.Height(),winner,1,winning_bounds);
  }
- const auto claims=ReadGoldRosetteOutputs(coinbase,rosette_budget);
+ const auto claims=DecodeGoldRosetteOutputs(coinbase,rosette_budget);
  if(!claims)throw std::runtime_error("Accepted Gold rosette records unavailable");
  for(const auto& claim:*claims){
   const auto* found=RosetteReport(reports,claim,block.Height());

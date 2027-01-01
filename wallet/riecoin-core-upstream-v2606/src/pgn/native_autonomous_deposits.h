@@ -2,6 +2,7 @@
 #pragma once
 
 #include <pgn/native_compact_gold_claim.h>
+#include <pgn/recent_readings.h>
 #include <pubkey.h>
 #include <sync.h>
 
@@ -172,6 +173,14 @@ inline std::optional<GoldClaim> ReadAutonomousDeposit(const CTxOut& output, Wire
     }
 }
 
+// The deposits of the last coinbases that were made ready before they are judged: every deposit output of the coinbase, in
+// its order, all of them well formed. A coinbase that is not here is read output by output, as always.
+inline RecentReadings<WireBudget, std::vector<GoldClaim>>& ReadyDeposits()
+{
+    static RecentReadings<WireBudget, std::vector<GoldClaim>> readings;
+    return readings;
+}
+
 // Rebuild the entire owned batch, including the winning path. Request order
 // compares the serialized bytes of uint256, as in ReportBatch's _id sort.
 template <typename CheckAssignment>
@@ -182,10 +191,11 @@ inline bool VerifyAutonomousDeposits(const CTransaction& coinbase, const uint256
     std::vector<Hash> level;
     uint256 previous;
     bool found_winner = false;
+    const auto ready = ReadyDeposits().Find(coinbase.GetHash().ToUint256(), budget);
     for (const auto& output : coinbase.vout) {
         if (!IsAutonomousDeposit(output.scriptPubKey)) continue;
         if (level.size() == (size_t{1} << MaximumReportPath)) return false;
-        auto report = ReadAutonomousDeposit(output, budget);
+        auto report = ready ? std::optional{ready->at(level.size())} : ReadAutonomousDeposit(output, budget);
         if (!report || (!level.empty() && !(previous < report->request))) return false;
         if (report->request == winner.request) {
             if (level.size() != winner.proof.report_index || report->range != winner.range ||
