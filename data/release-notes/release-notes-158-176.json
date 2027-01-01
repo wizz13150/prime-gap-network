@@ -2,7 +2,7 @@
  {
   "version": "158",
   "title": "PGN Horizon Beta 158 · Gold Testnet",
-  "date": "2027-01-01",
+  "date": "2027-01-02",
   "added": [
    "Mining · Every graphics card has its own START and STOP strip. Stop stops the card at once: in the middle of a ticket, on a linked computer, or while Recovery uses it.",
    "Number Lens · The power of 2, a new view: the best merit of 1, 2, 4, 8 and 16 consecutive tickets. Every view that reads the chain can also show one quint at a time.",
@@ -10,14 +10,16 @@
    "Chat · Owners can publish announcements, and roles are shown beside the names."
   ],
   "improved": [
-   "First start · The chain downloads several times faster, and Horizon stays quick while it does.",
+   "First start · The chain downloads many times faster, and Horizon stays quick while it does.",
    "Mining · When mining starts with Horizon, the first ticket begins as soon as Horizon is open.",
    "Network · The oldest tickets are drawn more often.",
    "Home · The Mining card shows your own work.",
+   "Number Lens · Gaps by merit are compared with Cramér, and the gap lengths found have a log scale and a spacing said in plain words.",
    "Number Lens · Merit over your ranges starts at the first range, and the gaps by length no longer need the extra corpus.",
    "Recovery · A card that is mining can be chosen: it stops, rebuilds the lists, then mines again by itself."
   ],
   "fixed": [
+   "First start · A new installation found no node when one home computer was off. It now joins through a server that stays on day and night.",
    "Recovery · A card stayed on RECOVERY RUNNING for up to two minutes when the calculation could not start. It is free again at once.",
    "Recovery · The card stayed idle when other computers keep thousands of lists, or when the window was busy. It now rebuilds them.",
    "Number Lens · Gaps found for each length left out most lists of the tickets without a Gold, so the longest gaps looked too frequent. Every list kept is now counted.",
