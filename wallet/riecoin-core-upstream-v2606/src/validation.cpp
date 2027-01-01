@@ -2484,7 +2484,12 @@ bool Chainstate::ConnectBlockImpl(const CBlock& block, BlockValidationState& sta
                     [&](const CBlockIndex& parent,int32_t first,int32_t last,pgn::core::NativeAuditLedger& ledger) {
                         return pgn::core::AppendAcceptedEarlyGoldAudits(m_chainman,view,*archive,parent,first,last,ledger);
                     }};
-                native_science_money=pgn::core::PrepareNativeScienceMonetaryPlan(view,*pindex->pprev,block,*scientific_candidate,*money.policy,&audit_context);
+                // Made a moment ago, on this same parent, when this very block was admitted.
+                if(witness_checked&&m_chainman.m_pgn_plan&&m_chainman.m_pgn_plan->Block()==block.GetHash())
+                    native_science_money=*m_chainman.m_pgn_plan;
+                else native_science_money=pgn::core::PrepareNativeScienceMonetaryPlan(view,*pindex->pprev,block,*scientific_candidate,*money.policy,&audit_context);
+                if(native_science_money)m_chainman.m_pgn_plan=std::make_shared<const pgn::core::NativeScienceMonetaryPlan>(*native_science_money);
+                else m_chainman.m_pgn_plan.reset();
                 if(!native_science_money)return state.Error("pgn-native-science-monetary-state-held");
             }else{
                 // Unconfigured science still grants NO inherited issuance.
@@ -3285,6 +3290,7 @@ struct ChainstateManager::PgnAdmittedBlock {
     std::shared_ptr<const CBlock> block;
     std::optional<pgn::core::VerifiedNativeBlockScience> science;
     std::optional<pgn::core::VerifiedNativeBootstrapBlock> bootstrap;
+    std::shared_ptr<const pgn::core::NativeScienceMonetaryPlan> plan{}; // Of this block on its parent, made at its admission.
 };
 
 bool Chainstate::ConnectTip(
@@ -3357,6 +3363,7 @@ bool Chainstate::ConnectTip(
                     return state.Error(strprintf("pgn-native-science-history-held (%d)",int(replay.verdict)));
                 auto admitted=std::exchange(m_chainman.m_pgn_admitted,{});
                 if(admitted&&admitted->block!=block_to_connect)admitted.reset();
+                m_chainman.m_pgn_plan=admitted?admitted->plan:nullptr;
                 if(admitted&&admitted->bootstrap){
                     reconstructed_bootstrap=std::move(admitted->bootstrap);
                 }else if(admitted&&admitted->science){
@@ -3395,9 +3402,13 @@ bool Chainstate::ConnectTip(
                     [&](const CBlockIndex& parent,int32_t first,int32_t last,pgn::core::NativeAuditLedger& ledger) {
                         return pgn::core::AppendAcceptedEarlyGoldAudits(m_chainman,view,*archive,parent,first,last,ledger);
                     }};
+                        if(witness_checked&&m_chainman.m_pgn_plan&&m_chainman.m_pgn_plan->Block()==block_to_connect->GetHash()){
+                            issuance_forward=m_chainman.m_pgn_plan->Forward();
+                        }else{
                         const auto plan=PrepareNativeScienceMonetaryPlan(view,*pindexNew->pprev,*block_to_connect,*scientific_candidate,*money.policy,&audit_context);
                         if(!plan)return state.Error("pgn-native-science-monetary-plan-held");
                         issuance_forward=plan->Forward();
+                        }
                     }else{
                         const NativeAuditSettlementContext context{*archive,configured->policy,configured->schedule,configured->signature};
                         const auto plan=PrepareNativeAuditCoordinationPlan(view,*pindexNew->pprev,*block_to_connect,*money.policy,context);
@@ -4775,6 +4786,8 @@ bool ChainstateManager::AcceptBlock(const std::shared_ptr<const CBlock>& pblock,
 
     std::optional<pgn::core::VerifiedNativeBlockScience> own_science;
     std::optional<pgn::core::VerifiedNativeBootstrapBlock> own_bootstrap;
+    std::shared_ptr<const pgn::core::NativeScienceMonetaryPlan> own_plan;
+    m_pgn_plan.reset();
     if(m_options.pgn_candidate_bootstrap_budget&&!m_options.pgn_candidate_science_budget)return state.Error("pgn-native-bootstrap-profile-incomplete");
     if(const auto& budget=m_options.pgn_candidate_science_budget){
         if(!m_options.pgn_candidate_fixed_block_weight||*m_options.pgn_candidate_fixed_block_weight==0)
@@ -4791,6 +4804,12 @@ bool ChainstateManager::AcceptBlock(const std::shared_ptr<const CBlock>& pblock,
         const auto* history=active.PgnRequestHistory();
         if(replay.verdict!=RequestReplayVerdict::AtParent||!registry||!history)
             return state.Error("pgn-scientific-admission-native-history-held");
+        // The payment of its audits asks for the receipts of every block, much later: read those of the tip while its
+        // body is still in memory. Nothing depends on it here, and whoever needs them reads them again if they are missing.
+        try{
+            if(const auto* tip=active.m_chain.Tip();tip&&tip->nHeight>0)
+                (void)ReadAcceptedEarlyGoldReceipts(*this,active.CoinsTip(),*history,*tip,*tip);
+        }catch(const std::exception&){}
         std::string ancestor_error;
         // This non-const Chainstate owns the mutable DERIVED archive. Store
         // only a side prefix that just passed full native proof/body/money;
@@ -4831,6 +4850,7 @@ bool ChainstateManager::AcceptBlock(const std::shared_ptr<const CBlock>& pblock,
         CCoinsViewCache child{&parent_view};
         if(own_bootstrap?!active.ConnectBootstrapCandidateBlock(block,state,&proposed,child,*own_bootstrap,true):!active.ConnectScientificCandidateBlock(block,state,&proposed,child,*verified.candidate,true))return false;
         own_science=std::move(verified.candidate);
+        own_plan=std::exchange(m_pgn_plan,{});
     }
     bool accepted_header{AcceptBlockHeader(block, state, &pindex, true,own_science?&*own_science:nullptr,own_bootstrap?&*own_bootstrap:nullptr)};
     CheckBlockIndex();
@@ -4935,7 +4955,7 @@ bool ChainstateManager::AcceptBlock(const std::shared_ptr<const CBlock>& pblock,
     CheckBlockIndex();
 
     if (own_science || own_bootstrap)
-        m_pgn_admitted = std::make_shared<PgnAdmittedBlock>(PgnAdmittedBlock{pblock, std::move(own_science), std::move(own_bootstrap)});
+        m_pgn_admitted = std::make_shared<PgnAdmittedBlock>(PgnAdmittedBlock{pblock, std::move(own_science), std::move(own_bootstrap), std::move(own_plan)});
     return true;
 }
 
