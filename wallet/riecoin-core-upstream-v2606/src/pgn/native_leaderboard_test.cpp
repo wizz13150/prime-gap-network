@@ -161,7 +161,7 @@ int main(int argc,char** argv){try{
  // Capture the REAL ledger/head, then advance the actual native index/archive
  // before completing the cold projection. Moving CoinsTip is a negative control.
  auto projection_ledger=std::make_shared<const NativeAuditLedger>(ledger);const auto* projection_anchor=f.tip;auto projection_bindings=f.Bindings(ledger);
- auto pinned_view=LeaderboardHistoryAnchorView::Capture(*f.view,*projection_anchor);CCoinsViewBacked moving_view{f.view};CChain canonical;canonical.SetTip(*f.tip);
+ auto pinned_view=LeaderboardHistoryAnchorView::Capture(*f.view,*projection_anchor,[&f](const uint256& fact){return f.view->GetPgnFact(fact);});CCoinsViewBacked moving_view{f.view};CChain canonical;canonical.SetTip(*f.tip);
  LeaderboardSnapshotCache cache;auto old_snapshot=std::make_shared<const NativeLeaderboardSnapshot>(snapshot);cache.Publish(old_snapshot,canonical);
  reveals.clear();for(const auto& [id,report]:ledger)for(unsigned slot=0;slot<2;++slot){const auto& text=answers.at({id,slot});NativeAuditEvent event{id,{},NativeAuditAction::Reveal,uint8_t(slot),0,report.jobs[slot]->actor,Bytes{text.begin(),text.end()}};reveals.emplace_back(0,f.Event(event,ledger));}f.next_header_time=172800;f.Append(std::move(reveals));ledger=f.Ledger();auto repeated=f.Snapshot(ledger);uint64_t repeated_passed=0;Integer repeated_volume{},original_volume{};for(const auto& row:repeated.rows){repeated_passed+=row.audits_finalized_valid;repeated_volume+=row.validated_search_positions;}for(const auto& row:snapshot.rows)original_volume+=row.validated_search_positions;
  check(repeated_passed==4&&repeated_volume==original_volume,"repeated signed finalized receipts cannot double count audits or volume");

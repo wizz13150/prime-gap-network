@@ -192,7 +192,8 @@ std::shared_ptr<const NativeLeaderboardSnapshot> ReadLeaderboardSnapshot(Chainst
   if(!ledger)throw JSONRPCError(RPC_MISC_ERROR,"Authenticated leaderboard history unavailable");
   science_budget=&*manager.m_options.pgn_candidate_science_budget;
   archive_budget=science_budget->schedule.archive;
-  history_view=LeaderboardHistoryAnchorView::Capture(manager.ActiveChainstate().CoinsTip(),*anchor);
+  history_view=LeaderboardHistoryAnchorView::Capture(manager.ActiveChainstate().CoinsTip(),*anchor,
+   [&manager](const uint256& fact){AssertLockHeld(cs_main);return manager.ActiveChainstate().CoinsTip().GetPgnFact(fact);});
   previous=cache.BeginBuild(state,genesis,manager.ActiveChain(),window);
   if(kept_total&&kept_total->height<=anchor->nHeight&&LeaderboardAnchorCanonical(*kept_total,manager.ActiveChain())&&
      (!previous||(!window.utc_start&&previous->window!=window)))previous=kept_total;

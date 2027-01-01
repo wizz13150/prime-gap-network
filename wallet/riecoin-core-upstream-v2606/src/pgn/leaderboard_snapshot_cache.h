@@ -8,6 +8,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <vector>
@@ -16,19 +17,28 @@ namespace pgn::core {
 // Capture actual authenticated state while locked. This is deliberately NOT
 // a UTXO/fact registry snapshot: it provides only the head needed to verify
 // immutable archived coinbase proofs against their real captured block index.
+// A fact is read in the live registry, under cs_main: since tickets keep the difficulty of their start, the audits of
+// a block are counted from where each ticket was placed. Without it, the blocks that an earlier run of this node had
+// accepted after the kept projection could not be read, and the leaderboard stayed an error after a restart. A fact
+// never changes on its branch, and the reader refuses one that was placed outside the branch of the anchor.
 class LeaderboardHistoryAnchorView final : public CoinsViewEmpty {
-    const FactHead head_;
-    explicit LeaderboardHistoryAnchorView(FactHead head):head_(std::move(head)){}
 public:
-    static std::unique_ptr<LeaderboardHistoryAnchorView> Capture(const CCoinsView& view,const CBlockIndex& anchor){
+    using FactReader = std::function<std::optional<FactClaim>(const uint256&)>;
+private:
+    const FactHead head_;
+    const FactReader facts_;
+    LeaderboardHistoryAnchorView(FactHead head,FactReader facts):head_(std::move(head)),facts_(std::move(facts)){}
+public:
+    static std::unique_ptr<LeaderboardHistoryAnchorView> Capture(const CCoinsView& view,const CBlockIndex& anchor,FactReader facts){
         AssertLockHeld(cs_main);
         const auto head=view.GetPgnFactHead();
         if(!head||!head->Valid()||head->tip!=anchor.GetBlockHash()||view.GetBestBlock()!=head->tip||!anchor.IsValid(BLOCK_VALID_SCRIPTS))
             throw std::runtime_error("Authenticated leaderboard anchor capture failed");
-        return std::unique_ptr<LeaderboardHistoryAnchorView>(new LeaderboardHistoryAnchorView(*head));
+        return std::unique_ptr<LeaderboardHistoryAnchorView>(new LeaderboardHistoryAnchorView(*head,std::move(facts)));
     }
     uint256 GetBestBlock()const override{return head_.tip;}
     std::optional<FactHead> GetPgnFactHead()const override{return head_;}
+    std::optional<FactClaim> GetPgnFact(const uint256& fact)const override{AssertLockHeld(cs_main);return facts_(fact);}
     void BatchWrite(CoinsViewCacheCursor&,const uint256&)override{throw std::logic_error("Leaderboard history anchor is read-only");}
 };
 inline bool LeaderboardAnchorCanonical(const NativeLeaderboardSnapshot& snapshot,const CChain& active){
