@@ -16,7 +16,7 @@ from unittest.mock import patch
 from test_extra_corpus_verification import END, GENESIS, START, ranges, specimen
 from test_extra_corpus_replication import Bench
 from extra_corpus_chain import ChainReport, Inventory
-from extra_corpus_recovery import RECHECK, RecoveryService, closing_with_horizon, serve
+from extra_corpus_recovery import RECHECK, RecoveryService, available_devices, closing_with_horizon, serve
 from extra_corpus_runtime import _snapshot, _ticket_state, _write_object, main
 from extra_corpus_store import CorpusStore
 from extra_corpus_verification import LocalGapsUnavailable, read_reference, verify_centile
@@ -358,6 +358,22 @@ class RecoveryTests(unittest.TestCase):
             self.assertEqual(main(['serve', '--root', str(self.f.root), '--genesis', GENESIS,
                                    '--state', str(path), *flags]), 0)
             self.assertFalse(path.parent.exists())
+
+    def test_a_list_of_cards_met_while_it_is_replaced_does_not_take_the_card_away(self):
+        gpu = dict(id='GPU-00000000-0000-0000-0000-000000000001', name='RTX 3090', architecture=86, idle=True)
+        with TemporaryDirectory() as root, patch('extra_corpus_recovery.time.monotonic', side_effect=lambda: clock[0]):
+            clock, path = [100.], Path(root) / 'state-devices.json'
+            _write_object(path, dict(expires=time.time() + 8, devices=[gpu]))
+            self.assertEqual(available_devices(path), [gpu])
+            with patch('extra_corpus_recovery._read_object', side_effect=PermissionError(13, 'replaced')):
+                clock[0] += .9
+                self.assertEqual(available_devices(path), [gpu])
+                clock[0] += .2
+                self.assertEqual(available_devices(path), [])
+            _write_object(path, dict(expires=time.time() + 8, devices=[dict(gpu, idle=False)]))
+            self.assertEqual(available_devices(path), [dict(gpu, idle=False)])
+            _write_object(path, dict(expires=time.time() - 1, devices=[gpu]))
+            self.assertEqual(available_devices(path), [])
 
     def test_half_from_peer_while_gpu_is_busy_each_centile_committed_once(self):
         computing, release = Event(), Event()

@@ -101,7 +101,7 @@ class NativeRecoveryCompute:
                 code = process.poll()
                 while code is None:
                     check()
-                    time.sleep(.01)
+                    time.sleep(.05)  # each look opens the file that Horizon replaces
                     code = process.poll()
                 if code:
                     reserve(device).release()  # taken by a ticket in between: a pause, not a failure

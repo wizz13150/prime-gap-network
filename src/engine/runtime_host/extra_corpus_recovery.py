@@ -133,8 +133,23 @@ def _selection(rows, kind, first, last):
     return chosen
 
 
+READ_AGAIN = 1  # seconds
+_devices_read = {}
+
+
+def _devices_file(path):
+    """The last reading stands for a second when one fails: Horizon replaces this file every second, and a reading that
+    met the replacement gave up a free card (the 3090 of Wizz, 1 Jan 2027)."""
+    now, data = time.monotonic(), _optional_object(path)
+    if data is not None:
+        _devices_read[path] = now, data
+        return data
+    at, data = _devices_read.get(path, (0, {}))
+    return data if now - at < READ_AGAIN else {}
+
+
 def available_devices(path):
-    data = _optional_object(path) or {}
+    data = _devices_file(Path(path))
     expires, devices = data.get('expires'), data.get('devices')
     now = time.time()
     if (type(expires) not in (int, float) or not now < expires <= now + 10
