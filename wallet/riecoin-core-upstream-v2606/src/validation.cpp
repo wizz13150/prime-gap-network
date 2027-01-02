@@ -4788,11 +4788,6 @@ bool ChainstateManager::AcceptBlock(const std::shared_ptr<const CBlock>& pblock,
     std::optional<pgn::core::VerifiedNativeBootstrapBlock> own_bootstrap;
     std::shared_ptr<const pgn::core::NativeScienceMonetaryPlan> own_plan;
     m_pgn_plan.reset();
-    // Two neighbours may send the same body. One that is already on disk, fully verified and part of the chain is not
-    // judged again: the answer is the one given below for a block already there, without going back to the state its
-    // parent left, which read the audits of the whole chain again.
-    if(auto* known=m_blockman.LookupBlockIndex(block.GetHash());known&&(known->nStatus&BLOCK_HAVE_DATA)&&
-       known->IsValid(BLOCK_VALID_SCRIPTS)&&ActiveChain().Contains(*known)){pindex=known;return true;}
     if(m_options.pgn_candidate_bootstrap_budget&&!m_options.pgn_candidate_science_budget)return state.Error("pgn-native-bootstrap-profile-incomplete");
     if(const auto& budget=m_options.pgn_candidate_science_budget){
         if(!m_options.pgn_candidate_fixed_block_weight||*m_options.pgn_candidate_fixed_block_weight==0)
