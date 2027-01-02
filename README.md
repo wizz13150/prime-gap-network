@@ -5,7 +5,7 @@ A prime gap is the distance between two consecutive prime numbers. Prime Gap Net
 
 PGN was conceived by **Rob Smith**, known as **robert44444uk** in the prime-gap community. Robert decides the scientific and network rules. Wizz writes the software.
 
-**[Download for Windows](https://github.com/wizz13150/prime-gap-network/releases/download/beta-157/PGN-Horizon-157-Windows-x64.zip)** · **[Download for Ubuntu and Debian](https://github.com/wizz13150/prime-gap-network/releases/download/beta-157/PGN-Horizon-157-Linux-x64.tar.gz)** · [All downloads](#download) · [Wiki](https://github.com/wizz13150/prime-gap-network/wiki) · [Discord](https://discord.gg/qZ2DerDMXQ) · [Community website](https://wizz13150.github.io/prime-gap-network.github.io/)
+**[Download for Windows](https://github.com/wizz13150/prime-gap-network/releases/download/beta-158/PGN-Horizon-158-Windows-x64.zip)** · **[Download for Ubuntu and Debian](https://github.com/wizz13150/prime-gap-network/releases/download/beta-158/PGN-Horizon-158-Linux-x64.tar.gz)** · [All downloads](#download) · [Wiki](https://github.com/wizz13150/prime-gap-network/wiki) · [Discord](https://discord.gg/qZ2DerDMXQ) · [Community website](https://wizz13150.github.io/prime-gap-network.github.io/)
 
 **This is a test network.** Its coins, tPGN, have no value.
 
@@ -42,11 +42,11 @@ The [wiki](https://github.com/wizz13150/prime-gap-network/wiki) explains every s
 
 ## Download
 
-**Beta 157** · one click, and the file downloads.
+**Beta 158** · one click, and the file downloads.
 
-### [Download PGN Horizon for Windows](https://github.com/wizz13150/prime-gap-network/releases/download/beta-157/PGN-Horizon-157-Windows-x64.zip)
+### [Download PGN Horizon for Windows](https://github.com/wizz13150/prime-gap-network/releases/download/beta-158/PGN-Horizon-158-Windows-x64.zip)
 
-### [Download PGN Horizon for Ubuntu and Debian](https://github.com/wizz13150/prime-gap-network/releases/download/beta-157/PGN-Horizon-157-Linux-x64.tar.gz)
+### [Download PGN Horizon for Ubuntu and Debian](https://github.com/wizz13150/prime-gap-network/releases/download/beta-158/PGN-Horizon-158-Linux-x64.tar.gz)
 
 This is the full application: mining, wallet, block explorer and views of the results. **Not sure? Take this one.**
 
@@ -64,10 +64,10 @@ PGN Horizon already does everything. These two have no window: take one only if 
 
 | | Windows | Ubuntu and Debian |
 | --- | --- | --- |
-| **PGN CLI** mines from a terminal, with a live screen | [Download for Windows](https://github.com/wizz13150/prime-gap-network/releases/download/beta-157/PGN-CLI-157-Windows-x64.zip) | [Download for Ubuntu and Debian](https://github.com/wizz13150/prime-gap-network/releases/download/beta-157/PGN-CLI-157-Linux-x64.tar.gz) |
-| **PGN headless** mines on a computer without a screen, such as a server | [Download for Windows](https://github.com/wizz13150/prime-gap-network/releases/download/beta-157/PGN-Headless-157-Windows-x64.zip) | [Download for Ubuntu and Debian](https://github.com/wizz13150/prime-gap-network/releases/download/beta-157/PGN-Headless-157-Linux-x64.tar.gz) |
+| **PGN CLI** mines from a terminal, with a live screen | [Download for Windows](https://github.com/wizz13150/prime-gap-network/releases/download/beta-158/PGN-CLI-158-Windows-x64.zip) | [Download for Ubuntu and Debian](https://github.com/wizz13150/prime-gap-network/releases/download/beta-158/PGN-CLI-158-Linux-x64.tar.gz) |
+| **PGN headless** mines on a computer without a screen, such as a server | [Download for Windows](https://github.com/wizz13150/prime-gap-network/releases/download/beta-158/PGN-Headless-158-Windows-x64.zip) | [Download for Ubuntu and Debian](https://github.com/wizz13150/prime-gap-network/releases/download/beta-158/PGN-Headless-158-Linux-x64.tar.gz) |
 
-What is new, and the checksum of each file: [Beta 157](https://github.com/wizz13150/prime-gap-network/releases/tag/beta-157).
+What is new, and the checksum of each file: [Beta 158](https://github.com/wizz13150/prime-gap-network/releases/tag/beta-158).
 
 <br>
 
